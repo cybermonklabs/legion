@@ -19,16 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// backlinkCountReadsFixture is what the issue's count reads as
-// TestTriggerInventoryFromIssueStatement found it at the base, 63ade0de, in statementReads.String's
-// form: the inventory the triggers are held to. A statement that comes to read another relation,
-// column, view or function fails the test until a person reads what changed and captures the new
-// inventory, its marks among it.
 const backlinkCountReadsFixture = "testdata/backlink_count_reads.txt"
 
-// statementReads is what a statement reads, as Postgres's own pg_depend rows name it: each
-// relation with the columns it reads of it, sorted, each view and each function of public, sorted,
-// functions as `name(argument types)`.
 type statementReads struct {
 	relations map[string][]string
 	views     []string
@@ -50,8 +42,6 @@ func (reads statementReads) String() string {
 	return b.String()
 }
 
-// fingerprintRelations is the reads' relations as issue_backlink_count_fingerprint_of takes them,
-// `relation:column,column,...`.
 func (reads statementReads) fingerprintRelations() []string {
 	relations := make([]string, 0, len(reads.relations))
 	for _, relation := range slices.Sorted(maps.Keys(reads.relations)) {
@@ -60,16 +50,8 @@ func (reads statementReads) fingerprintRelations() []string {
 	return relations
 }
 
-// positionalParameter is $n, a parameter of a statement or of a SQL function's body.
 var positionalParameter = regexp.MustCompile(`\$([0-9]+)`)
 
-// boundAsNulls is the query of a view that reads what body reads, body's parameters of types,
-// named names where a SQL function's body may name them: a view takes no parameter, so each $n is
-// written as a null of types[n-1], and body is read laterally beside one row of a null of each
-// type under its name, which a name the body does not resolve to a column of its own resolves to,
-// as a SQL function's own name resolution does. A typed null keeps the type of every expression,
-// so Postgres analyzes the view's query as it analyzes the body, and records in pg_depend every
-// relation, column and function it reads.
 func boundAsNulls(body string, types, names []string) (string, error) {
 	var missing string
 	bound := positionalParameter.ReplaceAllStringFunc(body, func(parameter string) string {
@@ -93,11 +75,6 @@ func boundAsNulls(body string, types, names []string) (string, error) {
 		strings.TrimSuffix(strings.TrimSpace(bound), ";") + ") body", nil
 }
 
-// viewReadsQuery is every relation, column and function a view's query reads, from the pg_depend
-// rows of the view's rule: its schema, the relation's name and kind and the column, empty for a
-// dependency on the whole relation, or the function as `name(argument types)` with its language,
-// its source, its argument types and their names. The rule's dependency on its own view is left
-// out.
 const viewReadsQuery = `
 	select coalesce(cn.nspname, pn.nspname)::text, coalesce(c.relname::text, ''), coalesce(c.relkind::text, ''),
 	       coalesce(a.attname::text, ''),
@@ -115,11 +92,6 @@ const viewReadsQuery = `
 	left join pg_catalog.pg_language l on l.oid = p.prolang
 	where w.ev_class = pg_catalog.to_regclass($1) and d.refobjid <> w.ev_class and (c.oid is not null or p.oid is not null)`
 
-// readStatementReads is what statement reads, its parameters of types: the pg_depend rows of a
-// temporary view of it, and recursively of a temporary view of each SQL function's body it calls
-// and of each view it reads, in tx, which the caller rolls back. A function Postgres records no
-// reads of, one in any language but sql, or a read outside public and pg_catalog, is an error:
-// the reads would be incomplete.
 func readStatementReads(ctx context.Context, tx pgx.Tx, statement string, types []string) (statementReads, error) {
 	columns := map[string]map[string]bool{}
 	views, functions := map[string]bool{}, map[string]bool{}
@@ -198,8 +170,6 @@ func readStatementReads(ctx context.Context, tx pgx.Tx, statement string, types 
 	return reads, nil
 }
 
-// issueStatementReads is what the issue's count reads over database: backlinkCountSQL for an
-// issue's own count, its $1 the issue's key, $2 the node kinds and $3 the reader's credential.
 func issueStatementReads(t *testing.T, database *store.Store) statementReads {
 	t.Helper()
 	ctx := context.Background()
@@ -219,7 +189,6 @@ func issueStatementReads(t *testing.T, database *store.Store) statementReads {
 	return reads
 }
 
-// The bits of pg_trigger.tgtype (Postgres's catalog/pg_trigger.h, TRIGGER_TYPE_*).
 const (
 	markTriggerRow      = 1 << 0
 	markTriggerBefore   = 1 << 1
@@ -230,10 +199,6 @@ const (
 	markTriggerInstead  = 1 << 6
 )
 
-// markTrigger is one trigger as pg_trigger holds it, in the terms the marks are checked in: when it
-// fires, on which events, for each row or statement, the transition tables it names, the columns
-// an update must name, whether it has a when clause or arguments, the function it runs and
-// tgenabled, 'O' for a trigger that fires in the ordinary mode of session_replication_role.
 type markTrigger struct {
 	timing, events, oldTable, newTable, function, enabled string
 	row, qualified                                        bool
@@ -269,8 +234,6 @@ func (trigger markTrigger) String() string {
 	return described
 }
 
-// wantedMarkTriggers are the four triggers that mark relation, by name, as each table that holds
-// its rows carries them (backlinkMarkTriggers).
 func wantedMarkTriggers(relation backlinkMarkedRelation) map[string]markTrigger {
 	function := "public.issue_backlink_mark_" + relation.name
 	prefix := "issue_backlink_mark_" + relation.name + "_"
@@ -282,9 +245,6 @@ func wantedMarkTriggers(relation backlinkMarkedRelation) map[string]markTrigger 
 	}
 }
 
-// markTriggersQuery is every trigger named issue_backlink_mark_ of the table $1 names and of each
-// of its partitions, at any depth, with each such table once with no trigger, so a table with none
-// is read too.
 const markTriggersQuery = `
 	with recursive tree (oid) as (
 		select pg_catalog.to_regclass($1)::oid
@@ -301,10 +261,6 @@ const markTriggersQuery = `
 	left join pg_catalog.pg_proc p on p.oid = t.tgfoid
 	left join pg_catalog.pg_namespace pn on pn.oid = p.pronamespace`
 
-// markTriggerDifferences names every way table, and each of its partitions, differs from the four
-// triggers that mark relation: each of the four missing, each one whose timing, events, level,
-// transition tables, column list, when clause, arguments, function or mode differs, and each other
-// trigger named issue_backlink_mark_. It is empty when they agree.
 func markTriggerDifferences(t *testing.T, q store.Queryer, table string, relation backlinkMarkedRelation) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), markTriggersQuery, table)
@@ -378,8 +334,6 @@ func markTriggerDifferences(t *testing.T, q store.Queryer, table string, relatio
 	return differences
 }
 
-// installedFunctionSource is the source of the function signature names, as pg_proc.prosrc holds
-// it, and false where there is none.
 func installedFunctionSource(t *testing.T, q store.Queryer, signature string) (string, bool) {
 	t.Helper()
 	var source *string
@@ -392,7 +346,6 @@ func installedFunctionSource(t *testing.T, q store.Queryer, signature string) (s
 	return *source, true
 }
 
-// requireFunctionSource fails t where the installed source of signature is not source.
 func requireFunctionSource(t *testing.T, q store.Queryer, signature, source, renderer string) {
 	t.Helper()
 	installed, ok := installedFunctionSource(t, q, signature)
@@ -404,10 +357,6 @@ func requireFunctionSource(t *testing.T, q store.Queryer, signature, source, ren
 	}
 }
 
-// partitionedRefs makes refs_partitioned, a copy of refs partitioned by to_kind into
-// refs_partitioned_issues, for links to an issue, and refs_partitioned_others, with refs' four
-// triggers on the parent and on each leaf triggered names: no relation the count reads is
-// partitioned today, and this one stands in for one that could be. It commits.
 func partitionedRefs(t *testing.T, database *store.Store, triggered ...string) {
 	t.Helper()
 	statements := `create table public.refs_partitioned (like public.refs including defaults) partition by list (to_kind);
@@ -422,7 +371,6 @@ func partitionedRefs(t *testing.T, database *store.Store, triggered ...string) {
 	}
 }
 
-// markedRelation is the entry of backlinkMarkedRelations named name.
 func markedRelation(t *testing.T, name string) backlinkMarkedRelation {
 	t.Helper()
 	index := slices.IndexFunc(backlinkMarkedRelations, func(relation backlinkMarkedRelation) bool { return relation.name == name })
@@ -432,8 +380,6 @@ func markedRelation(t *testing.T, name string) backlinkMarkedRelation {
 	return backlinkMarkedRelations[index]
 }
 
-// backlinkFingerprint is issue_backlink_count_fingerprint_of over the build's own lists, read
-// through q.
 func backlinkFingerprint(t *testing.T, q store.Queryer) string {
 	t.Helper()
 	var fingerprint string
@@ -477,8 +423,6 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 		t.Errorf("the issue's count reads, as pg_depend names it:\n%s\nand %s holds:\n%s", found, backlinkCountReadsFixture, captured.String())
 	}
 	requireFunctionSource(t, database.Pool, "public.issue_backlink_mark_truncate()", backlinkMarkTruncateSource, "backlinkMarkTruncateSource")
-	// Read before partitioned-copy adds triggers of its own to this database, and held to another
-	// database's in fingerprint-covers-the-statement.
 	var elsewhere string
 	elsewhereErr := database.Pool.QueryRow(ctx, `select public.issue_backlink_count_fingerprint_of($1, $2, $3)`,
 		backlinkCountRelations, backlinkCountViews, backlinkCountFunctions).Scan(&elsewhere)
@@ -520,10 +464,6 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 		if differences := markTriggerDifferences(t, database.Pool, "refs_partitioned", refsRelation); len(differences) > 0 {
 			t.Errorf("the partitioned copy's triggers differ from the four that mark refs:\n%s", strings.Join(differences, "\n"))
 		}
-		// A write into a leaf marks through the leaf's own triggers, and one through the parent
-		// through the parent's alone, Postgres firing a statement trigger only on the table the
-		// statement names, so neither is marked twice and neither goes unmarked. Every table of the
-		// copy runs refs' function, whose marks name refs.
 		t.Run("into-a-leaf", func(t *testing.T) {
 			requireMarks(t, marksOfOneWrite(t, database, func(tx pgx.Tx) {
 				execFixture(t, tx, "cite ACME-1 in the leaf", `insert into public.refs_partitioned_issues (from_kind, from_id, to_kind, to_id, kind)
@@ -536,9 +476,6 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 					values ('comment', 'parent', 'artifact', 'ACME/notes', 'mentions'), ('comment', 'parent', 'issue', 'ACME-2', 'mentions')`)
 			}), []backlinkMark{newBacklinkMark("refs", "insert", []string{"ACME-2"}, [2]string{"comment", "parent"})})
 		})
-		// An update through the parent that moves a row from one leaf to the other, which
-		// Postgres runs as a delete from the one and an insert into the other, hands the
-		// parent's update trigger the row before and after.
 		t.Run("from-one-leaf-to-another", func(t *testing.T) {
 			requireMarks(t, marksOfOneWrite(t, database, func(tx pgx.Tx) {
 				execFixture(t, tx, "cite ACME-3 in the leaf", `insert into public.refs_partitioned_issues (from_kind, from_id, to_kind, to_id, kind)
@@ -594,8 +531,6 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 		process := newBacklinkProcess(t, other, "backlink-catalog-guard", thisBacklinkBuild())
 		definition := process.current(t)
 		build := thisBacklinkBuild()
-		// Compare G2 itself using the stored read's SQL, not a copy. A stored read could answer
-		// through the fingerprint fallback even when its G2 stamp no longer matches.
 		guardMatches := func(q store.Queryer) bool {
 			t.Helper()
 			stamp, _ := registeredCatalogRows(t, q, definition.ID)
@@ -650,15 +585,12 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 	})
 }
 
-// backlinkMark is one raw mark: its relation and operation, and the issues and node pairs it names.
 type backlinkMark struct {
 	relation, op string
 	issues       []string
 	nodes        [][2]string
 }
 
-// newBacklinkMark is a mark with its issues and nodes sorted in byte order, as the triggers sort
-// them.
 func newBacklinkMark(relation, op string, issues []string, nodes ...[2]string) backlinkMark {
 	issues = slices.Sorted(slices.Values(issues))
 	slices.SortFunc(nodes, func(a, b [2]string) int {
@@ -678,7 +610,6 @@ func (mark backlinkMark) String() string {
 	return fmt.Sprintf("%s %s issues %q nodes %q", mark.relation, mark.op, mark.issues, mark.nodes)
 }
 
-// readMarks is every raw mark above after, in id order.
 func readMarks(t *testing.T, q store.Queryer, after int64) []backlinkMark {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select relation, op, issues, nodes from public.issue_backlink_marks where id > $1 order by id`, after)
@@ -696,7 +627,6 @@ func readMarks(t *testing.T, q store.Queryer, after int64) []backlinkMark {
 	return marks
 }
 
-// lastMark is the id of the newest raw mark q sees, 0 for none.
 func lastMark(t *testing.T, q store.Queryer) int64 {
 	t.Helper()
 	var id int64
@@ -706,8 +636,6 @@ func lastMark(t *testing.T, q store.Queryer) int64 {
 	return id
 }
 
-// marksOfOneWrite runs write alone in a transaction of its own and answers the marks it left, read
-// in that transaction, which it then rolls back, so every write is made over the same rows.
 func marksOfOneWrite(t *testing.T, database *store.Store, write func(tx pgx.Tx)) []backlinkMark {
 	t.Helper()
 	ctx := context.Background()
@@ -721,8 +649,6 @@ func marksOfOneWrite(t *testing.T, database *store.Store, write func(tx pgx.Tx))
 	return readMarks(t, tx, after)
 }
 
-// requireMarks fails t unless got are want, in any order: the marks of one statement's cascades
-// are made in the order Postgres runs their triggers.
 func requireMarks(t *testing.T, got, want []backlinkMark) {
 	t.Helper()
 	order := func(a, b backlinkMark) int { return strings.Compare(a.String(), b.String()) }
@@ -743,14 +669,6 @@ func marksText(marks []backlinkMark) string {
 	return strings.Join(lines, "\n")
 }
 
-// markSeed is the rows TestEveryCountedWriteLeavesItsMark writes each relation's writes over: five
-// issues of ACME, ACME-2 a child of ACME-1, ACME-3 blocked by ACME-1 and ACME-5 named by no row;
-// ACME-1's spec with one block, which cites ACME-2 and the notes document; an issue's node and
-// the block's; the block's mention of ACME-2 as a tuple; a comment's mention of ACME-3 and the
-// spec's of the notes in refs; and of each item kind an item with a first block citing ACME-2,
-// and a second item. After commit, newMarkSeed removes only ACME-5's derived issue_resolved row
-// to preserve the unreferenced leaf the key-update case requires; otherwise
-// issue_resolved_issue_key_fkey would refuse that update.
 type markSeed struct {
 	specID, specRef, notesID, notesRef, specBlock string
 	tuple                                         int64
@@ -826,7 +744,6 @@ func newMarkSeed(t *testing.T, database *store.Store) markSeed {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	// Delete after commit: the deferred issues_issue_resolved_insert trigger creates ACME-5's row then.
 	if _, err := database.Pool.Exec(ctx, `delete from issue_resolved where issue_key = 'ACME-5'`); err != nil {
 		t.Fatalf("remove ACME-5's row of issue_resolved: %v", err)
 	}
@@ -857,14 +774,11 @@ func insertItemBlockRef(t *testing.T, tx pgx.Tx, kind ItemKind, item, block, toK
 		values ($1::uuid, $2, $3, $4, $5, 'mentions')`, item, block, itemBlockNodeID(kind, item, block), toKind, toID)
 }
 
-// markCase is one write of a relation, alone in its transaction, and the marks it must leave; a
-// write whose marks depend on what it wrote answers them itself.
 type markCase struct {
 	name  string
 	write func(t *testing.T, tx pgx.Tx) []backlinkMark
 }
 
-// statementCase is a case of one statement and the marks it leaves.
 func statementCase(name, statement string, want ...backlinkMark) markCase {
 	return markCase{name: name, write: func(t *testing.T, tx pgx.Tx) []backlinkMark {
 		t.Helper()
@@ -876,16 +790,10 @@ func statementCase(name, statement string, want ...backlinkMark) markCase {
 	}}
 }
 
-// quoted is value as a SQL string literal.
 func quoted(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
-// markCases are the writes of each marked relation over seed: an insert, an update of each column
-// the count reads (named "update <column>"), an update of a column it does not read, which leaves
-// no mark, and a delete; for issues also an update of last_seq alone, which the event broker makes
-// at each event of the issue and which leaves no mark. Each relation's truncate is
-// TestEveryCountedWriteLeavesItsMark's own.
 func markCases(seed markSeed) map[string][]markCase {
 	issue := func(op string, relation string, issues []string, nodes ...[2]string) backlinkMark {
 		return newBacklinkMark(relation, op, issues, nodes...)
@@ -994,14 +902,10 @@ func markCases(seed markSeed) map[string][]markCase {
 				return []backlinkMark{issue("update", "artifacts", nil, [2]string{"artifact", seed.notesRef}, [2]string{"artifact-id", id}, [2]string{"artifact-id", seed.notesID})}
 			}},
 			{name: "update issue_key", write: func(t *testing.T, tx pgx.Tx) []backlinkMark {
-				// artifacts_ref_key writes the ref_key of the issue's document anew.
 				ref := scanFixture(t, tx, "attach the notes to ACME-2", `update artifacts set issue_key = 'ACME-2' where id = $1::uuid returning ref_key`, seed.notesID)
 				return []backlinkMark{issue("update", "artifacts", []string{"ACME-2"}, [2]string{"artifact", ref}, [2]string{"artifact", seed.notesRef}, [2]string{"artifact-id", seed.notesID})}
 			}},
 			{name: "update ref_key", write: func(t *testing.T, tx pgx.Tx) []backlinkMark {
-				// artifacts_ref_key writes ref_key from the slug before the row is stored, so a
-				// rename of the slug is how a ref_key changes, and the new row the trigger is
-				// handed holds the ref_key stored.
 				ref := scanFixture(t, tx, "rename the notes", `update artifacts set slug = 'renamed' where id = $1::uuid returning ref_key`, seed.notesID)
 				return []backlinkMark{issue("update", "artifacts", nil, [2]string{"artifact", ref}, [2]string{"artifact", seed.notesRef}, [2]string{"artifact-id", seed.notesID})}
 			}},
@@ -1026,9 +930,6 @@ func markCases(seed markSeed) map[string][]markCase {
 				issue("insert", "issue_links", []string{"ACME-2"}, [2]string{"issue", "ACME-4"})),
 			statementCase("update issue_key", `update issue_links set issue_key = 'ACME-4'`,
 				issue("update", "issue_links", []string{"ACME-1"}, [2]string{"issue", "ACME-3"}, [2]string{"issue", "ACME-4"})),
-			// The schema admits blocked_by alone (issue_links_kind_check), which the count reads
-			// all the same; the check goes in this transaction alone, so a link of another kind
-			// shows the trigger reads the kind.
 			statementCase("update kind", `alter table issue_links drop constraint issue_links_kind_check;
 				update issue_links set kind = 'relates_to'`,
 				issue("update", "issue_links", []string{"ACME-1"}, [2]string{"issue", "ACME-3"})),
@@ -1044,10 +945,6 @@ func markCases(seed markSeed) map[string][]markCase {
 		item, second := seed.items[kind][0], seed.items[kind][1]
 		node := itemBlockNodeID(kind, item, "b1")
 		block, key := kind.BlockKind(), kind.BlockKind()+"_key"
-		// A block moved from one key to another: the mark names both keys, so the references at
-		// each are counted again. A comment's or a message's block keeps its node; the guard of the
-		// ask's kept count (backlink_mark_ask_blocks) refuses an ask_blocks row whose node_id is not
-		// ask/<ask_id>#<block_id>, so an ask's block moves with its node, and the mark names both.
 		moveBlock, moveItem := ``, ``
 		movedBlock := [][2]string{{block, node}, {key, item + "/b1"}, {key, item + "/b9"}}
 		movedItem := [][2]string{{block, node}, {key, item + "/b1"}, {key, second + "/b1"}}
@@ -1087,7 +984,6 @@ func markCases(seed markSeed) map[string][]markCase {
 				issue("update", tables.refs, []string{"ACME-2"})),
 			statementCase("update from_node", `update `+tables.refs+` set from_node = 'elsewhere'`,
 				issue("update", tables.refs, []string{"ACME-2"})),
-			// The count reads no item block ref's kind.
 			statementCase("update of an uncounted column", `update `+tables.refs+` set kind = 'cites'`),
 			statementCase("delete", `delete from `+tables.refs,
 				issue("delete", tables.refs, []string{"ACME-2"})),
@@ -1096,9 +992,6 @@ func markCases(seed markSeed) map[string][]markCase {
 	return cases
 }
 
-// unchangedCases are the writes of relation that change nothing the count reads, whatever rows it
-// holds: an insert, an update and a delete of no row, and an update of each other column its names
-// read (named) alone. Each leaves no mark.
 func unchangedCases(relation backlinkMarkedRelation) []markCase {
 	table, column := "public."+relation.name, relation.counted[0]
 	cases := []markCase{
@@ -1108,10 +1001,6 @@ func unchangedCases(relation backlinkMarkedRelation) []markCase {
 	}
 	for _, other := range relation.named {
 		statement := "update " + table + " set " + other + " = " + other + " || '-moved'"
-		// The guard of the ask's kept count refuses an ask_blocks row whose node_id is not
-		// ask/<ask_id>#<block_id>, so no write moves an ask block's node alone. The case turns that
-		// guard off in its own transaction, which the check rolls back, to show the count's
-		// triggers leave no mark of a node_id moved alone all the same.
 		if relation.name == "ask_blocks" && other == "node_id" {
 			statement = "alter table public.ask_blocks disable trigger backlink_mark_ask_blocks_update; " + statement
 		}
@@ -1152,8 +1041,6 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	// marksAndInserts runs write alone in a transaction of writes, which it then rolls back, and
-	// answers the marks the write left and the inserts into issue_backlink_marks it ran.
 	marksAndInserts := func(t *testing.T, write func(tx pgx.Tx)) ([]backlinkMark, []string) {
 		t.Helper()
 		tx, err := writes.Begin(ctx)
@@ -1196,8 +1083,6 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 					}
 				})
 			}
-			// A truncate empties the relation and, with cascade, every table whose foreign keys
-			// reach it: each counted relation among them leaves one mark of every issue there was.
 			t.Run("truncate", func(t *testing.T) {
 				got := marksOfOneWrite(t, database, func(tx pgx.Tx) {
 					execFixture(t, tx, "truncate "+relation.name, `truncate `+relation.name+` cascade`)
@@ -1241,8 +1126,6 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 		func(t *testing.T, tx pgx.Tx) {
 			copyRows(t, tx, "issue_links", []string{"issue_key", "kind", "target_key"}, [][]any{{"ACME-4", "blocked_by", "ACME-1"}})
 		})
-	// One row inserted and one row that conflicts and is updated: the insert trigger marks the
-	// first and the update trigger the second, each with its own mark.
 	run("upsert", []backlinkMark{
 		newBacklinkMark("refs", "insert", []string{"ACME-4"}),
 		newBacklinkMark("refs", "update", []string{"ACME-3"}),
@@ -1252,15 +1135,12 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 			values ('comment', $1, 'issue', 'ACME-4', 'mentions'), ('comment', $1, 'issue', 'ACME-3', 'cites')
 			on conflict (from_kind, from_id, to_kind, to_id) do update set kind = excluded.kind`, seed.comment)
 	})
-	// Three rows, two of which name one issue: one mark, each issue and node in it once.
 	run("several-rows", []backlinkMark{newBacklinkMark("issue_links", "insert", []string{"ACME-2", "ACME-4"}, [2]string{"issue", "ACME-1"}, [2]string{"issue", "ACME-5"})},
 		func(t *testing.T, tx pgx.Tx) {
 			execFixture(t, tx, "link three issues", `
 				insert into issue_links (issue_key, kind, target_key)
 				values ('ACME-5', 'blocked_by', 'ACME-2'), ('ACME-5', 'blocked_by', 'ACME-4'), ('ACME-1', 'blocked_by', 'ACME-2')`)
 		})
-	// An artifact's delete cascades into its blocks and their links, each of whose statement
-	// triggers is handed the rows the cascade deleted.
 	run("cascade-from-an-artifact", []backlinkMark{
 		newBacklinkMark("artifacts", "delete", []string{"ACME-1"}, [2]string{"artifact", seed.specRef}, [2]string{"artifact-id", seed.specID}),
 		newBacklinkMark("block_refs", "delete", []string{"ACME-2"}, [2]string{"block", seed.specBlock}),
@@ -1279,8 +1159,6 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 			execFixture(t, tx, "mark two issues", `select issue_backlink_mark_issues(array['ACME-9', null, 'ACME-2', 'ACME-9'], 'sweep')`)
 			execFixture(t, tx, "mark none", `select issue_backlink_mark_issues('{}', 'sweep')`)
 		})
-	// A key with a stored count that issues no longer holds is marked too, so its count is
-	// deleted.
 	run("every-issue", []backlinkMark{newBacklinkMark("", "restore", append(slices.Clone(every), "ACME-0"))},
 		func(t *testing.T, tx pgx.Tx) {
 			execFixture(t, tx, "store a count of a removed issue", `
@@ -1309,8 +1187,6 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 		}
 	})
 
-	// Last, since it commits: the mark is there for every connection once the write commits, and
-	// the write notifies the channel the worker listens on.
 	t.Run("committed", func(t *testing.T) {
 		listener, err := database.Pool.Acquire(ctx)
 		if err != nil {
@@ -1357,9 +1233,6 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	if !allowed {
 		t.Fatal("the test database's login must be allowed to set log_planner_stats, as a superuser is, for the test to read each planning")
 	}
-	// A copy takes the relation's columns with none of its constraints, defaults or other
-	// triggers, so a row of nulls is written whatever the relation requires, and the write plans
-	// nothing but itself and its mark function's statements.
 	var copies strings.Builder
 	for _, relation := range backlinkMarkedRelations {
 		copies.WriteString("create table public." + relation.name + "_planned as select * from public." + relation.name + " with no data;\n")
@@ -1370,9 +1243,6 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	}
 	config := database.Pool.Config().ConnConfig.Copy()
 	plannings := 0
-	// The relations carry the triggers of the ask's kept count too (backlink_mark_*), whose
-	// functions plan statements of their own on a write of no row; a planning whose context names
-	// one of them is that count's, not this one's.
 	keptCount := regexp.MustCompile(`function "?(public\.)?backlink_`)
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		if notice.Message == "PLANNER STATISTICS" && !keptCount.MatchString(notice.Where) {
@@ -1400,8 +1270,6 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 				order by a.attname limit 1`, table, relation.counted).Scan(&text); err != nil {
 				t.Fatalf("find a counted column of type text of %s: %v", relation.name, err)
 			}
-			// The copy's four rows, inserted first, are nulls; each update moves the counted column
-			// text of all of them between null and 'planned', and each delete removes one of them.
 			for _, write := range []struct{ name, statement string }{
 				{"insert of no row", "insert into " + table + " (" + column + ") select " + column + " from " + table + " where false"},
 				{"update of no row", "update " + table + " set " + column + " = " + column + " where false"},

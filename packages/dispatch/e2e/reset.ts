@@ -95,14 +95,6 @@ const tables = [
   "search_text_versions",
   "search_text_versions_spec",
   "search_text_versions_fill",
-  // The backlink count kept in the background (the `backlink_counts` migration): its
-  // definitions, the raw marks the triggers of every relation the count reads leave, each
-  // definition's queue of the raw marks it has not taken, its issue marks, the claims, the stored
-  // counts and the reports. No foreign key reaches them from the tables above, so the closure
-  // below does not find them: a mark a row left would have the next row's worker count again an
-  // issue whose key the next row's issue takes, and a stored count would answer that issue's
-  // count. The deletes below leave marks of their own, which the reset deletes last
-  // (backlinkMarks).
   "issue_backlink_mark_queue",
   "issue_backlink_issue_marks",
   "issue_backlink_count_claims",

@@ -1704,9 +1704,6 @@ const rules: Record<string, Rule> = {
     refreshes: ["comment", "comments"],
     spares: ["answers", "asks", "inbox"],
   },
-  // Issue-page cache entries (`["issue", key, "page", form]`) refresh alongside `["issue", key]`
-  // on the issue's own events, on ancestor updates, and on reference targets naming the issue,
-  // while sparing sub-reads such as `referencesTab` and unrelated issues' page entries.
   "an issue event refreshes the issue's shared detail and both issue-page entries, sparing unrelated page entries":
     {
       event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["title"] })),
@@ -1743,8 +1740,6 @@ const rules: Record<string, Rule> = {
       ],
       spares: ["parent", "parentPageStored", "parentPageStoredOrLive"],
     },
-  // A project update can change the project's approval gate, which the Inbox's rows of CORE
-  // show, so the Inbox reads again too, as in the project-update case above.
   "a project update refreshes both issue-page entries alongside the shared detail": {
     event: event(
       "project.updated",

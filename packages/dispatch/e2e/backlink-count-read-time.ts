@@ -1,14 +1,3 @@
-/** The read part of a c-lag run's time (e2e/backlink-count.multiprocess.e2e.ts): which of process
- *  B's issue reads drew a new count on the page, and how long it took at the server.
- *
- *  The read that draws a count is not always the one the count's notice starts. The comment that
- *  moves the count is an event of its host issue, and the page reads its issue again on that event,
- *  often before A commits the count. Such a read can start before the commit and still answer the
- *  new count, where its statement of the count runs after the commit; and it can as well answer the
- *  old one, where that statement runs before. So the read is told by what it answered, which only
- *  the page's own record of its reads holds (B's access line carries no count), and not by when it
- *  started. */
-
 /** One answer of the page's GET of its issue, as the page recorded it: when the request started
  *  and its answer ended, on the browser's clock, which is the clock the page's drawing is stamped
  *  on, and the referenced_by_count it answered. */
@@ -18,9 +7,6 @@ export interface PageIssueRead {
   readonly startedAtMs: number;
 }
 
-/** The farthest apart, at either end, that B's access line of a read and the page's record of the
- *  same read may be: the page sends the request before B starts it and receives the answer after B
- *  ends it, each within a few milliseconds on one machine. */
 const PAIRING_SLACK_MS = 100;
 
 /** The value of `name` in one access-log line, quoted or bare, or "" where the line has none. */
@@ -29,8 +15,6 @@ export function logField(line: string, name: string): string {
   return m?.[1] ?? m?.[2] ?? "";
 }
 
-/** The page's record of the read B logged as starting at `startedAtMs` and ending at `endedAtMs`:
- *  the record nearest it at both ends, within the slack at each. */
 function pagedRead(
   startedAtMs: number,
   endedAtMs: number,

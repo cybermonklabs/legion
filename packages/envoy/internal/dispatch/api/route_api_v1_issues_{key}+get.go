@@ -7,8 +7,6 @@ import (
 
 var issuePriorityFields = fmt.Sprintf("priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within %d links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included", parentDepthCap)
 
-// issueReferencedByCountForms says what the read's referenced_by_count is with no form and in each
-// form the route's referenced_by_count parameter names (issueReadQuery).
 const issueReferencedByCountForms = "referenced_by_count is how many references to the issue stand. " +
 	"With no referenced_by_count, it is the count kept in the background, of this build's definition, where one is stored for the issue, and the live count where none is; the stored count can trail a change of a link until it is counted again. " +
 	"?referenced_by_count=stored_or_live answers the same. " +

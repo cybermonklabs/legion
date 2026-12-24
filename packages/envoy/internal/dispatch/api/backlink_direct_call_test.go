@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// countMigrationFiles names the count's migrations by their files, not by their numbers, which
-// move each time the count is renumbered past main's newest migration.
 const countMigrationFiles = "*_issue_backlink_*.up.sql"
 
 // No save waits for a count, so no save calls a function of the count that can write, and no
@@ -66,7 +64,6 @@ func TestNoSaveCallsAWritingFunctionOfTheCount(t *testing.T) {
 		}
 		return decodeBody[model.Issue](t, created).Key
 	}
-	// Each title shares no word with another, so no create is refused as a possible duplicate.
 	cited := issue("Cited", "")
 	elsewhere := issue("Elsewhere", "")
 	host := issue("Discussion", "")
@@ -146,8 +143,6 @@ func TestNoSaveCallsAWritingFunctionOfTheCount(t *testing.T) {
 	}
 	var recorded []savedStatements
 	for _, save := range saves {
-		// The work a save hands to the server's background is the save's too, so each save's
-		// statements run from the end of the work before it to the end of its own.
 		awaitBackgroundWrites(t, served)
 		from := len(sent.Statements())
 		save.save(t)
@@ -203,10 +198,6 @@ func TestNoSaveCallsAWritingFunctionOfTheCount(t *testing.T) {
 	t.Logf("%sno statement of a save names a function in the first list, or writes or locks a relation in the second", record.String())
 }
 
-// openWithoutTheCountMigrations is a database migrated with every embedded migration but the
-// count's (countMigrationFiles, and any other file of their versions), and with the search
-// indexes Open's template builds after its migrations (storetest's migrateWithThisTree), so the
-// two catalogs differ by the count alone.
 func openWithoutTheCountMigrations(t *testing.T) *store.Store {
 	t.Helper()
 	embedded := store.Migrations()
@@ -252,18 +243,12 @@ func openWithoutTheCountMigrations(t *testing.T) *store.Store {
 	})
 }
 
-// catalogFunction is a function outside pg_catalog: its signature, its definition, whether it is
-// VOLATILE, whether it returns a trigger, which no statement can call, its body, and the functions
-// outside pg_catalog it calls.
 type catalogFunction struct {
 	schema, name, signature, definition, body string
 	volatile, trigger                         bool
 	calls                                     []uint32
 }
 
-// countCatalog is what the head's catalog adds over the base's: the head's functions outside
-// pg_catalog by oid and by name, those of them the head adds or changes that can write, and the
-// relations the head adds, by "schema.name" and by oid.
 type countCatalog struct {
 	functions map[uint32]*catalogFunction
 	byName    map[string][]uint32
@@ -281,8 +266,6 @@ func (c *countCatalog) writingSignatures() []string {
 	return signatures
 }
 
-// readCountCatalog compares the head's catalog with the base's, and fails t where the head adds no
-// function that can write or no relation, as a base that holds the count would.
 func readCountCatalog(t *testing.T, head, base *store.Store) *countCatalog {
 	t.Helper()
 	ctx := t.Context()
@@ -345,10 +328,6 @@ func readCountCatalog(t *testing.T, head, base *store.Store) *countCatalog {
 	return catalog
 }
 
-// catalogFunctionsSQL reads every function outside pg_catalog. The body of a C or internal
-// function is a symbol, which calls nothing; every other body is read for the names it calls once
-// every function's name is known (readCountCatalog), and a body in SQL-standard form records what
-// it calls in pg_depend.
 const catalogFunctionsSQL = `select p.oid, n.nspname, p.proname, p.oid::pg_catalog.regprocedure::text, pg_catalog.pg_get_functiondef(p.oid),
     p.provolatile = 'v', p.prorettype in ('pg_catalog.trigger'::pg_catalog.regtype, 'pg_catalog.event_trigger'::pg_catalog.regtype),
     case when l.lanname in ('c', 'internal') then '' else p.prosrc end,
@@ -379,9 +358,6 @@ func readCatalogFunctions(ctx context.Context, pool *store.Pool) (map[uint32]*ca
 	return functions, rows.Err()
 }
 
-// catalogRelationsSQL reads every relation outside pg_catalog by its schema and name. A toast
-// relation is named by its table's oid, which differs between two databases of one schema, and no
-// statement names one.
 const catalogRelationsSQL = `select n.nspname || '.' || c.relname, c.oid
   from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
   where n.nspname not in ('pg_catalog', 'pg_toast') and n.nspname !~ '^pg_(toast_)?temp_'`
@@ -404,10 +380,6 @@ func readCatalogRelations(ctx context.Context, pool *store.Pool) (map[string]uin
 	return relations, rows.Err()
 }
 
-// resolve is the head's functions a name in SQL text may call: every function of that name, in
-// its schema where the text names one. A function that returns a trigger runs only as a trigger,
-// so callable leaves it out where the name is a call in a function's body, where the trigger
-// function of issues would otherwise read as issue_backlink_mark_issues(keys, reason).
 func (c *countCatalog) resolve(name qualifiedName, callable bool) []uint32 {
 	var found []uint32
 	for _, oid := range c.byName[name.name] {
@@ -419,9 +391,6 @@ func (c *countCatalog) resolve(name qualifiedName, callable bool) []uint32 {
 	return found
 }
 
-// sqlToken is a token of SQL text: a word, lower-cased as Postgres folds it; a quoted identifier
-// or a string literal, by its contents; or any other byte of code alone, or a parameter or a
-// number whole. start and end are its bytes in the text.
 type sqlToken struct {
 	kind       sqlTokenKind
 	text       string
@@ -445,8 +414,6 @@ func (token sqlToken) identifier() bool {
 	return token.kind == sqlWordToken || token.kind == sqlQuotedToken
 }
 
-// sqlTokens is src's tokens on the spans Postgres's lexer reads (sqlSpans), its comments left
-// out, so a name in a comment is never read as a call or a statement's verb.
 func sqlTokens(src string) []sqlToken {
 	var tokens []sqlToken
 	at := 0
@@ -487,7 +454,6 @@ func sqlTokens(src string) []sqlToken {
 	return tokens
 }
 
-// literalContents is the text a string literal's span holds between its delimiters.
 func literalContents(literal string) string {
 	if tag := dollarTag.FindString(literal); tag != "" {
 		return strings.TrimSuffix(literal[len(tag):], tag)
@@ -496,11 +462,8 @@ func literalContents(literal string) string {
 	return strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(literal, "'"), "'"), "''", "'")
 }
 
-// qualifiedName is a function name a text calls, with the schema it names, if any.
 type qualifiedName struct{ schema, name string }
 
-// namedFunctions is each name tokens call: a name followed by an opening parenthesis, read in each
-// string literal too, since a string can hold SQL that EXECUTE runs.
 func namedFunctions(tokens []sqlToken) []qualifiedName {
 	var names []qualifiedName
 	for index, token := range tokens {
@@ -520,7 +483,6 @@ func namedFunctions(tokens []sqlToken) []qualifiedName {
 	return names
 }
 
-// tokenStatements cuts tokens into statements at each semicolon: a simple query may hold several.
 func tokenStatements(tokens []sqlToken) [][]sqlToken {
 	var cut [][]sqlToken
 	start := 0
@@ -538,22 +500,16 @@ func tokenStatements(tokens []sqlToken) [][]sqlToken {
 	return cut
 }
 
-// transactionVerbs is each verb of a statement that begins, ends or marks a transaction, which
-// EXPLAIN does not plan and which reads and writes no relation.
 var transactionVerbs = map[string]bool{
 	"begin": true, "start": true, "commit": true, "end": true, "rollback": true, "abort": true, "savepoint": true, "release": true,
 }
 
-// statementVerdict is what one statement does that the check reads: each function outside
-// pg_catalog it names, how many of its statements EXPLAIN planned, and each way it fails.
 type statementVerdict struct {
 	named    []string
 	planned  int
 	problems []string
 }
 
-// statementJudge judges statements on conn, a connection of the head's database outside the
-// recorder, once for each text and parameter types.
 type statementJudge struct {
 	conn     *pgxpool.Conn
 	catalog  *countCatalog
@@ -618,8 +574,6 @@ func (j *statementJudge) judge(ctx context.Context, statement storetest.SentStat
 	return verdict
 }
 
-// namedTargets is each relation the head adds that a COPY into it, a TRUNCATE or a LOCK names. A
-// COPY out of a relation, or of a query, reads it.
 func (j *statementJudge) namedTargets(ctx context.Context, part []sqlToken, source string) []string {
 	verb := part[0].text
 	index := 1
@@ -691,7 +645,6 @@ func (j *statementJudge) namedTargets(ctx context.Context, part []sqlToken, sour
 	return problems
 }
 
-// explainNode is a node of EXPLAIN (FORMAT JSON)'s plan, with what the check reads of it.
 type explainNode struct {
 	NodeType     string `json:"Node Type"`
 	Operation    string `json:"Operation"`
@@ -705,11 +658,6 @@ type explainNode struct {
 	Plans []explainNode `json:"Plans"`
 }
 
-// planned is each relation the head adds that text's generic plan writes, in a ModifyTable node of
-// its own or of a CTE, or locks, in a scan under a LockRows node. It plans text by the simple
-// protocol, which leaves its parameters unbound, where EXPLAIN's GENERIC_PLAN infers their types;
-// where it cannot, as for a parameter whose type the statement's Parse named, it plans the
-// statement prepared with those types and run with NULLs, under force_generic_plan.
 func (j *statementJudge) planned(ctx context.Context, text string, types []uint32) ([]string, error) {
 	connection := j.conn.Conn().PgConn()
 	results, err := connection.Exec(ctx, "explain (verbose, format json, generic_plan) "+text).ReadAll()
@@ -764,8 +712,6 @@ func cteOf(node explainNode) string {
 	return ""
 }
 
-// plannedPrepared is the generic plan of text prepared with types and run with NULLs: the plan
-// GENERIC_PLAN gives, for a statement whose parameter types its text alone does not fix.
 func (j *statementJudge) plannedPrepared(ctx context.Context, text string, types []uint32) ([]byte, error) {
 	connection := j.conn.Conn().PgConn()
 	j.prepared++

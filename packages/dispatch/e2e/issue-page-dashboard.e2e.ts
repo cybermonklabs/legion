@@ -678,8 +678,6 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
-    // The cold load below counts every request it sends: a count of the issue stored during it
-    // would add the reads its notice sends.
     await untilCountSettled(seed.key);
     const reads = await watchLoad(page);
     await expectNothingLater(page, reads, () => gotoIssue(page, presetPath(seed.key, "spec")));

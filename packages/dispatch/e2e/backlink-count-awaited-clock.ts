@@ -1,45 +1,29 @@
-// Page-clock recorder and limit assertions for awaited saves whose drawn result waits on reads
-// (`e2e/backlink-count-awaited.e2e.ts`).
-
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { expect, type Page } from "./corpus-test";
 
-/** The three limits of 200 ms each that hold an act whose result needs reads the page does not
- *  hold, by their key in `PageClockTimes.limits`, each with what it spans. */
 const READ_LIMITS = {
   drawn_after_read_ms: "from the last re-read's answer to the drawn result",
   read_sent_ms: "from the save's answer to the first re-read the page sends",
   sign_ms: "from the click to the page showing it took the act",
 } as const;
 
-/** What an act's page clock reads: its three limits (`READ_LIMITS`). The act's own time is the
- *  drawn watch's, as every act's is (`PreparedAct.drawnWhen`). */
 type PageClockKey = keyof typeof READ_LIMITS;
 
 /** What an act's page clock read, in ms of the page's `performance.now()`. */
 export interface PageClockTimes {
-  /** Each value, or null where the record cannot give it. */
   readonly limits: Readonly<Record<PageClockKey, number | null>>;
-  /** Why each null of `limits` is null, by its key. */
   readonly missing: Readonly<Partial<Record<PageClockKey, string>>>;
 }
 
 /** Reads an act's three limits (`READ_LIMITS`) in the page's own clock, the drawn watch's. */
 export interface PageClock {
-  /** Starts the page's recorder, untimed, just before the save. */
   readonly install: () => Promise<void>;
-  /** Stops the recorder once the act is drawn, and answers what it read. */
   readonly read: () => Promise<PageClockTimes>;
 }
 
-/** What `requestChangesClock`'s recorder holds in the page, by the page's `performance.now()`. */
 interface RequestChangesRecord {
-  /** The click on the dialog's submit, by the click event's own `timeStamp`, the stamp the drawn
-   *  watch takes of every act's input (`CLICK_STAMP`). */
   click: number | null;
-  /** The moment no Request changes dialog is left on the page. */
   closed: number | null;
-  /** The first moment the dialog shows it took the act. */
   sign: number | null;
 }
 
@@ -50,7 +34,6 @@ interface RequestChangesClockWindow extends Window {
   };
 }
 
-/** One API request among the page's resource entries, on the page's clock. */
 interface ApiEntry {
   readonly end: number;
   readonly path: string;
@@ -110,8 +93,6 @@ export function requestChangesClock(page: Page): PageClock {
               gone.disconnect();
             }
           });
-          // A page's buffer of resource entries holds 250 by default, which its load can fill,
-          // and a full buffer drops the act's entries.
           performance.setResourceTimingBufferSize(100_000);
           if (signed()) {
             record.sign = performance.now();
@@ -157,19 +138,11 @@ export function requestChangesClock(page: Page): PageClock {
   };
 }
 
-/** The three limits of the new page's Request changes from what its recorder read
- *  (`requestChangesClock`). The save is the first entry under `/reviews` sent after the click, the
- *  review's POST: an entry names no method, and a read of the reviews goes after the save's
- *  answer. The re-reads are the API requests sent after the save's answer: the first of them sent
- *  is the re-read the page sends, and the last answer among those sent before the dialog closed is
- *  the read the drawn result waits on. */
 function requestChangesTimes(
   api: readonly ApiEntry[],
   { click, closed, sign }: RequestChangesRecord
 ): PageClockTimes {
   const missing: Partial<Record<PageClockKey, string>> = {};
-  /** `to - from`, each end with why the record may lack it; where it lacks either, null, with
-   *  the first lacking end's why under `key`. */
   const span = (
     key: PageClockKey,
     [from, noFrom]: readonly [number | null, string],

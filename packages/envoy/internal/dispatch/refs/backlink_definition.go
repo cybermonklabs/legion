@@ -21,56 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A count definition is the identity of what the stored counts count: the sha256, in lower-case
-// hex, of canonical JSON (json.Marshal of maps, which sorts their keys; names, and no catalog oid)
-// of two parts.
-//
-//   - The build's part (backlinkBuild): the statement the issue's count is counted with, the node
-//     kinds it binds (nodeKinds), the relations with the columns, the views and the SQL functions
-//     it reads (the three lists below), the credential rule, which is the sha256 of the code that
-//     turns a reader into the credential the statement binds (backlinkCredentialRuleSource), the
-//     credential that rule binds for one actor of each of its branches (backlinkCredentialActors),
-//     and the visibility predicate every arm of the statement renders. A change to that code, but
-//     not to its comments or to code it does not reach, so makes a new definition whatever outputs
-//     it gives: each stored part is keyed by the author the SQL renders, and the read finds its
-//     reader's part through the same rule, so a changed rule is counted again rather than trusted.
-//   - The catalog's part: issue_backlink_count_fingerprint_of (migration
-//     20261223220000_issue_backlink_counts) over the build's own three lists, as the catalog reads
-//     it: each listed relation's kind and listed columns, each listed view's columns and query,
-//     each listed function's definition, and the text of every issue_backlink_mark_* trigger and
-//     of the function it runs.
-//
-// The lists are what this build's statement reads, so each build carries the lists of its own
-// statement: a migration that changes a column, a function or a view one build's statement reads
-// changes that build's fingerprint, while another build whose statement does not read it keeps its
-// own, and a migration that changes nothing a statement reads (a new table, a column it does not
-// read) leaves it. TestTriggerInventoryFromIssueStatement/fingerprint-covers-the-statement holds
-// the three lists to the relations, columns, views and functions the statement's own pg_depend
-// rows name, and the SQL functions' and views' bodies recursively.
-//
-// A count pass stores a count only under a catalog its own transaction read as the definition's
-// (backlink_worker.go). Registration reads the full fingerprint and G2's database-local catalog
-// row stamp together and stores the stamp outside the identity. The stored read compares G2 first
-// and the full fingerprint where G2 differs, deparsing nothing on the fast path
-// (backlink_store.go). A change that moves both the G2 stamp and the full fingerprint makes reads
-// miss at once. A fingerprint-only change is followed at the identity loop's next refresh
-// (RunBacklinkIdentity): at the registry's notice of a process that joined or left, which a
-// release's processes send once its migrations have committed, or at the first count it refuses
-// (ErrBacklinkCatalogMoved). A G2-only change is answered through the fingerprint until such a
-// refresh, or the loop's hourly read of G2, refreshes the stamp under the same definition, without
-// a refill. A changed definition is registered and counted again by the fill (backlink_fill.go).
-//
-// What the fingerprint cannot see is a listed function's or view's body coming to read a
-// function, table or view the lists do not name. So the build also carries the md5 of each listed
-// function's and view's definition as its own migrations make them (backlinkCountDefinitions):
-// while the installed definition of any of them differs, the process cannot check what its
-// statement now reads, and it registers no definition, counts nothing and answers no stored count,
-// until every md5 matches again.
-
-// backlinkCountRelations is every relation the issue's count reads, with the columns it reads of
-// each, in the form issue_backlink_count_fingerprint_of takes them: `relation:column,column,...`,
-// the relations by name and the columns sorted. They are backlinkCountedRelations, the relations
-// the triggers mark.
 var backlinkCountRelations = func() []string {
 	relations := make([]string, len(backlinkCountedRelations))
 	for i, relation := range backlinkCountedRelations {
@@ -79,49 +29,28 @@ var backlinkCountRelations = func() []string {
 	return relations
 }()
 
-// backlinkCountViews is every view the issue's count reads, by name: none, since every arm reads
-// its tables and no arm reads graph_edges.
 var backlinkCountViews = []string{}
 
-// backlinkCountFunctions is every SQL function the issue's count calls, as `name(argument types)`
-// in Postgres's own spelling (oidvectortypes), sorted: the test of a pointer's targets, the
-// targets of a block's pointer attribute, and the canonical login a person's author comparison
-// folds both sides with.
 var backlinkCountFunctions = []string{
 	"block_pointer_targets(text, text)",
 	"block_ref_listed(text[], text)",
 	"user_threads_login(text)",
 }
 
-// backlinkCountDefinitions is the md5 of each listed function's pg_get_functiondef and of each
-// listed view's pg_get_viewdef, keyed as backlinkCountFunctions and backlinkCountViews name them,
-// as this build's own migrations leave them. TestTheBuildsExpectedDefinitionsAreCurrent migrates a
-// database and holds each to the installed definition, so a migration that changes one of them
-// changes its md5 here in the same change, and a build whose md5 is not the installed one's knows
-// it cannot check what that body now reads.
 var backlinkCountDefinitions = map[string]string{
 	"block_pointer_targets(text, text)": "c4f2723d236d91554f8fafa26e0aa93a",
 	"block_ref_listed(text[], text)":    "a9ae5f8101f7b3214a9213aa916f37cb",
 	"user_threads_login(text)":          "4c5d30481dbc9daee86690e92e2171e8",
 }
 
-// backlinkCredentialRuleSource is the code that turns a reader into the credential the count binds
-// ($3, VisibilityArg): graphstore.ActingCredential and every function, method, const, var and type
-// it reaches, comments left out, as TestTheCredentialRuleIsTheCodeItReaches writes it.
-//
 //go:embed backlink_credential_rule.txt
 var backlinkCredentialRuleSource string
 
-// backlinkCredentialRule is the sha256, in lower-case hex, of source.
 func backlinkCredentialRule(source string) string {
 	sum := sha256.Sum256([]byte(source))
 	return hex.EncodeToString(sum[:])
 }
 
-// backlinkVisibility is the visibility predicate the arms of the statement render (visibility.go):
-// over a node an arm reads by its kind and id, over a node's row an arm holds, each with the
-// comparison of the row's own kind (authorIsOfRow) bound to the credential at $3, and the kinds
-// the registry holds one for.
 func backlinkVisibility() map[string]any {
 	return map[string]any{
 		"node":  visibleWhere("node.kind", "node.id", authorIsOfRow("visible_node", backlinkSeen)),
@@ -130,12 +59,6 @@ func backlinkVisibility() map[string]any {
 	}
 }
 
-// backlinkBuild is what a build counts an issue's backlinks with, and so the build's part of its
-// count definition: the statement, the node kinds it binds, the three lists of what it reads, the
-// credential rule's hash, the credentials of backlinkCredentialActors and the visibility predicate.
-// definitions is no part of the identity: it is the md5 of each listed function's and view's
-// definition as the build's migrations make them (backlinkCountDefinitions), which the process
-// holds the installed ones to before it registers.
 type backlinkBuild struct {
 	statement                   string
 	nodeKinds                   []string
@@ -146,9 +69,6 @@ type backlinkBuild struct {
 	definitions                 map[string]string
 }
 
-// thisBacklinkBuild is this build's: the issue read's own statement of an issue's count
-// (backlinkCountSQL) and what it reads. It is made at its first use rather than at the package's
-// initialization, since nodeKinds is filled in init.
 var thisBacklinkBuild = sync.OnceValue(func() *backlinkBuild {
 	statement, _ := backlinkCountSQL("issue", nil, true)
 	return &backlinkBuild{
@@ -164,7 +84,6 @@ var thisBacklinkBuild = sync.OnceValue(func() *backlinkBuild {
 	}
 })
 
-// part is the build's part of its definition, as the identity hashes it.
 func (b *backlinkBuild) part() map[string]any {
 	return map[string]any{
 		"statement":       b.statement,
@@ -194,7 +113,6 @@ type BacklinkDefinition struct {
 	inputs []byte
 }
 
-// backlinkDefinitionOf is build's definition over the catalog's part catalog.
 func backlinkDefinitionOf(build *backlinkBuild, catalog string) (BacklinkDefinition, error) {
 	part := build.part()
 	inputs, err := json.Marshal(part)
@@ -215,18 +133,12 @@ func backlinkDefinitionOf(build *backlinkBuild, catalog string) (BacklinkDefinit
 	}, nil
 }
 
-// backlinkCatalog is one catalog observation of a build: its full fingerprint and database-local
-// G2 stamp, the md5 of each listed view's and function's installed definition ("" if missing),
-// and the named definition's stored stamp, nil if it is not registered.
 type backlinkCatalog struct {
 	fingerprint, rows string
 	installed         map[string]string
 	storedRows        *string
 }
 
-// backlinkCatalogSQL reads the fingerprint and G2 in the same statement, so neither can certify
-// catalog rows observed at another moment. $1 to $3 are the build's lists as the fingerprint takes
-// them, and $4 is the definition whose stored stamp it reads. Each object is looked up by name.
 var backlinkCatalogSQL = `
 	select public.issue_backlink_count_fingerprint_of($1, $2, $3),
 		(` + backlinkCatalogRowsSQL("$1", "$2", "$3") + `),
@@ -236,12 +148,8 @@ var backlinkCatalogSQL = `
 			from pg_catalog.unnest($3::text[]) with ordinality f (name, place) order by f.place),
 		(select d.catalog_rows from public.issue_backlink_count_definitions d where d.id = $4)`
 
-// backlinkCatalogRowsReadSQL reads G2 alone over the build's lists ($1 to $3, as backlinkCatalogSQL
-// takes them): the identity loop's fallback (RunBacklinkIdentity), which deparses nothing.
 var backlinkCatalogRowsReadSQL = `select (` + backlinkCatalogRowsSQL("$1", "$2", "$3") + `)`
 
-// readBacklinkCatalog reads what the catalog says of build through q, and definition's stored
-// stamp if it is registered. It writes nothing.
 func readBacklinkCatalog(ctx context.Context, q store.Queryer, build *backlinkBuild, definition string) (backlinkCatalog, error) {
 	var catalog backlinkCatalog
 	var views, functions []string
@@ -259,9 +167,6 @@ func readBacklinkCatalog(ctx context.Context, q store.Queryer, build *backlinkBu
 	return catalog, nil
 }
 
-// unverifiable is each listed view and function, by name, whose installed definition is not the
-// one build's migrations make (backlinkBuild.definitions), sorted: what the build cannot check its
-// statement still reads only what its lists name.
 func (b *backlinkBuild) unverifiable(catalog backlinkCatalog) []string {
 	var differ []string
 	for _, name := range slices.Concat(b.views, b.functions) {
@@ -273,15 +178,6 @@ func (b *backlinkBuild) unverifiable(catalog backlinkCatalog) []string {
 	return differ
 }
 
-// registerBacklinkDefinition registers build's definition over the catalog as it reads now, in a
-// transaction of its own under the lock distribution takes (backlinkDefinitionsLock): the
-// definition's row with both identity parts and its catalog row stamp, or, for one registered
-// already, its seen_at and stamp refreshed. So every distribution from then on moves each raw
-// mark into the definition's queue too, and a prior distribution moved only marks whose writes
-// committed before the registration, which the definition's fill counts after. The fingerprint and
-// stamp come from one observation, even if DDL commits before the write.
-// While the installed definition of a listed view or function is not the build's own
-// (backlinkBuild.unverifiable), it registers nothing and answers those objects.
 func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *backlinkBuild) (BacklinkDefinition, []string, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -320,15 +216,10 @@ func registerBacklinkDefinition(ctx context.Context, pool BacklinkPool, build *b
 // trigger needs a superuser, and no process joins the registry after it.
 const BacklinkIdentityFallbackTick = time.Hour
 
-// backlinkWake is the wake of one of a process's backlink loops: a buffer of one, which signal
-// fills without blocking, so a signal sent while the loop is busy waits for its next wait and a
-// second one sent meanwhile folds into the first. The loop empties it (clear) before it reads its
-// work, since that read sees whatever a signal sent before it announces. Each wake has one reader.
 type backlinkWake chan struct{}
 
 func newBacklinkWake() backlinkWake { return make(backlinkWake, 1) }
 
-// signal fills w, unless a signal is in it already.
 func (w backlinkWake) signal() {
 	select {
 	case w <- struct{}{}:
@@ -336,7 +227,6 @@ func (w backlinkWake) signal() {
 	}
 }
 
-// clear empties w, so the loop's next wait is for a signal sent from now on.
 func (w backlinkWake) clear() {
 	select {
 	case <-w:
@@ -344,10 +234,6 @@ func (w backlinkWake) clear() {
 	}
 }
 
-// backlinkBroadcast is a wake every waiter hears at once: each signal closes the channel the
-// waiters took (wait) and puts a new one in its place, where a backlinkWake's one buffered signal
-// reaches one reader. The fill's passes of a process wait on one (BacklinkIdentity.fillReleased).
-// A nil one never signals.
 type backlinkBroadcast struct {
 	mu      sync.Mutex
 	waiting chan struct{}
@@ -357,7 +243,6 @@ func newBacklinkBroadcast() *backlinkBroadcast {
 	return &backlinkBroadcast{waiting: make(chan struct{})}
 }
 
-// wait is the channel the next signal closes; nil for a nil b.
 func (b *backlinkBroadcast) wait() <-chan struct{} {
 	if b == nil {
 		return nil
@@ -367,7 +252,6 @@ func (b *backlinkBroadcast) wait() <-chan struct{} {
 	return b.waiting
 }
 
-// signal wakes every waiter, of a channel taken before it, and never blocks.
 func (b *backlinkBroadcast) signal() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -395,22 +279,10 @@ type BacklinkIdentity struct {
 	build   *backlinkBuild
 	current atomic.Pointer[BacklinkDefinition]
 
-	// refresh is held by each Refresh, and guards logged, each object the process has logged it
-	// cannot verify, with the installed md5 it logged it for, so a change is logged once, and rows,
-	// the G2 stamp the last Refresh read, which the identity loop's fallback compares G2 with.
 	refresh sync.Mutex
 	logged  map[string]string
 	rows    string
 
-	// marksRegistered and fillRegistered are the mark loop's (RunBacklinkMarks) and the fill's
-	// (RunBacklinkFill) wakes at each registration of a definition the process did not hold;
-	// released and fillCommitted the mark loop's and the fill's at each commit that let go of a
-	// claim their last pass or round may have found held, and fillCommitted also at each change of
-	// the registry's members that wakes the mark loop. filled is the sweep loop's
-	// (RunBacklinkSweep) at each round of the fill that finds the fill ended, and catalogMoved the
-	// identity loop's at each count refused because the catalog moved. fillReleased is the fill's
-	// passes' at each count's commit, which may have freed a slot: up to N of them wait on it at
-	// once.
 	marksRegistered, fillRegistered, released, fillCommitted, filled, catalogMoved backlinkWake
 	fillReleased                                                                   *backlinkBroadcast
 }
@@ -477,8 +349,6 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	clear(i.logged)
 	if held != nil && held.Catalog == catalog.fingerprint && catalog.storedRows != nil {
 		if *catalog.storedRows != catalog.rows {
-			// Bind both values from the read above: evaluating G2 again here could pair a new
-			// stamp with an old fingerprint after concurrent DDL.
 			if _, err := i.pool.Exec(ctx, `
 				update public.issue_backlink_count_definitions set catalog_rows = $3
 				where id = $1 and catalog_fingerprint = $2 and catalog_rows <> $3
@@ -493,7 +363,6 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 		return err
 	}
 	if len(differ) > 0 {
-		// A migration committed between the read above and the registration's own.
 		catalog, err := readBacklinkCatalog(ctx, i.pool, i.build, "")
 		if err != nil {
 			return err
@@ -510,8 +379,6 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// unverifiable drops the process's definition, since it cannot check what its statement now reads,
-// and logs each of differ the process has not logged at the definition catalog says is installed.
 func (i *BacklinkIdentity) unverifiable(differ []string, catalog backlinkCatalog) {
 	i.current.Store(nil)
 	for _, object := range differ {
@@ -539,17 +406,12 @@ func (i *BacklinkIdentity) CountCommitted() {
 	i.fillReleased.signal()
 }
 
-// catalogMovedBy wakes the identity loop (RunBacklinkIdentity) where err is a count or a round
-// refused because the catalog moved (ErrBacklinkCatalogMoved), so the process registers the
-// definition the catalog now calls for. It never blocks.
 func (i *BacklinkIdentity) catalogMovedBy(err error) {
 	if errors.Is(err, ErrBacklinkCatalogMoved) {
 		i.catalogMoved.signal()
 	}
 }
 
-// catalogRowsMoved reads G2 alone (backlinkCatalogRowsReadSQL) and says whether it is not the stamp
-// the last Refresh read.
 func (i *BacklinkIdentity) catalogRowsMoved(ctx context.Context) (bool, error) {
 	i.refresh.Lock()
 	defer i.refresh.Unlock()
@@ -560,8 +422,6 @@ func (i *BacklinkIdentity) catalogRowsMoved(ctx context.Context) (bool, error) {
 	return rows != i.rows, nil
 }
 
-// worker is a worker of definition in this process, whose fill passes wait on the process's
-// fill wake.
 func (i *BacklinkIdentity) worker(definition BacklinkDefinition) *BacklinkWorker {
 	return &BacklinkWorker{Pool: i.pool, Definition: definition.ID, Process: i.process, Logger: i.log, build: definition.build,
 		fillWake: i.fillReleased}
@@ -590,7 +450,6 @@ func RunBacklinkIdentity(ctx context.Context, identity *BacklinkIdentity, member
 	retry := duty.Backoff{First: backlinkRetryFirst, Max: backlinkRetryMax}
 	failing := false
 	for {
-		// A move signalled before this point is one the read below sees.
 		identity.catalogMoved.clear()
 		err := identity.Refresh(ctx)
 		if ctx.Err() != nil {
@@ -600,7 +459,6 @@ func RunBacklinkIdentity(ctx context.Context, identity *BacklinkIdentity, member
 			identity.logger().Error("dispatch: keep the backlink count definition current", "process", identity.process, "error", err)
 		}
 		failing = err != nil
-		// The retry of a read that failed: none, unless it failed.
 		var again <-chan time.Time
 		if failing {
 			again = time.After(retry.Next())

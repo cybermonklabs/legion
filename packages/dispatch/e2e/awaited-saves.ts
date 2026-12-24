@@ -11,13 +11,9 @@
 export type IssuePageKind = "today" | "new";
 
 export interface AwaitedSaveRow {
-  /** Stable identifier used to match write sites in `AwaitedSaveInventory` and to title runs. */
   readonly id: string;
-  /** Human-readable act name for the browser case title `AwaitedSave/<page>/<act>`. */
   readonly act: string;
-  /** Which issue pages carry this act. */
   readonly pages: readonly IssuePageKind[];
-  /** What saved result the page draws once the write's answer or follow-up read lands. */
   readonly savedResult: string;
 }
 

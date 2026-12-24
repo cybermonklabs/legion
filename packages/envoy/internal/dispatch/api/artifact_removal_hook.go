@@ -16,16 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// removeTestArtifact is POST /api/v1/artifacts/{id}/_test/remove. A browser act that uploads in
-// every run removes its upload once the act is read, so later runs measure the page the first run
-// measured; DELETE removes only a document that holds nothing and refuses a file or a picture.
-// It takes the issue's owner lock and then the document's room lock, the order docs/persistence.go
-// states. The row's delete cascades document_blocks and block_refs and states nothing, so the
-// block nodes and the links and copied_from tuples out of them are stated gone under the
-// removal's event; a later document at the same address must not read them as current. Lenses on
-// the artifact turn stale only once the row has gone, so they are stated gone after the delete;
-// a lens on a block is left to the block-index tick's stale-lens sweep (graphcensus's
-// StateStaleLensesGone).
 func (s *server) removeTestArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -102,8 +92,6 @@ func (s *server) removeTestArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	var goneNode graphstore.Uncaused
 	if fits {
-		// An older build may have created the row without a node. Preserve that node's creation
-		// before stating it gone, so a later upload at this address keeps the original maker.
 		if !held {
 			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
 			if err := graphstore.Write(ctx, tx, []graphstore.Node{made}, nil); err != nil {
@@ -161,19 +149,12 @@ func (s *server) removeTestArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ctx, event)
-	// Close after commit and despite a disconnected caller: no room may keep the deleted row's
-	// pending writes. A failure to close cannot undo the committed removal.
 	if err := s.deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
 		slog.Error("dispatch: close the editor room of a removed artifact", "artifact", artifact.ID, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// testArtifactRemovalRefusal answers the refusal of the artifacts the test hook does not remove,
-// under the codes the removal of an untouched document answers them with (artifactRowIsUntouched):
-// a document that plays a role and the issue's spec, a project's document, whose events are its
-// own so its artifact.removed would name the row this removal deletes, and an artifact of an
-// agent's conversation. A written document and a file or a picture of an issue it removes.
 func testArtifactRemovalRefusal(artifact model.Artifact) error {
 	switch {
 	case artifact.SessionID != nil:
@@ -192,12 +173,6 @@ func testArtifactRemovalRefusal(artifact model.Artifact) error {
 	return nil
 }
 
-// testArtifactRemovalClears are the rows keyed by the artifact that its row's delete does not
-// cascade: the first four carry foreign keys without a cascade, which would refuse the delete, and
-// the rest carry no foreign key, so they would outlive it. document_search_backfill's artifact_id
-// is the search fill's cursor, not a record of the document, so it stays. Asks, comments, events
-// and reviews are left out on purpose: their foreign keys refuse the removal rather than let a
-// test's cleanup take another object's work.
 var testArtifactRemovalClears = [...]struct {
 	what      string
 	statement string

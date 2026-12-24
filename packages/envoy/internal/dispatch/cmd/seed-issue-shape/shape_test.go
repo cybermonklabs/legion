@@ -91,9 +91,7 @@ type Shape struct {
 	// gives none, which is seeded as every shape was before the facts. OpenAsks, AnsweredAsks and
 	// ResolvedAsks stay the count of each state, whose asks take the facts' groups of that state
 	// (plannedAsks), and OwnComments the count of the issue's comments, its asks' replies among them.
-	Facts *IssueFacts `json:"facts,omitempty"`
-	// filler marks a shape of the filler of the copy of R7 (copyOfR7), which no file gives: its
-	// sources share a host with the rest of the filler's (writeFiller).
+	Facts  *IssueFacts `json:"facts,omitempty"`
 	filler bool
 }
 
@@ -188,7 +186,6 @@ type VersionRead struct {
 	StoredMime *string         `json:"stored_mime,omitempty"`
 }
 
-// The representations of a version and where a version's bytes are.
 const (
 	representationMarkdown = "markdown"
 	representationBytes    = "bytes"
@@ -197,21 +194,17 @@ const (
 	sourceNone             = "none"
 )
 
-// The owner kinds of an artifact (0071_agent_artifacts.up.sql, artifacts_one_owner).
 const (
 	ownerIssue   = "issue"
 	ownerProject = "project"
 	ownerSession = "session"
 )
 
-// The defaults of the one-object file: its issue, the project it and its sources take.
 const (
 	defaultKey     = "SHAPE-1"
 	defaultProject = "SHAPE"
 )
 
-// projectKeyPattern is a project key as Dispatch writes one (contracts.ProjectKeyPattern), and
-// issueKeyPattern an issue key of such a project.
 var (
 	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 	issueKeyPattern   = regexp.MustCompile(`^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]{0,8})$`)
@@ -220,7 +213,6 @@ var (
 	sessionPattern    = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
-// splitKey is an issue key's project and number.
 func splitKey(key string) (string, int, bool) {
 	match := issueKeyPattern.FindStringSubmatch(key)
 	if match == nil {
@@ -230,18 +222,15 @@ func splitKey(key string) (string, int, bool) {
 	return match[1], number, err == nil
 }
 
-// project is the project of the shape's issue.
 func (s Shape) project() string {
 	project, _, _ := splitKey(s.Key)
 	return project
 }
 
-// aggregate says the shape names its issue's artifacts by counts.
 func (s Shape) aggregate() bool {
 	return s.Docs != 0 || s.Files != 0 || s.Images != 0 || s.Versions != 0 || len(s.LargestVersions) > 0 || s.VersionBytes != 0
 }
 
-// subtree is the shape's subtree: as given, or its children alone.
 func (s Shape) subtree() Subtree {
 	if s.Subtree != nil {
 		return *s.Subtree
@@ -252,12 +241,6 @@ func (s Shape) subtree() Subtree {
 	return Subtree{}
 }
 
-// refusal is the first count of the shape that the seed cannot write, or "". Each rule refuses
-// a shape no production issue can hold; the shapes production holds that the seed before refused
-// (the census's README, "What it could not compute": a relation with more than one older tuple,
-// an item citing from three or more blocks, a held mention with no current block, an artifact
-// with no version, a document mention beside fewer current relations than citing documents) are
-// written, and checkTheRefusals holds each.
 func (s Shape) refusal() string {
 	for _, field := range []struct {
 		name  string
@@ -359,9 +342,6 @@ func (s Shape) refusal() string {
 	return s.factsRefusal()
 }
 
-// aggregateRefusal is the first rule of the aggregate form a shape breaks, or "": every
-// document holds a version, the versions go round the documents after the largest, and every
-// other document, file and picture holds one.
 func (s Shape) aggregateRefusal() string {
 	largest := 0
 	for _, versions := range s.LargestVersions {
@@ -384,8 +364,6 @@ func (s Shape) aggregateRefusal() string {
 	return ""
 }
 
-// artifactsAloneRefusal is the first rule a shape of artifacts alone breaks, or "": it states
-// nothing of an issue, and each of its artifacts names an owner.
 func (s Shape) artifactsAloneRefusal() string {
 	if s.aggregate() || s.Children != 0 || s.Subtree != nil || s.BlockedIssues != 0 || s.OpenAsks != 0 ||
 		s.AnsweredAsks != 0 || s.ResolvedAsks != 0 || s.OwnComments != 0 || s.Claim != nil || s.Route != "" ||
@@ -400,8 +378,6 @@ func (s Shape) artifactsAloneRefusal() string {
 	return artifactsRefusal(s.Artifacts, "", "")
 }
 
-// artifactsRefusal is the first artifact of artifacts the seed cannot write, or "". An artifact
-// names no owner only in an issue's shape (ownerKind and owner, the issue's).
 func artifactsRefusal(artifacts []Artifact, ownerKind, owner string) string {
 	seen := map[string]bool{}
 	for _, a := range artifacts {
@@ -491,15 +467,11 @@ func artifactsRefusal(artifacts []Artifact, ownerKind, owner string) string {
 	return ""
 }
 
-// maxServedBytes is the largest file the seed writes whole: the upload route's cap
-// (files.MaxObjectSize). maxFillerBytes is the largest filler version, which Postgres holds in one
-// integer size column and one text value.
 const (
 	maxServedBytes = files.MaxObjectSize
 	maxFillerBytes = 1 << 30
 )
 
-// owner is the artifact's owner, the issue's where it names none.
 func (a Artifact) owner(ownerKind, owner string) (string, string) {
 	if a.OwnerKind != "" {
 		return a.OwnerKind, a.Owner
@@ -507,7 +479,6 @@ func (a Artifact) owner(ownerKind, owner string) (string, string) {
 	return ownerKind, owner
 }
 
-// defaultMime is the media type of a kind's versions stored as bytes that no read names.
 func defaultMime(kind string) string {
 	if kind == "image" {
 		return "image/png"
@@ -515,11 +486,6 @@ func defaultMime(kind string) string {
 	return "application/octet-stream"
 }
 
-// aggregateArtifacts is the aggregate form as artifacts, as the seed before wrote them: the
-// documents doc-1, doc-2, ..., the first holding largest_versions and the rest one version each
-// with the spread going round the documents after the largest one at a time, every version of
-// version_bytes; doc-1 primary, as an issue's create makes its spec; and the files file-1, ... and
-// pictures image-1, ..., each of one version of one byte held in the row.
 func (s Shape) aggregateArtifacts() []Artifact {
 	others := s.Docs - len(s.LargestVersions)
 	spread := s.Versions - (s.Files + s.Images) - others
@@ -557,27 +523,19 @@ func (s Shape) aggregateArtifacts() []Artifact {
 	return artifacts
 }
 
-// plannedVersion is one version the seed writes: its number, how it is stored and how big it is,
-// for a served one the read it serves, and its row's authors, summary, name and mime column.
 type plannedVersion struct {
-	number int
-	// markdown is set for a version stored as markdown, which is then size bytes of text; any other
-	// is size bytes stored in the row (row) or by its hash (object, or none for neither), whose
-	// media type is mime.
-	markdown bool
-	size     int64
-	mime     string
-	source   string
-	served   *VersionRead
-	// authors is the authors jsonb, summary and named the summary and the name, and storedMime the
-	// mime column (dealing.rowFacts).
+	number     int
+	markdown   bool
+	size       int64
+	mime       string
+	source     string
+	served     *VersionRead
 	authors    string
 	summary    *string
 	named      bool
 	storedMime *string
 }
 
-// newest and first are the numbers of the artifact's newest version and of its first.
 func (a Artifact) newest() int {
 	if a.Newest != 0 {
 		return a.Newest
@@ -587,11 +545,6 @@ func (a Artifact) newest() int {
 
 func (a Artifact) first() int { return a.newest() - a.Versions + 1 }
 
-// plannedVersions is each version of a the seed writes, newest first: every number from first
-// to newest but the newest of a text target, each the read that names it where one does, and
-// otherwise stored as the kind's (markdown for a document, else bytes of a.Mime from a.Source),
-// at an equal share of the bytes the reads leave, the remainder going to the lowest numbers; each
-// with the authors, summary, name and mime column a's facts deal it (dealing).
 func (a Artifact) plannedVersions() []plannedVersion {
 	reads := map[int]VersionRead{}
 	var read int64
@@ -635,8 +588,6 @@ func (a Artifact) plannedVersions() []plannedVersion {
 	return planned
 }
 
-// unreadPlace is the place, from 1, among the versions reads does not name, of the version at
-// place (from 1) of a history whose first version is first.
 func unreadPlace(place, first int, reads map[int]VersionRead) int {
 	unread := place
 	for n := range reads {

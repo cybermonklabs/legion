@@ -1,21 +1,3 @@
-/**
- * The Playwright fixture for `@corpus` browser specs: replaces `e2e/test.ts`'s
- * automatic `resetDatabase()` with a verification of the corpus database's state.
- *
- * Every `@corpus` spec imports `test` from here instead of `e2e/test.ts`. A row skips unless
- * `DISPATCH_E2E_CORPUS=1` is set. When it runs:
- *
- * 1. It never resets or truncates the database.
- * 2. Before a group's first run it reads back, through `e2e/psql.ts`, each corpus issue's rows by
- *    arm and requires the seed's baseline read-back (loaded from `DISPATCH_E2E_CORPUS_BASELINE`
- *    when the Job supplies one, or captured from the first verified read-back) and the declared
- *    stored/unfilled state of `issue_backlink_counts`.
- * 3. Before each later run it requires the baseline plus the deltas earlier runs recorded via
- *    `corpus.recordDelta(...)`. Any drift fails the run before timing begins.
- * 4. Each run's expected backlink count is Q(NULL), read after the write through `e2e/psql.ts`
- *    with the pinned base statement (`base-5b70d2ad-backlink-count/issue-one.sql`).
- */
-
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test as base } from "@playwright/test";
@@ -296,8 +278,6 @@ export class CorpusStateTracker {
     this.runSql = options.runSql ?? sql;
   }
 
-  /** Records links that a run in the current group wrote into `issueKey`, so later runs in the
-   *  same group require `baseline + recordedDeltas`. */
   recordDelta(issueKey: string, delta: CorpusArmDelta): void {
     const current = this.deltas.get(issueKey) ?? {
       ask_block_links: 0,
@@ -321,8 +301,6 @@ export class CorpusStateTracker {
     this.deltas.set(issueKey, current);
   }
 
-  /** Verifies that every corpus issue's arm read-backs match `baseline + recordedDeltas` and that
-   *  the stored/unfilled count state matches `options.countState`. */
   async verify(options: CorpusVerifyOptions): Promise<Record<string, CorpusIssueArms>> {
     const actual = await readCorpusArms(options.issues, this.runSql);
     for (const key of options.issues) {
@@ -394,14 +372,9 @@ export interface CorpusFixture {
 }
 
 type CorpusOptions = {
-  /** Login the default context signs in as, or `false` to leave signed out. */
   signedIn: string | false;
-  /** Whether the group requires stored counts (`"stored"`), an unfilled issue (`"unfilled"`),
-   *  or accepts either (`"any"`, e.g. against a `main` server). */
   corpusCountState: CorpusCountState;
-  /** The specific issue expected to have no stored count when `corpusCountState === "unfilled"`. */
   corpusHeldIssue: string | undefined;
-  /** Corpus issues checked before each run; defaults to `SHAPEA-1`..`SHAPEJ-1`. */
   corpusIssues: readonly string[];
 };
 
@@ -457,8 +430,6 @@ export const test = base.extend<CorpusOptions & CorpusFixtures, CorpusWorkerFixt
     { auto: true },
   ],
 
-  // Signs in through the dev sign-in route directly rather than `e2e/users.ts`'s cached cookie,
-  // which assumes `resetDatabase()` re-created the session row.
   context: async ({ context, signedIn, corpusReady: _verifiedFirst }, use) => {
     if (signedIn !== false) {
       const response = await context.request.get(devSignInPath(signedIn), { maxRedirects: 0 });

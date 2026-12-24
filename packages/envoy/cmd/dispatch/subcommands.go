@@ -768,17 +768,8 @@ func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
 		report.Documents, report.Asks, report.Comments, report.Messages, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
 }
 
-// markBacklinkCountsReason is the op of the raw mark `envoy-dispatch mark-backlink-counts` writes.
 const markBacklinkCountsReason = "mark-backlink-counts"
 
-// markBacklinkCounts runs `envoy-dispatch mark-backlink-counts`, which a bulk load that fired no
-// trigger ends with (a load under session_replication_role = replica, or with a counted table's
-// triggers disabled): one raw mark naming every issue (refs.MarkEveryIssue), so each server's mark
-// loop counts every issue's backlink count again, as it is now, and a key the load removed from
-// issues loses its stored counts. It takes no argument. It opens the database without migrating
-// it (store.Open applies no migration), and the mark needs issue_backlink_mark_every_issue, the
-// marking function the backlink count's migration makes: a database that migration has not reached
-// holds no stored count, and the mark is refused there, naming the missing function.
 func markBacklinkCounts(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		_, _ = fmt.Fprintf(stderr, "mark-backlink-counts: takes no argument, and was given %q\n", args)

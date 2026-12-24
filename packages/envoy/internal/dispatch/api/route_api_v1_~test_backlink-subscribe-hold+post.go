@@ -18,18 +18,10 @@ var _ = declareRoute(routeDecl{
 	Shape:       routeShape{Status: http.StatusNoContent, Request: backlinkSubscribeHoldInput{}},
 })
 
-// backlinkSubscribeHoldInput is the body of POST /api/v1/_test/backlink-subscribe-hold and of POST
-// /api/v2/_test/backlink-subscribe-hold.
 type backlinkSubscribeHoldInput struct {
 	Issue string `json:"issue" required:"true"`
 }
 
-// holdBacklinkSubscribe is POST /api/v1/_test/backlink-subscribe-hold: it arms the hold of this
-// process's next backlink_count subscription of the issue (backlinkCountRelay.holdSubscribe), which
-// waits once it has joined the relay, registered for every count stored from then on, and before it
-// reads what its first frame carries, so a check can commit a count between the two. It answers
-// 204 once the hold is armed, before any subscription reaches it: GET of the same path answers
-// whether one stands there, and DELETE lets it go.
 func (s *server) holdBacklinkSubscribe(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

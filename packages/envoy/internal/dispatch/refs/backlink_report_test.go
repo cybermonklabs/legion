@@ -21,31 +21,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each report's row holds the age the worker's own computation made and the age the fixed query
-// of the queue read, in one snapshot
-// and at one time, and the two agree within a millisecond; the line is the form the queue-age alert
-// reads, with the age of the row's own computation; and a live process's report keeps its
-// definition from being retired whatever its worker does. The reporter runs on the check's own
-// ticker (RunBacklinkReport), so a minute is a tick the check sends, and every wait for an age is
-// a wait on the database's clock.
-
-// backlinkQueueLineForm is the queue line as the alert reads it, word for word, as slog's text
-// handler writes it.
 var backlinkQueueLineForm = regexp.MustCompile(`^time=\S+ level=INFO msg="dispatch: backlink count queue" definition=([0-9a-f]{64}) oldest_mark_age_ms=([0-9]+) issue_marks=([0-9]+) marks_untaken=([0-9]+)$`)
 
-// backlinkReporterStartedForm is the line a reporter logs once as it starts.
 var backlinkReporterStartedForm = regexp.MustCompile(`^time=\S+ level=INFO msg="dispatch: backlink count reporter started" process=(\S+) definition=([0-9a-f]{64})$`)
 
-// backlinkGaugeSample is the gauge's sample as /metrics writes it.
 var backlinkGaugeSample = regexp.MustCompile(`(?m)^envoy_dispatch_backlink_mark_oldest_seconds ([0-9]+)$`)
 
-// backlinkQueueLine is what one queue line says.
 type backlinkQueueLine struct {
 	definition               string
 	age, issueMarks, untaken int64
 }
 
-// parseBacklinkQueueLine holds line to the form the alert reads, and answers what it says.
 func parseBacklinkQueueLine(t *testing.T, line string) backlinkQueueLine {
 	t.Helper()
 	match := backlinkQueueLineForm.FindStringSubmatch(line)
@@ -62,13 +48,11 @@ func parseBacklinkQueueLine(t *testing.T, line string) backlinkQueueLine {
 	return backlinkQueueLine{definition: match[1], age: number(match[2]), issueMarks: number(match[3]), untaken: number(match[4])}
 }
 
-// backlinkReportRow is one row of issue_backlink_count_reports.
 type backlinkReportRow struct {
 	reportedAt                                    time.Time
 	workerAge, queryAge, issueMarks, marksUntaken int64
 }
 
-// backlinkReportRows is every report row of definition by process, read through q, oldest first.
 func backlinkReportRows(t *testing.T, q store.Queryer, definition, process string) []backlinkReportRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -89,9 +73,6 @@ func backlinkReportRows(t *testing.T, q store.Queryer, definition, process strin
 	return report
 }
 
-// backlinkReporting is the reporter of one process as a check drives it: RunBacklinkReport on the
-// check's own ticker, the lines it writes through slog's text handler, and the registry its gauge
-// is on.
 type backlinkReporting struct {
 	database *store.Store
 	process  string
@@ -100,8 +81,6 @@ type backlinkReporting struct {
 	registry *metrics.Registry
 }
 
-// startBacklinkReporting starts the reporter of process over database until the check ends, each
-// point of its tries told to at where at is not nil.
 func startBacklinkReporting(t *testing.T, database *store.Store, process *backlinkProcess, at func(ctx context.Context, point backlinkPoint, tx pgx.Tx) error) *backlinkReporting {
 	t.Helper()
 	reporting := &backlinkReporting{database: database, process: process.identity.process, ticks: make(chan time.Time),
@@ -121,22 +100,16 @@ func startBacklinkReporting(t *testing.T, database *store.Store, process *backli
 	return reporting
 }
 
-// tick is a minute of the check's clock: the reporter takes it once it has done with the minute
-// before.
 func (r *backlinkReporting) tick(t *testing.T) {
 	t.Helper()
 	testwait.Returns(t, "the reporter to take the check's tick", func() { r.ticks <- time.Now() })
 }
 
-// rowCount is how many report rows of definition the reporter's process has recorded.
 func (r *backlinkReporting) rowCount(t *testing.T, definition string) int {
 	t.Helper()
 	return len(backlinkReportRows(t, r.database.Pool, definition, r.process))
 }
 
-// reported waits for the reporter's next queue line and answers the one row of definition its
-// report added to the before its process had, both held to each other: the row's two ages equal
-// within 1 ms, and the line's age and counts the row's own computation's.
 func (r *backlinkReporting) reported(t *testing.T, definition string, before int) backlinkReportRow {
 	t.Helper()
 	line := parseBacklinkQueueLine(t, testwait.Next(t, "the reporter's queue line", r.logs.Stream(), func(line string) bool {
@@ -161,8 +134,6 @@ func (r *backlinkReporting) reported(t *testing.T, definition string, before int
 	return row
 }
 
-// report is one minute of the reporter's, the row its report adds of definition and the line it
-// writes held to each other (reported).
 func (r *backlinkReporting) report(t *testing.T, definition string) backlinkReportRow {
 	t.Helper()
 	before := r.rowCount(t, definition)
@@ -170,7 +141,6 @@ func (r *backlinkReporting) report(t *testing.T, definition string) backlinkRepo
 	return r.reported(t, definition, before)
 }
 
-// gauge is the value the reporter's gauge reads now.
 func (r *backlinkReporting) gauge(t *testing.T) int64 {
 	t.Helper()
 	text := string(r.registry.Text("envoy_dispatch_backlink_mark_oldest_seconds"))
@@ -185,7 +155,6 @@ func (r *backlinkReporting) gauge(t *testing.T) int64 {
 	return value
 }
 
-// requireNothingWaits fails t unless row reports no mark: both ages 0 and both counts 0.
 func requireNothingWaits(t *testing.T, row backlinkReportRow, when string) {
 	t.Helper()
 	if row.workerAge != 0 || row.queryAge != 0 || row.issueMarks != 0 || row.marksUntaken != 0 {
@@ -194,8 +163,6 @@ func requireNothingWaits(t *testing.T, row backlinkReportRow, when string) {
 	}
 }
 
-// requireReportedAge fails t unless row's age is that of a mark whose at is at, at the row's T,
-// within 1 ms.
 func requireReportedAge(t *testing.T, row backlinkReportRow, at time.Time, when string) {
 	t.Helper()
 	if want := row.reportedAt.Sub(at).Milliseconds(); row.workerAge < want-1 || row.workerAge > want+1 {
@@ -204,7 +171,6 @@ func requireReportedAge(t *testing.T, row backlinkReportRow, at time.Time, when 
 	}
 }
 
-// requireReportCounts fails t unless row counts issueMarks issue marks and untaken raw marks.
 func requireReportCounts(t *testing.T, row backlinkReportRow, issueMarks, untaken int64, when string) {
 	t.Helper()
 	if row.issueMarks != issueMarks || row.marksUntaken != untaken {
@@ -212,7 +178,6 @@ func requireReportCounts(t *testing.T, row backlinkReportRow, issueMarks, untake
 	}
 }
 
-// backlinkMarkAt is the at of raw mark id, read through q.
 func backlinkMarkAt(t *testing.T, q store.Queryer, id int64) time.Time {
 	t.Helper()
 	var at time.Time
@@ -222,7 +187,6 @@ func backlinkMarkAt(t *testing.T, q store.Queryer, id int64) time.Time {
 	return at
 }
 
-// markBacklinkIssue commits one raw mark naming issue alone, as the repairs write one.
 func markBacklinkIssue(t *testing.T, database *store.Store, issue string) time.Time {
 	t.Helper()
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
@@ -231,7 +195,6 @@ func markBacklinkIssue(t *testing.T, database *store.Store, issue string) time.T
 	return backlinkMarkAt(t, database.Pool, lastMark(t, database.Pool))
 }
 
-// awaitMarkAge waits until the database's clock reads more than d past at, a mark's at.
 func awaitMarkAge(t *testing.T, database *store.Store, at time.Time, d time.Duration) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the mark written at %s to have waited %s", at, d), func() (time.Duration, bool) {
@@ -243,8 +206,6 @@ func awaitMarkAge(t *testing.T, database *store.Store, at time.Time, d time.Dura
 	})
 }
 
-// standAt stands a reporter's try at hold until the check releases it, or until the reporter's
-// ctx ends, as when the check ends with the try standing there.
 func standAt(ctx context.Context, hold *backlinkHold) error {
 	hold.once.Do(func() { close(hold.standing) })
 	select {
@@ -255,9 +216,6 @@ func standAt(ctx context.Context, hold *backlinkHold) error {
 	}
 }
 
-// reportedBacklinkSeed is a database of its own with the correctness seed and a process of this
-// build that has filled its definition and settled, with the process's reporter running on the
-// check's ticker, its tries told to at.
 func reportedBacklinkSeed(t *testing.T, at func(ctx context.Context, point backlinkPoint, tx pgx.Tx) error) (*store.Store, markSeed, string, *BacklinkWorker, *backlinkReporting) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -429,7 +387,6 @@ func TestQueueAge(t *testing.T) {
 	t.Run("report-row-ages-agree", func(t *testing.T) {
 		t.Parallel()
 		database, _, definition, worker, reporting := reportedBacklinkSeed(t, nil)
-		// The oldest issue mark is older than the oldest raw mark untaken.
 		issueMarkAt := markBacklinkIssue(t, database, "ACME-4")
 		takeBacklinks(t, worker)
 		markBacklinkIssue(t, database, "ACME-5")
@@ -438,8 +395,6 @@ func TestQueueAge(t *testing.T) {
 		requireReportedAge(t, row, issueMarkAt, "with ACME-4's issue mark older than ACME-5's raw mark,")
 		settleBacklinks(t, database, worker)
 
-		// The oldest raw mark untaken is older than the oldest issue mark: its write began before a
-		// later write and committed after the later one's mark was taken.
 		early, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the early write: %v", err)
@@ -615,8 +570,6 @@ func TestTwoReportersInOneMinuteBothRecord(t *testing.T) {
 			second := newBacklinkProcess(t, database, "backlink-reporter-b", thisBacklinkBuild())
 			definition := first.current(t).ID
 			holdA, holdB := newBacklinkHold(), newBacklinkHold()
-			// failing is how many of A's next tries the check's fault fails, and tries how many of
-			// A's tries took their snapshot.
 			var failing, tries atomic.Int32
 			if name == "forced-serialization-failure" {
 				failing.Store(1)

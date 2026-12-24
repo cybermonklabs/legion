@@ -206,9 +206,6 @@ type LiveBacklinkCount struct {
 	Count liveBacklinkFrameCount `json:"count,omitzero"`
 }
 
-// liveBacklinkFrameCount is a backlink_count frame's count member: on the first frame (sent) the
-// reader's stored count, a number, or null where none is stored; on a notice no member, which
-// omitzero leaves out (IsZero).
 type liveBacklinkFrameCount struct {
 	sent   bool
 	stored refs.StoredBacklinkCount
@@ -247,8 +244,6 @@ func (c liveBacklinkFrameCount) LogValue() slog.Value {
 	return slog.IntValue(c.stored.Count)
 }
 
-// liveBacklinkCount is sub's frame for issue: its first, which carries first, the reader's stored
-// count of the issue, or, where first is nil, a notice, which carries no count.
 func liveBacklinkCount(sub, issue string, first *refs.StoredBacklinkCount) LiveBacklinkCount {
 	frame := LiveBacklinkCount{Type: liveBacklinkCountView, Sub: sub, Issue: issue}
 	if first != nil {

@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// indexDocuments writes the block index of each of artifacts that is a document whose newest
-// version the seed wrote, in the shape's transaction, as the server's block-index duty writes the
-// index of a document a version write left owed (docs' indexOwedDocument), so a server started
-// over the seeded database owes none of them an index, which it would otherwise write 20
-// documents a tick inside a timed run. A text target is left owed: the run's
-// writes upload its newest version, whose write phase indexes it.
 func (s *seeder) indexDocuments(ctx context.Context, tx pgx.Tx, artifacts []writtenArtifact) error {
 	started := time.Now()
 	defer func() { s.indexTime += time.Since(started) }()
@@ -37,22 +31,6 @@ func (s *seeder) indexDocuments(ctx context.Context, tx pgx.Tx, artifacts []writ
 	return nil
 }
 
-// indexDocument writes the index of document a at its newest Markdown version, the version the
-// duty indexes (owedDocuments), dated at that version's created_at, as cmd/dispatch-seed's
-// writeDocument writes it: the index (refs.IndexBlocks) with what it states in the node and tuple
-// store applied under the sentinel cause, since no event records the seed's versions; the
-// windows of its blocks (refs.WriteDocumentWindows), which the duty's window arm would otherwise
-// owe it; and its references reconciled with the version's text (refs.PlanReplace), which settles
-// the rows the version's insert owed the re-index queues (refs_grammar_owed, refs_forms_owed),
-// whose drain would otherwise owe the document its index again. A document with no Markdown
-// version has nothing to index.
-//
-// The index holds no block and no typed facts, as the duty's holds none for a document of the
-// seed: the seed writes no live state, so the server reads no blocks of one (docs' TextWithBlocks)
-// and indexes its stored markdown with none, so the typed-node pass reads nothing
-// (refs.DecisionFacts answers zero facts for no tree), and windows it with none. The references
-// are read from the stored markdown (text.ExtractAt) under no server's origin, which the seed does
-// not know: its text is filler that names no URL.
 func (s *seeder) indexDocument(ctx context.Context, tx pgx.Tx, a writtenArtifact) error {
 	var number int
 	var markdown string
@@ -96,9 +74,6 @@ func (s *seeder) indexDocument(ctx context.Context, tx pgx.Tx, a writtenArtifact
 	return nil
 }
 
-// seededDocuments is the address of each document of shapes the seed writes a Markdown version
-// of, sorted: indexed, those whose newest version it writes, whose block index it writes too
-// (indexDocuments), and owed, the text targets, whose newest version the run's writes upload.
 func seededDocuments(shapes []Shape) (indexed, owed []string) {
 	for _, shape := range shapes {
 		artifacts := shape.Artifacts
@@ -122,16 +97,6 @@ func seededDocuments(shapes []Shape) (indexed, owed []string) {
 	return indexed, owed
 }
 
-// checkTheBlockIndex holds the seed of shapes, which wrote the block index of wrote.Indexed
-// documents, the primary documents of the shapes' other issues among them (wrote.Primaries), to
-// leaving a server started over database no block index to write but the text targets': the
-// count loadgen seed-finish waits on until it is 0 (sqlBlockIndexOwed) counts the text targets'
-// documents alone, and they are the documents of a null version; each document the seed indexed
-// stands at its newest Markdown version, holding no mark of this build's, owing no windows and
-// owing neither re-index queue its text (indexedOwing), and the window arm's own listing
-// (refs.DocumentsOwedWindows) lists none of them. Then one tick of the server's own block-index
-// duty (docs.Service.ReconcileBlockIndex) indexes the text targets' documents and no other, owes
-// nothing once it ends, and leaves every document the seed indexed as it stood.
 func checkTheBlockIndex(t *testing.T, database *store.Store, shapes []Shape, wrote written) {
 	ctx := t.Context()
 	indexed, owed := seededDocuments(shapes)
@@ -142,7 +107,6 @@ func checkTheBlockIndex(t *testing.T, database *store.Store, shapes []Shape, wro
 		t.Errorf("the seed wrote the block index of %d documents; the shapes give %d whose newest version it writes, and the shapes' other issues %d primary documents",
 			wrote.Indexed, len(indexed), wrote.Primaries)
 	}
-	// What loadgen seed-finish waits on until it is 0 (sqlBlockIndexOwed, loadtest/seedfinish.go).
 	var count int
 	if err := database.Pool.QueryRow(ctx, `
 		select (select count(*) from public.document_block_versions where version is null)
@@ -195,11 +159,6 @@ func checkTheBlockIndex(t *testing.T, database *store.Store, shapes []Shape, wro
 	}
 }
 
-// indexedOwing is a line for each of the documents indexed, by address, that does not stand at
-// its newest Markdown version (document_block_versions.version), holds this build's mark
-// (store_owed_at), is owed its windows (windows_owed_at), or is owed a re-index of its text with
-// the whole grammar (refs_grammar_owed), whose drain owes the document its index again, or with
-// the forms (refs_forms_owed).
 func indexedOwing(t *testing.T, database *store.Store, indexed []string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `

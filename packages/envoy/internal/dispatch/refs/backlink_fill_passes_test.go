@@ -22,26 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The checks of the fill's N passes hold them where they stand in two ways. In one process, a
-// gate (holdFillPasses) holds each fill pass after its claim until the check opens it. Across
-// processes, a barrier in the database (holdBacklinkFillBarrier) holds them, keyed by issue: each
-// fill pass waits, inside its count transaction, after its slot and its claim, for
-// pg_advisory_xact_lock(<barrier>, hashtext(<issue>)), which the check holds as a session lock of a
-// connection of its own until it lets that issue go. So pg_locks names, by its key, the issue each
-// waiting pass holds, and counts the passes open from their claim to their transaction's end in
-// whichever process they run. A mark loop's pass, which takes no slot and so never reaches
-// backlinkFillAfterSlot, goes through either.
-
-// The barrier's first keys are the checks' own, which no lock of the server takes:
-// backlinkFillBarrierKey ("BARR"), backlinkFillSecondBarrierKey ("BARS") for the passes of a second
-// definition, and backlinkFillAfterKey ("AFTR") for a hold after a fill pass's commit.
 const (
 	backlinkFillBarrierKey       int32 = 0x42415252
 	backlinkFillSecondBarrierKey int32 = 0x42415253
 	backlinkFillAfterKey         int32 = 0x41465452
 )
 
-// backlinkFillGate is a check's gate of one worker's fill passes (holdFillPasses).
 type backlinkFillGate struct {
 	fills    sync.Map
 	standing chan string
@@ -49,9 +35,6 @@ type backlinkFillGate struct {
 	once     sync.Once
 }
 
-// holdFillPasses holds each fill pass of worker after its claim, until the check opens the gate,
-// except a pass whose issue through lets go on; at, where it is set, is told of every point
-// first.
 func holdFillPasses(worker *BacklinkWorker, through func(issue string) bool, at func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error) *backlinkFillGate {
 	gate := &backlinkFillGate{standing: make(chan string, 64), opened: make(chan struct{})}
 	worker.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
@@ -78,11 +61,8 @@ func holdFillPasses(worker *BacklinkWorker, through func(issue string) bool, at 
 	return gate
 }
 
-// open lets every pass the gate holds go on, and every later one through.
 func (g *backlinkFillGate) open() { g.once.Do(func() { close(g.opened) }) }
 
-// awaitStanding waits until n fill passes stand at the gate and answers their issues; run ending
-// first fails t.
 func (g *backlinkFillGate) awaitStanding(t *testing.T, n int, run *backlinkFillRun) []string {
 	t.Helper()
 	var standing []string
@@ -103,16 +83,12 @@ func (g *backlinkFillGate) awaitStanding(t *testing.T, n int, run *backlinkFillR
 	})
 }
 
-// backlinkFillRun is a round of a fill a check runs on a goroutine of its own (startFillRound).
 type backlinkFillRun struct {
 	ended chan struct{}
 	round backlinkFillRound
 	err   error
 }
 
-// startFillRound runs one round of worker's fill with passes passes on a goroutine of its own.
-// cleanup, where it is set, runs when the check ends, before its wait for the round to end: it
-// lets go whatever the check holds the passes at.
 func startFillRound(t *testing.T, worker *BacklinkWorker, passes int, cleanup func()) *backlinkFillRun {
 	t.Helper()
 	run := &backlinkFillRun{ended: make(chan struct{})}
@@ -129,7 +105,6 @@ func startFillRound(t *testing.T, worker *BacklinkWorker, passes int, cleanup fu
 	return run
 }
 
-// over says the round has ended.
 func (r *backlinkFillRun) over() bool {
 	select {
 	case <-r.ended:
@@ -139,7 +114,6 @@ func (r *backlinkFillRun) over() bool {
 	}
 }
 
-// wait waits for the round to end and answers what it did, failing t on an error.
 func (r *backlinkFillRun) wait(t *testing.T) backlinkFillRound {
 	t.Helper()
 	testwait.Receive(t, "the round of the fill to end", r.ended)
@@ -149,23 +123,17 @@ func (r *backlinkFillRun) wait(t *testing.T) backlinkFillRound {
 	return r.round
 }
 
-// backlinkFillBarrier is a check's hold of one barrier key over issues, as session locks of a
-// connection of its own (holdBacklinkFillBarrier).
 type backlinkFillBarrier struct {
 	conn   *pgx.Conn
 	key    int32
 	issues []string
 }
 
-// backlinkFillWait is a pass that waits at the barrier: the issue whose key it waits on, and its
-// backend's pid.
 type backlinkFillWait struct {
 	issue string
 	pid   int32
 }
 
-// holdBacklinkFillBarrier holds key's lock of each of issues as a session lock of a connection of
-// its own to database, until the check lets it go or ends.
 func holdBacklinkFillBarrier(t *testing.T, database *store.Store, key int32, issues []string) *backlinkFillBarrier {
 	t.Helper()
 	ctx := context.Background()
@@ -180,7 +148,6 @@ func holdBacklinkFillBarrier(t *testing.T, database *store.Store, key int32, iss
 	return &backlinkFillBarrier{conn: conn, key: key, issues: issues}
 }
 
-// release lets the pass that waits on issue's key go on, and a later one through.
 func (b *backlinkFillBarrier) release(t *testing.T, issue string) {
 	t.Helper()
 	var released bool
@@ -189,7 +156,6 @@ func (b *backlinkFillBarrier) release(t *testing.T, issue string) {
 	}
 }
 
-// releaseAll lets every pass go on, and every later one through.
 func (b *backlinkFillBarrier) releaseAll(t *testing.T) {
 	t.Helper()
 	if _, err := b.conn.Exec(context.Background(), `select pg_advisory_unlock_all()`); err != nil {
@@ -197,7 +163,6 @@ func (b *backlinkFillBarrier) releaseAll(t *testing.T) {
 	}
 }
 
-// waiting is each pass that waits at the barrier, by issue, read in pg_locks through q.
 func (b *backlinkFillBarrier) waiting(t *testing.T, q store.Queryer) []backlinkFillWait {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -222,7 +187,6 @@ func (b *backlinkFillBarrier) waiting(t *testing.T, q store.Queryer) []backlinkF
 	return waits
 }
 
-// waitingIssues is the issue of each of waits.
 func waitingIssues(waits []backlinkFillWait) []string {
 	issues := make([]string, 0, len(waits))
 	for _, wait := range waits {
@@ -231,10 +195,6 @@ func waitingIssues(waits []backlinkFillWait) []string {
 	return issues
 }
 
-// atBacklinkFillBarrier makes each fill pass of worker wait at the barrier whose first key is
-// barrier, on its issue's key, after its slot and its claim. Where after is not 0, each fill pass
-// that has committed its count then waits on after's key of its issue, holding no transaction and
-// no slot, before it goes on to its next.
 func atBacklinkFillBarrier(worker *BacklinkWorker, barrier, after int32) {
 	var fills, claimed sync.Map
 	worker.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
@@ -259,9 +219,6 @@ func atBacklinkFillBarrier(worker *BacklinkWorker, barrier, after int32) {
 	}
 }
 
-// dropBacklinkMarks deletes every raw mark the inbox holds, by distributions while database
-// registers no definition (backlinkDistributeSQL): a definition registered after it owes no write
-// of its seed, which its fill counts.
 func dropBacklinkMarks(t *testing.T, database *store.Store) {
 	t.Helper()
 	nobody := &BacklinkWorker{Pool: database.Pool, Process: "backlink-test-drop", Logger: slog.New(slog.DiscardHandler)}
@@ -276,8 +233,6 @@ func dropBacklinkMarks(t *testing.T, database *store.Store) {
 	}
 }
 
-// fillUnstored is the issues definition holds no stored count of, in the fill's order
-// (backlinkFillRankSQL), read through q.
 func fillUnstored(t *testing.T, q store.Queryer, definition string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), backlinkFillRankSQL, definition)
@@ -296,8 +251,6 @@ func fillUnstored(t *testing.T, q store.Queryer, definition string) []string {
 	return issues
 }
 
-// newLargeFillSeed is the fill's seed (newFillSeed) with an issue of ACME for each key of large,
-// each with that many rows of block_refs that point at it, from blocks of a document of its own.
 func newLargeFillSeed(t *testing.T, large map[string]int) *store.Store {
 	t.Helper()
 	database := newFillSeed(t)
@@ -315,8 +268,6 @@ func newLargeFillSeed(t *testing.T, large map[string]int) *store.Store {
 	return database
 }
 
-// fillSlotsHeld is how many of definition's slots slots of its fill (backlinkFillSlotSQL) each
-// backend holds, by pid, read in pg_locks through q.
 func fillSlotsHeld(t *testing.T, q store.Queryer, definition string, slots int) map[int32]int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -343,10 +294,6 @@ func fillSlotsHeld(t *testing.T, q store.Queryer, definition string, slots int) 
 	return held
 }
 
-// requireCountedAlone waits until a fill pass of definition waits at barrier on issue, which the
-// fill counts alone, and requires it to be the only pass there and to hold every one of the
-// definition's slots slots, so that no other count of the fill, in any process, can start until it
-// commits. stopped says why a process or a round that could take issue has ended.
 func requireCountedAlone(t *testing.T, database *store.Store, definition string, barrier *backlinkFillBarrier, issue string, slots int, stopped func() string) {
 	t.Helper()
 	waits := testwait.Until(t, "a fill pass to wait at the barrier on "+issue, func() ([]backlinkFillWait, bool) {
@@ -363,8 +310,6 @@ func requireCountedAlone(t *testing.T, database *store.Store, definition string,
 	}
 }
 
-// requireCountedTogether waits until the fill passes of definition at barrier are exactly the ones
-// that wait on issues, and requires each to hold one slot of the definition's slots slots.
 func requireCountedTogether(t *testing.T, database *store.Store, definition string, barrier *backlinkFillBarrier, issues []string, slots int, stopped func() string) {
 	t.Helper()
 	slices.Sort(issues)
@@ -672,18 +617,6 @@ func TestAPassWaitingToCountAloneLeavesItsIssueNext(t *testing.T) {
 	}
 }
 
-// requireFillOrderAtTheBarrier holds the fill of definition, whose passes wait at barrier, to its
-// order with N = 3: at each step it waits until the passes stand still at the barrier - as many
-// waiting as there are issues with no stored count, up to 3, the issue it let go last stored - and
-// requires the issues they hold to be the first that many of the fill's order among the issues
-// with no stored count: each pass that opened holds the issue with the most links that is neither
-// stored nor claimed. Then it lets the first of them go. Where after holds the hold past each
-// commit, it lets the pass it let go before on past its commit only once the passes stand still
-// again, so the slot that commit freed goes to a pass that had found none. stopped says why a
-// process or a round that could take that slot has ended, which fails a step whose issue let go
-// is stored with fewer passes at the barrier than it wants: a process's round ends only once it
-// has taken every issue, each then stored or claimed, so in a fill that keeps its order no slot
-// is left for one that ended to take.
 func requireFillOrderAtTheBarrier(t *testing.T, database *store.Store, definition string, barrier, after *backlinkFillBarrier, stopped func() string) {
 	t.Helper()
 	const slots = 3
@@ -727,18 +660,8 @@ func requireFillOrderAtTheBarrier(t *testing.T, database *store.Store, definitio
 	}
 }
 
-// backlinkFillChildEnv names, in a child of this test binary, the backlinkFillChild
-// TestTheBacklinkFillChild runs, as JSON.
 const backlinkFillChildEnv = "DISPATCH_TEST_BACKLINK_FILL_CHILD"
 
-// backlinkFillChild is one process of a check that fills one database from several: one round of
-// the fill (BacklinkWorker.fill) of the definition named Definition (backlinkTestBuild) over the
-// database at Database, with Passes passes, at the barrier whose first key is Barrier and the hold
-// past a commit whose first key is After (atBacklinkFillBarrier); with Marks, the process's mark
-// loop (RunBacklinkMarks) beside it until the round ends, woken on each mark's notice
-// (listenBacklinkMarks) and probed every BacklinkProbeTick, as cmd/dispatch runs it: a mark one
-// process's hold skips is counted by another's loop at its probe, since nothing announces it;
-// and Held held from being counted in the process (HoldBacklinkIssues).
 type backlinkFillChild struct {
 	Database   string   `json:"database"`
 	Definition string   `json:"definition"`
@@ -750,7 +673,6 @@ type backlinkFillChild struct {
 	Held       []string `json:"held"`
 }
 
-// backlinkFillRankedLine is what a child writes once its round has read the issues it fills.
 const backlinkFillRankedLine = "the round ranked its issues"
 
 // TestTheBacklinkFillChild is the process a check of the fill across processes starts again from
@@ -813,9 +735,6 @@ func TestTheBacklinkFillChild(t *testing.T) {
 	t.Logf("round: counted=%d ended=%t error=%v", round.counted, round.ended, err)
 }
 
-// listenBacklinkMarks is a mark loop's wake on BacklinkMarksChannel, as a process's hub gives it
-// (cmd/dispatch's configureWakes): a connection of its own over database listens until ctx ends
-// and signals the wake at each notice, a signal sent while one waits folding into it.
 func listenBacklinkMarks(ctx context.Context, t *testing.T, database *store.Store) <-chan struct{} {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
@@ -841,8 +760,6 @@ func listenBacklinkMarks(ctx context.Context, t *testing.T, database *store.Stor
 	return wake
 }
 
-// backlinkFillProcess is a child of this test binary that runs one backlinkFillChild
-// (startBacklinkFillProcess).
 type backlinkFillProcess struct {
 	name   string
 	output logtest.Buffer
@@ -850,9 +767,6 @@ type backlinkFillProcess struct {
 	err    error
 }
 
-// startBacklinkFillProcess starts a child of this test binary that runs child, without the
-// variables that name the test's database server, so it resolves no template: it opens only the
-// database child names. The check's cleanup kills it if it still runs, and waits for it.
 func startBacklinkFillProcess(t *testing.T, child backlinkFillChild) *backlinkFillProcess {
 	t.Helper()
 	raw, err := json.Marshal(child)
@@ -889,7 +803,6 @@ func startBacklinkFillProcess(t *testing.T, child backlinkFillChild) *backlinkFi
 	return process
 }
 
-// exited says the process has ended.
 func (p *backlinkFillProcess) exited() bool {
 	select {
 	case <-p.done:
@@ -899,8 +812,6 @@ func (p *backlinkFillProcess) exited() bool {
 	}
 }
 
-// awaitRanked waits until the process's round has read the issues it fills; the process ending
-// first fails t.
 func (p *backlinkFillProcess) awaitRanked(t *testing.T) {
 	t.Helper()
 	line := p.name + ": " + backlinkFillRankedLine
@@ -916,8 +827,6 @@ func (p *backlinkFillProcess) awaitRanked(t *testing.T) {
 	})
 }
 
-// requireEnded waits for the process to end, requires it to have ended passing, and answers the
-// error its round ended with, as its line writes it ("<nil>" for none).
 func (p *backlinkFillProcess) requireEnded(t *testing.T) string {
 	t.Helper()
 	testwait.Receive(t, p.name+" to end", p.done)
@@ -967,8 +876,6 @@ func TestTheFillHoldsAtMostNPassesAcrossProcesses(t *testing.T) {
 		firstBarrier.releaseAll(t)
 		secondBarrier.releaseAll(t)
 	})
-	// ACME-8 and ACME-9 have no link and come last in the fill's order, so none of the six passes
-	// the barrier holds, of either definition, holds them.
 	url := database.Pool.Config().ConnString()
 	processes := []*backlinkFillProcess{
 		startBacklinkFillProcess(t, backlinkFillChild{Database: url, Definition: "definition", Process: "backlink-fill-a",
@@ -987,7 +894,6 @@ func TestTheFillHoldsAtMostNPassesAcrossProcesses(t *testing.T) {
 		return ""
 	}
 	most, mostSecond := 0, 0
-	// waits reads the waits on both barriers, failing t on more than N of either.
 	waits := func() ([]backlinkFillWait, []backlinkFillWait) {
 		firstWaits, secondWaits := firstBarrier.waiting(t, database.Pool), secondBarrier.waiting(t, database.Pool)
 		if len(firstWaits) > passes {

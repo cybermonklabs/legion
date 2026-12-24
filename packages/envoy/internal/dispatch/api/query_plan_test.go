@@ -112,11 +112,6 @@ func assertPlanAvoidsSequentialRelation(t *testing.T, ctx context.Context, tx qu
 	}
 }
 
-// projectDocumentLookupFixture is a database whose artifacts hold project CORE's own documents,
-// among them one its delete marked, beside its issue's spec and documents, another project's
-// document and conversations' files and an image, which carry a session and no project: each row
-// the lookup of CORE's own documents (projectDocumentReferencesSQL) reads or leaves out. The mark
-// is written as artifact_deletions holds one, since no route removes a project's document.
 func projectDocumentLookupFixture(t *testing.T) *store.Store {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)
@@ -195,8 +190,6 @@ func TestTheProjectDocumentLookupAnswersWhatItAnswersWithoutItsSessionTerm(t *te
 	}
 }
 
-// projectLookupRows is each row statement, a lookup of a project's documents, answers for project
-// CORE, in order, its columns' values written out.
 func projectLookupRows(t *testing.T, database *store.Store, statement string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, "CORE")

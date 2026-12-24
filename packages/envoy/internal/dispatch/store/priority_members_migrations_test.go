@@ -247,8 +247,6 @@ type migrationLockOrder struct {
 	settled     func(t *testing.T, db *Store)
 }
 
-// lockOrderPair is one of a migrationLockOrder's pairs: two tables, and the writes held and other
-// that take them in opposite orders, as the migrationLockOrder's own tables, held and other do.
 type lockOrderPair struct {
 	tables      [2]string
 	held, other lockOrderWrite
@@ -326,9 +324,6 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 	}
 }
 
-// requireMigrationsApplyBesideTwoWrites is the scenario of
-// requireMigrationsApplyBesideWritesInBothLockOrders beside race.held and race.other, on a database
-// of its own, once its static check has read set, race's migrations of migrations, the shipped set.
 func requireMigrationsApplyBesideTwoWrites(t *testing.T, race migrationLockOrder, migrations, set []pgmigrate.Migration) {
 	t.Helper()
 	ctx := context.Background()
@@ -392,7 +387,6 @@ func requireMigrationsApplyBesideTwoWrites(t *testing.T, race migrationLockOrder
 		name string
 		err  error
 	}
-	// betweenErr is the goroutine's, which it writes before it sends on migrated.
 	var betweenErr error
 	migrated := make(chan []applied, 1)
 	go func() {

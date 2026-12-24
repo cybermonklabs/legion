@@ -302,8 +302,6 @@ test("budget: a document in another project citing 25 documents reads no issue d
     )
   );
   const index = cited.map((doc) => `dispatch://OTHER/artifact/${doc.artifact.slug}`).join(" ");
-  // The row holds the page to no read of the issue once its opening reads stop: a count of the
-  // issue stored after that would send a notice, and the page would read the issue on it.
   await untilCountSettled(issue.key);
 
   const alice = await asUser(browser, "alice");

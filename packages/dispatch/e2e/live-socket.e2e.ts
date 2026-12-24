@@ -326,10 +326,6 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const baselineIssue = await createIssue({ project: "CORE", title: "Comment request control" });
-  // Each page loads an issue whose count is stored already, with the count work its setup left
-  // done, so its count view's first frame, on the first socket and on the reopened one, carries
-  // the number the page shows, and the page reads nothing for it, and no leftover mark sends a
-  // notice into a window; no comment here cites the issue, so that number stays where it is.
   await untilCountSettled(baselineIssue.key);
 
   const alice = await asUser(browser, "alice");
@@ -357,8 +353,6 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
     ).toBeVisible();
     await untilReadsSettle([control], controlTraffic);
-    // The comment's own count, once the worker stores it, is a notice the page reads the issue
-    // for, which the rotating window counts apart as well.
     const expectedReads = withoutCountReads(
       controlReads.slice(controlWindow),
       countReadFrames(controlSockets, controlFramesAt, await controlShown)
@@ -610,9 +604,6 @@ test("a first live socket opening without a change makes no API request but its 
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Quiet page load" });
-  // The issue's count is stored before the load, with the count work its setup left done, so the
-  // count view's first frame carries the number the page shows, and the page reads nothing for
-  // it, and no leftover mark sends a notice during the load.
   await untilCountSettled(issue.key);
 
   const alice = await asUser(browser, "alice");
@@ -647,10 +638,6 @@ test("a first live socket opening without a change makes no API request but its 
     firstSocketReleased.resolve();
     await untilFeedStarts(sockets);
     await untilReadsSettle([page], traffic);
-    // The open subscribes the issue's count view, whose first frame Dispatch sends at once with
-    // the stored count the page shows, so the page reads nothing for it; each count the worker
-    // stores of the issue after it sends a notice, on which the page reads the issue again, in
-    // today's page's count form. It makes no other request.
     const shown = await shownAtLoad;
     const [firstFrame] = sockets.backlinkCounts.filter(({ at }) => at >= framesAtOpen);
     expect(firstFrame?.count, "the count view's first frame carries the count the page shows").toBe(

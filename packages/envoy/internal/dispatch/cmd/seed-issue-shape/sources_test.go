@@ -9,25 +9,12 @@ import (
 	"strings"
 )
 
-// step is one statement of the seed and what it writes, which a failure names.
 type step struct {
 	what      string
 	statement string
 	args      []any
 }
 
-// sourceSteps is every statement that writes the sources citing each of shapes' issues under
-// host, in order, the items that cite an issue holding what cites gives them (citingItems). Each
-// writes one kind of row with generate_series or unnest over the shapes, their counts bound as
-// arguments. A host that holds one shape's sources names its citing documents cite-1, cite-2,
-// ...; one that holds several shapes' (the filler of the copy of R7, fillerSources) names them
-// cite-<key>-1, ..., so no two of its documents share a slug.
-//
-// The citing documents' blocks state BlockRelations relations, block b of them the
-// ((b - 1) mod documents + 1)'th document's, so the current relations, which come first, give
-// the first documents a current block each; a relation's older tuples, TupleRows less one a
-// relation, go round the relations one at a time, each before its newest tuple, which states the
-// mention where the relation is current and retracts it where not.
 func sourceSteps(host string, shapes []Shape, cites citing) []step {
 	var keys, projects, prefixes []string
 	var documents, relations, current, tuples, mentions []int
@@ -77,8 +64,6 @@ func sourceSteps(host string, shapes []Shape, cites citing) []step {
 		{"carry the current relations", `
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'issue', key, 'mentions', 1, 'block', node_id from shape_blocks where current`, nil},
-		// A citing document with no version has no excerpt, so its mention starts at
-		// excerpt_version 0; null would leave a backlog of owed excerpts no production issue has.
 		{"mention the issues from the citing documents", `
 			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version)
 			select 'artifact', a.id::text, 'issue', s.key, 0
@@ -102,7 +87,6 @@ func sourceSteps(host string, shapes []Shape, cites citing) []step {
 	return all
 }
 
-// itemLinks is the shape's items of kind that cite its issue.
 func (s Shape) itemLinks(kind string) ItemLinks {
 	switch kind {
 	case "comment":
@@ -114,35 +98,19 @@ func (s Shape) itemLinks(kind string) ItemLinks {
 	}
 }
 
-// citingItem is one item the seed writes under the host to cite the issue: the text its own text
-// column holds, the labels of the options an ask cites the issue from beside its question, and
-// how many of the item's blocks cite it (blocks, 0 for an item whose one citing block is no longer
-// in its text).
 type citingItem struct {
 	text   string
 	labels []string
 	blocks int
 }
 
-// keyedItem is a citing item of the issue key.
 type keyedItem struct {
 	key string
 	citingItem
 }
 
-// citing is what the items of one kind that cite the issue key hold (citingItems), which the
-// control of TestTheSeededShapeSurvivesReindex replaces.
 type citing func(key, kind string, links ItemLinks) []citingItem
 
-// citingItems is the items of kind that cite the shape's issue: links.Items of them, the links
-// going round them one at a time, each with its own text naming its kind and its number, so the
-// seed reads each item's rows back by its own. Each citation names the issue as
-// `dispatch://<key>`, the reference form every deployment's parser reads, so a re-index of the
-// text with the server's grammar (refs.ReindexOwed, which a server's start drains) writes back
-// the link the seed writes beside it. A comment's and a message's citations are its paragraphs,
-// since the blocks of their index are the paragraphs the body splits into (itemblocks.Split); an
-// ask's are its question and its options, since the blocks of an ask's index are its question,
-// each of its options and its answer (refs.AskParts).
 func citingItems(key, kind string, links ItemLinks) []citingItem {
 	items := make([]citingItem, 0, links.Items)
 	for number := 1; number <= links.Items; number++ {
@@ -165,14 +133,8 @@ func citingItems(key, kind string, links ItemLinks) []citingItem {
 	return items
 }
 
-// itemCites is text that names the issue in no form the index's parser reads: the control of
-// TestTheSeededShapeSurvivesReindex writes it in one comment, whose links a re-index of that text
-// then takes out.
 const itemCites = "Cites the shaped issue."
 
-// oneCommentCitesNothing is citingItems with the first comment holding itemCites: the seed writes
-// that comment's mention and its blocks' links as the shape asks, and a re-index of its text
-// writes neither back. It is the control of TestTheSeededShapeSurvivesReindex.
 func oneCommentCitesNothing(key, kind string, links ItemLinks) []citingItem {
 	items := citingItems(key, kind, links)
 	if kind == "comment" && len(items) > 0 {
@@ -181,14 +143,6 @@ func oneCommentCitesNothing(key, kind string, links ItemLinks) []citingItem {
 	return items
 }
 
-// itemSteps writes an item of kind under the host for each of items: its text column holds that
-// item's text, and an ask's options column the options it cites its issue from; then the item's
-// own mention of its issue, and one block for each of the item's citing blocks, in its blocks and
-// block-refs tables, each citing the issue, at its place in the item; an item with no current
-// citation holds one block at no place. column names the item's text column and revised says the
-// blocks table carries the revision a block changed at. Each item is found again by its text, which
-// is its own (citingItems). The citing asks' opening events are the caller's to append, after every
-// step.
 func itemSteps(host, kind, column string, revised bool, items []keyedItem) []step {
 	if len(items) == 0 {
 		return nil
@@ -244,11 +198,6 @@ func itemSteps(host, kind, column string, revised bool, items []keyedItem) []ste
 	}
 }
 
-// servedBytes is the bytes of one served file version, size bytes long, the same on every seed
-// of the same artifact and number: for a JSON file whose gzip size the capture measured, JSON
-// text whose gzip size is within 5% of it (gzipShaped); for any other, bytes of a random source,
-// since the server compresses JSON answers alone (api/response_compression.go) and serves any
-// other file at the cost of its size.
 func servedBytes(name string, number int, mime string, read VersionRead) []byte {
 	seed := fnv.New64a()
 	_, _ = fmt.Fprintf(seed, "%s/%d", name, number)
@@ -263,17 +212,12 @@ func servedBytes(name string, number int, mime string, read VersionRead) []byte 
 	return body
 }
 
-// jsonMime says mime is a JSON media type.
 func jsonMime(mime string) bool {
 	base, _, _ := strings.Cut(strings.ToLower(mime), ";")
 	base = strings.TrimSpace(base)
 	return base == "application/json" || strings.HasSuffix(base, "+json")
 }
 
-// gzipShaped is JSON text of size bytes, {"d":"<chars>"}, whose chars are random letters first
-// and one repeated letter after: the random part's length is found by halving the range until
-// the text's gzip size is within 5% of target, or as near as the range comes. A target of 0 (no
-// size measured) gives random letters throughout.
 func gzipShaped(random *rand.Rand, size, target int64) []byte {
 	const head, tail = `{"d":"`, `"}`
 	if size < int64(len(head)+len(tail)) {
@@ -320,9 +264,6 @@ func gzipShaped(random *rand.Rand, size, target int64) []byte {
 	return best
 }
 
-// gzipSize is the length of body gzipped at gzip.BestSpeed, the level the server's compression
-// writes an answer at (api/response_compression.go, gzipWriters), so it is the size the server
-// sends. The level is a constant, so NewWriterLevel cannot refuse it.
 func gzipSize(body []byte) int64 {
 	var out bytes.Buffer
 	writer, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)

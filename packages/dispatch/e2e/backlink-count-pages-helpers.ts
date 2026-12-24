@@ -1,8 +1,3 @@
-// Shared helpers for the `c-page` browser checks (`e2e/backlink-count-pages.e2e.ts`,
-// `e2e/backlink-count-awaited.e2e.ts` and `e2e/backlink-count-first-drawing.e2e.ts`): viewport
-// assertion, issue page loading, server access-log reading, the backlink count's hold,
-// count-box/first-shown inspection, count-work settling, and mark-function statistics.
-
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -95,26 +90,19 @@ export function issueListReads(
     });
 }
 
-/** How the server's log names a request's line (`accesslog.Message`). */
 const ACCESS_LOG_MESSAGE = "dispatch: request";
-/** How long a reader of the server's log waits for a request's line, and how often it reads. */
 const ACCESS_LOG_WAIT_MS = 5_000;
 const ACCESS_LOG_POLL_MS = 25;
-/** One `key=value` of a line of slog's text handler: a quoted value is a Go string literal. */
 const LOG_FIELD = /(?:^|\s)([\w.]+)=("(?:[^"\\]|\\.)*"|\S*)/g;
 
 /** One request's line of the server's access log (`accesslog.go`'s `write`). */
 export interface AccessLine {
-  /** `count_source` (`stored`, `live` or `none`) where the line holds one: an issue read. */
   readonly countSource: string | null;
-  /** `db_ms` and `db_calls`: the request's time in the database and the statements it sent. */
   readonly dbCalls: number;
   readonly dbMs: number;
   readonly elapsedMs: number;
   readonly method: string;
-  /** The escaped path, without the query. */
   readonly path: string;
-  /** The answer's status, or 499 where the client closed the request before its answer. */
   readonly status: number;
 }
 
@@ -124,8 +112,6 @@ export interface LoggedRequest {
   readonly path: string;
 }
 
-/** The server's text log, which the Job names in `DISPATCH_E2E_SERVER_LOG`. A case that reads it
- *  takes its time from the server's own line and from nothing else, so without it the case fails. */
 function serverLogPath(): string {
   const path = process.env.DISPATCH_E2E_SERVER_LOG;
   if (!path) {
@@ -153,7 +139,6 @@ export function accessLinesSince(offset: number): AccessLine[] {
     closeSync(fd);
   }
   const lines: AccessLine[] = [];
-  // A line still being written has no newline yet, so it is read the next time.
   for (const line of text.slice(0, text.lastIndexOf("\n") + 1).split("\n")) {
     const fields = new Map<string, string>();
     for (const [, key, raw] of line.matchAll(LOG_FIELD)) {
@@ -217,14 +202,11 @@ export async function awaitAccessLines(
     }
     if (taken.length === wanted.length) return { lines, taken };
     if (performance.now() >= deadline) {
-      // taken stops short of wanted here, so wanted[taken.length] is the request with no line.
       const missing = wanted[taken.length];
       throw new Error(
         `the server's log ${serverLogPath()} holds no line of ${missing?.method} ${missing?.path} written after byte ${offset} within ${ACCESS_LOG_WAIT_MS / 1000} s`
       );
     }
-    // A request's line is written after its answer, and nothing announces the write, so the log
-    // is read again after a short pause.
     await sleep(ACCESS_LOG_POLL_MS);
   }
 }
@@ -315,8 +297,6 @@ export async function countWorkQuiet(step: string): Promise<number> {
         `${step}: the backlink count work was not quiet within 30 s: the last read of the work left read ${read}`
       );
     }
-    // The server does its count work in the background and nothing announces its end, so the
-    // work left is read again after a short pause.
     await sleep(25);
   }
 }
@@ -329,15 +309,10 @@ export async function countWorkQuiet(step: string): Promise<number> {
  *  `DISPATCH_E2E_BASE_CATALOG` names. */
 export const AWAITED_MARK_STATS = process.env.DISPATCH_E2E_MARK_STATS === "1" && !AWAITED_ON_MAIN;
 
-/** The one file that holds the issue backlink count's catalog difference, which the c-write Job
- *  scripts run too. */
 const CATALOG_DIFFERENCE_SQL = fileURLToPath(
   new URL("./backlink-count-catalog-difference.sql", import.meta.url)
 );
 
-/** What the head's catalog adds or changes over the base's (`backlink-count-catalog-difference.sql`):
- *  the count's triggers, the distinct functions they run, whose `total_time` is the mark functions'
- *  time, what those call at any depth, and each failure. */
 interface CatalogDifference {
   readonly triggers: readonly {
     readonly relation: string;
@@ -350,17 +325,12 @@ interface CatalogDifference {
   readonly failures: readonly unknown[];
 }
 
-/** A psql meta-command's single-quoted argument: psql reads a doubled quote and a doubled
- *  backslash in one as one. */
 function psqlArgument(text: string): string {
   return `'${text.replaceAll("\\", "\\\\").replaceAll("'", "''")}'`;
 }
 
 let difference: Promise<CatalogDifference> | undefined;
 
-/** The catalog difference of this run's database over the base's listing, read once per process
- *  and printed once as its record. It rejects, naming them, where the difference fails, an empty
- *  difference among the failures, so no read of the mark functions times nothing. */
 function catalogDifference(): Promise<CatalogDifference> {
   difference ??= (async () => {
     const listing = process.env.DISPATCH_E2E_BASE_CATALOG;
@@ -384,15 +354,8 @@ function catalogDifference(): Promise<CatalogDifference> {
   return difference;
 }
 
-/** How long a read of the function counts waits first: a backend keeps its function counts until
- *  it flushes them into the shared statistics, at a transaction's end 1 s or more after its last
- *  flush and otherwise after 10 s idle (PostgreSQL 15 and later, `PGSTAT_MIN_INTERVAL` and
- *  `PGSTAT_IDLE_INTERVAL`), so a read is whole only once every backend has idled past 10 s. */
 const MARK_STATS_FLUSH_MS = 11_000;
 
-/** The calls, total time and own time in ms of each function the catalog difference lists, as the
- *  shared statistics count them, as one JSON object keyed by the function's signature. The total
- *  time holds the time of each function a mark function calls, which its own time leaves out. */
 function markStatsSql(functions: CatalogDifference["functions"]): string {
   return `select coalesce(json_object_agg(funcid::regprocedure::text, json_build_array(calls, total_time, self_time)), '{}')
   from pg_stat_user_functions where funcid = any ('{${functions.map(({ oid }) => oid).join(",")}}'::oid[])`;
@@ -410,8 +373,6 @@ export interface MarkStats {
 /** Reads the mark functions' counts once every backend has flushed the function counts it held. */
 export async function flushedMarkStats(): Promise<MarkStats> {
   const { functions } = await catalogDifference();
-  // Nothing announces a backend's flush of its function counts, so the read waits out the 10 s
-  // idle flush of a backend that ran a mark function less than 1 s after its last flush.
   await sleep(MARK_STATS_FLUSH_MS);
   return {
     counts: JSON.parse(await sql(markStatsSql(functions))) as MarkStats["counts"],
@@ -419,7 +380,6 @@ export async function flushedMarkStats(): Promise<MarkStats> {
   };
 }
 
-/** How long the read before a save waits for the mark functions to fall quiet. */
 const MARK_STATS_QUIET_MS = 5 * 60_000;
 
 /** Reads the mark functions' counts once no mark function has run for a whole flush interval: two

@@ -13,34 +13,16 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// backlinkMarksVersion is the first of the backlink count's migrations
-// (20261223220000_issue_backlink_counts), which creates the functions the fourteen after it run in
-// the triggers that mark each write of what the count reads, one counted relation each. The count's
-// migrations are the ones whose file name holds backlinkCountMigrationName.
 const backlinkMarksVersion = 20261223220000
 
-// backlinkCountMigrationName is the part of a file name every migration of the backlink count
-// holds, as the glob *_issue_backlink_*.up.sql reads it.
 const backlinkCountMigrationName = "_issue_backlink_"
 
-// migrationsBeforeTheBacklinkCount is the committed list of the migrations numbered below
-// backlinkMarksVersion, which the census leaves out; its header says how it is made again.
 const migrationsBeforeTheBacklinkCount = "testdata/migrations_before_the_backlink_count.txt"
 
-// backlinkMarkTrigger is a mark's insert trigger as a migration creates it, which names the
-// relation it marks: the counted relations are the ones a migration gives such a trigger.
 var backlinkMarkTrigger = regexp.MustCompile(`(?is)\bcreate\s+trigger\s+"?issue_backlink_mark_\w+_insert"?\s+after\s+insert\s+on\s+(?:only\s+)?(?:"?public"?\.)?"?(\w+)"?`)
 
-// backlinkMarkEveryIssueCall recognizes the standalone SELECT form migrations use, with a literal
-// reason. Matching the whole statement excludes quoted text, unexecuted bodies and filtered calls.
-// pgmigrate.Statements removes comments and the terminating semicolon before this match.
 var backlinkMarkEveryIssueCall = regexp.MustCompile(`(?s)^(?i:select)\s+(?:(?:(?i:public)|"public")\s*\.\s*)?(?:(?i:issue_backlink_mark_every_issue)|"issue_backlink_mark_every_issue")\s*\(\s*'(?:[^']|'')*'\s*\)$`)
 
-// The statement forms that change a relation's rows, or what its name holds, with no trigger of it
-// firing: a drop of it, a rename to or from its name, a change of a column's type (a rewrite, whose
-// USING can change a value and keep the type), and its triggers disabled; and, for the whole
-// migration, session_replication_role set, under which no ordinary trigger fires for any write.
-// The names are as the migration writes them; backlinkRelationName reads each.
 var (
 	backlinkDropTable      = regexp.MustCompile(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`)
 	backlinkRenameTable    = regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?([\w."]+)\s+rename\s+to\s+([\w."]+)`)
@@ -51,16 +33,11 @@ var (
 	backlinkReplicationOff = regexp.MustCompile(`(?is)\bsession_replication_role\b`)
 )
 
-// backlinkRelationName is a relation as a statement names it, as the count's relations are named:
-// lower case, with no public. qualifier and no quotes.
 func backlinkRelationName(written string) string {
 	name := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(written), `"`, ""))
 	return strings.TrimPrefix(name, "public.")
 }
 
-// backlinkChangesAType says statement, an alter table, changes a column's type: `alter [column] c
-// [set data] type`, where an alter with no `column` names the column, so `alter column type set
-// not null`, of a column named type, changes none.
 func backlinkChangesAType(statement string) bool {
 	for _, match := range backlinkAlterType.FindAllStringSubmatch(statement, -1) {
 		if match[1] != "" || !slices.Contains([]string{"column", "table"}, strings.ToLower(match[2])) {
@@ -70,7 +47,6 @@ func backlinkChangesAType(statement string) bool {
 	return false
 }
 
-// backlinkCountedRelations is every relation migrations give a mark trigger of, by name.
 func backlinkCountedRelations(migrations []pgmigrate.Migration) map[string]bool {
 	counted := map[string]bool{}
 	for _, migration := range migrations {
@@ -81,10 +57,6 @@ func backlinkCountedRelations(migrations []pgmigrate.Migration) map[string]bool 
 	return counted
 }
 
-// readMigrationsBeforeTheBacklinkCount reads migrationsBeforeTheBacklinkCount, lines of `#`
-// comments and file names, and fails t where a name is not a migration of migrations numbered
-// below backlinkMarksVersion: a list made before the count's migrations were numbered again, or
-// of another set.
 func readMigrationsBeforeTheBacklinkCount(t *testing.T, migrations []pgmigrate.Migration) map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile(migrationsBeforeTheBacklinkCount)
@@ -117,9 +89,6 @@ func readMigrationsBeforeTheBacklinkCount(t *testing.T, migrations []pgmigrate.M
 	return before
 }
 
-// backlinkStatementChanges is each counted relation statement changes: each it writes, alters,
-// drops, truncates or locks above a read (pgmigrate.TouchedTables), each it makes under a counted
-// name, and each a rename gives a counted name.
 func backlinkStatementChanges(statement string, counted map[string]bool) []string {
 	changed := map[string]bool{}
 	for _, name := range pgmigrate.TouchedTables(statement) {
@@ -142,8 +111,6 @@ func backlinkStatementChanges(statement string, counted map[string]bool) []strin
 	return slices.Sorted(maps.Keys(changed))
 }
 
-// backlinkStatementRewrites says what statement does to a counted relation that fires none of its
-// triggers, and "" where it does nothing of the kind.
 func backlinkStatementRewrites(statement string, counted map[string]bool) string {
 	for _, match := range backlinkDropTable.FindAllStringSubmatch(statement, -1) {
 		for _, written := range strings.Split(match[1], ",") {
@@ -171,10 +138,6 @@ func backlinkStatementRewrites(statement string, counted map[string]bool) string
 	return ""
 }
 
-// backlinkRewriteProblem is what the census finds wrong with a migration's text: "" where it
-// replaces or rewrites no counted relation, or where it calls issue_backlink_mark_every_issue
-// before its first statement that changes a counted relation and as its last statement; otherwise
-// what it rewrites and which call it lacks.
 func backlinkRewriteProblem(text string, counted map[string]bool) string {
 	statements := pgmigrate.Statements(text)
 	rewrites, replicationOff := "", false
@@ -260,8 +223,7 @@ func TestEveryMigrationThatRewritesACountedRelationMarksEveryIssue(t *testing.T)
 	}
 
 	for _, control := range []struct {
-		file string
-		// refusal is a word the census's problem must hold, "" for a file it admits.
+		file    string
 		refusal string
 	}{
 		{"marks-before-and-after.sql", ""},
@@ -302,7 +264,6 @@ func TestTheRewriteCensusCountsOnlyStandaloneMarkingCalls(t *testing.T) {
 	}
 	t.Run("standalone", func(t *testing.T) {
 		t.Parallel()
-		// Comments are SQL whitespace; a quoted reason can itself hold escaped quotes.
 		before := `select /* before the rewrite */ public.issue_backlink_mark_every_issue('the ''old'' keys')`
 		after := `SELECT "public"."issue_backlink_mark_every_issue"('the new keys')`
 		if problem := backlinkRewriteProblem(rewrite(before, after), counted); problem != "" {

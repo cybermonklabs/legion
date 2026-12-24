@@ -32,7 +32,6 @@ func TestTheOwedTextHookFindsTextPastNonTextPages(t *testing.T) {
 		t.Run(queue.Table(), func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			// No document settlement runs while the queue's order is held to the fixture below.
 			handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, settle: time.Hour})
 			issue := createInteractionIssue(t, handler, "OWED", "The text past the documents", "Before.")
 			comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "See dispatch://" + issue.Key + "."}, "alice")
@@ -53,8 +52,6 @@ func TestTheOwedTextHookFindsTextPastNonTextPages(t *testing.T) {
 				t.Fatalf("leave the earlier queue empty: %v", err)
 			}
 			const skipped = 2*reindexOwedTextListed + 1
-			// All rows tie on time. Artifacts sort before the comment by kind, and each page
-			// within the artifacts must also resume past its last UUID, not just its time.
 			if _, err := database.Pool.Exec(ctx, `
 				insert into `+queue.Table()+` (kind, id, enqueued_at)
 				select 'artifact', md5('reindex-owed-' || n::text)::uuid, $1
@@ -149,14 +146,8 @@ func TestTheNodeVisibilityHookKeepsAConcurrentWritersStateAndAttributes(t *testi
 	}
 }
 
-// backlinkHookLeaseNamespace is the first key every loop lease is taken under, duty's
-// leaseNamespace ("LOOP"): a check takes the sweep's lease itself in that two-key form, beside the
-// lease's hashtext, to hold it the way another process's sweep would.
 const backlinkHookLeaseNamespace int32 = 0x4C4F4F50
 
-// backlinkHookPool is the pool a check hands the process's count definition to make its sweep stop:
-// every statement goes to the pool beneath it, and a BeginTx fails while fail is set, so the sweep
-// stops at the first transaction it opens, its rank's.
 type backlinkHookPool struct {
 	refs.BacklinkPool
 	fail atomic.Bool
@@ -169,11 +160,6 @@ func (p *backlinkHookPool) BeginTx(ctx context.Context, options pgx.TxOptions) (
 	return p.BacklinkPool.BeginTx(ctx, options)
 }
 
-// backlinkHookRig is a server with the test hooks over a database of its own whose process holds
-// this build's count definition (Deps.BacklinkCounts) and the lease pool of its daily sweep
-// (Deps.BacklinkSweepLeases), with a worker of the definition the check passes itself, as no test
-// server runs the mark loop. Project ACME holds cited, which a comment on host cites, host, and
-// bystander, which nothing cites; the worker has counted every issue, and no fill has run.
 type backlinkHookRig struct {
 	handler    http.Handler
 	raw        *store.Store
@@ -218,8 +204,6 @@ func newBacklinkHookRig(t *testing.T) *backlinkHookRig {
 	return rig
 }
 
-// issue creates an issue of ACME titled title as alice and answers its key. Each title shares no
-// word with another, so no create is refused as a possible duplicate.
 func (r *backlinkHookRig) issue(t *testing.T, title string) string {
 	t.Helper()
 	created := dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "ACME", "title": title}, "alice")
@@ -229,8 +213,6 @@ func (r *backlinkHookRig) issue(t *testing.T, title string) string {
 	return decodeBody[model.Issue](t, created).Key
 }
 
-// settle passes the worker until it settles: no raw mark it has not taken and no issue mark of
-// its definition.
 func (r *backlinkHookRig) settle(t *testing.T) {
 	t.Helper()
 	refstest.SettleBacklinks(t, r.raw.Pool, func(ctx context.Context) error {
@@ -239,9 +221,6 @@ func (r *backlinkHookRig) settle(t *testing.T) {
 	}, r.definition)
 }
 
-// endFill runs the process's fill loop (refs.RunBacklinkFill) until the definition's fill has
-// ended, as a process's fill does after its start: the worker has counted every issue, so its
-// first round finds none to count and ends the fill.
 func (r *backlinkHookRig) endFill(t *testing.T) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -265,7 +244,6 @@ func (r *backlinkHookRig) endFill(t *testing.T) {
 	testwait.Receive(t, "the fill loop to return once its context ends", done)
 }
 
-// lines is every line of the definition's logger whose msg is msg, each as its attributes.
 func (r *backlinkHookRig) lines(t *testing.T, msg string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -277,7 +255,6 @@ func (r *backlinkHookRig) lines(t *testing.T, msg string) []map[string]any {
 	return lines
 }
 
-// backlinkHookSweepRecord is the sweep's record in the definition's row, each time zero where unset.
 type backlinkHookSweepRecord struct {
 	firstStarted, firstEnded, lastStarted, lastEnded time.Time
 }
@@ -302,7 +279,6 @@ func (r *backlinkHookRig) sweepRecord(t *testing.T) backlinkHookSweepRecord {
 	return record
 }
 
-// sweepPeriods is every row duty_passes holds of the sweep's lease, as its key and boundary.
 func (r *backlinkHookRig) sweepPeriods(t *testing.T) []string {
 	t.Helper()
 	rows, err := r.raw.Pool.Query(context.Background(), `

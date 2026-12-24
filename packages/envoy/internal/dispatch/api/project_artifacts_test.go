@@ -249,23 +249,12 @@ func TestTheProjectArtifactListKeepsASecondaryDocumentsApproval(t *testing.T) {
 	}
 }
 
-// projectOrderPlanProjects and projectOrderPlanArtifacts are the fixture of the project list's
-// tests of artifacts_project_order (seedProjectOrderArtifacts): each project holds a small share of
-// a table of many projects' artifacts. projectOrderPlanListed is how many of a project's artifacts
-// the list holds: all but its issues' specs.
 const (
 	projectOrderPlanProjects  = 40
 	projectOrderPlanArtifacts = 400
 	projectOrderPlanListed    = projectOrderPlanArtifacts - projectOrderPlanArtifacts/8
 )
 
-// seedProjectOrderArtifacts writes, through r, projectOrderPlanProjects projects of
-// projectOrderPlanArtifacts artifacts each and answers their keys. The artifacts are written with
-// the triggers off, as a restore writes them, the projects' interleaved as writes over time
-// interleave them: the list's statements read artifacts and its marks' tables, which no trigger of
-// an artifact's insert writes. Every fourth artifact is an issue's document, every second of those
-// its issue's spec, and each project's runs of five were created at one instant each, as one
-// write's are. The table is vacuumed and analyzed, as autovacuum leaves a table of this size.
 func seedProjectOrderArtifacts(t *testing.T, r *crossRankRig) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -304,8 +293,6 @@ func seedProjectOrderArtifacts(t *testing.T, r *crossRankRig) []string {
 	return projects
 }
 
-// listProjectOrderPage reads target, a page of a project's artifacts, through r as a marked request
-// whose statements r's trace records, and answers the page.
 func listProjectOrderPage(t *testing.T, r *crossRankRig, target string) page[json.RawMessage] {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -317,8 +304,6 @@ func listProjectOrderPage(t *testing.T, r *crossRankRig, target string) page[jso
 	return decodeBody[page[json.RawMessage]](t, response)
 }
 
-// projectOrderStatement is the statement of trace's request target whose text answers match, and
-// fails t where there is none.
 func projectOrderStatement(t *testing.T, trace *crossRankTrace, target string, match func(string) bool) *crossRankStatement {
 	t.Helper()
 	for _, statement := range trace.of(target) {
@@ -330,8 +315,6 @@ func projectOrderStatement(t *testing.T, trace *crossRankTrace, target string, m
 	return nil
 }
 
-// isProjectOrderCount and isProjectOrderPage tell the list's count and its page among the
-// statements a list of artifacts sends (answerArtifactList).
 func isProjectOrderCount(sql string) bool {
 	return strings.HasPrefix(strings.TrimSpace(sql), "select count(*) from artifacts where")
 }
@@ -375,9 +358,6 @@ func TestTheProjectArtifactListReadsItsCountAndPageThroughTheProjectOrderIndex(t
 	}
 }
 
-// projectOrderWithoutIndexes are the settings under which a read of artifacts reads no index: the
-// list's page then reads the table whole and sorts what it keeps, as it did before
-// artifacts_project_order.
 var projectOrderWithoutIndexes = []string{
 	"set local enable_indexscan = off", "set local enable_indexonlyscan = off", "set local enable_bitmapscan = off",
 }
@@ -434,9 +414,6 @@ func TestTheProjectArtifactListAnswersTheOrderItAnswersWithoutTheIndex(t *testin
 	}
 }
 
-// projectOrderPageIDs is the id of each row statement, a page statement of the list of project's
-// artifacts, answers for every page of 20 of project, in order, read with every index read off
-// (projectOrderWithoutIndexes).
 func projectOrderPageIDs(t *testing.T, r *crossRankRig, statement, project string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -473,16 +450,6 @@ func projectOrderPageIDs(t *testing.T, r *crossRankRig, statement, project strin
 	return ids
 }
 
-// requireProjectOrderRead holds plan, a plan of a project artifact list's count or page, to reading
-// artifacts through artifacts_project_order under a condition on project_key, and never by a
-// sequential scan; where ordered, the page's, to no sort above its read of that index, which
-// answers the page in its order; and where analyzed, run and measured, to reading no more rows of
-// artifacts than the project holds, every row a Filter or a recheck removed included
-// (explaintest.ScanReads), a Bitmap Index Scan's rows counted once, in the Bitmap Heap Scan that
-// reads them. The count may read the index alone, by an index-only scan, or the index and the heap
-// pages it names, by a bitmap heap scan: a vacuum marks a heap page all-visible only where every
-// transaction still open in the database sees each row on it, and the planner reads the heap for
-// the rest. subject names the plan in each failure.
 func requireProjectOrderRead(t *testing.T, keys *explaintest.IndexKeys, subject string, plan json.RawMessage, ordered, analyzed bool) {
 	t.Helper()
 	explaintest.LogPlan(t, subject, plan)

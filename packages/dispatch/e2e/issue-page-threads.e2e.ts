@@ -2038,9 +2038,6 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
-    // The cold load counts every request it sends, and each row's window holds the reads it
-    // sends to the read mark's alone: a count of the issue stored during either would add the
-    // reads its notice sends.
     await untilCountSettled(key);
 
     const plan = await page.context().newPage();
@@ -2243,8 +2240,6 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
   test.setTimeout(180_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
-    // Each cold load counts every request it sends: a count of the issue stored during it would
-    // add the reads its notice sends.
     await untilCountSettled(key);
     const held = await allFirstPages(key);
     expect(

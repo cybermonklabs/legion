@@ -10,13 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// issueReadBacks are the counts the seed reads back of each issue it shapes, each over the
-// issue's key as $1, named as the report prints them.
 var issueReadBacks = map[string]string{
 	"issue_artifacts": `select count(*) from artifacts where issue_key = $1`,
 	"issue_versions":  `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where a.issue_key = $1`,
 	"children":        `select count(*) from issues where parent_key = $1`,
-	// The subtree as refs.IssueDescendants walks it, to refs.IssueDepthCap.
 	"subtree_size": `with recursive walk (key, depth) as (
 		select key, 1 from issues where parent_key = $1
 		union select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < ` + strconv.Itoa(refs.IssueDepthCap) + `)
@@ -26,19 +23,13 @@ var issueReadBacks = map[string]string{
 		union select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < ` + strconv.Itoa(refs.IssueDepthCap) + `)
 		select coalesce(max(depth), 0) from walk`,
 	"blocked_issues": `select count(*) from issue_links where target_key = $1 and kind = 'blocked_by'`,
-	// Each ask's state as askNodeStateOf (api/ask_rows.go) reads it, the state
-	// listIssueAsksQueryOpen and its siblings pick by: the row's where the row names no node, else
-	// the newest answer_state its node holds while it asserts, else open.
-	"open_asks":     askStateCount("open"),
-	"answered_asks": askStateCount("answered"),
-	"resolved_asks": askStateCount("resolved"),
-	"own_comments":  `select count(*) from comments where issue_key = $1`,
-	"session_claim": `select count(*) from issues where key = $1 and claimed_by->>'kind' = 'session' and claimed_at is not null`,
-	// A person's claim is any claim no session holds: the seed's own names a user, and a claim the
-	// facts give is written as production's actor, whatever its kind.
-	"person_claim": `select count(*) from issues where key = $1 and claimed_by->>'kind' is distinct from 'session' and claimed_at is not null`,
-	"routed":       `select count(*) from issues where key = $1 and route is not null`,
-	// The issue.created event a read at a cut finds the issue by, at the issue's created_at.
+	"open_asks":      askStateCount("open"),
+	"answered_asks":  askStateCount("answered"),
+	"resolved_asks":  askStateCount("resolved"),
+	"own_comments":   `select count(*) from comments where issue_key = $1`,
+	"session_claim":  `select count(*) from issues where key = $1 and claimed_by->>'kind' = 'session' and claimed_at is not null`,
+	"person_claim":   `select count(*) from issues where key = $1 and claimed_by->>'kind' is distinct from 'session' and claimed_at is not null`,
+	"routed":         `select count(*) from issues where key = $1 and route is not null`,
 	"created_events": `select count(*) from events e join issues i on i.key = e.issue_key
 		where e.issue_key = $1 and e.type = 'issue.created' and e.created_at = i.created_at`,
 	"block_tuple_rows":   `select count(*) from graph_tuples where to_kind = 'issue' and to_id = $1 and from_kind = 'block'`,
@@ -52,7 +43,6 @@ var issueReadBacks = map[string]string{
 	"graph_edges_to_the_issue": `select count(*) from graph_edges where to_kind = 'issue' and to_id = $1`,
 }
 
-// askStateCount counts the issue's asks whose state askNodeStateOf reads as state.
 func askStateCount(state string) string {
 	return `select count(*) from asks a where a.issue_key = $1 and (case when a.node_kind is null then a.state else coalesce((
 		select f.to_id from (
@@ -61,22 +51,17 @@ func askStateCount(state string) string {
 			order by gt.kind, gt.seq desc) f where f.asserted offset 0), 'open') end) = '` + state + `'`
 }
 
-// itemLinkCount counts the links into the issue at a current block of an item of kind, the item
-// arm of the backlink count (itemBlockLinks, itemBlockCurrent).
 func itemLinkCount(kind string) string {
 	return `select count(*) from ` + kind + `_block_refs r join ` + kind + `_blocks b on b.` + kind + `_id = r.` + kind +
 		`_id and b.block_id = r.block_id where r.to_kind = 'issue' and r.to_id = $1 and b.position is not null`
 }
 
-// uncheckedCounts are the counts of issueReadBacks no number of a shape states, each with why.
 var uncheckedCounts = map[string]string{
 	"graph_edges_to_the_issue": "graph_edges is a view of many arms - the mentions, the children, the blocking link, " +
 		"the carried block links block_ref_listed lists, each item kind's current block links and more - and which " +
 		"of the seed's rows each arm lists is the view's rule, not a count of the shape",
 }
 
-// ownedCounts is, for each issue key, the artifacts every shape gives it and the versions the
-// seed writes of them (the newest of a text target left to the run's writes).
 type ownedCounts map[string]struct{ artifacts, versions int }
 
 func newOwnedCounts(shapes []Shape) ownedCounts {
@@ -100,7 +85,6 @@ func newOwnedCounts(shapes []Shape) ownedCounts {
 	return owned
 }
 
-// writtenVersions is how many versions the SQL seed writes of a.
 func (a Artifact) writtenVersions() int {
 	if a.TextTarget {
 		return a.Versions - 1
@@ -108,8 +92,6 @@ func (a Artifact) writtenVersions() int {
 	return a.Versions
 }
 
-// wantCounts is each count of issueReadBacks the shape implies, the issue's artifacts and their
-// versions as every shape gives them (owned).
 func wantCounts(shape Shape, owned ownedCounts) map[string]int64 {
 	tree := shape.subtree()
 	claim := func(kind string) int64 {
@@ -153,7 +135,6 @@ type IssueCounts struct {
 	Counts map[string]int64 `json:"counts"`
 }
 
-// readIssueCounts reads every count of issueReadBacks of the issue key.
 func readIssueCounts(ctx context.Context, q queryer, key string) (map[string]int64, error) {
 	counts := map[string]int64{}
 	for _, name := range slices.Sorted(maps.Keys(issueReadBacks)) {
@@ -166,8 +147,6 @@ func readIssueCounts(ctx context.Context, q queryer, key string) (map[string]int
 	return counts, nil
 }
 
-// countMismatches is a line for each count of counts that differs from want, or that want holds
-// and counts lacks.
 func countMismatches(key string, counts, want map[string]int64) []string {
 	var lines []string
 	for _, name := range slices.Sorted(maps.Keys(want)) {
@@ -189,8 +168,6 @@ func countMismatches(key string, counts, want map[string]int64) []string {
 	return lines
 }
 
-// refKey is the address of an artifact (artifacts.ref_key): agent/<session>/<slug> for a
-// session's, <owner>/<slug> for any other.
 func refKey(ownerKind, owner, slug string) string {
 	if ownerKind == ownerSession {
 		return "agent/" + owner + "/" + slug
@@ -198,11 +175,6 @@ func refKey(ownerKind, owner, slug string) string {
 	return owner + "/" + slug
 }
 
-// artifactMismatches is a line for each artifact of the shapes the database does not hold as
-// the shapes give it: of its kind, with the versions the seed writes of it, its stored version
-// count (its row of artifact_version_counts, where the schema holds the table and the artifact a
-// row) equal to them; and for each served file version whose row is not its size, or holds bytes
-// where production's are an object, or none where they are in the row.
 func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]string, error) {
 	var refs, kinds, servedRefs, servedSources []string
 	var versions, servedNumbers []int
@@ -224,9 +196,6 @@ func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]strin
 			}
 		}
 	}
-	// artifact_version_counts is migration 20261203071000's: a database seeded at an earlier schema
-	// (ISSUE_SHAPE_MIGRATE_THROUGH) holds no such table. An artifact with no row there has a count
-	// not stored yet, which every reader counts with count(*), so only a stored count can differ.
 	var countKept bool
 	if err := q.QueryRow(ctx, `select to_regclass('artifact_version_counts') is not null`).Scan(&countKept); err != nil {
 		return nil, fmt.Errorf("read whether the schema keeps version counts: %w", err)

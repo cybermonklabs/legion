@@ -47,11 +47,6 @@ import { SELECTORS as NODE_SELECTORS } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 
-// ---------------------------------------------------------------------------
-// 1. Timing case (holds the head's issue read; records main's beside it)
-// ---------------------------------------------------------------------------
-
-// SLOW(>=2s): a fresh context per large issue and page, twenty loads of the corpus's large issues.
 test.describe("the issue read is within 200 ms at the server", () => {
   test.use({
     corpusCountState: process.env.DISPATCH_E2E_CORPUS_MAIN === "1" ? "any" : "stored",
@@ -61,7 +56,6 @@ test.describe("the issue read is within 200 ms at the server", () => {
     browser,
     page,
   }, testInfo) => {
-    // Twenty loads of the corpus's large issues, each in a context of its own.
     test.setTimeout(300_000);
     const width = await assertProjectViewport(page, testInfo);
     const onMain = process.env.DISPATCH_E2E_CORPUS_MAIN === "1";
@@ -83,9 +77,6 @@ test.describe("the issue read is within 200 ms at the server", () => {
           const path = `/api/v1/issues/${issue}`;
           const isIssueRead = (res: Response) =>
             res.request().method() === "GET" && new URL(res.url()).pathname === path;
-          // Each read of the issue the page has had answered by the time the log is read has a
-          // line the read waits for, so the slowest of them is not missed for a line not yet
-          // written.
           let answered = 0;
           tab.on("response", (res) => {
             if (isIssueRead(res)) answered += 1;
@@ -99,7 +90,6 @@ test.describe("the issue read is within 200 ms at the server", () => {
             offset,
             Array.from({ length: Math.max(1, answered) }, () => ({ method: "GET", path }))
           );
-          // The page may send more than one read of the issue; the check holds the slowest.
           const slowest = lines
             .filter((line) => line.method === "GET" && line.path === path)
             .reduce<AccessLine | undefined>(
@@ -122,7 +112,6 @@ test.describe("the issue read is within 200 ms at the server", () => {
               width,
             })
           );
-          // main's read is recorded beside the head's and held to nothing.
           if (!onMain) {
             expect
               .soft(
@@ -138,10 +127,6 @@ test.describe("the issue read is within 200 ms at the server", () => {
     }
   });
 });
-
-// ---------------------------------------------------------------------------
-// 2. Each page's read carries its own form
-// ---------------------------------------------------------------------------
 
 test("each page's read carries its own form @corpus @phone", async ({
   browser,
@@ -178,10 +163,6 @@ test("each page's read carries its own form @corpus @phone", async ({
   await checkForm("today", "stored_or_live");
   await checkForm("new", "stored");
 });
-
-// ---------------------------------------------------------------------------
-// 3. Cold cache: whole app shell mounted (recents hook included), default + Dashboard
-// ---------------------------------------------------------------------------
 
 test("with a cold cache, no read of the page's issue leaves either page without its form @corpus @phone", async ({
   browser,
@@ -235,10 +216,6 @@ test("with a cold cache, no read of the page's issue leaves either page without 
   }
 });
 
-// ---------------------------------------------------------------------------
-// 4. Today's header shows Referenced by (N) with the stored count at first drawing
-// ---------------------------------------------------------------------------
-
 test("today's header shows Referenced by (N) with the stored count at the first drawing @corpus @phone", async ({
   corpus,
   page,
@@ -247,11 +224,8 @@ test("today's header shows Referenced by (N) with the stored count at the first 
   const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
   const reads = watchApiRequests(page);
   const pill = '[data-referenced-by-control="pill"]';
-  // The pill's name in the first frame that shows it, recorded from the page's load on, before
-  // Details opens it.
   const firstShown = await watchFirstShownCount(page, pill);
   await openIssueOnPage(page, PRIMARY_ISSUE, "today");
-  // Today's header draws Referenced by in its Details, which the reader opens.
   await openIssueDetails(page);
 
   const control = page.locator(pill);
@@ -269,10 +243,6 @@ test("today's header shows Referenced by (N) with the stored count at the first 
   ).toEqual([]);
 });
 
-// ---------------------------------------------------------------------------
-// 5. New page's margin shows the issue's count at the first drawing with no list read
-// ---------------------------------------------------------------------------
-
 test("the new margin shows the issue's count at the first drawing with no list read @corpus @phone", async ({
   corpus,
   page,
@@ -281,8 +251,6 @@ test("the new margin shows the issue's count at the first drawing with no list r
   const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
   const reads = await watchLoad(page);
   const margin = '[data-referenced-by-control="margin"]';
-  // The margin row's name in the first frame that shows it, recorded from the page's load on,
-  // before Details opens it.
   const firstShown = await watchFirstShownCount(page, margin);
   await openIssueOnPage(page, PRIMARY_ISSUE, "new");
   await openDetails(page);
@@ -305,10 +273,6 @@ test("the new margin shows the issue's count at the first drawing with no list r
   ).toEqual([]);
 });
 
-// ---------------------------------------------------------------------------
-// 6. Unfilled issue: today's live count; new margin null then fills in same box
-// ---------------------------------------------------------------------------
-
 test.describe("an unfilled issue", () => {
   const heldIssue =
     process.env.DISPATCH_TEST_BACKLINK_HOLD_ISSUES?.split(",")[0]?.trim() || PRIMARY_ISSUE;
@@ -325,19 +289,16 @@ test.describe("an unfilled issue", () => {
   }, testInfo) => {
     const width = await assertProjectViewport(page, testInfo);
 
-    // Require through psql that the held issue has no part '' row of the head's definition.
     const storedBefore = await readStoredCounts([heldIssue]);
     expect(storedBefore[heldIssue]?.stored, `${heldIssue} must start unfilled`).toBe(false);
     const expectedCount = await corpus.queryQNull(heldIssue);
 
-    // 1. Today's page answers the live count equal to Q(NULL) / main's count.
     await openIssueOnPage(page, heldIssue, "today");
     await openIssueDetails(page);
     const todayControl = page.locator('[data-referenced-by-control="pill"]');
     await expect(todayControl).toBeVisible();
     await expect(todayControl).toHaveAccessibleName(`Referenced by (${expectedCount})`);
 
-    // 2. New page answers null, draws "Referenced by" with no number, box reserved.
     const newCtx = await browser.newContext({
       viewport: { height: width === 390 ? 844 : 900, width },
     });
@@ -367,7 +328,6 @@ test.describe("an unfilled issue", () => {
       await expect(marginControl).toHaveAccessibleName("Referenced by");
       const boxBefore = await countBoxRect(newPage, "margin");
 
-      // 3. Release the hold and time the fill's arrival without reloading the page.
       const releaseAt = performance.now();
       await releaseBacklinkHold();
       await expect(marginControl).toHaveAccessibleName(`Referenced by (${expectedCount})`, {
@@ -396,18 +356,9 @@ test.describe("an unfilled issue", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 7. Issue count 5 and list 1 stay apart (on issues the case makes)
-// ---------------------------------------------------------------------------
-
 test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) => {
   await assertProjectViewport(page, testInfo);
 
-  // A dedicated project and issue, so the corpus issues' counts are untouched. A new issue counts
-  // its own spec.md (an `attached_to` edge: the base statement's arm over `artifacts`), which
-  // its Referenced by list shows; 4 comments on the issue that cite it add 4 to the count, while
-  // the new page's list leaves out the issue's own comments (`listedEdges` in ReferencedBy.tsx).
-  // So the issue's count is 5 and its list holds 1 row.
   const projectKey = `CNT${Math.floor(100 + Math.random() * 899)}`;
   await createProject({ key: projectKey, name: `Count 5 List 1 ${projectKey}` });
   const target = await createIssue({
@@ -423,7 +374,6 @@ test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) 
     await createComment(target.key, { body: `Self citation ${i} to dispatch://${target.key}.` });
   }
 
-  // Wait for the background worker to store the count of 5.
   await expect
     .poll(async () => (await readStoredCounts([target.key]))[target.key]?.count, {
       timeout: 30_000,
@@ -438,27 +388,17 @@ test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) 
   await expect(control).toBeVisible();
   await expect(control).toHaveAccessibleName("Referenced by (5)");
 
-  // Open the Referenced by list and verify its own row count (1) stays apart from the issue count (5).
   await control.click();
   const listCount = page.getByTestId("referenced-by-list-count");
   await expect(listCount).toHaveText("1 reference listed");
   await expect(control).toHaveAccessibleName("Referenced by (5)");
 });
 
-// ---------------------------------------------------------------------------
-// 8. ThreeFormsOneSession: today's page, new page, and Inbox in one session
-// ---------------------------------------------------------------------------
-
 test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) => {
   await assertProjectViewport(page, testInfo);
 
-  // Seed a thread on PRIMARY_ISSUE that bob started, alice replied in and bob answered: one of
-  // alice's own threads, which the Inbox lists and opens in its thread body (`ThreadBody.tsx`'s
-  // CommentThreadBody), as `inbox-quoted-range.e2e.ts` seeds one. The comments are the issue's
-  // own, which its count holds, so the count is read once the worker has stored it.
   const thread = await createComment(
     PRIMARY_ISSUE,
-    // Words with no issue key in them: a key in a body is drawn as its issue's name.
     { body: "Inbox thread check of the three forms." },
     { login: "bob" }
   );
@@ -477,7 +417,6 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
 
   const reads = await watchLoad(page);
 
-  // 1. Today's issue page sends stored_or_live.
   await expectNothingLater(page, reads, () => openIssueOnPage(page, PRIMARY_ISSUE, "today"));
   const todayIssueReads = reads.requests
     .filter((r) => r.method === "GET")
@@ -491,7 +430,6 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
     `Referenced by (${expectedCount})`
   );
 
-  // 2. Switch to the new issue page in the same browser session -> sends stored.
   reads.reset();
   await page.evaluate(() => {
     window.localStorage.setItem("dispatch.issue.page:alice", "outline");
@@ -508,13 +446,9 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
     true
   );
 
-  // 3. Open the thread in the Inbox in the same browser session, by the address its row has
-  //    (`?item=`, as `inbox-quoted-range.e2e.ts` opens one) -> sends no option and draws no
-  //    ReferencedByCountControl.
   reads.reset();
   await expectNothingLater(page, reads, async () => {
     await page.goto(`/?item=${encodeURIComponent(replyRowId(thread.id))}`);
-    // The pane draws the thread's first words twice at 390 px: in its heading and in the comment.
     await expect(
       inboxPane(page).getByText("Inbox thread check of the three forms.").first()
     ).toBeVisible();
@@ -534,10 +468,6 @@ test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) =
   await expect(page.locator("[data-referenced-by-control]")).toHaveCount(0);
 });
 
-// ---------------------------------------------------------------------------
-// 9. Count control keeps its box when the number arrives or changes
-// ---------------------------------------------------------------------------
-
 test("the count's control keeps its box when the number arrives or changes @corpus @phone", async ({
   browser,
   corpus,
@@ -546,14 +476,12 @@ test("the count's control keeps its box when the number arrives or changes @corp
   const width = await assertProjectViewport(page, testInfo);
   const beforeCount = await corpus.queryQNull(PRIMARY_ISSUE);
 
-  // Today's header pill before and after a live increment.
   await openIssueOnPage(page, PRIMARY_ISSUE, "today");
   await openIssueDetails(page);
   const pill = page.locator('[data-referenced-by-control="pill"]');
   await expect(pill).toHaveAccessibleName(`Referenced by (${beforeCount})`);
   const pillBefore = await countBoxRect(page, "pill");
 
-  // New page margin in a second context before and after the same increment.
   const newCtx = await browser.newContext({
     viewport: { height: width === 390 ? 844 : 900, width },
   });
@@ -592,10 +520,6 @@ test("the count's control keeps its box when the number arrives or changes @corp
     await newCtx.close();
   }
 });
-
-// ---------------------------------------------------------------------------
-// 10. Layout shift is at most 0.1 at both widths
-// ---------------------------------------------------------------------------
 
 test("the load's layout shift is at most 0.1 @corpus @phone", async ({
   browser,
@@ -645,12 +569,6 @@ test("the load's layout shift is at most 0.1 @corpus @phone", async ({
   expect(await measureCls("new")).toBeLessThanOrEqual(0.1);
 });
 
-// ---------------------------------------------------------------------------
-// 11. Against main's server, each page reads the issue once more after the refusal
-// ---------------------------------------------------------------------------
-
-/** One read of the issue that a page sent, in the order it sent them: the count form it carried,
- *  or null for none, its status, and the `code` or `referenced_by_count` of its answer. */
 interface IssueRead {
   readonly code: unknown;
   readonly count: unknown;
@@ -665,7 +583,6 @@ test.describe("against a server of the base", () => {
   );
   test.use({ corpusCountState: "any" });
 
-  // SLOW(>=2s): a cold load of each page of the corpus's large issue, each in a context of its own.
   test("against a server of the base, each page reads the issue once more and draws what that read answers @corpus @phone", async ({
     browser,
     page,
@@ -673,9 +590,6 @@ test.describe("against a server of the base", () => {
     const width = await assertProjectViewport(page, testInfo);
     const path = `/api/v1/issues/${PRIMARY_ISSUE}`;
 
-    // main's server refuses each page's stored form, `ownForm`. A cold load of the page then reads
-    // the issue once more, in `fallback`, and no more: one read in its own form answered 400, then
-    // one answered 200, whose count `expectDrawn` holds the drawing to.
     const expectOneMoreRead = async (
       pageKind: IssuePageKind,
       ownForm: string,

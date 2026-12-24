@@ -393,11 +393,6 @@ func VisibilityArg(who model.Actor) any {
 	return graphstore.ActingCredential(who)
 }
 
-// backlinkCredentialActors is one actor of each branch of graphstore's author rule, in the order
-// provedAuthor takes them: a person, whose login the rule canonicalizes; a session or a personal
-// token that carries its owner; a session the broker proved and nobody owns; a session a body
-// named beside the workload a service-account token proved; a session a body named and nothing
-// proved; and no credential at all.
 var backlinkCredentialActors = map[string]model.Actor{
 	"canonical-person":       {Kind: "user", ID: " Ada@Example.com "},
 	"owned-session":          {Kind: "session", ID: "session-owned", Owner: new(" Ada@Example.COM")},
@@ -407,8 +402,6 @@ var backlinkCredentialActors = map[string]model.Actor{
 	"no-credential":          {},
 }
 
-// backlinkCredentials is the credential VisibilityArg binds for each of backlinkCredentialActors,
-// as its JSON text, and null for one that binds none.
 func backlinkCredentials() map[string]any {
 	credentials := make(map[string]any, len(backlinkCredentialActors))
 	for name, actor := range backlinkCredentialActors {

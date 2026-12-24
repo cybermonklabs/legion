@@ -60,17 +60,10 @@ import { watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
 import { watchApiRequests } from "./traffic";
 
-/** How long the page must have had nothing in flight, with its API requests held, before a turn's
- *  reset leaves it. */
 const RESET_QUIET_MS = 100;
 
 const AWAITED_SAVE_RUNS = 10;
 
-// SLOW(>=2s): ten runs (in turns, the runs the schedule gives the side), each making what its act
-// needs, loading the page over the corpus's large issues and reading the corpus by psql around the
-// act, with every corpus issue checked before each run after the first.
-// On main (DISPATCH_E2E_CORPUS_MAIN=1) the corpus holds no stored count, so the cases hold no count
-// state of it, as the timing case does on main.
 test.describe("awaited saves", () => {
   test.use({ corpusCountState: AWAITED_ON_MAIN ? "any" : "stored" });
 
@@ -79,36 +72,24 @@ test.describe("awaited saves", () => {
       corpus,
       page,
     }, testInfo) => {
-      // With DISPATCH_E2E_TURNS the case takes turns with the other side's (`awaited-turns.ts`).
       const turns = turnsFromEnvironment();
       test.setTimeout(turns === undefined ? 600_000 : TURNS_TEST_TIMEOUT_MS);
       let restore: (() => Promise<void>) | undefined;
       try {
-        // Count the live socket's notices inside each timed window: today's page may read
-        // its issue once more for each notice.
         const liveSockets = watchLiveSockets(page);
-        // What the page has in flight, from before it loads anything, so an act's `after` can wait
-        // for the page to go quiet (`removeUpload`).
         const traffic = watchApiRequests(page);
         await installFocusLog(page);
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
         const isolateTurns = row.id === "answer-decline-clarify-ask";
-        // The server log's offset after the reset of this side's turn before, from which its next
-        // turn reads that the turn before left no failed request in the log.
         let resetAt: number | undefined;
         if (pageKind === "new") await withIssuePage(page.context(), "alice");
-        // Today's request window ends no earlier than the event feed's 100 ms batch flush after
-        // the act. Observe that flush on every document load of today's page, identically on both
-        // `main`'s and the head's untouched web bundles.
         if (pageKind === "today") await installEventFeedFlushWatcher(page);
 
         const beforeRuns = await largeIssueArms();
         restore = await act.beforeRuns?.();
         await recordMoves(corpus, `${row.act}'s preparation`, beforeRuns, NOTHING);
-        // The head's count work for the preparation, and any fill or sweep its server started,
-        // ends before the first turn, so none of it runs under main's runs.
         if (!AWAITED_ON_MAIN) await countWorkQuiet(`${row.act}'s preparation`);
         await turns?.ready();
         const runs = turns?.runs ?? soloRuns(AWAITED_SAVE_RUNS);
@@ -142,40 +123,20 @@ test.describe("awaited saves", () => {
           const before = await recordMoves(corpus, `run ${run}'s setup`, atStart, prepared.setup);
           const target = prepared.target ?? PRIMARY_ISSUE;
           const beforeQ = await corpus.queryQNull(target);
-          // Every untimed wait of the run comes here, before `ready`, whose steps are the act's
-          // last before the measurement's setup and its input, so no wait gives the server time to
-          // settle by itself what `ready` wrote (`PreparedAct.ready`, `changedBySave`). A mark the
-          // preparation wrote is counted before the click, so its count work is not timed with the
-          // save.
           const quietBeforeMs = AWAITED_ON_MAIN
             ? null
             : await countWorkQuiet(`${name} before the click`);
-          // Sample the mark functions' counts before the save, once they fall quiet. Warm-up runs
-          // skip this sampling but still check that the save completed and produced measurements.
           const marksBefore =
             AWAITED_MARK_STATS && scheduled.set !== "warm"
               ? await quietMarkStats(`${name} before the click`)
               : null;
           let preparationQuiet: PreparationQuiet | undefined;
           if (pageKind === "today") {
-            // Both servers' pages reach the act's last steps, and its click, with the refresh
-            // scheduler in the same state: a second past the preparation's last fetch, so the
-            // flush defers no read on one side that it sends at once on the other.
             preparationQuiet = await awaitPreparationQuiet(page);
           }
           await prepared.ready?.();
-          // The new page's Request changes is held to three limits read in the page's own clock
-          // (`PageClock`), whose recorder starts here, untimed.
           await prepared.pageClock?.install();
 
-          // The API requests the page sends inside the request window, each with when it was sent
-          // and how long its answer took, so a slow run names what it waited for. For today's
-          // page, the request window stays open past the drawn result until the
-          // later of two points: the event feed's 100 ms batch carrying the act's last event has
-          // flushed and every `/api/` read it started has answered, and 2,000 ms after
-          // the click (`REQUEST_WINDOW_FLOOR_MS`). The watchers stay on for the trace past the
-          // window's end, whose requests the record names (`after_requests`) and the run does not
-          // count.
           const sent: WindowApiRequest[] = [];
           const inFlight = new Set<Request>();
           const finishedAt = new Map<Request, number>();
@@ -212,22 +173,12 @@ test.describe("awaited saves", () => {
           let saveMs = 0;
           let marks: MarksSpent | null = null;
           let requestWindow: RequestWindowRecord | undefined;
-          // The page's own watch of the act's drawn result, installed untimed as the last step
-          // before the timed span (`drawn-watch.ts`).
           const watch = await watchDrawn(page, name, prepared.drawnWhen);
-          // Today's flush is measured on the page's own clock from the click: the browser's
-          // monotonic clock, sampled as the install's last step and so right before `started`.
           const clickPageNow = pageKind === "today" ? watch.installedAt : 0;
           const started = performance.now();
           try {
             await prepared.save();
-            // The act's time, for every act on both pages and both servers: from its input
-            // event's own `timeStamp` to the frame that draws its result, both stamped by the
-            // page's own clock, and read with no poll.
             stamps = await watch.read();
-            // The act's own locator expects, which resolve at once now, and then the watch's
-            // condition once more, so a condition that drifted from them fails the run. Node's
-            // time to them is recorded (`playwright_ms`) and decides nothing.
             await prepared.drawn();
             playwrightMs = performance.now() - started;
             await watch.agree();
@@ -236,8 +187,6 @@ test.describe("awaited saves", () => {
               detachRequestWatchers();
             }
             clock = await prepared.pageClock?.read();
-            // The save's time is its writes' time at the server: each write the window sent, read
-            // from the server's own line of it.
             const writes = sent
               .map(({ request }) => ({
                 method: request.method(),
@@ -256,16 +205,10 @@ test.describe("awaited saves", () => {
             const access = await awaitAccessLines(logOffset, writes);
             taken = access.taken;
             saveMs = taken.reduce((sum, line) => sum + line.elapsedMs, 0);
-            // Read the act's last event right after the save's HTTP write commits, so a later
-            // unrelated event cannot move the target id.
             const actLastEventId =
               pageKind === "today"
                 ? BigInt((await sql("select coalesce(max(id), 0) from events")).trim())
                 : 0n;
-            // Today's request window closes here, before the mark functions' 11 s statistics
-            // wait below, so that wait adds no request to the head's window that main's lacks.
-            // The live socket's notices are counted to the window's end, not through the trace
-            // past it.
             if (pageKind === "today") {
               requestWindow = await awaitEventFeedFlush({
                 actLastEventId,
@@ -282,16 +225,11 @@ test.describe("awaited saves", () => {
               });
               detachRequestWatchers();
             }
-            // The mark functions' counts after the save, read before the Q(NULL) poll, the moves'
-            // record and `after()`, which write too, so what they spent is the save's and what the
-            // server did for it in the wait.
             marks = marksBefore === null ? null : marksSpent(marksBefore, await flushedMarkStats());
           } finally {
             detachRequestWatchers();
           }
           const elapsedMs = stamps.drawn_at - stamps.input_at;
-          // Today's run counts the requests that start by its window's end: the watchers stayed
-          // on through the trace past it, whose requests the record names apart.
           const windowEndMs = requestWindow?.window_end_ms;
           const requests = sent
             .filter(({ at }) => windowEndMs === undefined || at - started <= windowEndMs)
@@ -299,8 +237,6 @@ test.describe("awaited saves", () => {
               const took = entry.request.timing().responseEnd;
               return `${windowRequestLine(entry, started)} ${took < 0 ? "unanswered" : `${Math.round(took)}ms`}`;
             });
-          // A count Dispatch derives after the write's answer, as a document's settlement does, is
-          // read until it lands.
           await expect
             .poll(() => corpus.queryQNull(target), {
               message: `AwaitedSave/${pageKind}/${row.act} run ${run} must change Q(NULL) of ${target}`,
@@ -314,8 +250,6 @@ test.describe("awaited saves", () => {
           if (prepared.afterMoves !== undefined) {
             await recordMoves(corpus, `run ${run}'s after`, acted, prepared.afterMoves);
           }
-          // The turn passes once the head's count work for this run is done, so none of it slows
-          // the other side's save.
           if (!AWAITED_ON_MAIN) await countWorkQuiet(`${name} after the run`);
           const pageIssue = /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null;
           if (isolateTurns) {
@@ -379,14 +313,9 @@ test.describe("awaited saves", () => {
             })
           );
           if (clock !== undefined) requireClockValues(name, clock);
-          // Warm-up runs skip the latency limits but still check that the save completed and
-          // produced measurements. The Job compares main's saves with main's own times and
-          // today's page with main's requests and click-to-draw time. The latency limits apply
-          // only to timed runs on the new page.
           if (AWAITED_ON_MAIN || scheduled.set === "warm" || pageKind === "today") {
             continue;
           }
-          // Soft, so every run is measured and printed before the case fails.
           if (clock === undefined) {
             expect
               .soft(

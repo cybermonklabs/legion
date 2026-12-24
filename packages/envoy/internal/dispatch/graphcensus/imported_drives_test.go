@@ -261,12 +261,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindLens, graphstore.AttributeState}:     {graphstore.KindLens},
 		},
 	}, {
-		// The test hook's physical removal (POST /api/v1/artifacts/{id}/_test/remove, on the rig's
-		// test hooks) of a document of the issue, made just before by typing a title, with alice's
-		// trade-off lens on it: its node stated gone, which the term artifact_removed counts, and
-		// the lens, stale once the row it recorded is deleted, stated gone in the removal's own write
-		// of the stale lenses on the document (refs.StaleLensesOn), whose state tuple the term lens
-		// counts.
 		Name: "api/artifact_removal_hook.go#removeTestArtifact", Database: r.database,
 		Sites: []string{"api/artifact_removal_hook.go#removeTestArtifact", "api/server.go#appendCausingEvent"},
 		Ready: func(t *testing.T) {
@@ -404,9 +398,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: newBlockCounted,
 	}, {
-		// The test hook that restates a node's visibility, here that of a constraint the drive
-		// writes under the issue first (a kind the store takes at either visibility), to the
-		// visibility it does not have: it writes the node again and appends that one attribute.
 		Name: "api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility", Database: r.database,
 		Sites: []string{"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility"},
 		Ready: func(t *testing.T) {

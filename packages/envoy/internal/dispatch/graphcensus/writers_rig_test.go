@@ -56,10 +56,7 @@ type writersRig struct {
 	database  *store.Store
 	documents *docs.Service
 	handler   http.Handler
-	// hooks is the same API with its test hooks mounted (Deps.TestHooksEnabled), for the writers
-	// of the register that are hooks' (setNodeVisibility, removeTestArtifact); the rig's own server
-	// mounts none, as a deployment's does not.
-	hooks http.Handler
+	hooks     http.Handler
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
 	// answer.
 	arrived chan struct{}
@@ -231,7 +228,6 @@ func (r *writersRig) requestForRun(t *testing.T, run, method, target string, bod
 	return r.requestTo(t, r.handler, run, method, target, body, login, want)
 }
 
-// requestTo is requestForRun sent to handler: the rig's server, or its test hooks' (hooks).
 func (r *writersRig) requestTo(t *testing.T, handler http.Handler, run, method, target string, body any, login string, want int) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(body)

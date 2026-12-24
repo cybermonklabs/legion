@@ -585,11 +585,6 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 		})
 	})
 	family("StoredBacklinkCount", func(recorder *recordingQueryer, record recordCall) {
-		// The stored read of an issue's backlink count (backlink_store.go), sent alone and as the
-		// last column of an issue row's statement queued in a batch, under a definition no row
-		// names, so it answers none: the statement is what the census reads. The row here is the
-		// key alone, so the queued statement holds nothing beside the stored read for the rule to
-		// judge; it is recorded as QueueBacklinkCounts' is, and the batch sent.
 		record("ReadStoredBacklinkCount", "ReadStoredBacklinkCount of CORE-1", func() error {
 			_, err := ReadStoredBacklinkCount(ctx, recorder, "CORE-1", "no-such-definition", who)
 			return err

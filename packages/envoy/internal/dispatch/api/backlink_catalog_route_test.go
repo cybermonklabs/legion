@@ -10,19 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The route's half of refs's checks of a catalog change (refs, backlink_definition_test.go):
-// refs holds the stored read and the live statement across each migration, and these hold the
-// issue read that sends them, GET /api/v1/issues/{key} in each form, with its answer and its
-// access-log line's count_source. Each case is a process of this build that holds its definition
-// with every issue counted but for one comment naming cited (newBacklinkFormRig, citeUncounted),
-// so cited's stored count, one below its Q(NULL), is told from its live count; no identity loop
-// runs, so the process keeps the definition it registered across the migration, as a process does
-// until its identity loop refreshes.
-
-// requireRouteMisses holds cited's reads after a migration that turns the definition's stored
-// counts into misses: the new page's form answers null, sends no count statement and logs
-// count_source=none; today's page's form answers Q(NULL) through the live statement, in its second
-// batch, and logs count_source=live.
 func requireRouteMisses(t *testing.T, rig *backlinkFormRig, logged *logBuffer, when string) {
 	t.Helper()
 	q := rig.q(t, rig.cited)
@@ -35,9 +22,6 @@ func requireRouteMisses(t *testing.T, rig *backlinkFormRig, logged *logBuffer, w
 	}
 }
 
-// requireRouteKeeps holds cited's reads after a migration that changes nothing the count reads:
-// both forms answer the stored count, Q(NULL) − 1, send no count statement and log
-// count_source=stored.
 func requireRouteKeeps(t *testing.T, rig *backlinkFormRig, logged *logBuffer, when string) {
 	t.Helper()
 	stored := rig.q(t, rig.cited) - 1
@@ -49,7 +33,6 @@ func requireRouteKeeps(t *testing.T, rig *backlinkFormRig, logged *logBuffer, wh
 	}
 }
 
-// countedFormRig is a backlinkFormRig with every issue counted but for one comment naming cited.
 func countedFormRig(t *testing.T) *backlinkFormRig {
 	t.Helper()
 	rig := newBacklinkFormRig(t, true)
@@ -58,8 +41,6 @@ func countedFormRig(t *testing.T) *backlinkFormRig {
 	return rig
 }
 
-// freeRigMigrationBelow is the highest version below version that the rig's database records no
-// migration of.
 func (r *backlinkFormRig) freeRigMigrationBelow(t *testing.T, version int64) int64 {
 	t.Helper()
 	var free int64
@@ -84,8 +65,7 @@ func (r *backlinkFormRig) freeRigMigrationBelow(t *testing.T, version int64) int
 //nolint:paralleltest // its cases swap the default logger (captureLog, logtest.SetDefault).
 func TestAProcessAcrossACatalogChange(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// migrate applies the row's migration, or its migrations each followed by require.
+		name    string
 		migrate func(t *testing.T, rig *backlinkFormRig, require func(when string))
 		kept    bool
 	}{
@@ -169,8 +149,6 @@ func TestTwoBuildsKeepTheirOwnDependencyLists(t *testing.T) {
 	requireRouteMisses(t, rig, logged, "once migration "+strconv.FormatInt(version, 10)+" committed")
 }
 
-// catalogRouteProgress holds every stored part, generation and count timestamp of the rig's
-// definition, its fill progress, and how many definitions exist. A stamp refresh changes none.
 func catalogRouteProgress(t *testing.T, rig *backlinkFormRig) string {
 	t.Helper()
 	var progress string
@@ -187,8 +165,6 @@ func catalogRouteProgress(t *testing.T, rig *backlinkFormRig) string {
 	return progress
 }
 
-// routeCatalogStamp reads the persisted stamp and the current full fingerprint over the reading
-// definition's own dependency lists, without calling any new production helper.
 func routeCatalogStamp(t *testing.T, rig *backlinkFormRig) (stamp, fingerprint string) {
 	t.Helper()
 	if err := rig.raw.Pool.QueryRow(context.Background(), `

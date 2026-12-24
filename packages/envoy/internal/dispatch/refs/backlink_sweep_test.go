@@ -22,21 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A lost mark is one a check deletes after its write committed and before the worker took it.
-// The worker, settled, leaves the stored count
-// of that write's issue off Q; the sweep then finds the part that differs, marks the issue alone
-// and logs the part, and the worker, settled again, stores Q.
-
-// wantBacklinkParts is every part issue's stored count must hold now, read through q from the
-// oracle (refstest.WantBacklinkParts).
 func wantBacklinkParts(t *testing.T, q store.Queryer, issue string) map[string]int {
 	t.Helper()
 	return refstest.WantBacklinkParts(t, q, issue)
 }
 
-// loseBacklinkMarks commits write alone in its transaction and then deletes every raw mark it
-// left, before any worker takes one: a mark lost after its write committed. It fails t where the
-// write left no mark, which would make the loss no loss.
 func loseBacklinkMarks(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
 	t.Helper()
 	before := lastMark(t, database.Pool)
@@ -49,7 +39,6 @@ func loseBacklinkMarks(t *testing.T, database *store.Store, write func(tx pgx.Tx
 	}
 }
 
-// backlinkSweepLines is every line logs holds whose msg is msg, each as its attributes.
 func backlinkSweepLines(t *testing.T, logs *logtest.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -80,8 +69,6 @@ func backlinkSweepLines(t *testing.T, logs *logtest.Buffer, msg string) []map[st
 func TestSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// aliceBlock is a block b of the seed's comment whose first block is reserved for alice, itself
-	// reserved for alice, citing issue.
 	aliceBlock := func(seed markSeed, block, issue string) func(tx pgx.Tx) {
 		return func(tx pgx.Tx) {
 			item := seed.items[ItemComment][0]
@@ -95,9 +82,8 @@ func TestSweep(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, issue string
-		// part is the reader whose part differs, nobody for the first part.
-		part  func(t *testing.T, q store.Queryer) string
-		write func(t *testing.T, seed markSeed) func(tx pgx.Tx)
+		part        func(t *testing.T, q store.Queryer) string
+		write       func(t *testing.T, seed markSeed) func(tx pgx.Tx)
 	}{
 		{"lost-public-mark", "ACME-4", func(*testing.T, store.Queryer) string { return "" }, func(t *testing.T, seed markSeed) func(tx pgx.Tx) {
 			return func(tx pgx.Tx) {
@@ -174,19 +160,15 @@ func TestSweep(t *testing.T) {
 	}
 }
 
-// backlinkSweepRecord is the sweep's record in a definition's row: the first sweep that ended,
-// and the last, each start and end zero where unset.
 type backlinkSweepRecord struct {
 	firstStarted, firstEnded, lastStarted, lastEnded time.Time
 }
 
-// equal says r and other hold the same four instants.
 func (r backlinkSweepRecord) equal(other backlinkSweepRecord) bool {
 	return r.firstStarted.Equal(other.firstStarted) && r.firstEnded.Equal(other.firstEnded) &&
 		r.lastStarted.Equal(other.lastStarted) && r.lastEnded.Equal(other.lastEnded)
 }
 
-// readBacklinkSweepRecord is definition's sweep record, read through q.
 func readBacklinkSweepRecord(t *testing.T, q store.Queryer, definition string) backlinkSweepRecord {
 	t.Helper()
 	var record backlinkSweepRecord
@@ -208,9 +190,6 @@ func readBacklinkSweepRecord(t *testing.T, q store.Queryer, definition string) b
 	return record
 }
 
-// requireTheSweepEndedLine holds the nth `sweep ended` line logs holds to swept: its start, its
-// end and its length, the end less the start, to the nanosecond, and the issues it compared, the
-// parts of them it compared and the issues it marked.
 func requireTheSweepEndedLine(t *testing.T, logs *logtest.Buffer, n int, swept backlinkSwept, definition string) {
 	t.Helper()
 	lines := backlinkSweepLines(t, logs, "dispatch: backlink count sweep ended")
@@ -268,8 +247,6 @@ func TestTheSweepRecordsItsLength(t *testing.T) {
 		t.Fatalf("after a sweep that stopped the record is %+v, want both starts its start and no end", interrupted)
 	}
 
-	// The sweep's rank and each of its comparisons hold max_parallel_workers_per_gather at 0, so the
-	// sweep takes no parallel worker from the reads beside it.
 	serial := map[backlinkPoint]int{}
 	worker.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
 		if point != backlinkSweepRanked && point != backlinkSweepAfterClaim {
@@ -354,16 +331,8 @@ func TestTheSweepRecordsItsLength(t *testing.T) {
 	}
 }
 
-// backlinkSweepStart is where the fake clock of the sweep loops below starts: mid-morning of the
-// day 2026-12-08, so the sweep's period they run in starts at that day's UTC midnight and a retry
-// a minute later, or a second process an hour later, falls in it.
 var backlinkSweepStart = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
-// backlinkSweepPool is the pool a check hands an identity to fail or hold the transactions of its
-// sweeps: every statement goes to the pool beneath it, and each BeginTx asks begin first, whose
-// error fails it. A sweep opens one transaction for its rank and then one for each issue it
-// compares, in its order, so while it runs the first call of begin is the rank's and the n+1th the
-// nth issue's.
 type backlinkSweepPool struct {
 	BacklinkPool
 	begin func() error
@@ -376,11 +345,6 @@ func (p *backlinkSweepPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 	return p.BacklinkPool.BeginTx(ctx, options)
 }
 
-// sweepingBacklinkProcess is a process of this build over a database of its own with the
-// correctness seed, its definition filled and settled, whose pool asks begin before each
-// transaction it opens (backlinkSweepPool). It answers the database, the seed, the process and a
-// worker of the process's definition. begin answers nil until the check arms it, since the fill
-// and the settling open transactions too.
 func sweepingBacklinkProcess(t *testing.T, begin func() error) (*store.Store, markSeed, *backlinkProcess, *BacklinkWorker) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -392,9 +356,6 @@ func sweepingBacklinkProcess(t *testing.T, begin func() error) (*store.Store, ma
 	return database, seed, process, process.fill(t, database)
 }
 
-// loseACME4sMark commits a mention of ACME-4 from the seed's comment, loses its raw marks before
-// any worker takes one (loseBacklinkMarks), and lets worker settle: ACME-4's stored count is then
-// one below its count, the lost mark the sweep exists to find. It fails t where it is not.
 func loseACME4sMark(t *testing.T, database *store.Store, seed markSeed, worker *BacklinkWorker) {
 	t.Helper()
 	loseBacklinkMarks(t, database, func(tx pgx.Tx) {
@@ -408,9 +369,6 @@ func loseACME4sMark(t *testing.T, database *store.Store, seed markSeed, worker *
 	}
 }
 
-// startBacklinkSweep runs identity's sweep loop (runBacklinkSweepOn) over database on a fake clock
-// that starts at start, under a lease pool of its own, until the check ends. It answers the clock,
-// which moves only where the check moves it.
 func startBacklinkSweep(t *testing.T, database *store.Store, identity *BacklinkIdentity, start time.Time) *clocktest.Fake {
 	t.Helper()
 	fake := clocktest.New(start)
@@ -428,8 +386,6 @@ func startBacklinkSweep(t *testing.T, database *store.Store, identity *BacklinkI
 	return fake
 }
 
-// backlinkSweepServedDays is the start of each day duty_passes holds the sweep's lease served, read
-// through q.
 func backlinkSweepServedDays(t *testing.T, q store.Queryer) []time.Time {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select boundary from duty_passes where lease = $1`,
@@ -624,8 +580,6 @@ func TestASweepStoppedByAMovedCatalogIsTriedAgainOverTheNewDefinition(t *testing
 
 	armed.Store(true)
 	fake := startBacklinkSweep(t, database, process.identity, backlinkSweepStart)
-	// Registered after the loop's own cleanup, so it runs before it: a check that fails while the
-	// loop stands must let it go to see its context end.
 	t.Cleanup(moved.release)
 	testwait.Receive(t, "the sweep to stand at its second issue's transaction", moved.standing)
 	applyBacklinkTestMigration(t, database, newestMigration(t, database)+1, countedColumnTypeMigration)

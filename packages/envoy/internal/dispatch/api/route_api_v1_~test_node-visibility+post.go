@@ -23,8 +23,6 @@ var _ = declareRoute(routeDecl{
 	Shape:       routeShape{Status: http.StatusNoContent, Request: nodeVisibilityInput{}},
 })
 
-// nodeVisibilityInput is the body of POST /api/v1/_test/node-visibility and of POST
-// /api/v2/_test/node-visibility.
 type nodeVisibilityInput struct {
 	Kind       string `json:"kind" required:"true"`
 	ID         string `json:"id" required:"true"`
@@ -34,13 +32,6 @@ type nodeVisibilityInput struct {
 var nodeVisibilityNodeSQL = `select ` + graphstore.NodeColumnsOf("n") + `
 	from graph_nodes n where n.kind = $1 and n.id = $2 for no key update`
 
-// setNodeVisibility is POST /api/v1/_test/node-visibility: no route of Dispatch changes a node's
-// visibility, since every writer writes project, and a check that times such a change on the
-// server's own access log needs a route that makes it. It locks and reads the node's row before
-// copying it, then writes it again through graphstore.Write with every column but the visibility,
-// which the write moves and states as the node's visibility attribute, with no event. A concurrent
-// writer's committed state and attributes stay, as does the row's author. The locked row uses
-// graphstore's scanner so its attributes keep the typed shape its supertag declares.
 func (s *server) setNodeVisibility(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

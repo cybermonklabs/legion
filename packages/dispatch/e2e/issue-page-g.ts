@@ -182,7 +182,6 @@ export async function expectViewTookFocus(page: Page): Promise<void> {
 }
 
 export async function focusThePage(page: Page): Promise<void> {
-  // The page places a focus it has decided on within two frames, so this one read is settled.
   const holder = await page.evaluate(async () => {
     const twoFrames = () => {
       const frames = Promise.withResolvers<void>();

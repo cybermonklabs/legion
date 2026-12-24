@@ -1,18 +1,3 @@
-// Shared types, corpus arm helpers, setup/cleanup helpers, and reusable act builders for the
-// awaited-save checks (`e2e/backlink-count-awaited.e2e.ts` and
-// `e2e/backlink-count-awaited-acts.ts`).
-//
-// Every act targets the large issue `PRIMARY_ISSUE`: what a run saves cites it, or changes one of
-// its counted relations (its children, the issues that wait on it, its documents). A run makes
-// what its act needs afresh, through `e2e/api.ts` or through the page where the API has no such
-// write, loads the page, and waits for it to draw what the act starts from; only the act's last
-// input - the click, key or paste that saves - to the drawn saved result is timed, by the page's
-// own clock for every act on both pages: a watch in the page stamps the input event and the frame
-// that draws the result (`drawn-watch.ts`, `PreparedAct.drawnWhen`). An act whose result needs
-// reads the page does not hold is held to three limits read in that clock too (`PageClock`). The
-// issues a run makes for itself are in the corpus's first project, whose next key is past the
-// seed's.
-
 import type { Response } from "@playwright/test";
 
 import type { LiveServerFrame } from "../web/src/api/types";
@@ -64,8 +49,6 @@ import type { ApiRequests } from "./traffic";
 const AWAITED_PROJECT = CORPUS_PROJECTS[0];
 /** How every saved item names the large issue. */
 export const CITATION = `dispatch://${PRIMARY_ISSUE}`;
-/** What the corpus documents an awaited save writes (`pmdoc/testdata/corpus/awaited-save-*.md`)
- *  are written for: the run `run-01` on the issue `CORE-1`, which `inRun` replaces. */
 const SHAPE_TAG = "run-01";
 const SHAPE_KEY = "CORE-1";
 
@@ -106,56 +89,28 @@ export const COMMENT_CITATION: ArmMoves = {
 export interface AwaitedRun {
   readonly page: Page;
   readonly pageKind: IssuePageKind;
-  /** The `iphone` project's 390 px, where a few controls are behind a panel the act opens first. */
   readonly phone: boolean;
-  /** Names what this run writes, so no earlier run's item is found in its place. */
   readonly tag: string;
-  /** The page's live sockets since the case began (`watchLiveSockets`). */
   readonly liveSockets: LiveSockets;
-  /** What the page has had in flight since the case began (`watchApiRequests`). */
   readonly traffic: Pick<ApiRequests, "quietFor">;
 }
 
 /** A run set up to the act's last input. */
 export interface PreparedAct {
-  /** The corpus issue whose count the act changes, which the run reads Q(NULL) of before and
-   *  after the act: the large issue where none is named. The plan has each act run on a corpus
-   *  issue whose count it changes; an act written on the issue's own page takes a small one, since
-   *  main's save of such an act on the large issue takes more than 200 ms at the server by itself
-   *  (a status move that unlinks a child of SHAPEA-1, 65 children: p50 214 ms on the base). */
   readonly target?: string;
-  /** What making the run's own items moved on the large issue. */
   readonly setup: ArmMoves;
-  /** Untimed steps taken after the large issue's count is read and after every untimed wait of
-   *  the run, as the act's last steps before the measurement's setup and its input, for an act
-   *  whose setup would reach the count by itself if it were taken earlier. */
   readonly ready?: () => Promise<void>;
-  /** The act's last input. */
   readonly save: () => Promise<void>;
-  /** The act's own locator expects of the saved result the row names, run once the watch of
-   *  `drawnWhen` has seen it drawn, so they resolve at once and time nothing. */
   readonly drawn: () => Promise<void>;
-  /** The saved result the row names, as the condition the page's own watch evaluates
-   *  (`drawn-watch.ts`): the condition `drawn` expects, every part of it. The act's time runs
-   *  from its input event to the frame that draws the result, both on the page's clock. */
   readonly drawnWhen: DrawnWhen;
-  /** Where the act's result needs reads the page does not hold, the page's recorder of the three
-   *  limits it is held to (`READ_LIMITS`), on the same clock as the watch. */
   readonly pageClock?: PageClock;
-  /** What the act moves on the large issue. */
   readonly moves: ArmMoves;
-  /** Fails where what changed the count the run reads after the act was written before the act's
-   *  input, by a step of `ready` the server settled by itself: run once that change has landed. */
   readonly changedBySave?: () => Promise<void>;
-  /** Puts back what the next run must find as the case began, once the act is read. */
   readonly after?: () => Promise<void>;
-  /** What `after` moves on the large issue, where it moves anything: held to it, and recorded,
-   *  from the arms the act's own record read. */
   readonly afterMoves?: ArmMoves;
 }
 
 export interface AwaitedAct {
-  /** Runs once before the case's first run, and answers what puts back what it changed. */
   readonly beforeRuns?: () => Promise<() => Promise<void>>;
   readonly prepare: (run: AwaitedRun) => Promise<PreparedAct>;
 }
@@ -224,14 +179,10 @@ export function conversationTurn(page: Page, words: string): Locator {
     .filter({ hasText: words });
 }
 
-// The new page's parts as the drawn watch reads them, each as the e2e helper named beside it
-// reads it with a locator.
-
 /** The new page's root (`issue-page-g.ts`'s `issuePage`). */
 export const NEW_PAGE = byCss(NODE_SELECTORS.issuePage);
 /** Its header (`issue-page-p.ts`'s `issueHeader`). */
 export const NEW_HEADER = byCss("header[data-issue-header]", { within: NEW_PAGE });
-/** Its outline (`issue-page-g.ts`'s `tree`). */
 const OUTLINE = byRole("tree", { has: CONTROL_LABELS.tree }, { within: NEW_PAGE });
 /** The record opened in its Threads view (`issue-page-threads.ts`'s `openedRecord`). */
 export const OPENED_RECORD = byCss(THREAD_SELECTORS.record, {
@@ -251,8 +202,6 @@ export function detailsRowTarget(label: string): DrawnTarget {
   });
 }
 
-/** Shuts today's review panel where it is open over the page at 390 px, as
- *  `artifacts.e2e.ts` does before it reaches the Artifacts tab's controls. */
 async function shutReviewPanel(page: Page): Promise<void> {
   const toggle = page.getByRole("button", { name: /review panel/i });
   if ((await expandedState("the review panel", toggle)) === "open") await toggle.click();
@@ -266,7 +215,6 @@ export async function clearMargin(page: Page, phone: boolean): Promise<void> {
     await shutReviewPanel(page);
     return;
   }
-  // The margin stays hidden for the context once a run hid it.
   const hide = page.getByRole("button", { name: "Hide margin" });
   const rail = page.getByTestId("margin-rail");
   const state = await settledState("today's comment margin", [
@@ -338,8 +286,6 @@ export function watchUpload(page: Page, issue: string): () => Promise<IssueUploa
   };
 }
 
-/** How long the page must have had nothing in flight once it has taken a removal in, before the
- *  run goes on (`removeUpload`). */
 const REMOVAL_QUIET_MS = 500;
 
 /** Fails unless the page has had nothing in flight for `quietMs` within 30 s, with `message` as
@@ -353,16 +299,12 @@ export async function expectQuietFor(
   await expect
     .poll(() => traffic.quietFor(quietMs), {
       message,
-      // The predicate reads only local state, so the default backoff would only add time.
       intervals: [100],
       timeout: 30_000,
     })
     .toBe(true);
 }
 
-/** Resolves once one of the page's open live sockets receives the `artifact.removed` event of the
- *  artifact `id` (`LiveEventFrame`), which is the page taking the removal in. Called before the
- *  removal, so the frame cannot come first. */
 function removalFrame(liveSockets: LiveSockets, id: string): Promise<unknown> {
   const sockets = [...liveSockets.open];
   if (sockets.length === 0) {
@@ -471,8 +413,6 @@ export async function suggestionDecision(
           ],
         }
       : {
-          // `issue-page-m.ts`'s `focusedRowFacts` reads the facts in `issue-page.ts`'s
-          // `marginShell`.
           name: `${names.new} gone from the focused row's facts in Details`,
           parts: [
             toHaveCount(
@@ -576,7 +516,6 @@ export function statusMoveAct(): AwaitedAct {
         drawnWhen = {
           name: `the header's line "${STATE_LINES.closed}" shown, and ${child.key}'s row gone from the outline`,
           parts: [
-            // `getByText`'s exact text, which `IssueHeader.tsx` draws as a `p`.
             toBeVisible(byCss("p", { text: { exact: STATE_LINES.closed }, within: NEW_HEADER })),
             toHaveCount(
               byCss(`${NODE_SELECTORS.nodeRow}[data-node-id=${cssString(child.key)}]`, {
@@ -586,15 +525,12 @@ export function statusMoveAct(): AwaitedAct {
             ),
           ],
         };
-        // The new page's Status offers no Done: its header's actions menu closes an issue
-        // (`IssueHeader.tsx`'s close action, `issue-page-p.e2e.ts`'s actions menu).
         const header = issueHeader(page);
         await header
           .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
           .click();
         await header.getByRole("button", { exact: true, name: CONTROL_LABELS.close_issue }).click();
       }
-      // Each choice waits for its own dry run, so the timed press is not the wait for it.
       const unlink = question.getByRole("button", { exact: true, name: "Unlink them" });
       await expect(unlink).toBeEnabled();
       return {

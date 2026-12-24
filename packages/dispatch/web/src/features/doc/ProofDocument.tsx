@@ -220,10 +220,6 @@ export interface ProofDocumentProps {
   onAskAnswered?: AskAnswered;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
-  /** Called each time the live document settles: its editor has drawn it, or the page draws
-   *  something in its place (a load failure, a blocked admission) or has stopped waiting for its
-   *  first sync. A host that draws a line under the document waits for it, so the document does
-   *  not push that line down as it draws. */
   onSettled?(): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onUnavailable?(reason: string): void;

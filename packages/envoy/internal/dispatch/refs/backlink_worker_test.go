@@ -24,20 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The worker's checks hold every stored count to the oracle, Q(a), with refstest's checks of the
-// count kept in the background (refstest.RequireBacklinkCountsAreQ): the base's statement of an
-// issue's own count (refstest.Base5b70d2adBacklinkCountSQL), with $1 the issue's key, $2
-// refstest.BacklinkKinds and $3 the reader's credential (VisibilityArg), never this build's
-// statement. Each check writes, lets the worker settle and then holds what is stored
-// (requireBacklinkCountsAreQ): the first part is Q(NULL), each author's part Q(a) − Q(NULL), and
-// the stored read for a reader a is Q(a).
-
-// errBacklinkStopped is the fault a check stops a worker with at one of its points, as a crash
-// there would stop it.
 var errBacklinkStopped = errors.New("the check stopped the worker here")
 
-// The readers whose stored read each check holds to Q: the two authors the correctness seed
-// reserves a node for, a person who wrote nothing, and a credential that proves nobody.
 var (
 	backlinkAlice  = model.Actor{Kind: "user", ID: "alice"}
 	backlinkBob    = model.Actor{Kind: "user", ID: "bob"}
@@ -47,18 +35,12 @@ var (
 
 var backlinkReaders = []model.Actor{backlinkAlice, backlinkBob, backlinkCarol, backlinkNobody}
 
-// The made_by of each author the checks reserve a node for.
 const (
 	backlinkAliceMadeBy = `{"kind":"user","id":"alice"}`
 	backlinkBobMadeBy   = `{"kind":"user","id":"bob"}`
 	backlinkCarolMadeBy = `{"kind":"user","id":"carol"}`
 )
 
-// newBacklinkSeed is the correctness seed the worker's checks write over, committed: markSeed's
-// rows (newMarkSeed), and two nodes reserved for their author that link into its issues: the
-// first comment's first block, which cites ACME-2, reserved for alice, and ACME-3's issue node,
-// whose blocked_by link into ACME-1 is counted only where its node may be seen, reserved for bob.
-// So ACME-2's and ACME-1's counts each have a part of their own for one author.
 func newBacklinkSeed(t *testing.T, database *store.Store) markSeed {
 	t.Helper()
 	seed := newMarkSeed(t, database)
@@ -72,16 +54,12 @@ func newBacklinkSeed(t *testing.T, database *store.Store) markSeed {
 	return seed
 }
 
-// backlinkTestBuild is this build's, its statement marked with name in a comment of its own: so
-// each name is a definition of its own over one database, whose counts are this build's.
 func backlinkTestBuild(name string) *backlinkBuild {
 	build := *thisBacklinkBuild()
 	build.statement += " /* " + name + " */"
 	return &build
 }
 
-// registerBacklinkTestDefinition registers build's definition over database, as a process
-// registers its own (registerBacklinkDefinition), and answers it.
 func registerBacklinkTestDefinition(t *testing.T, database *store.Store, build *backlinkBuild) BacklinkDefinition {
 	t.Helper()
 	definition, differ, err := registerBacklinkDefinition(context.Background(), database.Pool, build)
@@ -91,8 +69,6 @@ func registerBacklinkTestDefinition(t *testing.T, database *store.Store, build *
 	return definition
 }
 
-// newBacklinkWorker registers the definition named name over database (backlinkTestBuild) and
-// answers a worker of it, whose lines go nowhere.
 func newBacklinkWorker(t *testing.T, database *store.Store, name string) *BacklinkWorker {
 	t.Helper()
 	definition := registerBacklinkTestDefinition(t, database, backlinkTestBuild(name))
@@ -100,10 +76,6 @@ func newBacklinkWorker(t *testing.T, database *store.Store, name string) *Backli
 		Logger: slog.New(slog.DiscardHandler), build: definition.build}
 }
 
-// markIDsAbove is the id of every raw mark above after that q sees in the inbox, in order: a
-// write's marks are the ones above the newest before it, until a distribution moves them out. It
-// is no count of the marks written, since a distribution empties the inbox, so the newest left can
-// stand below the ids the table has handed out.
 func markIDsAbove(t *testing.T, q store.Queryer, after int64) []int64 {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select id from issue_backlink_marks where id > $1 order by id`, after)
@@ -117,16 +89,11 @@ func markIDsAbove(t *testing.T, q store.Queryer, after int64) []int64 {
 	return ids
 }
 
-// backlinkOwed is what definition still owes, read through q: the raw marks it has not taken, in
-// the inbox or in its own queue, and its issue marks (refstest.BacklinkOwed).
 func backlinkOwed(t *testing.T, q store.Queryer, definition string) (untaken, issueMarks int64) {
 	t.Helper()
 	return refstest.BacklinkOwed(t, q, definition)
 }
 
-// settleBacklinks passes each worker until the worker settles: none of their definitions has a
-// raw mark it has not taken or an issue mark, seen from a connection of the pool's own after each
-// round of passes (refstest.SettleBacklinks). It answers what the passes did, summed.
 func settleBacklinks(t *testing.T, database *store.Store, workers ...*BacklinkWorker) BacklinkPass {
 	t.Helper()
 	var total BacklinkPass
@@ -147,13 +114,8 @@ func settleBacklinks(t *testing.T, database *store.Store, workers ...*BacklinkWo
 	return total
 }
 
-// errBacklinkTaken is the fault takeBacklinks stops a pass with once its take has committed.
 var errBacklinkTaken = errors.New("the check stopped the pass after its take")
 
-// takeBacklinks runs worker's passes, each stopped by a fault once its take has committed and
-// before it counts, until worker's definition has no raw mark it has not taken: every raw mark is
-// moved into its queue and turned into its issue marks, and nothing is counted. The worker's own
-// point hook, where it has one, is told of each point first, and is the worker's again after.
 func takeBacklinks(t *testing.T, worker *BacklinkWorker) {
 	t.Helper()
 	ctx := context.Background()
@@ -180,30 +142,22 @@ func takeBacklinks(t *testing.T, worker *BacklinkWorker) {
 	}
 }
 
-// baseBacklinkCount is Q(credential) of issue key, read through q: the base's statement, bound
-// as the oracle binds it (refstest.BacklinkCount).
 func baseBacklinkCount(t *testing.T, q store.Queryer, key string, credential any) int {
 	t.Helper()
 	return refstest.BacklinkCount(t, q, key, credential)
 }
 
-// storedBacklinkParts is every part definition stores of issue key, by part, read through q
-// (refstest.StoredBacklinkParts).
 func storedBacklinkParts(t *testing.T, q store.Queryer, key, definition string) map[string]int {
 	t.Helper()
 	return refstest.StoredBacklinkParts(t, q, key, definition)
 }
 
-// backlinkPartOf is the key of the author part who's stored read reads, the bound side of the
-// author rule over who's credential (refstest.BacklinkReaderParts).
 func backlinkPartOf(t *testing.T, q store.Queryer, who model.Actor) string {
 	t.Helper()
 	author, _ := refstest.BacklinkReaderParts(t, q, VisibilityArg(who))
 	return author.Key
 }
 
-// backlinkReads is what refstest's checks read a reader's counts through over q: the credential
-// VisibilityArg binds and the stored read, ReadStoredBacklinkCount.
 func backlinkReads(q store.Queryer) refstest.BacklinkReads[model.Actor] {
 	return refstest.BacklinkReads[model.Actor]{
 		Credential: VisibilityArg,
@@ -214,20 +168,11 @@ func backlinkReads(q store.Queryer) refstest.BacklinkReads[model.Actor] {
 	}
 }
 
-// requireBacklinkCountsAreQ holds what definition stores to the oracle, for each of issues, or,
-// with none named, for every issue the store holds and every key definition stores a part of
-// (refstest.RequireBacklinkCountsAreQ): an issue the store holds has its first part Q(NULL) and,
-// for each author of a node reserved for its author, a part Q(a) − Q(NULL) where that is not 0
-// and none where it is, and no other part; the stored read for each of readers is that reader's
-// Q; an issue the store does not hold has no part and no stored count.
 func requireBacklinkCountsAreQ(t *testing.T, database *store.Store, definition string, readers []model.Actor, issues ...string) {
 	t.Helper()
 	refstest.RequireBacklinkCountsAreQ(t, database.Pool, backlinkReads(database.Pool), definition, readers, issues...)
 }
 
-// requireBacklinkQChanged fails t unless issue's Q(credential) is no longer before: the write a
-// check holds the worker to changed the count it is held to, so the check is no comparison of two
-// counts nothing moved.
 func requireBacklinkQChanged(t *testing.T, database *store.Store, issue string, credential any, before int) {
 	t.Helper()
 	if after := baseBacklinkCount(t, database.Pool, issue, credential); after == before {
@@ -235,7 +180,6 @@ func requireBacklinkQChanged(t *testing.T, database *store.Store, issue string, 
 	}
 }
 
-// commitBacklinkWrite runs write in a transaction of its own and commits it.
 func commitBacklinkWrite(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
@@ -250,9 +194,6 @@ func commitBacklinkWrite(t *testing.T, database *store.Store, write func(tx pgx.
 	}
 }
 
-// requireTheWorkerKeepsQ is one row of TestTheWorkerKeepsQ: a database of its own with the
-// correctness seed (and what prepare adds), a worker that settles over it, then write alone in
-// its transaction, committed, and the worker settled again, after which every stored count is Q.
 func requireTheWorkerKeepsQ(t *testing.T, prepare func(t *testing.T, database *store.Store), write func(t *testing.T, tx pgx.Tx, seed markSeed)) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -360,8 +301,6 @@ func TestTheWorkerKeepsQ(t *testing.T) {
 	})
 }
 
-// backlinkSettledSeed is a database of its own with the correctness seed, and a worker of
-// definition settled over it.
 func backlinkSettledSeed(t *testing.T, definition string) (*store.Store, markSeed, *BacklinkWorker) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -371,8 +310,6 @@ func backlinkSettledSeed(t *testing.T, definition string) (*store.Store, markSee
 	return database, seed, worker
 }
 
-// citeFromTheComment commits a mention of issue from the seed's comment, which has no node and
-// so is seen by every reader.
 func citeFromTheComment(t *testing.T, database *store.Store, seed markSeed, issue string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -565,8 +502,6 @@ func TestWriteBegunBeforeTheMarkReadCommittedAfter(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
-// backlinkHold is a point a check holds one worker at for one issue: Standing is closed when the
-// worker stands there, and the worker goes on when release is called.
 type backlinkHold struct {
 	standing    chan struct{}
 	freed       chan struct{}
@@ -578,7 +513,6 @@ func newBacklinkHold() *backlinkHold {
 	return &backlinkHold{standing: make(chan struct{}), freed: make(chan struct{})}
 }
 
-// stand is the worker's side: it closes standing the first time, and waits for release.
 func (h *backlinkHold) stand() {
 	h.once.Do(func() { close(h.standing) })
 	<-h.freed
@@ -600,8 +534,6 @@ func (h *backlinkHold) release() { h.releaseOnce.Do(func() { close(h.freed) }) }
 func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// counting watches the count passes of ACME-2 of every worker it is given: a pass inside its
-	// claim while another is fails the check.
 	var inside atomic.Int32
 	overlapped := atomic.Bool{}
 	counting := func(worker *BacklinkWorker, hold *backlinkHold) {
@@ -714,8 +646,6 @@ func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 		dropBacklinkMarks(t, database)
 		fill := newBacklinkWorker(t, database, "definition")
 		marks := &BacklinkWorker{Pool: database.Pool, Definition: fill.Definition, Process: "backlink-test-marks", Logger: fill.Logger, build: fill.build}
-		// ACME-2 comes first in the fill's order with the write's link, which the first 4 passes
-		// take; ACME-8, with one, comes after them.
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
 			comment := createReferenceComment(t, tx, "ACME-1")
 			for _, key := range []string{"ACME-2", "ACME-8"} {
@@ -768,8 +698,6 @@ func TestTwoWorkersNeverCountOneIssueAtOnce(t *testing.T) {
 	})
 }
 
-// exportedSnapshot opens a REPEATABLE READ transaction, takes its snapshot and exports it, and
-// answers its name; the transaction stays open, holding the snapshot, until the check ends.
 func exportedSnapshot(t *testing.T, database *store.Store) (string, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -785,7 +713,6 @@ func exportedSnapshot(t *testing.T, database *store.Store) (string, pgx.Tx) {
 	return name, tx
 }
 
-// snapshotXmin is the xmin of q's snapshot.
 func snapshotXmin(t *testing.T, q store.Queryer) string {
 	t.Helper()
 	var xmin string
@@ -819,9 +746,6 @@ func TestAnEarlierSnapshotNeverReplacesALaterCount(t *testing.T) {
 				t.Fatalf("give the transaction that holds the xmin back its id: %v", err)
 			}
 		}
-		// The write and the later count, again over a new write while the two snapshots' xmins
-		// differ: an older transaction of another database the test does not hold can end
-		// between them, and the xmin is the whole server's.
 		var snapshot, earlierXmin, laterXmin string
 		later.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
 			if point == backlinkCountAfterClaim && issue == "ACME-2" {
@@ -893,8 +817,6 @@ func TestAnEarlierSnapshotNeverReplacesALaterCount(t *testing.T) {
 					return nil
 				}
 				held = true
-				// The pass's context holds its transaction's connection: the write and the other
-				// worker's count take connections of their own.
 				ctx := context.Background()
 				if _, err := database.Pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-3', 'mentions')`, comment); err != nil {
 					return fmt.Errorf("cite ACME-3 while the fill pass stands after its slot: %w", err)
@@ -999,14 +921,10 @@ func TestWorkerStopsAtEachPoint(t *testing.T) {
 				}
 				return n
 			}
-			// taken says the definition owes the write's raw mark no more: it is neither in the
-			// inbox nor among the definition's own rows of the queue.
 			taken := func() bool {
 				marks := markIDsAbove(t, database.Pool, written[0]-1)
 				return (len(marks) == 0 || marks[0] != written[0]) && definitionMarkRows(t, database.Pool, first.Definition, written[0]) == 0
 			}
-			// unseen holds a second connection to the state before the count's commit: the
-			// parts as they stood before the write, and the issue mark there.
 			unseen := func(where string) {
 				if parts := storedBacklinkParts(t, database.Pool, "ACME-2", first.Definition); !maps.Equal(parts, before) {
 					t.Errorf("%s a second connection reads ACME-2's parts %v, want the parts before the count, %v", where, parts, before)
@@ -1106,19 +1024,8 @@ func TestABurstOfMarksMakesFewerCounts(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 }
 
-// The loops' wakes. A process runs its mark loop and its fill over its identity (RunBacklinkMarks,
-// RunBacklinkFill), and each passes when a signal says its work may have changed, and at no tick
-// of a timer: the mark loop's probe (BacklinkProbeTick) passes only for an overdue mark. The checks
-// below each hold one such signal, by how soon what it starts is done (backlinkWokenWithin).
-
-// backlinkWokenWithin is how soon the checks of the loops' wakes require what a wake starts to be
-// done: well inside BacklinkProbeTick, the 5 s tick the mark loop and the fill each passed at before
-// their wakes, so a loop that still waited for a tick misses it, and far past what the passes over
-// the fill's seed of six issues take.
 const backlinkWokenWithin = 2 * time.Second
 
-// requireWokenWithin fails t where what, which a signal of the loops started at start, took longer
-// than backlinkWokenWithin, and logs how long it took.
 func requireWokenWithin(t *testing.T, what string, start time.Time) {
 	t.Helper()
 	took := time.Since(start)
@@ -1128,9 +1035,6 @@ func requireWokenWithin(t *testing.T, what string, start time.Time) {
 	t.Logf("%s took %s, within %s", what, took.Round(time.Millisecond), backlinkWokenWithin)
 }
 
-// startBacklinkLoop runs loop on a goroutine of its own, as a process runs each of its backlink
-// loops, until the check ends, and answers the goroutine's id; the check's cleanup stops it and
-// waits for it to return.
 func startBacklinkLoop(t *testing.T, loop func(ctx context.Context)) uint64 {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1147,9 +1051,6 @@ func startBacklinkLoop(t *testing.T, loop func(ctx context.Context)) uint64 {
 	return testwait.Receive(t, "a backlink loop to start", ids)
 }
 
-// untilBacklinkLoopWaits waits until the goroutine id, one startBacklinkLoop started, stands in a
-// select: for a loop over an identity that holds no definition, its wait for its next signal, which
-// it neither logs nor tells.
 func untilBacklinkLoopWaits(t *testing.T, id uint64, what string) {
 	t.Helper()
 	header := fmt.Sprintf("goroutine %d [select", id)
@@ -1158,7 +1059,6 @@ func untilBacklinkLoopWaits(t *testing.T, id uint64, what string) {
 	})
 }
 
-// backlinkIssuesOwing is each issue definition owes an issue mark of, by key, read through q.
 func backlinkIssuesOwing(t *testing.T, q store.Queryer, definition string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1259,8 +1159,6 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 	requireBacklinkQChanged(t, database, "ACME-3", nil, before)
 
 	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkMarks(ctx, identity, nil, nil, nil) })
-	// The pass counts the issues it owes by their oldest mark: ACME-3's insert marked it before
-	// ACME-4, ACME-5 and ACME-6 were inserted, so a pass that has counted those met ACME-3 first.
 	testwait.Until(t, "the mark loop's pass to skip ACME-3 and count every other issue it owes", func() (string, bool) {
 		untaken, _ := backlinkOwed(t, database.Pool, definition.ID)
 		owing := backlinkIssuesOwing(t, database.Pool, definition.ID)
@@ -1284,11 +1182,6 @@ func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
 }
 
-// backlinkRipeAllowance is how long past backlinkMarkDelay the mark loop may take to count an
-// issue left behind a younger one, once its own oldest mark has waited the delay out: the loop's
-// timer firing and one count pass, which take a few tens of milliseconds and stay under half the
-// delay on a loaded machine. The check leaves more than this between the two marks, so a loop that
-// waited for the younger mark, that gap later, misses it.
 const backlinkRipeAllowance = backlinkMarkDelay / 2
 
 // TestTheMarkLoopCountsAFreshMarkOnceItHasWaited holds the mark loop's wait before it counts a

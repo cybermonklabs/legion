@@ -28,15 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// checkedShape is the one-object shape the check seeds: a few documents, files and a picture,
-// the first documents holding the most versions and the rest going to the last; two children, one
-// blocked issue and two open asks; two citing documents whose blocks state five relations, three
-// of them current, two with an older tuple, and whose own mentions their current blocks hold; and
-// comments with two links for one of them, a message with two, and asks with two for one of them.
-// Every citing kind so holds an item that cites the issue twice, which a comment and a message do
-// from two paragraphs and an ask from its question and an option (citingItems). It is refused
-// nothing, and each change of checkTheRefusals breaks one rule of refusal or one the seed before
-// refused. A fresh value for each caller, so a change to it reaches no other.
 func checkedShape() Shape {
 	return Shape{
 		Source:           "TestSeedIssueShape's checked shape",
@@ -60,31 +51,10 @@ func checkedShape() Shape {
 	}
 }
 
-// checkedCreatedAt is when the checked list's issue was created, a day before the run of the
-// census it stands for.
 var checkedCreatedAt = time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 
-// largestFile is the size of the largest file a production issue's v2 read listed on 2026-12-02,
-// the newest version of the checked issue's file.
 const largestFile = 21148902
 
-// checkedShapes is the list of six shapes the check seeds, the first three each a shape
-// production holds that the seed before could not write, and the last three (factsShapes) shapes
-// that give every fact of dispatch://INFRA-7290/artifact/facts-contract-md §4, which no shape
-// before them gave:
-//
-//   - PRJA-1, an issue of 40 answered asks, 17 resolved ones and no open one, its sources in
-//     project SRC: a primary document whose newest version the run writes (a text target), a plan
-//     document, a file whose newest version is largestFile bytes from the file store, a JSON file
-//     whose bytes the server gzips, its own comments, a subtree three deep, an issue it blocks, a
-//     route and no claim, and backlinks the seed before refused: relations with more older tuples
-//     than current ones, comments and asks citing it from three blocks, and a message whose one
-//     citation is no longer current;
-//   - project PRJA's own documents, one of which was converted from a file, its version 1 a PDF
-//     from the file store and its version 2 Markdown;
-//   - session-1's picture, every version of which the census read;
-//   - PRJB-1, an issue of every fact, project PRJB's document awaiting approval, and PRJB-2, an
-//     issue under ancestors that advance more priorities than it (factsShapes).
 func checkedShapes() []Shape {
 	created := checkedCreatedAt
 	return append([]Shape{
@@ -128,11 +98,6 @@ func checkedShapes() []Shape {
 	}, factsShapes()...)
 }
 
-// checkTheRefusals holds refusal to every rule it states: the checked shapes are refused
-// nothing, each change below breaks one rule and is refused by that rule's words, and each shape
-// production holds that the seed before refused (the census's README, "What it could not
-// compute") is refused nothing, so a rule taken out of refusal, or one that refuses what it should
-// not, fails here.
 func checkTheRefusals(t *testing.T) {
 	if refusal := asOneObjectFile(checkedShape()).refusal(); refusal != "" {
 		t.Fatalf("the checked shape is refused: %s", refusal)
@@ -177,11 +142,7 @@ func checkTheRefusals(t *testing.T) {
 		{oneObject(func(s *Shape) { s.LargestVersions = []int{5, 0} }), "largest_versions holds a document of no version"},
 		{oneObject(func(s *Shape) { s.Docs, s.LargestVersions = 0, nil }), "docs must be at least 1: the versions go round the issue's documents"},
 		{oneObject(func(s *Shape) { s.LargestVersions = []int{5, 3, 2, 1} }), "largest_versions names more documents than docs"},
-		// The fewest versions are the largest documents' eight and one for each of the other
-		// document, the two files and the picture: twelve.
 		{oneObject(func(s *Shape) { s.Versions = 11 }), "versions is fewer than largest_versions and one for every other document and file"},
-		// Every document in largest_versions: their ten and one for each of the two files and the
-		// picture leave one of the fourteen versions to no document.
 		{oneObject(func(s *Shape) { s.LargestVersions = []int{5, 3, 2} }), "versions is more than largest_versions and one for every file, with no document left to take the rest"},
 		{oneObject(func(s *Shape) { s.Artifacts = checkedShapes()[0].Artifacts }), "a shape names its issue's artifacts by docs, files, images and versions or by artifacts, not both"},
 		{oneObject(func(s *Shape) { s.CurrentRelations = 6 }), "current_relations is more than block_relations"},
@@ -257,8 +218,6 @@ func checkTheRefusals(t *testing.T) {
 			t.Errorf("a shape that breaks the rule %q is refused %q", refused.want, got)
 		}
 	}
-	// Each shape production holds that the seed before refused, and two artifacts of one name whose
-	// owners, a project and a session, share a key and an id: written now.
 	for _, kept := range []struct {
 		holds string
 		shape func() Shape
@@ -295,18 +254,8 @@ func checkTheRefusals(t *testing.T) {
 	}
 }
 
-// checkedBucket is the bucket of the check's file store.
 const checkedBucket = "seed-issue-shape"
 
-// checkTheCounts seeds the checked list and a copy of the one-object shape for each project the
-// check seeds (checkedProjects, or those ISSUE_SHAPE_PROJECTS names) into a database of the
-// test's own, with a file store of its own, and holds each count the seed reads back to what the
-// shapes imply (wantCounts, artifactMismatches, checkTheArtifactReadBack): the copies share one
-// database, so a statement that wrote a project's key rather than binding it, and a read-back that
-// read another copy's rows, fail here. It checks that every issue of a copy holds a primary
-// document, that the seed left no block index owed but the text targets' (checkTheBlockIndex), and
-// reads the checked list back through Dispatch's own routes, on a server over the same database
-// and file store (checkTheReads).
 func checkTheCounts(t *testing.T) {
 	projects, err := seededProjects(os.Getenv(projectsEnv), checkedProjects)
 	if err != nil {
@@ -329,8 +278,6 @@ func checkTheCounts(t *testing.T) {
 	if issues := 3 + len(projects); len(report.Issues) != issues || report.Written.Objects != 4 {
 		t.Errorf("the report names %d issues and %d served objects, want %d and 4: %+v", len(report.Issues), report.Written.Objects, issues, report)
 	}
-	// Each copy keeps the layout the seed of one project gives it: its sources under <project>-2
-	// and its children <project>-3 and <project>-4.
 	for _, project := range projects {
 		var host, firstChild string
 		if err := database.Pool.QueryRow(t.Context(), `
@@ -356,7 +303,6 @@ func checkTheCounts(t *testing.T) {
 	if len(bare) > 0 {
 		t.Errorf("the copies' issues %q hold no primary document, and every issue a create writes holds one", bare)
 	}
-	// Each document's versions are one second apart over its history, its newest last.
 	var spread, versions int
 	if err := database.Pool.QueryRow(t.Context(), `
 		select extract(epoch from max(v.created_at) - min(v.created_at))::int, count(*)
@@ -372,13 +318,6 @@ func checkTheCounts(t *testing.T) {
 	checkTheReads(t, newReadServer(t, database, fileStore), database)
 }
 
-// checkTheArtifactReadBack holds artifactMismatches, over the seeded database, to naming an
-// artifact whose stored count of versions (its row of artifact_version_counts) is not its count of
-// versions by that count, to naming none for an artifact with no row, a count not stored yet that
-// every reader counts with count(*), and to reading the artifacts of a schema before
-// artifact_version_counts (migration 20261203071000), the base build's, at which
-// ISSUE_SHAPE_MIGRATE_THROUGH seeds: each in a transaction rolled back after it, the last with the
-// table dropped.
 func checkTheArtifactReadBack(t *testing.T, database *store.Store, shapes []Shape) {
 	ctx := t.Context()
 	const doc5 = `(select id from artifacts where ref_key = 'PRJA/doc-5')`
@@ -409,17 +348,10 @@ func checkTheArtifactReadBack(t *testing.T, database *store.Store, shapes []Shap
 	}
 }
 
-// checkedServerURL is the URL the check's server names itself by.
 const checkedServerURL = "https://dispatch.example"
 
-// checkedListenerURL is the listener the check's server names, where nothing listens.
 const checkedListenerURL = "http://127.0.0.1:1"
 
-// newReadServer is Dispatch's API over database and fileStore, with the shared agent token
-// agent-token and the header identity of the person alice, as the API's own tests build it. It
-// names a listener, as the deployed server always does (ENVOY_URL's default), at an address
-// nothing answers: a read of a route or a claim then judges by the route roster the seed stores
-// (writeRoster), which stays fresh and is never fetched again, as a seeded stack reads it.
 func newReadServer(t *testing.T, database *store.Store, fileStore files.Store) http.Handler {
 	t.Helper()
 	ctx := t.Context()
@@ -451,8 +383,6 @@ func newReadServer(t *testing.T, database *store.Store, fileStore files.Store) h
 	return mux
 }
 
-// read sends a GET of target to handler, as alice where person is set and under the agent token
-// otherwise, and answers the response.
 func read(t *testing.T, handler http.Handler, target string, person bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -466,7 +396,6 @@ func read(t *testing.T, handler http.Handler, target string, person bool) *httpt
 	return response
 }
 
-// readJSON reads target and decodes its 200 answer into a T.
 func readJSON[T any](t *testing.T, handler http.Handler, target string, person bool) T {
 	t.Helper()
 	response := read(t, handler, target, person)
@@ -480,14 +409,6 @@ func readJSON[T any](t *testing.T, handler http.Handler, target string, person b
 	return value
 }
 
-// checkTheReads reads the checked list back through Dispatch's routes: PRJA-1's asks by state
-// (GET /api/v1/issues/{key}/asks, by its node's state as every read of an ask picks it), so a
-// seed whose open count matches and whose total does not fails; each served version by a
-// download, its content type and its length, from the file store or the row, and the JSON
-// file's gzip size, which is the size of the server's own gzip answer of it; the project's and the
-// session's lists; the issue's v1 read, whose route the roster read answers a route_status for,
-// with no claim; the issue at a cut after its creation, which the read finds, and before it,
-// which it does not; and every fact of the facts shapes (checkTheFacts).
 func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 	type askRow struct {
 		State string `json:"state"`
@@ -554,8 +475,6 @@ func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 			}
 		}
 	}
-	// The project's list answers every artifact of the project but an issue's primary document
-	// (listProjectArtifacts): PRJA-1's plan document and two files, and the project's two.
 	if got := readJSON[[]json.RawMessage](t, handler, "/api/v1/projects/PRJA/artifacts", false); len(got) != 5 {
 		t.Errorf("PRJA's list answers %d artifacts, want 5", len(got))
 	}
@@ -581,9 +500,6 @@ func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 		t.Errorf("PRJA-1 read at %s, before its creation, answers %d %s; want 404", before, response.Code,
 			strings.TrimSpace(response.Body.String()))
 	}
-	// The seed dates project PRJA by its earliest issue (datedProjects), PRJA-1 at checkedCreatedAt,
-	// so its list read at a cut after that answers, as production's lists of a project read at a cut
-	// after its content do; dated at the seed's own run, the read answers 404 PROJECT_NOT_FOUND.
 	if response := read(t, handler, "/api/v1/projects/PRJA/artifacts?as_of="+after, false); response.Code != http.StatusOK {
 		t.Errorf("project PRJA's list read at %s, after its first issue, answers %d %s; want 200", after, response.Code,
 			strings.TrimSpace(response.Body.String()))
@@ -592,13 +508,6 @@ func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 	checkTheWritesPaths(t, handler, database)
 }
 
-// checkTheWritesPaths holds the seed to the two ways the run's writes (loadgen issue-reads-writes)
-// finish a text target over it: an upload through the stack's route of the document the seed left
-// the newest version of writes that version (PRJA-1's doc-1, of whose four versions the seed wrote
-// three) and a text read then answers it, settled; and a stored history copied from another
-// document, an upload of the text the live state is to hold, makes the text read of a document the
-// seed wrote no live state for (PRJA-1's doc-2) answer that text, settled at its version 2 once
-// that version's row holds it.
 func checkTheWritesPaths(t *testing.T, handler http.Handler, database *store.Store) {
 	ctx := t.Context()
 	upload := func(owner, name, content string) {

@@ -24,18 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The copy of R7 is the shapes a file gives with the filler of links appended (copyOfR7): issues
-// of project AAA and the citing items and documents whose rows of refs and block_refs point into
-// them, so the copy holds at least the read's issues with links and rows, and the read's three
-// issues rank no nearer the front of the fill than the read ranks them.
-
-// linksRead is a read of how production's links fall over its issues, as the lines links_by_rank
-// and links_spread of census-r7-jsonl@v2 hold it: the issues with links into them and the rows of
-// refs and block_refs that point into an issue; three issues, each with its links and its rank in
-// the fill's order (most links first, then by key collate "C", refs' backlinkFillRankSQL); the
-// links of the issues ahead of the last of the three, most first (Ahead); and how many issues hold
-// each power of two of links (Histogram: bucket k holds the issues of 2^(k-1) to 2^k - 1 links,
-// and the read's largest bucket every issue above it).
 type linksRead struct {
 	IssuesWithLinks int
 	Rows            int
@@ -44,16 +32,12 @@ type linksRead struct {
 	Histogram       map[int]int
 }
 
-// rankedIssue is one of a read's three issues: its key, its links and its rank in the fill's order.
 type rankedIssue struct {
 	Key   string `json:"key"`
 	Links int    `json:"links"`
 	Rank  int    `json:"rank"`
 }
 
-// readLinksRead is the read the JSON lines at path hold: its links_by_rank and links_spread lines,
-// each once; a line of any other part (the three issues' census lines) is read past. It refuses a
-// file it cannot read or decode and a read that breaks a rule of linksRead.refusal.
 func readLinksRead(path string) (linksRead, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -108,10 +92,6 @@ func readLinksRead(path string) (linksRead, error) {
 	}
 }
 
-// refusal is the first rule the read breaks, or "": it names three issues or fewer, each of an issue
-// key, with links and a rank, the last the deepest, and its ahead list holds every issue ahead of
-// that last one, most first and none with fewer links than it, the others among them at their
-// ranks; its buckets are from 1, no count is below 0, and the largest bucket of 31 or fewer.
 func (r linksRead) refusal() string {
 	switch {
 	case r.IssuesWithLinks < 0 || r.Rows < 0:
@@ -146,38 +126,12 @@ func (r linksRead) refusal() string {
 	return ""
 }
 
-// fillerProject is the project of the filler's issues, AAA-1, AAA-2, ...: its keys sort before
-// every placeholder's (PRJA-1, SRC-2, ...) in the fill's order of keys (collate "C"), so a filler
-// issue of as many links as one of the three ranks ahead of it, and the three rank no nearer the
-// front than the read ranks them.
 const fillerProject = "AAA"
 
-// shapeLinks is the rows of refs and block_refs the seed writes pointing into the shape's issue,
-// the links the fill ranks issues by (refs' backlinkIssueLinksSQL): a mention from each citing
-// document that mentions it and from each citing item, and a block_refs row for each current
-// relation.
 func shapeLinks(s Shape) int {
 	return s.DocumentMentions + s.Comments.Items + s.Messages.Items + s.Asks.Items + s.CurrentRelations
 }
 
-// copyOfR7 is shapes with the filler of read appended, and the read's three issues, which shapes
-// must give, holding the links the read gives them, the more of its two readings where its ahead
-// list holds one at the issue's rank:
-//
-//   - the filler takes each size of the ahead list but the three's, one issue at each size, less
-//     one for each issue of the shapes but the three that holds at least that size, one such issue
-//     standing for at most one size;
-//   - then, bucket by bucket of the histogram, as many issues at the bucket's lower bound as the
-//     bucket holds less the issues the copy holds in it, and issues of one link where the copy holds
-//     fewer issues with links than the read;
-//   - then, where the copy holds fewer rows than the read, it raises the links of the issues the
-//     histogram added, each in proportion to its room and never past its bucket's upper bound, in
-//     the buckets whose upper bound is below the fewest links of the three, so no rank moves.
-//
-// Each filler issue holds its links in the mix of arms of the read's first issue as shapes give it
-// (fillerShape), and the filler's issues are numbered most links first. It refuses a read whose
-// issue no shape is of, shapes that name project AAA, and a read whose rows the room of the raise
-// cannot reach.
 func copyOfR7(shapes []Shape, read linksRead) ([]Shape, error) {
 	copied := slices.Clone(shapes)
 	indexes := map[string]int{}
@@ -297,15 +251,10 @@ func copyOfR7(shapes []Shape, read linksRead) ([]Shape, error) {
 	return copied, nil
 }
 
-// bucketOf is the read's bucket of an issue of links: k for 2^(k-1) to 2^k - 1, and top for every
-// count above it.
 func bucketOf(links, top int) int {
 	return min(bits.Len(uint(links)), top)
 }
 
-// mixArms is the arms of the backlink count that a link of shape's issue feeds, by census.sql's
-// names (linkArms): each citing item kind's links at its current blocks, the current block
-// relations, and no bare mention. The filler takes the first of the read's issues' (fillerShape).
 func mixArms(shape Shape) map[string]int {
 	return map[string]int{
 		"comment_links": shape.Comments.Links, "block_tuples": shape.CurrentRelations,
@@ -314,12 +263,6 @@ func mixArms(shape Shape) map[string]int {
 	}
 }
 
-// fillerShape is the filler issue key of links links, in mix's mix of arms: arms whose count is
-// within a link of mix's share of their total (the largest remainder), each item kind's items in
-// mix's proportion to its links, and the citing documents' mentions the links left, at most one for
-// each current relation, the relations' blocks, tuples and documents in mix's proportion to its
-// current relations. It tries arm totals out from the one mix's ratio of arms to links gives, until
-// one leaves its document mentions between none and its current relations.
 func fillerShape(key string, links int, mix Shape) (Shape, error) {
 	weights := []int{mix.Comments.Links, mix.CurrentRelations, mix.Messages.Links, mix.Asks.Links}
 	arms, mixLinks := 0, shapeLinks(mix)
@@ -339,7 +282,6 @@ func fillerShape(key string, links int, mix Shape) (Shape, error) {
 		commentLinks, current, messageLinks, askLinks := counts[0], counts[1], counts[2], counts[3]
 		items := []int{itemsOf(commentLinks, mix.Comments), itemsOf(messageLinks, mix.Messages), itemsOf(askLinks, mix.Asks)}
 		bounds := [][2]int{{min(commentLinks, 1), commentLinks}, {min(messageLinks, 1), messageLinks}, {min(askLinks, 1), askLinks}}
-		// The items take links - current - mentions, the mentions from none to one a current relation.
 		low, high := links-2*current, links-current
 		if !itemsWithin(items, bounds, low, high) {
 			continue
@@ -364,8 +306,6 @@ func fillerShape(key string, links int, mix Shape) (Shape, error) {
 	return Shape{}, fmt.Errorf("no mix of arms of %s holds %d links", mix.Key, links)
 }
 
-// itemsOf is the items that hold links of one kind in the proportion of mix's items to its links,
-// at least one and at most one for each link.
 func itemsOf(links int, mix ItemLinks) int {
 	if links == 0 || mix.Links == 0 {
 		return links
@@ -373,8 +313,6 @@ func itemsOf(links int, mix ItemLinks) int {
 	return min(max(roundDivide(links*mix.Items, mix.Links), 1), links)
 }
 
-// itemsWithin moves items, each within its bounds, until they sum to between low and high, the
-// largest kind first, and says whether they do.
 func itemsWithin(items []int, bounds [][2]int, low, high int) bool {
 	sum := items[0] + items[1] + items[2]
 	for index := range items {
@@ -390,8 +328,6 @@ func itemsWithin(items []int, bounds [][2]int, low, high int) bool {
 	return sum >= low && sum <= high
 }
 
-// largestRemainder is total split over weights in their proportion, each part its exact share
-// rounded down and the rest one each to the largest remainders, the first of equal ones first.
 func largestRemainder(total int, weights []int) []int {
 	sum := 0
 	for _, weight := range weights {
@@ -416,19 +352,10 @@ func largestRemainder(total int, weights []int) []int {
 	return parts
 }
 
-// roundDivide is a / b rounded to the nearest whole number, half up.
 func roundDivide(a, b int) int { return (2*a + b) / (2 * b) }
 
-// fillerChunkLinks is the most links of the filler one transaction writes under a host of its own,
-// unless one filler issue alone has more. At this size a host holds about as many comments and asks
-// as one of production's largest issues, so no host leads the statistics of issue_key that the
-// planner reads for every other issue.
 const fillerChunkLinks = 10_000
 
-// writeFiller writes the sources citing the filler's issues (copyOfR7), which writeNamed wrote,
-// in transactions of at most fillerChunkLinks links, each under a host issue of project AAA of its
-// own: a host for each filler issue would add as many issues again, which the fill would rank and
-// count as production does not.
 func (s *seeder) writeFiller(ctx context.Context, filler []Shape) error {
 	for start := 0; start < len(filler); {
 		end, links := start, 0
@@ -460,9 +387,6 @@ func (s *seeder) writeFiller(ctx context.Context, filler []Shape) error {
 	return nil
 }
 
-// writeBareFiller writes each of filler's links as a bare refs row, a comment under host that
-// mentions the issue with no block that holds the mention, which the count's mention arm counts as
-// an unheld mention: the control of the copy of R7's arms (checkTheCopyOfR7).
 func writeBareFiller(ctx context.Context, tx pgx.Tx, host string, filler []Shape) error {
 	var keys, texts []string
 	for _, shape := range filler {
@@ -480,16 +404,12 @@ func writeBareFiller(ctx context.Context, tx pgx.Tx, host string, filler []Shape
 	return nil
 }
 
-// fillerRecord is a filler issue as the seed wrote it, which ISSUE_SHAPE_FILLER_OUT holds for
-// loadgen issue-reads-copy-gate: its key, its links and the count of each arm of linkArms its
-// links feed.
 type fillerRecord struct {
 	Key   string         `json:"key"`
 	Links int            `json:"links"`
 	Arms  map[string]int `json:"arms"`
 }
 
-// fillerRecords is the record of each filler shape of shapes.
 func fillerRecords(shapes []Shape) []fillerRecord {
 	records := []fillerRecord{}
 	for _, shape := range shapes {
@@ -500,10 +420,6 @@ func fillerRecords(shapes []Shape) []fillerRecord {
 	return records
 }
 
-// fillerMismatches is a line for each filler issue whose mentions, carried block relations or item
-// links the database does not hold as its shape gives them, the first reportedIssues of them and a
-// count of the rest: the filler's read-back, in one statement rather than issueReadBacks' for each
-// of its issues.
 func fillerMismatches(ctx context.Context, q queryer, shapes []Shape) ([]string, error) {
 	var keys []string
 	var mentions, carried, comments, messages, asks []int
@@ -554,18 +470,10 @@ func fillerMismatches(ctx context.Context, q queryer, shapes []Shape) ([]string,
 	return lines, nil
 }
 
-// linkArms are the arms of the backlink count a link into an issue feeds, by census.sql's names: a
-// held mention counts in its citing item's arm at each of the item's current blocks, a current
-// block relation in block_tuples, and a refs row no block holds in unheld_mentions.
 var linkArms = []string{"comment_links", "block_tuples", "message_links", "ask_links", "unheld_mentions", "unnoded_block_refs"}
 
-// mixPoints is how far an arm's share of an issue's arms may lie from the mix's share, in points
-// of a hundred.
 const mixPoints = 2.0
 
-// armsOffMix is a line for each arm of linkArms whose count in arms lies more than mixPoints from
-// mix's share of their total and a whole link or more from the count that share gives that total:
-// the nearest whole count either side of the share is as near as an issue of few links comes.
 func armsOffMix(arms, mix map[string]int) []string {
 	total, mixTotal := 0, 0
 	for _, arm := range linkArms {
@@ -583,11 +491,6 @@ func armsOffMix(arms, mix map[string]int) []string {
 	return off
 }
 
-// fillerArmsStatement is each key's count of every arm of linkArms ($1, a list of issue keys), as
-// census.sql's issue part counts them for the arms the seed's links feed: a refs row held by a block
-// of its own item that mentions the issue, a block_refs row that names no node, a block relation
-// whose newest tuple asserts with its block_refs row and a node not gone, and each item kind's
-// links at its current blocks.
 var fillerArmsStatement = `
 	select k.key,
 	       (select count(*) from refs r where r.to_kind = 'issue' and r.to_id = k.key and not (r.kind = 'mentions' and (
@@ -614,7 +517,6 @@ var fillerArmsStatement = `
 	from unnest($1::text[]) k(key)
 	order by k.key`
 
-// readArms is each of keys' arms (fillerArmsStatement).
 func readArms(ctx context.Context, q queryer, keys []string) (map[string]map[string]int, error) {
 	rows, err := q.Query(ctx, fillerArmsStatement, keys)
 	if err != nil {
@@ -634,15 +536,11 @@ func readArms(ctx context.Context, q queryer, keys []string) (map[string]map[str
 	return arms, rows.Err()
 }
 
-// rankedLinks is each issue with links of a database, in the fill's order (refs'
-// backlinkFillRankSQL): most rows of refs and block_refs that point into it first, then by key
-// collate "C", which is Go's order of strings.
 type rankedLinks struct {
 	keys  []string
 	links []int
 }
 
-// readRankedLinks reads every issue's links in the fill's order.
 func readRankedLinks(ctx context.Context, q queryer) (rankedLinks, error) {
 	rows, err := q.Query(ctx, `
 		with links (key, n) as (
@@ -672,7 +570,6 @@ func readRankedLinks(ctx context.Context, q queryer) (rankedLinks, error) {
 	return ranked, nil
 }
 
-// rankedOfShapes is the shapes' issues with links in the fill's order, as the seed writes them.
 func rankedOfShapes(shapes []Shape) rankedLinks {
 	ordered := slices.Clone(shapes)
 	ordered = slices.DeleteFunc(ordered, func(s Shape) bool { return s.Key == "" || shapeLinks(s) == 0 })
@@ -686,10 +583,6 @@ func rankedOfShapes(shapes []Shape) rankedLinks {
 	return ranked
 }
 
-// shortOfRead is a line for each count of ranked that falls short of read: its issues with links
-// and its rows, each of the three's links (the more of the read's two readings) and its rank, which
-// is no nearer the front than the read's, and the links of the issues ranked ahead of the last of
-// the three, at least the ahead list's sum.
 func shortOfRead(ranked rankedLinks, read linksRead) []string {
 	var short []string
 	rows := 0
@@ -734,11 +627,8 @@ func shortOfRead(ranked rankedLinks, read linksRead) []string {
 	return short
 }
 
-// fillerDraw is how many filler issues the check of the arms draws at random.
 const fillerDraw = 10
 
-// drawnFiller is fillerDraw of the filler shapes of shapes drawn at random, or every one where there
-// are fewer, with the seed of the draw, which the caller logs so a failing draw can be drawn again.
 func drawnFiller(shapes []Shape, seed uint64) []Shape {
 	var filler []Shape
 	for _, shape := range shapes {
@@ -751,8 +641,6 @@ func drawnFiller(shapes []Shape, seed uint64) []Shape {
 	return filler[:min(fillerDraw, len(filler))]
 }
 
-// fillerArmsOff is a line for each drawn filler issue whose arms in the database lie off mix
-// (armsOffMix), or whose arms' total is not its shape's.
 func fillerArmsOff(ctx context.Context, q queryer, drawn []Shape, mix map[string]int) ([]string, error) {
 	keys := make([]string, 0, len(drawn))
 	for _, shape := range drawn {
@@ -779,9 +667,6 @@ func fillerArmsOff(ctx context.Context, q queryer, drawn []Shape, mix map[string
 	return off, nil
 }
 
-// smallRead is read A of the copy's fast loop: its three issues PRJA-1, PRJB-1 and PRJC-1 the
-// issues with the most links, the last with two ahead of it, five issues with links in all and 40
-// rows. smallCensus gives the three at those links, PRJA-1 in a mix of every arm.
 func smallRead() linksRead {
 	return linksRead{
 		IssuesWithLinks: 5, Rows: 40,
@@ -802,8 +687,6 @@ func smallCensus() []Shape {
 	}
 }
 
-// productionRead is the numbers of census-r7-jsonl@v2's lines links_by_rank and links_spread, and
-// productionThree the shapes census.sql read of its three issues, each key a placeholder.
 func productionRead() linksRead {
 	return linksRead{
 		IssuesWithLinks: 25550, Rows: 3364761,
@@ -826,16 +709,6 @@ func productionThree() []Shape {
 	}
 }
 
-// checkTheCopyOfR7 holds the copy of R7 to its read. First, without a database, the copy of
-// production's read (productionRead, over the shapes of its three issues alone) plans at least the
-// read's issues with links and rows, the three at their links and ranks, as many links ahead of the
-// last of them as the read's ahead list, and every filler issue a shape the seed writes, in the
-// first issue's mix of arms (armsOffMix). Then it seeds the copy of the small read and reads the
-// database back in the fill's order: every count of shortOfRead, and the arms of the filler issues
-// drawn at random (fillerArmsOff), each off the first issue's mix by no more than the rule allows
-// and of the total the seed wrote. Its control writes the same filler as bare refs rows
-// (writeBareFiller), every link an unheld mention: its counts and ranks still hold, and its arms
-// must not, so an arm check that passes any filler is told from one that reads its mix.
 func checkTheCopyOfR7(t *testing.T) {
 	production, err := copyOfR7(productionThree(), productionRead())
 	if err != nil {
@@ -914,7 +787,6 @@ func checkTheCopyOfR7(t *testing.T) {
 	}
 }
 
-// seedFiller seeds shapes into database, the filler as bare refs rows where bare is set.
 func seedFiller(ctx context.Context, database *store.Store, shapes []Shape, bare bool) (Report, error) {
 	seeder := newSeeder(database, nil)
 	seeder.bare = bare

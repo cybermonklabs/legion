@@ -73,8 +73,6 @@ test("a version a comment's delete renamed takes its new name in the issue's det
   expect(read.kept).not.toContain(WORDS);
 });
 
-/** The issue's details as an issue page reads them before the delete (`issuePageQuery`): the
- *  document, and the count of the issue's references the page's form answered. */
 function issuePageRead(): IssueDetails {
   return {
     artifacts: [documentRead()],
@@ -84,20 +82,13 @@ function issuePageRead(): IssueDetails {
   } as unknown as IssueDetails;
 }
 
-/** The two count forms an issue page reads the issue's details in, each under its own key. */
 const PAGE_FORMS = ["stored", "stored_or_live"] as const;
 
-/** The name of each version of the issue's document and the count of its references, as the
- *  issue page's entry holds them. */
 const pageShown = (issue: IssueDetails | undefined) => ({
   count: issue?.referenced_by_count,
   names: versionNames(issue?.artifacts?.[0]),
 });
 
-// Today's page and the new page each read the issue's details under a key of their own, with the
-// count form each sends (`issuePageQuery`), and draw the document's versions from it as the shared
-// entry does. The delete renames the version there too, and the count stays the one the page's
-// form answered.
 test("a version a comment's delete renamed takes its new name in each issue page's entry, keeping its count, whose refetch fails", async () => {
   for (const form of PAGE_FORMS) {
     const read = await readAroundAFailedRefetch(
@@ -115,11 +106,6 @@ test("a version a comment's delete renamed takes its new name in each issue page
   }
 });
 
-// A read of an issue page's entry out when the delete arrives was asked before it, and answers
-// the version's old name. Where the entry holds no answer yet, as while the page's first read is
-// out, the delete is kept for that read and written into the answer it lands (`keepCorrection`);
-// where it holds one, the delete writes the new name there at once and gives that read up
-// (`replaceQueryData`). Either way the old name does not come back.
 test("a read of an issue page's entry out at a comment's delete that answers late with the version's old name leaves its new name", async () => {
   for (const form of PAGE_FORMS) {
     for (const cached of [false, true]) {

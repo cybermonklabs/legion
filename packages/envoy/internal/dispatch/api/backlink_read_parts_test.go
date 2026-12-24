@@ -67,7 +67,6 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	// Each title shares no word with another, so no create is refused as a possible duplicate.
 	issue := func(fields map[string]any) string {
 		t.Helper()
 		fields["project"] = brokerTestProject
@@ -97,9 +96,6 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 	if err != nil || len(blocks) == 0 {
 		t.Fatalf("the session's comment holds the citing blocks %v (%v), want at least one", blocks, err)
 	}
-	// Dispatch writes no graph_nodes row of kind comment_block (only the comment's own node is
-	// written), while comment_block_refs's visibility check reads comment_block nodes; write each
-	// citing block's node reserved for the comment's recorded author.
 	for _, block := range blocks {
 		tag, err := raw.Pool.Exec(ctx, `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, project_key, source_event)
@@ -139,7 +135,6 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 			return caller.presenting(t, http.MethodGet, target, sessionToken, nil)
 		},
 	}
-	// counted is reader's referenced_by_count of issue in form, "" for no form, as server answers it.
 	counted := func(t *testing.T, server *brokerTokenRig, issue, reader, form string) int {
 		t.Helper()
 		path := "/api/v1/issues/" + issue
@@ -158,8 +153,6 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 		}
 		return *count
 	}
-	// requireSum holds reader's read of issue's count with no form and in either form to its live
-	// count, which is public, the issue's Q(NULL), plus part.
 	requireSum := func(t *testing.T, issue string, public int, reader string, part func(int) bool) {
 		t.Helper()
 		liveCount := counted(t, live, issue, reader, "")
@@ -206,8 +199,6 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 		if constraint.Visibility != graphstore.VisibilityAuthor {
 			t.Fatalf("alice's constraint answers visibility %q, want author", constraint.Visibility)
 		}
-		// The key the worker stores the constraint's author's part under: the author part's kind and
-		// the stored side of the author rule over the constraint's own made_by (graphstore.AuthorKeySQL).
 		var author string
 		if err := raw.Pool.QueryRow(ctx, `select '`+refstest.BacklinkAuthorPart+`' || (`+graphstore.AuthorKeySQL("made_by")+`)::text from graph_nodes where kind = $1 and id = $2`,
 			graphstore.KindConstraint, constraint.ID).Scan(&author); err != nil {
@@ -270,7 +261,6 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 		rig.handler.ServeHTTP(response, request)
 		return response
 	}
-	// madeBy is the actor a node's made_by records, as every read of the node decodes it.
 	madeBy := func(t *testing.T, kind, id string) model.Actor {
 		t.Helper()
 		var actor model.Actor
@@ -279,8 +269,6 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 		}
 		return actor
 	}
-	// session is the actor a write on token records: the made_by of a comment the token posts on
-	// host, which cites nothing.
 	session := func(t *testing.T, token string) model.Actor {
 		t.Helper()
 		written := serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+host+"/comments", token, map[string]any{"body": "Noted."}))
@@ -302,8 +290,7 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 		t.Fatalf("link the interaction into %s: %v", target, err)
 	}
 	readers := []struct {
-		name string
-		// credential is what the oracle binds for the reader, nil for Q(NULL).
+		name       string
 		credential any
 		request    func(t *testing.T, path string) *http.Request
 		dial       func(t *testing.T) *socketClient
@@ -346,8 +333,6 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 		}
 	}
 	author, _ := refstest.BacklinkReaderParts(t, pool, readers[2].credential)
-	// requireTheInteractionCounts fails t unless the refs row raises target's Q(c) above Q(NULL)
-	// plus c's author part, which is c′'s Q.
 	requireTheInteractionCounts := func(t *testing.T) {
 		t.Helper()
 		authored := author.Count(t, pool, target)
@@ -356,7 +341,6 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 				target, want[target]["c"], want[target]["c-prime"], public[target], authored)
 		}
 	}
-	// requireQ holds reader's answer got of issue, read by what, to the reader's Q.
 	requireQ := func(t *testing.T, what, reader, issue string, got int) {
 		t.Helper()
 		if wanted := want[issue][reader]; got != wanted {
@@ -415,9 +399,6 @@ func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
 	})
 }
 
-// backlinkState is what the drive's store holds of the count kept in the background: each
-// definition's row, the stored counts with their generations and times, and every raw mark, queued
-// mark, issue mark and claim, as one text a read that writes nothing leaves as it was.
 func backlinkState(t *testing.T, world *driveWorld) string {
 	t.Helper()
 	var state string
@@ -434,7 +415,6 @@ func backlinkState(t *testing.T, world *driveWorld) string {
 	return state
 }
 
-// storedReadStatement is a statement that reads the counts kept in the background.
 var storedReadStatement = statementOf(`\bpublic\.issue_backlink_counts\b`)
 
 // Each form of the count, the read with no form among them, uses the drive rig (newDriveRig), whose

@@ -158,8 +158,6 @@ interface MountedSurface {
   readonly user: UserEvent;
   control(): HTMLButtonElement;
   countBox(): HTMLElement;
-  /** Delivers a `backlink_count` frame: a first frame carrying `count` (a number or `null`), or,
-   *  where `count` is left out, a notice, which carries none. */
   deliverNotice(count?: number | null): void;
   openLiveSocket(): string;
   restore(): void;
@@ -179,7 +177,6 @@ function mountSurface(surface: Surface, issueKey = ISSUE_KEY): MountedSurface {
   client.setQueryData(["user-state"], emptyUserState);
   client.setQueryData(["events", issueKey, "history"], { pageParams: [null], pages: [[]] });
 
-  // Open today's HeaderDetails so the Referenced by row is visible from the first frame.
   window.localStorage.setItem(userPreferenceStorageKey("alice", "issue.details"), "open");
 
   const projects = spyOn(api, "listProjects").mockResolvedValue([]);
@@ -273,8 +270,6 @@ function mountSurface(surface: Surface, issueKey = ISSUE_KEY): MountedSurface {
   };
 }
 
-/** Captures the structural box signature of the control and its count box so transitions can assert
- *  that the element, padding and fixed minimum width never shift when the number arrives or changes. */
 function boxSignature(surface: Surface, mounted: MountedSurface) {
   const button = mounted.control();
   const box = mounted.countBox();
@@ -308,7 +303,6 @@ function expectControlState(
   expect(button).toHaveAccessibleName(expectedName);
   expect(button.disabled).toBe(expectedCount === 0);
 
-  // Reserved fixed-width tabular-nums box in every state, null included.
   expect(box).toHaveClass("inline-block");
   expect(box).toHaveClass("tabular-nums");
   expect(box).toHaveClass(surface === "today" ? "min-w-[5ch]" : "min-w-[7ch]");
@@ -399,7 +393,6 @@ describe("ReferencedByCountControlStates", () => {
   });
 
   test.each(SURFACES)("today's miss (live N) (%s)", async (surface) => {
-    // On an unfilled issue: today's stored_or_live falls back to live N; new page's stored answers null.
     const getIssue = spyOn(api, "getIssue").mockImplementation(async (_key, options) =>
       issueWithCount(options?.referenced_by_count === "stored_or_live" ? 12 : null)
     );
@@ -522,8 +515,6 @@ describe("ReferencedByCountControlStates", () => {
       };
 
       const mounted = mountSurface(surface);
-      // Install our getReferences mock AFTER mountSurface so it controls the list read while
-      // still answering Details' blocked_by read on the margin surface.
       const getReferences = spyOn(api, "getReferences").mockImplementation((_to, options) =>
         options === undefined
           ? pendingList.promise
@@ -535,13 +526,11 @@ describe("ReferencedByCountControlStates", () => {
         ).length;
 
       try {
-        // Before the list loads: control shows issue count 5, zero list reads made.
         await waitFor(() => expect(mounted.control()).toBeInTheDocument());
         expectControlState(surface, mounted, 5);
         const beforeBox = boxSignature(surface, mounted);
         expect(listReads()).toBe(0);
 
-        // During the list load: control keeps issue count 5 and same box while list shows loading.
         await mounted.user.click(mounted.control());
         const list = await screen.findByRole("region", { name: "Referenced by" });
         expect(within(list).getByText("Loading references…")).toBeInTheDocument();
@@ -549,8 +538,6 @@ describe("ReferencedByCountControlStates", () => {
         expect(boxSignature(surface, mounted)).toEqual(beforeBox);
         expect(listReads()).toBe(1);
 
-        // After the list loads: control STILL shows issue count 5 (never overwritten with 1),
-        // and the open list shows its 1 row (and in the margin, its own row count apart).
         await act(async () => {
           pendingList.resolve(listAnswer);
         });
@@ -586,7 +573,6 @@ describe("ReferencedByCountControlStates", () => {
         const beforeBox = boxSignature(surface, mounted);
         const readsAfterInitial = getIssue.mock.calls.length;
 
-        // Advance past MIN_REFETCH_INTERVAL_MS so an event refresh runs immediately at t0.
         await jump(MIN_REFETCH_INTERVAL_MS + 100);
         answer = 4;
         const incoming = (seq: number): DispatchEvent =>
@@ -608,9 +594,6 @@ describe("ReferencedByCountControlStates", () => {
         expect(getIssue.mock.calls.length).toBe(readsAfterInitial + 1);
         expect(mounted.control()).toHaveAccessibleName("Referenced by (4)");
 
-        // 100 ms later (well inside the 1,000 ms event-refresh limit): a second event is held
-        // back by MIN_REFETCH_INTERVAL_MS, whereas a backlink_count notice refetches at once
-        // without moving the clock any further.
         await jump(100);
         await act(async () => {
           refreshQueries(mounted.client, eventRefreshTargets(incoming(11), "alice"));
@@ -647,14 +630,11 @@ describe("ReferencedByCountControlStates", () => {
     try {
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
 
-      // A subscribe-start frame that carries no count (an older server's) arrives while the
-      // initial GET is still in flight: that GET is not aborted, and no read starts beside it.
       mounted.deliverNotice();
       await act(settle);
       expect(signals[0]?.aborted).toBe(false);
       expect(getIssue).toHaveBeenCalledTimes(1);
 
-      // The initial GET settles with count 2; only then does the frame read once more.
       await act(async () => {
         first.resolve(issueWithCount(2));
       });
@@ -662,7 +642,6 @@ describe("ReferencedByCountControlStates", () => {
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (2)"));
       const boxAfterFirst = boxSignature(surface, mounted);
 
-      // The later read answers 6, and the control ends on it.
       await act(async () => {
         second.resolve(issueWithCount(6));
       });
@@ -694,21 +673,18 @@ describe("ReferencedByCountControlStates", () => {
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (3)"));
       const beforeBox = boxSignature(surface, mounted);
 
-      // Notice 1 starts req 2; notice 2 arrives while req 2 is in flight and starts no read yet.
       mounted.deliverNotice();
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
       mounted.deliverNotice();
       await act(settle);
       expect(getIssue).toHaveBeenCalledTimes(2);
 
-      // Req 2 answers 4; only once it has settled does notice 2 start req 3.
       await act(async () => {
         firstRefetch.resolve(issueWithCount(4, SAME_UPDATED_AT));
       });
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(3));
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (4)"));
 
-      // Req 3 answers 8 at the EXACT SAME updated_at as req 2: the later read's answer is drawn.
       await act(async () => {
         secondRefetch.resolve(issueWithCount(8, SAME_UPDATED_AT));
       });
@@ -745,14 +721,11 @@ describe("ReferencedByCountControlStates", () => {
       mounted.deliverNotice();
       await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(2));
 
-      // A second notice arrives while req A is still in flight: req A is not aborted, and no read
-      // starts beside it.
       mounted.deliverNotice();
       await act(settle);
       expect(signals[1]?.aborted).toBe(false);
       expect(getIssue).toHaveBeenCalledTimes(2);
 
-      // Once req A settles (4), exactly one more read starts: req B, which answers 9.
       await act(async () => {
         reqA.resolve(issueWithCount(4));
       });
@@ -773,9 +746,6 @@ describe("ReferencedByCountControlStates", () => {
   });
 
   test.each(SURFACES)("ThreeFramesDuringOneRead (%s)", async (surface) => {
-    // Three frames with no count during one read in flight give that entry one read after it, not
-    // one each: four reads would still meet the bound of one read for each notice, but the page
-    // coalesces them.
     const initial = Promise.withResolvers<IssueDetails>();
     const again = Promise.withResolvers<IssueDetails>();
     const signals: (AbortSignal | undefined)[] = [];
@@ -823,7 +793,6 @@ describe("ReferencedByCountControlStates", () => {
       const socket = mounted.sockets.latest();
       const callsBeforeLeave = getIssue.mock.calls.length;
 
-      // Leaving the issue page unsubscribes backlink_count and ignores any late frame for it.
       mounted.unmount();
       expect(socket.unsubscribes().some((frame) => frame.sub === sub)).toBe(true);
 
@@ -848,7 +817,6 @@ describe("ReferencedByCountControlStates", () => {
       mounted.openLiveSocket();
       const callsBeforeHide = getIssue.mock.calls.length;
 
-      // Hide the page and deliver a backlink_count notice: no refetch starts while hidden.
       act(() => {
         hideTab();
         focusManager.setFocused(false);
@@ -858,7 +826,6 @@ describe("ReferencedByCountControlStates", () => {
       expect(getIssue.mock.calls.length).toBe(callsBeforeHide);
       expectControlState(surface, mounted, 3);
 
-      // Resume the hidden page: the held notice refetches at once and draws 7 in the same box.
       act(() => {
         showTab();
         focusManager.setFocused(true);
@@ -874,8 +841,6 @@ describe("ReferencedByCountControlStates", () => {
     }
   });
 
-  // The subscription's first frame carries the reader's stored count: the page reads the issue
-  // again only where that count is none or differs from the number it shows.
   test.each(SURFACES)("FirstFrameShowsTheCount (%s)", async (surface) => {
     const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithCount(5));
     const mounted = mountSurface(surface);
@@ -903,7 +868,6 @@ describe("ReferencedByCountControlStates", () => {
       const beforeBox = boxSignature(surface, mounted);
       const reads = getIssue.mock.calls.length;
 
-      // A count that moved between the page's read and its subscription is drawn.
       answer = 8;
       mounted.deliverNotice(8);
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (8)"));
@@ -919,8 +883,6 @@ describe("ReferencedByCountControlStates", () => {
   });
 
   test.each(SURFACES)("FirstFrameNoCountStored (%s)", async (surface) => {
-    // A null count is no number to compare: the page reads again, as it does with no count at
-    // all, even where it shows none either.
     const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithCount(null));
     const mounted = mountSurface(surface);
     try {
@@ -941,8 +903,6 @@ describe("ReferencedByCountControlStates", () => {
   });
 
   test.each(SURFACES)("FrameWithoutCount (%s)", async (surface) => {
-    // A notice, or a first frame from a server that sends no count, reads again whatever the page
-    // shows.
     const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithCount(5));
     const mounted = mountSurface(surface);
     try {
@@ -975,8 +935,6 @@ describe("ReferencedByCountControlStates", () => {
         try {
           await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
 
-          // The first frame says 6 while the initial GET is in flight: that read is neither
-          // cancelled nor joined by another, and is compared once it settles.
           mounted.deliverNotice(6);
           await act(settle);
           expect(getIssue).toHaveBeenCalledTimes(1);
@@ -985,7 +943,6 @@ describe("ReferencedByCountControlStates", () => {
           await act(async () => {
             initial.resolve(issueWithCount(settled));
           });
-          // Settled on the frame's count, it is read no more; settled on another, once more.
           const reads = settled === 6 ? 1 : 2;
           await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(reads));
           await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (6)"));
@@ -1009,7 +966,6 @@ describe("ReferencedByCountControlStates", () => {
       mounted.openLiveSocket();
       const reads = getIssue.mock.calls.length;
 
-      // A first frame held while the page is hidden is compared when the page resumes.
       act(() => {
         hideTab();
         focusManager.setFocused(false);
@@ -1029,8 +985,6 @@ describe("ReferencedByCountControlStates", () => {
     }
   });
 
-  // A frame that waits for a read in flight answers on the shown page only: the read settling while
-  // the page is hidden starts no other read there, and the page shown again catches up.
   for (const frame of [undefined, 7] as const) {
     const waitingFrame = frame === undefined ? "a notice" : `count ${frame}`;
     test.each(SURFACES)(
@@ -1045,7 +999,6 @@ describe("ReferencedByCountControlStates", () => {
         const mounted = mountSurface(surface);
         try {
           await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
-          // The frame arrives on the shown page while the initial read is in flight, and waits.
           mounted.deliverNotice(frame);
           await act(settle);
           expect(getIssue).toHaveBeenCalledTimes(1);
@@ -1054,7 +1007,6 @@ describe("ReferencedByCountControlStates", () => {
             hideTab();
             focusManager.setFocused(false);
           });
-          // The read settles on the hidden page: its answer is drawn, and no read follows it.
           await act(async () => {
             initial.resolve(issueWithCount(2));
           });
@@ -1063,7 +1015,6 @@ describe("ReferencedByCountControlStates", () => {
           await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (2)"));
           expectControlState(surface, mounted, 2);
 
-          // Shown again, the page reads once for the frame that waited.
           act(() => {
             showTab();
             focusManager.setFocused(true);
@@ -1081,9 +1032,6 @@ describe("ReferencedByCountControlStates", () => {
     );
   }
 
-  // A frame received while the page is hidden supersedes a shown page's frame that waits for a
-  // read in flight: that read settling answers nothing, and the page shown again acts on the
-  // latest frame alone, which reads nothing where it names the count shown and once otherwise.
   for (const held of [2, null, undefined] as const) {
     const heldFrame = held === undefined ? "a notice" : `count ${held}`;
     test.each(SURFACES)(
@@ -1098,7 +1046,6 @@ describe("ReferencedByCountControlStates", () => {
         const mounted = mountSurface(surface);
         try {
           await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(1));
-          // A notice arrives on the shown page while the initial read is in flight, and waits.
           mounted.deliverNotice();
           await act(settle);
           expect(getIssue).toHaveBeenCalledTimes(1);
@@ -1107,8 +1054,6 @@ describe("ReferencedByCountControlStates", () => {
             hideTab();
             focusManager.setFocused(false);
           });
-          // A later frame arrives while the page is hidden, then the read the first frame waits
-          // for settles: no read follows it.
           mounted.deliverNotice(held);
           await act(settle);
           expect(getIssue).toHaveBeenCalledTimes(1);
@@ -1119,8 +1064,6 @@ describe("ReferencedByCountControlStates", () => {
           expect(getIssue).toHaveBeenCalledTimes(1);
           await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (2)"));
 
-          // Shown again, the page acts on the held frame alone: the count it shows reads nothing,
-          // and none, or a notice, reads once.
           act(() => {
             showTab();
             focusManager.setFocused(true);
@@ -1163,8 +1106,6 @@ describe("ReferencedByCountControlStates", () => {
       expect(getIssue).toHaveBeenCalledTimes(1);
       await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (2)"));
 
-      // Leaving the page while the frame's answer waits for it to be shown again reads nothing
-      // when the page would have come back.
       mounted.unmount();
       act(() => {
         showTab();
@@ -1178,10 +1119,6 @@ describe("ReferencedByCountControlStates", () => {
     }
   });
 
-  // An entry of the issue that loses its last observer while a frame waits on its read is no
-  // longer one of the page's, and gets no read after it, while the page's own entry still answers
-  // the frame. The other form's observer leaves on the shown page while its read is in flight, or
-  // on the hidden page once its read has settled and before the page is shown again.
   for (const leaves of ["shown", "hidden"] as const) {
     test.each(SURFACES)(
       `InactiveFormGetsNoFollowUp, its observer leaving on the ${leaves} page (%s)`,
@@ -1197,7 +1134,6 @@ describe("ReferencedByCountControlStates", () => {
           asked.add(form);
           return form === pageForm ? pageRead.promise : otherRead.promise;
         });
-        // The reads of the page's form and of the other form, in that order.
         const reads = () => {
           const forms = getIssue.mock.calls.map(([, options]) => options?.referenced_by_count);
           return [pageForm, otherForm].map((form) => forms.filter((f) => f === form).length);
@@ -1211,7 +1147,6 @@ describe("ReferencedByCountControlStates", () => {
           });
           expect(reads()).toEqual([1, 1]);
 
-          // A notice arrives while both entries' reads are in flight, and waits on each.
           mounted.deliverNotice();
           await act(settle);
           expect(reads()).toEqual([1, 1]);
@@ -1234,8 +1169,6 @@ describe("ReferencedByCountControlStates", () => {
           });
           await act(settle);
           if (leaves === "hidden") {
-            // Both answers wait for the page to be shown again, and the other form's observer
-            // leaves before it is.
             expect(reads()).toEqual([1, 1]);
             act(() => {
               other.destroy();
@@ -1246,7 +1179,6 @@ describe("ReferencedByCountControlStates", () => {
             });
           }
 
-          // The page's own entry reads once after its read; the other form's is read no more.
           await waitFor(() => expect(mounted.control()).toHaveAccessibleName("Referenced by (5)"));
           await act(settle);
           expect(reads()).toEqual([2, 1]);

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fillLinks is how many rows of refs and of block_refs point at each issue of the fill's seed:
-// ACME-3 and ACME-5 tie, which their keys break, and ACME-1 and ACME-4 have none.
 var fillLinks = map[string][2]int{
 	"ACME-1": {0, 0},
 	"ACME-2": {1, 1},
@@ -30,13 +28,8 @@ var fillLinks = map[string][2]int{
 	"ACME-6": {1, 0},
 }
 
-// fillOrder is the order the fill counts the seed's issues in: the most links first, ties and the
-// issues with none in key order.
 var fillOrder = []string{"ACME-3", "ACME-5", "ACME-2", "ACME-6", "ACME-1", "ACME-4"}
 
-// newFillSeed is a database of its own with the fill's seed committed: project ACME's issues of
-// fillLinks, each with its rows of refs, from comments on ACME-1, and of block_refs, from blocks
-// of a document of ACME.
 func newFillSeed(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -64,7 +57,6 @@ func newFillSeed(t *testing.T) *store.Store {
 	return database
 }
 
-// createFillIssue makes issue key of ACME, its number its key's.
 func createFillIssue(t *testing.T, tx pgx.Tx, key string) {
 	t.Helper()
 	var number int
@@ -77,7 +69,6 @@ func createFillIssue(t *testing.T, tx pgx.Tx, key string) {
 	`, key, number)
 }
 
-// filledInOrder records each issue worker counts, in the order its counts commit.
 type filledInOrder struct {
 	mu     sync.Mutex
 	issues []string
@@ -95,8 +86,6 @@ func (f *filledInOrder) read() []string {
 	return slices.Clone(f.issues)
 }
 
-// recordFilled makes worker record each count it commits in order, and run at, where it is set, at
-// every point.
 func recordFilled(worker *BacklinkWorker, order *filledInOrder, at func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error) {
 	worker.at = func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
 		if point == backlinkCountAfterCommit {
@@ -109,7 +98,6 @@ func recordFilled(worker *BacklinkWorker, order *filledInOrder, at func(ctx cont
 	}
 }
 
-// fillTimes is the definition's fill_started_at and fill_ended_at, zero where unset.
 func fillTimes(t *testing.T, database *store.Store, definition string) (started, ended time.Time) {
 	t.Helper()
 	var start, end *time.Time
@@ -127,8 +115,6 @@ func fillTimes(t *testing.T, database *store.Store, definition string) (started,
 	return started, ended
 }
 
-// fillRound runs one round of worker's fill with one pass, the N of every check of the fill but
-// those that set their own, failing t on an error.
 func fillRound(t *testing.T, worker *BacklinkWorker) backlinkFillRound {
 	t.Helper()
 	round, err := worker.fill(context.Background(), 1)
@@ -360,9 +346,6 @@ func TestFillOrder(t *testing.T) {
 		}
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
-	// stretchSeed is the seed of the two cases of the stretch: the fill's seed with ACME-7 and
-	// ACME-8, whose 200,001 links the fill counts alone, and ACME-9, which takes the running sum one
-	// past backlinkFillAloneTotal.
 	stretchSeed := func(t *testing.T) (*store.Store, []string) {
 		t.Helper()
 		large := map[string]int{"ACME-7": 100_001, "ACME-8": 100_000, "ACME-9": backlinkFillAloneTotal - 200_001 + 1}
@@ -631,8 +614,6 @@ func TestTheFillsRankCountsEachLinkTableThroughItsIndexOfTargets(t *testing.T) {
 	indexes := map[string]string{"refs": "refs_to", "block_refs": "block_refs_to_source"}
 	read := map[string]bool{}
 	var outline strings.Builder
-	// walk answers whether a scan of a link table is under at, and whether link rows leave at
-	// before any aggregate has counted them.
 	var walk func(at node, depth int) (links, uncounted bool)
 	walk = func(at node, depth int) (links, uncounted bool) {
 		fmt.Fprintf(&outline, "%s%s %s %s %s\n", strings.Repeat("  ", depth), at.Type, at.Strategy, at.Relation, at.Index)
@@ -889,8 +870,6 @@ func TestHeldIssuesAreNotCountedUntilReleased(t *testing.T) {
 	})
 }
 
-// filledFillSeed is the fill's seed (newFillSeed) with a worker whose fill has ended and which has
-// settled: every issue's stored count Q.
 func filledFillSeed(t *testing.T) (*store.Store, *BacklinkWorker) {
 	t.Helper()
 	database := newFillSeed(t)
@@ -901,9 +880,6 @@ func filledFillSeed(t *testing.T) (*store.Store, *BacklinkWorker) {
 	return database, worker
 }
 
-// passWhileHeld passes worker's mark loop until it has taken every raw mark and every issue mark
-// it owes is of one of held, the issues the hold keeps it from counting, each of which must keep
-// one: a held issue is skipped and keeps its marks, and no other waits on it.
 func passWhileHeld(t *testing.T, database *store.Store, worker *BacklinkWorker, held ...string) {
 	t.Helper()
 	slices.Sort(held)
@@ -916,7 +892,6 @@ func passWhileHeld(t *testing.T, database *store.Store, worker *BacklinkWorker, 
 	})
 }
 
-// issuesMarked is every issue definition holds an issue mark of, in key order.
 func issuesMarked(t *testing.T, database *store.Store, definition string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

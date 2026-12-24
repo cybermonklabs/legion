@@ -24,12 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// baseAnswersWorld is one state the reads of TestEveryReadAnswersAsTheBaseServerButItsCount are
-// sent on: a server of this build over a database of its own, and a server of the base (the
-// binary DISPATCH_BASE_BINARY names) over a clone of that database, made once the state was
-// written, each reading the same stand-in listener. issue is the issue the reads name, cut a
-// moment after every write of the state, q the issue's Q(NULL), and stored its stored count under
-// the process's definition, nil where none is stored.
 type baseAnswersWorld struct {
 	head   http.Handler
 	base   *baseServer
@@ -39,12 +33,6 @@ type baseAnswersWorld struct {
 	stored *int
 }
 
-// newBaseAnswersWorld writes the state of project ACME through this build's server: issue, with a
-// spec, an open ask, a child and an issue it blocks, which comments on another issue cite. With
-// stored, this build's process holds its count definition (Deps.BacklinkCounts), and its worker
-// has counted every issue but for one last comment citing issue, so issue's stored count is one
-// below its Q(NULL) with a mark owed, which the world requires before it clones; without, the
-// process holds no definition and the store no stored count.
 func newBaseAnswersWorld(t *testing.T, binary string, stored bool) *baseAnswersWorld {
 	t.Helper()
 	ctx := context.Background()
@@ -59,7 +47,6 @@ func newBaseAnswersWorld(t *testing.T, binary string, stored bool) *baseAnswersW
 	}
 	handler, _, _ := newTestServer(t, testServerOptions{store: raw, envoyURL: listener, backlinkCounts: identity})
 	createReferenceAPIProject(t, handler, "ACME")
-	// Each title shares no word with another, so no create is refused as a possible duplicate.
 	issue := func(fields map[string]any) string {
 		t.Helper()
 		fields["project"] = "ACME"
@@ -90,7 +77,6 @@ func newBaseAnswersWorld(t *testing.T, binary string, stored bool) *baseAnswersW
 			_, err := worker.Pass(ctx)
 			return err
 		}, definition.ID)
-		// The worker is paused from here: this comment's mark stays owed.
 		createThreadComment(t, handler, host, map[string]any{"body": "Still waits on dispatch://" + world.issue + "."}, "alice")
 		awaitSettledDocuments(t, raw)
 		q := refstest.BacklinkCount(t, raw.Pool, world.issue, nil)
@@ -118,8 +104,6 @@ func newBaseAnswersWorld(t *testing.T, binary string, stored bool) *baseAnswersW
 	return world
 }
 
-// cloneDatabase is a copy of database on the test server, dropped after t ends: pg_dump of it
-// while its server serves, restored with pg_restore into a database that held nothing.
 func cloneDatabase(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
 	for _, tool := range []string{"pg_dump", "pg_restore"} {
@@ -146,8 +130,6 @@ func cloneDatabase(t *testing.T, database *store.Store) *store.Store {
 	if out, err := storetest.PostgresCommand(t, source.String(), "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
 		t.Fatalf("pg_dump: %v\n%s", err, out)
 	}
-	// --no-comments skips COMMENT ON EXTENSION statements (such as pgvector's), which fail for a
-	// non-superuser test login that does not own the pre-installed extension.
 	if out, err := storetest.PostgresCommand(t, copied.String(), "pg_restore", "--no-owner", "--no-privileges", "--no-comments", dump).CombinedOutput(); err != nil {
 		t.Fatalf("pg_restore: %v\n%s", err, out)
 	}
@@ -159,15 +141,12 @@ func cloneDatabase(t *testing.T, database *store.Store) *store.Store {
 	return clone
 }
 
-// baseAnswer is one answer compared: its status, the headers of a read at a cut and of its body,
-// and its body.
 type baseAnswer struct {
 	status                    int
 	contentType, asOf, absent string
 	body                      string
 }
 
-// baseAnswerOf reads what a comparison compares of an answer.
 func baseAnswerOf(status int, header http.Header, body []byte) baseAnswer {
 	return baseAnswer{
 		status: status, contentType: header.Get("Content-Type"),
@@ -176,8 +155,6 @@ func baseAnswerOf(status int, header http.Header, body []byte) baseAnswer {
 	}
 }
 
-// read sends GET headPath to this build's server and GET basePath to the base's, each as alice,
-// with Dispatch-Trees: 1 where trees is true, and answers each answer.
 func (w *baseAnswersWorld) read(t *testing.T, headPath, basePath string, trees bool) (head, base baseAnswer) {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, headPath, nil, "alice")
@@ -208,8 +185,6 @@ func (w *baseAnswersWorld) read(t *testing.T, headPath, basePath string, trees b
 	return head, baseAnswerOf(response.StatusCode, response.Header, body)
 }
 
-// requireSameAnswer holds this build's answer to GET path to the base's: the same status, body
-// bytes and headers at a cut, and a 200.
 func requireSameAnswer(t *testing.T, path string, trees bool, head, base baseAnswer) {
 	t.Helper()
 	if head.status != http.StatusOK {
@@ -222,10 +197,6 @@ func requireSameAnswer(t *testing.T, path string, trees bool, head, base baseAns
 	}
 }
 
-// requireBaseAnswerButCount holds this build's answer to GET headPath to the base's answer to GET
-// basePath: both 200 with the same headers at a cut, the base's issue count Q(NULL), q, its live
-// count, and this build's want, nil for null, and this build's body the base's byte for byte once
-// its count is the base's.
 func requireBaseAnswerButCount(t *testing.T, headPath, basePath string, trees bool, head, base baseAnswer, want *int, q int) {
 	t.Helper()
 	if head.status != http.StatusOK || base.status != http.StatusOK {
@@ -236,7 +207,6 @@ func requireBaseAnswerButCount(t *testing.T, headPath, basePath string, trees bo
 		t.Errorf("this build answered GET %s with %q (as of %q, absent %q) and the base GET %s with %q (as of %q, absent %q)",
 			headPath, head.contentType, head.asOf, head.absent, basePath, base.contentType, base.asOf, base.absent)
 	}
-	// topLevelMember reads the issue's own count, not an open ask's of the same name.
 	headStart, headEnd, inHead := topLevelMember([]byte(head.body), "referenced_by_count")
 	baseStart, baseEnd, inBase := topLevelMember([]byte(base.body), "referenced_by_count")
 	if !inHead || !inBase {
@@ -306,9 +276,7 @@ func TestEveryReadAnswersAsTheBaseServerButItsCount(t *testing.T) {
 	}{{"v1", false}, {"v1-trees", true}} {
 		t.Run(read.name, func(t *testing.T) {
 			for _, form := range []struct {
-				name string
-				// count is this build's count in a world, nil for the form none, which answers the
-				// base's none whole.
+				name  string
 				count func(w *baseAnswersWorld) *int
 			}{
 				{"no-form", storedOrLive},
@@ -340,11 +308,9 @@ func TestEveryReadAnswersAsTheBaseServerButItsCount(t *testing.T) {
 		})
 	}
 	for _, read := range []struct {
-		name  string
-		path  func(t *testing.T, w *baseAnswersWorld) string
-		trees bool
-		// counted is whether the read carries the issue's count, which this build answers as its
-		// read with no form does.
+		name    string
+		path    func(t *testing.T, w *baseAnswersWorld) string
+		trees   bool
 		counted bool
 	}{
 		{name: "v2-count", path: func(_ *testing.T, w *baseAnswersWorld) string {

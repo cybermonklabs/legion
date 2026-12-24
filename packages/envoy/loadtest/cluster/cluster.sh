@@ -3225,9 +3225,6 @@ replay_prepare_run() {
   fi
   postgres_exec rm -f "$REPLAY_POD_DUMP" ||
     die "removing $REPLAY_POD_DUMP from the Postgres pod failed"
-  # pg_restore loads every table's rows before it makes the triggers, so no row it loads marks the
-  # issue backlink count: every issue is marked for counting again. A seed from before the count's
-  # migrations holds no such function, and Dispatch fills its counts once it migrates it.
   psql_write dispatch "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
     die "marking every issue's backlink count in the restored seed failed"
   local before want_before

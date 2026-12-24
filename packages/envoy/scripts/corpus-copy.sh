@@ -499,10 +499,6 @@ COMMIT;
 SQL
 }
 
-# The rows load_rows and prune_and_validate wrote under session_replication_role = replica fired
-# none of the issue backlink count's triggers, which no replica session fires, so no count they
-# changed is marked. An export from before the count's migrations holds no such function, and a
-# server that migrates it fills its counts.
 mark_every_issue() {
   psql_copy >/dev/null <<'SQL'
 DO $$

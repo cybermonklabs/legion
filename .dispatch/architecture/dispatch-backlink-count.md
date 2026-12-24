@@ -8,12 +8,45 @@ paths: [packages/envoy/internal/dispatch/refs/backlink_credential_rule.txt]
 Every relation the issue backlink count reads, and each of its partitions, carries the count's statement-level mark triggers.
 So a write marks the issues it can change in its own transaction and waits for no worker (`TestTriggerInventoryFromIssueStatement`).
 A restore with the triggers off, and a migration that replaces or rewrites such a relation, ends by marking every issue it can name.
+Logical replication into a counted relation is not supported: its apply fires row triggers and no statement trigger.
+
+A TRUNCATE of a counted relation marks every issue.
+Any other write marks the issues its changed rows name themselves, before and after the change, and the nodes they name that are no issue.
+The worker turns such a node into the issues that cite it in its own snapshot, after the write committed, so a link another transaction adds at the same moment is never missed, as a lookup in the writer's transaction could miss it (`TestEveryCountedWriteLeavesItsMark`).
+
+The mark loop, the fill and the sweep of every definition claim an issue through its one claim row, which no mark touches, so no two passes of any process or definition count one issue at once (`TestTwoWorkersNeverCountOneIssueAtOnce`).
+A count pass counts every part of its issue in one REPEATABLE READ snapshot, and stores them and deletes exactly the marks it read at one commit, so a stop before the commit leaves every mark for the next pass.
+The claim is an update of the claim row, so a pass whose snapshot is older than another pass's commit is refused at the claim, and a count never replaces a count of a later snapshot (`TestAnEarlierSnapshotNeverReplacesALaterCount`).
+
+A reader's stored count is the issue's empty part plus the reader's author part plus its credential part, read in one statement, a part with no row counting 0.
+That sum is what the count statement answers that reader (`TestEveryStoredReadAnswersQOfItsReader`).
 
 A read answers only a stored count of its own build's definition.
 The definition hashes the count statement, the constants it binds, the relations, columns, functions and views it reads, the visibility rendering, the triggers' text, and the code that turns a reader into the credential the statement binds (`refs/backlink_credential_rule.txt`).
 So two builds of a release each answer their own counts, and a build with none stored for an issue answers the live count, or none, by the read's form.
 `go test ./internal/dispatch/refs -run TestTheCredentialRuleIsTheCodeItReaches -update` rewrites the credential rule's text, and a rewrite gives the count a new definition, so the fill counts every issue again on deploy.
 
+Two definitions at once keep their own rows: each raw mark moves from the shared inbox into every registered definition's queue in one statement, and no pass reads another definition's queue (`TestTwoDefinitionsKeepTheirOwnRowsAndMarks`).
+A read answers the stored count whatever the worker's state (`TestStoredCountAnsweredWithTheWorkerStopped`).
+Each live process refreshes its definition's `seen_at` once a minute whatever its worker does, so a definition is retired only once no process of it has been seen (`TestQuietDefinitionStillServes`).
+
+The fill counts every issue its definition holds no count of, those with the most links first, since their live count costs most (`TestFillOrder`).
+N bounds the fill's count passes across every process of a definition, so the database carries at most N of them whatever the number of processes; the passes that follow marks are not among them (`TestTheFillHoldsAtMostNPassesAcrossProcesses`).
+
+Once a day, under one lease across the processes, the sweep compares every stored part of every issue with what the count statement answers now, the issues with the most links first, and marks and logs each issue a part of which differs; it stores nothing (`TestSweep`).
+A sweep that stops does not serve the day, and the next try compares every issue again (`TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds`).
+
 The daily sweep is within the rule that a timer only checks liveness: it rescans for what no change source can name, a mark lost after its write committed, as R11 requires.
 Its other two timers check liveness at constant cost: the mark loop's probe reads one index entry, the oldest mark more than a second old, and the identity loop's hourly read is the catalog-row stamp alone, for DDL run outside any migration.
 Each wakes its loop only when it finds work no notice announced; every other wake is a change source (`TestTheMarkLoopProbeWakesItForAnOverdueMarkAlone`, `TestTheIdentityLoopRefreshesOnItsWakes`).
+
+A count that changes an issue's parts notifies at its commit, and each process's relay sends every subscription of that issue one frame of the live socket, which is no event and moves no cursor of the event feed (`TestTheNoticeIsNoEvent`).
+Only a reader who may read the issue gets a frame: the subscribe refuses any other with `NOT_FOUND`, and each later frame checks the reader's right again (`TestBacklinkCountView`).
+Postgres replays no notification sent while nothing listened, so after each LISTEN has committed the relay reads the stored generation of every issue its subscriptions follow and sends a frame to each subscription whose generation moved (`TestBacklinkCountRecovery`).
+A subscription joins the relay before it reads, and its first frame carries the reader's stored count, or none (`TestASubscriptionIsRegisteredBeforeItsFirstFrameReads`, `TestTheFirstFrameCarriesTheReadersCount`).
+The page reads the issue again only when that count is none or differs from the number it shows.
+
+Each process logs the age of its definition's oldest unacknowledged mark once a minute, and a queue-age alert outside this repository reads that line through a log-based metric, so its words and fields change only with that alert (`TestTheQueueLineIsTheFormTheAlertReads`).
+
+A read at a cut (`as_of`) reads no stored count (`TestIssueReadWritesNothingInEitherForm`).
+A read in the form `stored` sends no count statement: where its definition stores no count of the issue, it answers null (`TestTheNewFormMissSendsNoIssueCountStatement`).

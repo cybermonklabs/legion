@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// heldBacklinkStream is a gatedStream for one backlink_count subscription: it identifies a caller
-// whose right mayReadBacklinkCount resolves, closes entered when the first SendWait reaches the
-// gate (after place), and then delegates to gatedStream.
 type heldBacklinkStream struct {
 	*gatedStream
 	caller  model.Actor
@@ -40,9 +37,6 @@ func (s *heldBacklinkStream) Caller() model.Actor { return s.caller }
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestBacklinkCountFollowDoesNotRaceWithNoticeDeliveryWhileFirstFrameIsHeld(t *testing.T) {
-	// Discard logs so deliver's notice log performs no stderr syscall.Write after updating
-	// subscription.position, which would otherwise share syscall.ioSync with recount's Postgres
-	// reads and mask an unsynchronized read of position in follow under -race.
 	logtest.SetDefault(t, slog.DiscardHandler)
 
 	rig := newBacklinkRelayRig(t, testServerOptions{})
@@ -55,8 +49,6 @@ func TestBacklinkCountFollowDoesNotRaceWithNoticeDeliveryWhileFirstFrameIsHeld(t
 	if beforeGen == 0 {
 		t.Fatalf("initial generation of %s = 0, want a stored count before subscribing", target)
 	}
-	// The first frame carries the count stored before the subscription reads it, which the held
-	// SendWait sends after the recount below has moved the stored count.
 	stored := storedCount(t, rig.handler, target, "alice")
 	firstCount, err := strconv.Atoi(stored)
 	if err != nil {
@@ -84,8 +76,6 @@ func TestBacklinkCountFollowDoesNotRaceWithNoticeDeliveryWhileFirstFrameIsHeld(t
 	rig.listening(t)
 	rig.scans(t, 1)
 
-	// Read the subscription handle before recount so waiting for delivery never acquires relay.mu
-	// after send updates subscription.position.
 	var subscription *backlinkCountSub
 	rig.relay.mu.Lock()
 	if g := rig.relay.generation; g != nil {
@@ -99,8 +89,6 @@ func TestBacklinkCountFollowDoesNotRaceWithNoticeDeliveryWhileFirstFrameIsHeld(t
 	}
 
 	rig.recount(t, target)
-	// Observing len(subscription.send) confirms send updated subscription.position and signaled
-	// the subscription without introducing a happens-before edge before follow resumes.
 	testwait.Until(t, "the relay worker to signal the held subscription after updating its position", func() (int, bool) {
 		queued := len(subscription.send)
 		return queued, queued > 0

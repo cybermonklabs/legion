@@ -41,8 +41,6 @@ interface IssueReadOptions<TData> {
   readonly staleTime?: number;
 }
 
-/** The key union of the two issue-detail queries `useIssueRead` chooses between, kept local to
- *  the hook boundary so `issueQuery` and `issuePageQuery` preserve their literal tuple keys. */
 type IssueReadQueryKey =
   | readonly ["issue", string | undefined]
   | readonly ["issue", string | undefined, "page", IssuePageCountForm];
@@ -69,38 +67,16 @@ export function useIssueRead<TData = IssueDetails>(
   return useQuery<IssueDetails, Error, TData, IssueReadQueryKey>({ ...base, ...options });
 }
 
-/**
- * Subscribes the open issue page to its issue's `backlink_count` live view and reads the page's
- * active entries for that issue again on its frames, bypassing the event refresh scheduler's
- * once-a-second limit. The subscription's first frame carries the reader's stored count: an entry
- * whose shown `referenced_by_count` is that number is not read again, and an entry that shows
- * another is. A frame whose count is `null` (none stored) or absent (a notice) reads every active
- * entry again. A frame never cancels a read in flight: an entry whose read is in flight is
- * compared or read again once that read settles, if it is still active then, and only the latest
- * of the frames that arrived meanwhile acts then, so they give that entry one read after it.
- * While the page is hidden (`!focusManager.isFocused()`), nothing is read: the latest frame
- * received is held and applied when the page resumes, and an entry whose read settles meanwhile is
- * compared or read again then, if it is still active, unless a later frame has arrived, which then
- * acts for every active entry.
- * A view refused for an issue the reader may not read leaves the page on the event feed's
- * refreshes. A view an older build refuses during a roll stays pending: the next socket sends it
- * again, and until then the page is on the event feed's refreshes as well.
- */
 function useBacklinkCountNotice(issueKey: string | undefined): void {
   const queryClient = useQueryClient();
 
   useEffect(() => {
     if (issueKey === undefined) return;
     let active = true;
-    // Counts the frames received, so an answer still owed to one is dropped once a later one has
-    // arrived, beside the latest frame's count.
     let received = 0;
     let latest: number | null | undefined;
-    // The frame last applied, behind `received` while the hidden page holds a later one, and the
-    // entries whose answer to it came due while the page was hidden.
     let applied = 0;
     const waiting = new Set<Query>();
-    // Set while a frame or an answer waits for the hidden page to come back.
     let unfocus: (() => void) | undefined;
 
     const pageQueries = () =>
@@ -131,12 +107,6 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
           answer(query);
           continue;
         }
-        // The read in flight writes its answer and leaves the entry idle before this runs
-        // (TanStack Query's own handler of the promise was added first), unless a newer read
-        // replaced it, which `readAgain` then joins. Of the frames received meanwhile only the
-        // latest answers, for them all, and an answer due while the page is hidden waits for it.
-        // An entry that lost its last observer meanwhile is no longer one of the page's, and gets
-        // no answer.
         const settled = () => {
           if (!active || received !== frame || !query.isActive()) return;
           if (focusManager.isFocused()) {
@@ -150,8 +120,6 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
       }
     };
 
-    // The page is back: a frame received while it was hidden acts for every active entry, and
-    // otherwise each entry whose answer came due meanwhile takes it now, if it is still active.
     const resume = (focused: boolean) => {
       if (!focused) return;
       unfocus?.();

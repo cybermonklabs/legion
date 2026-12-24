@@ -325,8 +325,6 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   await createProject({ key: "OPS", name: "Operations" });
   const target = await createIssue({ project: "CORE", title: "Cited by a question" });
   const source = await createIssue({ project: "OPS", title: "Asking issue" });
-  // Today's header draws the issue's stored count, or the live one before the worker has stored
-  // any: the row reads its numbers from a count already stored, so none lands during the load.
   await untilCountSettled(target.key);
 
   await page.clock.install();
@@ -361,9 +359,6 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   await sql(
     `insert into refs (from_kind, from_id, to_kind, to_id) values ('future', 'x#y', 'issue', '${target.key}')`
   );
-  // Today's header draws the issue's stored count, or the live one before the worker has stored
-  // any: the row reads its number from a count stored after the unknown edge, so none lands
-  // during the load.
   await untilCountSettled(target.key);
 
   await page.goto(`/issues/${target.key}`);

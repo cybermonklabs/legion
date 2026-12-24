@@ -290,10 +290,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		t.Fatalf("analyze seeded shapes: %v", err)
 	}
 
-	// The process holds this build's count definition, so each issue read takes the count kept in
-	// the background, and the test runs it with none of the seeded issues counted and with every
-	// one counted (countEveryIssue). Its worker counts on the test's own pool, whose statements
-	// never read artifact_versions, so the counters the reads are bounded by stay their own.
 	identity := refs.NewBacklinkIdentity(database.Pool, "issue-read-cost", slog.New(slog.DiscardHandler))
 	if err := identity.Refresh(ctx); err != nil {
 		t.Fatalf("register the count definition: %v", err)
@@ -304,8 +300,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	}
 	worker := &refs.BacklinkWorker{Pool: database.Pool, Definition: definition.ID, Process: "issue-read-cost", Logger: slog.New(slog.DiscardHandler)}
 	everyIssue := append([]seededCostIssue{raceIssue}, seeded...)
-	// requireCounted holds every seeded issue to have a stored count under the definition where
-	// counted is true, and none where it is false.
 	requireCounted := func(counted bool) {
 		t.Helper()
 		for _, issue := range everyIssue {
@@ -323,9 +317,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		if err := refs.MarkEveryIssue(ctx, database.Pool, "issue read cost"); err != nil {
 			t.Fatal(err)
 		}
-		// The test's worker is the only one that counts, so a pass that leaves a debt has taken or
-		// counted something. The loop ends on that progress and has no clock: the package's parallel
-		// tests can slow the count of more than a thousand seeded issues past any wait.
 		for {
 			pass, err := worker.Pass(ctx)
 			if err != nil {
@@ -813,11 +804,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 				})
 			}
 
-			// The state is the one it names: every size's v1 read sends the stored read, and the
-			// issue's own live count statement only where no count is stored. The stored read is a
-			// column of a statement the read sends anyway, so the v1 read sends as many statements as
-			// its read in the form none, and, uncounted, three more: the live count and its two plan
-			// settings (queueLocalSetting).
 			t.Run("control the v1 read's count statements", func(t *testing.T) {
 				sentBy := func(path string) []storetest.SentStatement {
 					t.Helper()

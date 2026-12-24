@@ -8,12 +8,6 @@ import (
 	"testing"
 )
 
-// restoreStandIns are the commands the restore script runs, each logging its arguments as one
-// line of RESTORE_TEST_LOG: aws writes a dump, pg_restore lists a TOC with the issues table and
-// writes SQL, and psql answers 0 live connections, fails a call that runs the mark of every issue
-// where RESTORE_TEST_FAIL_MARK is set, and reads what a pipe hands it before it logs, so the
-// restore's psql logs only once pg_restore, the other side of its pipe, has ended and it has read
-// all of the restore.
 var restoreStandIns = map[string]string{
 	"apk": `exit 0`,
 	"aws": `printf 'aws %s\n' "$*" >> "$RESTORE_TEST_LOG"; printf 'a dump\n' > "$4"`,
@@ -32,9 +26,6 @@ case " $* " in
 esac`,
 }
 
-// runRestore runs restoreScript as the restore container does (sh -ec), its /tmp paths moved
-// under a directory of the test's own, with the stand-ins first on PATH, and answers the call
-// log and the run's error.
 func runRestore(t *testing.T, env ...string) ([]string, error) {
 	t.Helper()
 	dir := t.TempDir()
@@ -87,8 +78,6 @@ func TestTheRestoreEndsByMarkingEveryIssue(t *testing.T) {
 			marked = i
 		}
 	}
-	// The restore ends with the later line of its pipe's two sides, and nothing may run between
-	// that end and the mark.
 	if restored < 0 || piped < 0 || marked != max(restored, piped)+1 {
 		t.Errorf("the restore's calls hold its pg_restore at %d, the psql that pg_restore pipes into at %d and the mark of every issue at %d, want the mark right after both:\n%s",
 			piped, restored, marked, strings.Join(calls, "\n"))

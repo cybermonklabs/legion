@@ -7,12 +7,6 @@ import (
 	"strings"
 )
 
-// backlinkCountPassesShipped is the fill's passes this build ships, DISPATCH_BACKLINK_COUNT_PASSES
-// unset, and backlinkCountPassesMost the most the setting takes: each pass holds a connection of
-// the shared pool and a backend for a whole count, beside the reads the processes serve. Two, not
-// one: at production's cost of a first count, about 0.42 ms a link, one pass at a time needs about
-// 200 s for the 477,000 links of the first 40 issues in the fill's order, and the fill must count
-// issues among them within 3 minutes of the worker's start.
 const (
 	backlinkCountPassesShipped = 2
 	backlinkCountPassesMost    = 8
@@ -26,9 +20,6 @@ var _ = declareSettingGroup(settingGroup{
 	},
 })
 
-// backlinkCountPasses reads DISPATCH_BACKLINK_COUNT_PASSES, with whitespace at either end ignored:
-// unset or empty, the passes this build ships; otherwise a whole number from 1 to
-// backlinkCountPassesMost, and anything else refuses the start, naming the setting.
 func backlinkCountPasses(env settingValues) (int, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_BACKLINK_COUNT_PASSES"))
 	if raw == "" {
@@ -41,8 +32,6 @@ func backlinkCountPasses(env settingValues) (int, error) {
 	return passes, nil
 }
 
-// collectBacklinkCountSettings reads the backlink count's three settings into boot, each refusal
-// a problem of its setting's name.
 func collectBacklinkCountSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
 	boot.BacklinkWorkerOff, err = backlinkWorkerOff(env, boot.TestHooksEnabled)
@@ -54,10 +43,6 @@ func collectBacklinkCountSettings(env settingValues, boot bootConfig, problems *
 	return boot
 }
 
-// backlinkFillPasses is the passes a process's fill runs, of setting, DISPATCH_BACKLINK_COUNT_PASSES
-// as backlinkCountPasses read it, over a shared pool of shared connections: no more than a quarter
-// of them, since each pass holds one for a whole count and the requests read through the rest, and
-// at least 1. It logs the number to logger.
 func backlinkFillPasses(setting int, shared int32, logger *slog.Logger) int {
 	passes := max(1, min(setting, int(shared)/4))
 	logger.Info("dispatch: backlink count fill passes", "passes", passes,
@@ -65,11 +50,6 @@ func backlinkFillPasses(setting int, shared int32, logger *slog.Logger) int {
 	return passes
 }
 
-// backlinkWorkerOff reads DISPATCH_TEST_BACKLINK_WORKER: `0` runs no mark loop, no fill and no
-// sweep of the issue's backlink count in this process, `1` or unset runs them, as a deployment
-// does. The setting is refused without DISPATCH_TEST_HOOKS=1, and so is any other value, since a
-// value meant as an off in another spelling would leave the loops running under a test that reads
-// a process without them.
 func backlinkWorkerOff(env settingValues, testHooksEnabled bool) (bool, error) {
 	const name = "DISPATCH_TEST_BACKLINK_WORKER"
 	switch raw := strings.TrimSpace(env.get(name)); {
@@ -86,10 +66,6 @@ func backlinkWorkerOff(env settingValues, testHooksEnabled bool) (bool, error) {
 	}
 }
 
-// backlinkHoldIssues reads DISPATCH_TEST_BACKLINK_HOLD_ISSUES: the issue keys, separated by
-// commas, that this process's backlink count leaves uncounted from its start until DELETE
-// /api/v1/_test/backlink-hold; unset holds none, as a deployment does. The setting is refused
-// without DISPATCH_TEST_HOOKS=1, and so is a list with an empty entry, which names no issue.
 func backlinkHoldIssues(env settingValues, testHooksEnabled bool) ([]string, error) {
 	const name = "DISPATCH_TEST_BACKLINK_HOLD_ISSUES"
 	raw := strings.TrimSpace(env.get(name))

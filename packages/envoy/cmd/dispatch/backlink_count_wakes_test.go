@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// backlinkWokenWithin bounds how long after a write's commit, by the database's clock, the
-// server stores the count of the issue the write cites: the wait for its mark to ripen (refs'
-// backlinkMarkDelay, 250 ms) and the pass that counts it, with room for a loaded machine.
 const backlinkWokenWithin = 800 * time.Millisecond
 
 // TestTheServerCountsAWriteOnItsMarksWake holds configureWakes' wake of the issue backlink count's

@@ -234,8 +234,6 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			return nil, err
 		}
 		for position, index := range documentRows {
-			// A document with no stored state has no blocks, which the member answers as the
-			// empty list, as include=text,blocks does.
 			rows[index].Blocks = textBlocks(lists[position])
 		}
 	}

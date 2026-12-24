@@ -1435,9 +1435,6 @@ test("the Conversation's own fetch of an ask a card gathers reads it alone after
   }
 });
 
-/** A reader of Q2's thread (`useAskThreadRead`): a card of the margin's Needs you gathers the read
- *  into the page's reads, a Conversation card reads it alone, and a card held off the screen is
- *  not enabled. */
 interface ThreadReader {
   readonly enabled: boolean;
   readonly gathers: boolean;
@@ -1449,10 +1446,6 @@ function ThreadRead({ enabled }: { enabled: boolean }): ReactNode {
   return null;
 }
 
-/** The requests one refresh of Q2's thread sends, with the thread already read and drawn by
- *  `readers` in their order, so the last of them writes the query's options last: each read of
- *  several by its members, and each single read of the ask by its id. `refresh` asks for it, as an
- *  event batch or an owner does. */
 async function threadRefreshRequests(
   readers: readonly ThreadReader[],
   refresh: (client: QueryClient) => void
@@ -1524,9 +1517,6 @@ test("an event's refresh of a thread every enabled reader gathers goes in one re
   });
 });
 
-// Today's page draws the open approval request in the margin's Needs you and in the Conversation,
-// and the event batch after its review refreshes the thread before or after the Conversation's
-// card draws the review's answer, by the machine's timing alone.
 for (const [order, readers] of [
   ["the gathering card drew last", [CONVERSATION, CARD]],
   ["the reader of its own drew last", [CARD, CONVERSATION]],

@@ -199,8 +199,6 @@ func readShapes(path string, projects []string) ([]Shape, error) {
 	return shapes, nil
 }
 
-// asOneObjectFile is shape as a one-object file holds it: of SHAPE-1, its other issues in
-// project SHAPE, where it names no key.
 func asOneObjectFile(shape Shape) Shape {
 	if shape.Key == "" {
 		shape.Key, shape.SourcesProject = defaultKey, defaultProject
@@ -208,8 +206,6 @@ func asOneObjectFile(shape Shape) Shape {
 	return shape
 }
 
-// shapesRefusal is the first rule of a file of shapes that shapes break, or "": each shape's own
-// (Shape.refusal), one shape of an issue, and one artifact of an owner's name.
 func shapesRefusal(shapes []Shape) string {
 	if len(shapes) == 0 {
 		return "the file holds no shape"
@@ -269,7 +265,6 @@ func TestASeedRefusesAShapeFileThatHoldsMoreThanTheShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := t.TempDir()
-	// write is the path of a file of directory named name that holds content.
 	write := func(name string, content []byte) string {
 		t.Helper()
 		path := filepath.Join(directory, name)

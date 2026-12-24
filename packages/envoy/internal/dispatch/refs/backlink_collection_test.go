@@ -15,18 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two builds with different definitions keep their own rows, and neither takes a mark the other
-// still needs. A raw mark leaves the shared inbox for every registered definition's queue in
-// one statement. Each definition takes and deletes only
-// its own rows of its queue, registration and distribution take turns on one lock, a definition no
-// process was seen of for seven days is retired with its rows and fills again when a process of it
-// returns, and while a definition with no worker is retained, no pass of a live definition reads
-// the raw marks and the issue marks it keeps (requireBacklinkReadsBounded).
-
-// definitionRows is how many rows definition holds in each table that keys its rows by a
-// definition, by table: its row of issue_backlink_count_definitions, and its rows of each table of
-// the count with a definition_id column (its stored counts, its issue marks, its queue of raw marks
-// and its report rows), each such table found in the catalog.
 func definitionRows(t *testing.T, q store.Queryer, definition string) map[string]int {
 	t.Helper()
 	ctx := context.Background()
@@ -59,10 +47,6 @@ func definitionRows(t *testing.T, q store.Queryer, definition string) map[string
 	return rows
 }
 
-// definitionMarkRows is how many rows definition holds of raw mark mark beside the raw marks,
-// read through q: its rows of each table whose name begins issue_backlink_mark_ and that has both a
-// definition_id and a mark_id column, its queue of the raw marks it has not taken, each such table
-// found in the catalog.
 func definitionMarkRows(t *testing.T, q store.Queryer, definition string, mark int64) int {
 	t.Helper()
 	ctx := context.Background()
@@ -95,7 +79,6 @@ func definitionMarkRows(t *testing.T, q store.Queryer, definition string, mark i
 	return total
 }
 
-// filledBacklinkWorker is a worker of the definition named name over database, filled and settled.
 func filledBacklinkWorker(t *testing.T, database *store.Store, name string) *BacklinkWorker {
 	t.Helper()
 	worker := newBacklinkWorker(t, database, name)
@@ -104,9 +87,6 @@ func filledBacklinkWorker(t *testing.T, database *store.Store, name string) *Bac
 	return worker
 }
 
-// departBacklinkDefinition dates definition's last sight three days back: a definition an
-// earlier build's process held, which no worker passes for and which retirement keeps four days
-// more (backlinkRetireAfter).
 func departBacklinkDefinition(t *testing.T, database *store.Store, definition string) {
 	t.Helper()
 	if tag, err := database.Pool.Exec(context.Background(), `
@@ -116,8 +96,6 @@ func departBacklinkDefinition(t *testing.T, database *store.Store, definition st
 	}
 }
 
-// departedBacklinkDefinition registers the definition named name over database and dates its last
-// sight three days back (departBacklinkDefinition), and answers its id.
 func departedBacklinkDefinition(t *testing.T, database *store.Store, name string) string {
 	t.Helper()
 	definition := registerBacklinkTestDefinition(t, database, backlinkTestBuild(name)).ID
@@ -125,32 +103,17 @@ func departedBacklinkDefinition(t *testing.T, database *store.Store, name string
 	return definition
 }
 
-// backlinkBoundMargin is how many more rows of the mark tables and the issue marks the reads that
-// requireBacklinkReadsBounded measures may read with raw marks and issue marks retained for a
-// departed definition than with none. A live definition's reads read its own pending rows and the
-// inbox's raw marks no distribution has moved yet, and at each measurement its worker is settled
-// and nothing writes, so reads bounded by their own work read as many rows with 2,000 marks of
-// each retained as with none. The margin leaves room for a few rows whatever the number retained,
-// a tenth of the smallest number measured, while a read that scans the retained marks reads at
-// least 100 more in each statement that scans them.
 const backlinkBoundMargin = 10
 
-// backlinkMarkTablesReadSQL is how many rows the database's backends have read from each table
-// whose name begins issue_backlink_mark, the raw marks and the tables beside them, by a sequential
-// scan or fetched through an index, as the statistics hold them.
 const backlinkMarkTablesReadSQL = `
 	select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint
 	from pg_catalog.pg_stat_user_tables where schemaname = 'public' and relname like 'issue\_backlink\_mark%'`
 
-// backlinkOwedTablesReadSQL is backlinkMarkTablesReadSQL with the issue marks too, so it counts the
-// rows read from every table that holds what a definition owes.
 const backlinkOwedTablesReadSQL = `
 	select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint
 	from pg_catalog.pg_stat_user_tables
 	where schemaname = 'public' and (relname like 'issue\_backlink\_mark%' or relname = 'issue_backlink_issue_marks')`
 
-// backlinkOneConnection is a pool of one connection over database, closed when the check ends:
-// the passes a check measures run on it, so the statistics its measurements flush are theirs.
 func backlinkOneConnection(t *testing.T, database *store.Store) *store.Pool {
 	t.Helper()
 	config, err := store.PoolConfig(database.Pool.Config().ConnString())
@@ -166,22 +129,16 @@ func backlinkOneConnection(t *testing.T, database *store.Store) *store.Pool {
 	return store.NewPool(pool)
 }
 
-// backlinkMarkTablesRead is backlinkTablesRead of backlinkMarkTablesReadSQL.
 func backlinkMarkTablesRead(t *testing.T, database *store.Store, single *store.Pool) int64 {
 	t.Helper()
 	return backlinkTablesRead(t, database, single, backlinkMarkTablesReadSQL)
 }
 
-// backlinkOwedTablesRead is backlinkTablesRead of backlinkOwedTablesReadSQL.
 func backlinkOwedTablesRead(t *testing.T, database *store.Store, single *store.Pool) int64 {
 	t.Helper()
 	return backlinkTablesRead(t, database, single, backlinkOwedTablesReadSQL)
 }
 
-// backlinkTablesRead reads query, a sum of the rows read that pg_stat_user_tables holds, once every
-// idle connection of database's pool and single's one connection has flushed the statistics it
-// holds: a backend flushes its own counters and no other's, and pg_stat_force_next_flush() makes
-// it flush them as it next goes idle, before it answers.
 func backlinkTablesRead(t *testing.T, database *store.Store, single *store.Pool, query string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -202,28 +159,6 @@ func backlinkTablesRead(t *testing.T, database *store.Store, single *store.Pool,
 	return read
 }
 
-// requireBacklinkReadsBounded holds the reads of live's definition to its own pending work while
-// departed, a registered definition no worker counts for, retains raw marks and issue marks. With
-// live settled, it measures on single the rows of the mark tables and of the issue marks that one
-// idle take pass, one idle pass (its distribution, its take and its list of the issues it owes),
-// one count of issue, one report (its own statements of the queue and of the issue marks, and the
-// fixed query, backlink_queue_age.sql), one sweep probe of issue and one probe of the mark loop
-// (backlinkOverdueSQL) read: first as the database stands, then at a step with 100 and at one with
-// 2,000 of each retained for departed. Each step writes two batches of that many raw marks naming
-// issue, each moved into every definition's queue. departed takes the first into issue marks it
-// never counts, as a process of it that stopped after its take leaves them, and with it the raw
-// marks of the step before; it keeps the second in its queue. live then takes both batches into
-// its issue marks and counts them: each
-// table's statistics are taken while live holds its share of it, the queue's before live's take
-// and the issue marks' before its count, and with autovacuum off on both tables until the
-// measurements end no later analyze replaces them. Each measurement is made twice, with single's
-// plan_cache_mode at force_custom_plan and then at force_generic_plan, and each mode is held to a
-// first measurement of its own: a custom plan reads the statistics with each statement's values,
-// and a generic plan reads them with none, as a prepared statement Postgres plans once runs in
-// production. A measurement with marks retained that reads more than backlinkBoundMargin rows past
-// its mode's first fails t, and so does a measurement after which single's enable_seqscan is not
-// what it was before it: the functions the reads run in set it for their call alone. Each table's
-// autovacuum setting and single's plan_cache_mode are put back at the end.
 func requireBacklinkReadsBounded(t *testing.T, database *store.Store, single *store.Pool, live *BacklinkWorker, departed, issue string) {
 	t.Helper()
 	ctx := context.Background()
@@ -293,7 +228,6 @@ func requireBacklinkReadsBounded(t *testing.T, database *store.Store, single *st
 		}
 		return work
 	}
-	// mark writes n raw marks naming issue and moves them into every definition's queue.
 	mark := func(n int) {
 		t.Helper()
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) {

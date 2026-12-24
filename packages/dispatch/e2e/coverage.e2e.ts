@@ -279,15 +279,11 @@ test("a coverage read that fails is said once on the Spec tab, and each requirem
   }
 });
 
-/** A spec that marks no requirement, long enough at 390 px that its drawn document reaches past
- *  the viewport, so a line the panel drew under it before it drew is pushed out of view. */
 const SPEC_WITHOUT_REQUIREMENTS = Array.from(
   { length: 12 },
   (_, index) => `Paragraph ${index + 1} of a spec that marks no requirement, drawn at phone width.`
 ).join("\n\n");
 
-/** One layout shift of the load, and for each node it moved, whether that node is the Spec panel
- *  or inside it. */
 interface LoadShift {
   readonly at: number;
   readonly sources: readonly { readonly inSpecPanel: boolean; readonly node: string }[];
@@ -298,8 +294,6 @@ interface LoadShiftWindow extends Window {
   __loadShifts?: LoadShift[];
 }
 
-// SLOW(>=2s): one sign-in, one spec seeded, one load of the Spec tab with the document's text read
-// held 300 ms, and the load's layout shifts read once the document has drawn.
 test("on a phone, the Spec panel's no-requirement line does not move when the spec draws after the coverage read @phone-only", async ({
   browser,
 }) => {
@@ -339,14 +333,11 @@ test("on a phone, the Spec panel's no-requirement line does not move when the sp
         }
       }).observe({ buffered: true, type: "layout-shift" });
     });
-    // The coverage read answers while the document's text read, which the editor waits for
-    // before it connects and draws, is held.
     let heldTextReads = 0;
     await page.route(
       (url) => url.pathname === `/api/v1/artifacts/${coverage.spec_artifact_id}/text`,
       async (route) => {
         heldTextReads += 1;
-        // Long enough that the coverage read answers first, which is the order the race needs.
         await sleep(300);
         await route.continue();
       }
@@ -357,7 +348,6 @@ test("on a phone, the Spec panel's no-requirement line does not move when the sp
       1
     );
     expect(heldTextReads).toBeGreaterThan(0);
-    // Layout shifts reach the observer on a later frame than the one that drew them.
     await page.evaluate(async () => {
       const frames = Promise.withResolvers<void>();
       requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));

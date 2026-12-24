@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The checks of the loops' wakes and probes: the identity loop's (RunBacklinkIdentity), the
-// release notice a release that notifies nothing else sends where a mark of its issue waits
-// (BacklinkClaimsChannel), the mark loop's liveness probe (RunBacklinkMarks), the fill's wakes
-// (RunBacklinkFill) and the issue hold's.
-
-// backlinkRecordingPool is a process's pool that counts what the loops over it send: each
-// statement by its text, and each transaction it begins.
 type backlinkRecordingPool struct {
 	BacklinkPool
 	mu    sync.Mutex
@@ -67,22 +60,18 @@ func (p *backlinkRecordingPool) BeginTx(ctx context.Context, options pgx.TxOptio
 	return p.BacklinkPool.BeginTx(ctx, options)
 }
 
-// sends is how many times the pool has sent sql.
 func (p *backlinkRecordingPool) sends(sql string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.sent[sql]
 }
 
-// begins is how many transactions the pool has begun.
 func (p *backlinkRecordingPool) begins() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.begun
 }
 
-// send hands value to ch, which a loop reads in its wait, failing t where the loop has not taken
-// it by the shared wait's bound.
 func send[T any](t *testing.T, what string, ch chan<- T, value T) {
 	t.Helper()
 	select {
@@ -92,8 +81,6 @@ func send[T any](t *testing.T, what string, ch chan<- T, value T) {
 	}
 }
 
-// deleteBacklinkDefinitionRow deletes definition's row, as a retirement or a test's reset leaves a
-// process that still holds it: its next count is refused (ErrBacklinkCatalogMoved).
 func deleteBacklinkDefinitionRow(t *testing.T, database *store.Store, definition string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `delete from issue_backlink_count_definitions where id = $1`, definition); err != nil {
@@ -101,7 +88,6 @@ func deleteBacklinkDefinitionRow(t *testing.T, database *store.Store, definition
 	}
 }
 
-// backlinkDefinitionRowExists says definition has its row.
 func backlinkDefinitionRowExists(t *testing.T, database *store.Store, definition string) bool {
 	t.Helper()
 	var exists bool
@@ -113,9 +99,6 @@ func backlinkDefinitionRowExists(t *testing.T, database *store.Store, definition
 	return exists
 }
 
-// backlinkIdentityLoop is a process's identity loop over a database, as a check drives it: its
-// identity over a pool that records what it sends, its membership wake and its fallback tick, and
-// the loop's goroutine.
 type backlinkIdentityLoop struct {
 	identity   *BacklinkIdentity
 	pool       *backlinkRecordingPool
@@ -124,8 +107,6 @@ type backlinkIdentityLoop struct {
 	goroutine  uint64
 }
 
-// startBacklinkIdentityLoop runs the identity loop of a process over database, and answers it
-// once the loop's first refresh has registered the process's definition and the loop waits.
 func startBacklinkIdentityLoop(t *testing.T, database *store.Store) *backlinkIdentityLoop {
 	t.Helper()
 	pool := newBacklinkRecordingPool(database.Pool)
@@ -146,16 +127,13 @@ func startBacklinkIdentityLoop(t *testing.T, database *store.Store) *backlinkIde
 	return loop
 }
 
-// waits waits until the identity loop stands in its wait.
 func (l *backlinkIdentityLoop) waits(t *testing.T, what string) {
 	t.Helper()
 	untilBacklinkLoopWaits(t, l.goroutine, what)
 }
 
-// fullReads is how many times the loop has read the whole catalog (backlinkCatalogSQL).
 func (l *backlinkIdentityLoop) fullReads() int { return l.pool.sends(backlinkCatalogSQL) }
 
-// stampReads is how many times the loop has read G2 alone (backlinkCatalogRowsReadSQL).
 func (l *backlinkIdentityLoop) stampReads() int { return l.pool.sends(backlinkCatalogRowsReadSQL) }
 
 // TestTheIdentityLoopRefreshesOnItsWakes holds the identity loop (RunBacklinkIdentity) to its
@@ -276,9 +254,6 @@ func TestTheIdentityLoopRefreshesOnItsWakes(t *testing.T) {
 	})
 }
 
-// relayBacklinkReleases calls identity.CountCommitted at each notice on BacklinkCountsChannel and
-// BacklinkClaimsChannel, as a process's hub does (cmd/dispatch's configureWakes), until the check
-// ends.
 func relayBacklinkReleases(t *testing.T, database *store.Store, identity *BacklinkIdentity) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -310,12 +285,8 @@ func relayBacklinkReleases(t *testing.T, database *store.Store, identity *Backli
 	})
 }
 
-// backlinkUnconditionalReleaseNoticeSQL is the release notice with no test of a waiting mark.
 const backlinkUnconditionalReleaseNoticeSQL = `select pg_catalog.pg_notify('` + BacklinkClaimsChannel + `', '')`
 
-// backlinkNoticePool is a worker's pool that runs statement in place of the release notice
-// (backlinkReleaseNoticeSQL), and nothing where statement is empty: the checks' way to take the
-// notice back, or to send it with no mark waiting.
 type backlinkNoticePool struct {
 	BacklinkPool
 	statement string
@@ -331,9 +302,6 @@ func (p *backlinkNoticePool) Exec(ctx context.Context, sql string, args ...any) 
 	return p.BacklinkPool.Exec(ctx, p.statement)
 }
 
-// silenceBacklinkNotice is a worker's point hook that takes back what a transaction sends between
-// before and after, the points just before and just after a notice it sends: a savepoint at the
-// first and a rollback to it at the second, so the transaction commits without the notice.
 func silenceBacklinkNotice(before, after backlinkPoint) func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error {
 	return func(ctx context.Context, point backlinkPoint, tx pgx.Tx, _ string) error {
 		switch point {
@@ -348,11 +316,6 @@ func silenceBacklinkNotice(before, after backlinkPoint) func(ctx context.Context
 	}
 }
 
-// backlinkRelease is one way a transaction lets an issue's claim go (TestEveryClaimReleaseNotifies):
-// its name; the transaction that holds the claim; the point at which it holds it; the points just
-// before and just after the notice it sends in its transaction, empty where the notice that wakes
-// the loops is the release notice it sends after it (backlinkReleaseNoticeSQL); the issue it
-// claims; what makes the database ready for it; and the release itself.
 type backlinkRelease struct {
 	name, transaction string
 	claimed           backlinkPoint
@@ -402,8 +365,6 @@ func TestEveryClaimReleaseNotifies(t *testing.T) {
 		}
 	}
 	defer func() { _, _ = listener.Exec(context.Background(), `unlisten *`) }()
-	// noticesBefore sends marker from another connection and answers the notices the listener has
-	// before it, by channel.
 	noticesBefore := func(marker string) map[string]int {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, BacklinkClaimsChannel, marker); err != nil {
@@ -533,9 +494,6 @@ func TestEveryClaimReleaseNotifies(t *testing.T) {
 		},
 	}
 	waitingMark := int64(1_000_000)
-	// run runs release once and answers the listener's notices from it, by channel: with an issue
-	// mark of its issue written while it holds its claim where waiting says, its notice taken back
-	// where silenced says, and the release notice run as statement where statement is not empty.
 	run := func(t *testing.T, release backlinkRelease, waiting, silenced bool, statement string) map[string]int {
 		t.Helper()
 		release.arrange(t)
@@ -623,7 +581,6 @@ func TestTheMarkProbeIsAnIndexProbeAtEveryQueueSize(t *testing.T) {
 	if !slices.Contains(settings, "enable_seqscan=off") {
 		t.Errorf("the probe's function runs with the settings %q, want enable_seqscan=off among them", settings)
 	}
-	// marks writes n issue marks of definition, an hour old, each with a mark id of its own.
 	written := 0
 	marks := func(definition string, n int) {
 		t.Helper()
@@ -642,8 +599,6 @@ func TestTheMarkProbeIsAnIndexProbeAtEveryQueueSize(t *testing.T) {
 		}
 	}
 	prepared := 0
-	// plan reads the probe's plan under mode in a transaction of its own, rolled back, after the
-	// statements of before.
 	plan := func(size, mode string, before ...string) []string {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -662,8 +617,6 @@ func TestTheMarkProbeIsAnIndexProbeAtEveryQueueSize(t *testing.T) {
 				t.Fatalf("set %s: %v", setting, err)
 			}
 		}
-		// A prepared statement outlives the transaction on its connection, which the pool lends
-		// again, so each plan prepares one of its own name and lets it go.
 		prepared++
 		name := fmt.Sprintf("backlink_probe_%d", prepared)
 		if _, err := tx.Exec(ctx, `prepare `+name+` (text, timestamptz) as `+body); err != nil {
@@ -687,8 +640,6 @@ func TestTheMarkProbeIsAnIndexProbeAtEveryQueueSize(t *testing.T) {
 		t.Logf("the probe's plan with %s, under %s:\n%s", size, mode, strings.Join(lines, "\n"))
 		return lines
 	}
-	// indexProbe says lines are a Limit over one scan of issue_backlink_issue_marks_definition_at,
-	// with no sequential scan and no sort.
 	indexProbe := func(lines []string) bool {
 		text := strings.Join(lines, "\n")
 		probe := strings.Contains(text, "Index Scan using issue_backlink_issue_marks_definition_at on issue_backlink_issue_marks") ||
@@ -722,9 +673,6 @@ func TestTheMarkProbeIsAnIndexProbeAtEveryQueueSize(t *testing.T) {
 	})
 }
 
-// probedMarkLoop is a process's mark loop over the correctness seed, settled, as a check drives
-// it: its database and seed, its identity over a pool that records what the loop sends, the
-// loop's own wake and probe tick, and the loop's goroutine.
 type probedMarkLoop struct {
 	database   *store.Store
 	seed       markSeed
@@ -736,8 +684,6 @@ type probedMarkLoop struct {
 	goroutine  uint64
 }
 
-// startProbedMarkLoop runs a process's mark loop over the correctness seed in a database of its own,
-// with a wake and a probe tick the check sends, and answers it once the loop waits.
 func startProbedMarkLoop(t *testing.T) *probedMarkLoop {
 	t.Helper()
 	database := storetest.Open(t)
@@ -759,20 +705,17 @@ func startProbedMarkLoop(t *testing.T) *probedMarkLoop {
 	return loop
 }
 
-// waits waits until the mark loop stands in its wait.
 func (l *probedMarkLoop) waits(t *testing.T, what string) {
 	t.Helper()
 	untilBacklinkLoopWaits(t, l.goroutine, what)
 }
 
-// tick sends the loop a probe tick and waits until it waits again.
 func (l *probedMarkLoop) tick(t *testing.T) {
 	t.Helper()
 	send(t, "a probe tick", l.probe, time.Now())
 	l.waits(t, "the mark loop to wait after a probe tick")
 }
 
-// owing is each issue the loop's definition owes an issue mark of, with the at of the oldest.
 func (l *probedMarkLoop) owing(t *testing.T) ([]string, time.Time) {
 	t.Helper()
 	var oldest *time.Time
@@ -787,12 +730,6 @@ func (l *probedMarkLoop) owing(t *testing.T) ([]string, time.Time) {
 	return backlinkIssuesOwing(t, l.database.Pool, l.definition.ID), *oldest
 }
 
-// holdAndRelease holds ACME-4's claim by a count of another worker of the loop's definition, stopped
-// after its claim, while a write cites ACME-4 and the loop, woken, takes its mark and skips the
-// claimed issue; then lets the count commit, with its release's notice taken back where silenced
-// (backlinkNoticePool), once relayed answers the notices as a process's hub does
-// (relayBacklinkReleases). It answers the at of ACME-4's oldest issue mark, which the commit, its
-// snapshot older than the write, leaves owed.
 func (l *probedMarkLoop) holdAndRelease(t *testing.T, silenced bool) time.Time {
 	t.Helper()
 	ctx := context.Background()
@@ -821,8 +758,6 @@ func (l *probedMarkLoop) holdAndRelease(t *testing.T, silenced bool) time.Time {
 		counted <- err
 	}()
 	testwait.Receive(t, "the holder's count to stand after its claim of ACME-4", standing)
-	// The write's mark has waited out backlinkMarkDelay before the loop is woken, so the loop's one
-	// pass takes it and tries ACME-4's claim, with no wait for the mark to ripen between them.
 	before := lastMark(t, l.database.Pool)
 	citeFromTheComment(t, l.database, l.seed, "ACME-4")
 	written := markIDsAbove(t, l.database.Pool, before)
@@ -905,8 +840,6 @@ func TestTheMarkLoopProbeWakesItForAnOverdueMarkAlone(t *testing.T) {
 	})
 }
 
-// backlinkFillOpenRounds is the span the check of the fill's end waits for a round with no wake,
-// past the 5 s tick the fill used to run a round at, and why.
 const (
 	backlinkFillOpenRounds    = 6 * time.Second
 	backlinkFillOpenRoundsWhy = "no state the check reads shows a round the fill has not begun yet: a fill that ran a round on a timer, as the 5 s tick it had did, reads its fill's end within the span"

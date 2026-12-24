@@ -16,9 +16,6 @@ var _ = declareRoute(routeDecl{
 	Shape:       routeShape{Status: http.StatusNoContent, Params: backlinkSubscribeHoldQuery{}},
 })
 
-// releaseBacklinkSubscribe is DELETE /api/v1/_test/backlink-subscribe-hold: the subscription of
-// ?issue= that the hold POST of the same path armed stopped goes on to its reads and its first
-// frame (backlinkCountRelay.releaseSubscribe), and a hold no subscription reached yet is disarmed.
 func (s *server) releaseBacklinkSubscribe(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

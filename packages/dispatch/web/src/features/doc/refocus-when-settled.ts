@@ -189,8 +189,6 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       moving();
     });
     sizes.observe(drawn);
-    // A box's scroll height changes only as what it holds is resized: the page's body where the
-    // page carries the document, and the box's own children where a column does.
     for (const content of box === null ? [document.body] : box.children) sizes.observe(content);
   }
   if (diagrams) void mermaidDrawsSettled().then(moving);

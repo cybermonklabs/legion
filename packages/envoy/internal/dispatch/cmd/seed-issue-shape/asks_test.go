@@ -19,19 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// plannedAsk is one ask of the shape's issue the seed writes: its state, the group of the issue's
-// facts it takes, nil for an ask no group describes, which is written as every ask was before the
-// facts, and who answers it where it is answered, the seed where nil.
 type plannedAsk struct {
 	state    string
 	group    *AskGroup
 	answerer json.RawMessage
 }
 
-// plannedAsks is the shape's asks in the order the seed writes them: its open ones, then its
-// answered ones, then its resolved ones, each state's count taking the groups of that state in
-// their order, the first group's n asks first. A group past its state's count is dropped, and an
-// ask past its state's groups takes none.
 func (s Shape) plannedAsks() []plannedAsk {
 	var planned []plannedAsk
 	for _, state := range []struct {
@@ -59,7 +52,6 @@ func (s Shape) plannedAsks() []plannedAsk {
 	return planned
 }
 
-// replies is how many replies the planned asks hold, which the issue's own comments count.
 func replies(planned []plannedAsk) int {
 	total := 0
 	for _, ask := range planned {
@@ -70,18 +62,14 @@ func replies(planned []plannedAsk) int {
 	return total
 }
 
-// isNull says an actor the shape gives is JSON null.
 func isNull(actor json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(actor), []byte("null")) }
 
-// askReply is one reply the seed writes to an ask, a comment naming it.
 type askReply struct {
 	id, author, body string
 	turn             *string
 	at               time.Time
 }
 
-// replyThread is the replies of an ask: n of them, a second apart from at, the newest (the last)
-// by lastAuthor in turn lastTurn and the rest by the seed's actor in no turn.
 func replyThread(question, n int, at time.Time, lastAuthor json.RawMessage, lastTurn *string) []askReply {
 	thread := make([]askReply, n)
 	for k := range thread {
@@ -94,8 +82,6 @@ func replyThread(question, n int, at time.Time, lastAuthor json.RawMessage, last
 	return thread
 }
 
-// queueReplies queues the insert of replies to ask askID, each a comment of the issue issueKey or
-// of the document artifactID, and, where handedBack, the hand-back of the ask to its newest.
 func queueReplies(b *store.WriteBatch, issueKey, artifactID *string, askID string, thread []askReply, handedBack bool) {
 	if len(thread) == 0 {
 		return
@@ -117,11 +103,6 @@ func queueReplies(b *store.WriteBatch, issueKey, artifactID *string, askID strin
 	}
 }
 
-// approvalOf is the approval an approval ask names: count documents (at least one), first the
-// named ones in their order, each at its newest version (1 where it holds none), then, where they
-// are fewer, documents no artifact holds (a removed document, whose id and name the approval keeps
-// as production's does: no key holds it to artifacts), the first's requested version one below its
-// version where moved.
 func (s *seeder) approvalOf(named []writtenArtifact, count int, moved bool) *model.AskApproval {
 	documents := make([]model.AskApprovalDocument, 0, max(count, 1))
 	for index := range max(count, 1) {
@@ -141,12 +122,6 @@ func (s *seeder) approvalOf(named []writtenArtifact, count int, moved bool) *mod
 	return &model.AskApproval{Documents: documents}
 }
 
-// askOptions is n options, Option 1 to Option n, each with a description, as the row stores them
-// and as the ask reads. The census counts a group's options but not their descriptions, and most
-// of production's options have one: 847 of the 971 options of the question asks of 14 issues read
-// on 2026-12-06, a median of 94 bytes each, and all 8 of the open asks of PRJD-4, the one issue
-// whose read the read-back holds option descriptions to (rehearsal 11). So every option gets a
-// description of that median size (optionDescription).
 func askOptions(n int) (string, []model.AskOption, error) {
 	stored := make([]map[string]string, n)
 	read := make([]model.AskOption, n)
@@ -158,19 +133,13 @@ func askOptions(n int) (string, []model.AskOption, error) {
 	return string(encoded), read, err
 }
 
-// optionDescriptionBytes is the median size of a described option's description in production
-// (askOptions).
 const optionDescriptionBytes = 94
 
-// optionDescription is option n's description, optionDescriptionBytes long.
 func optionDescription(n int) string {
 	text := fmt.Sprintf("What choosing option %d means for the work: its cost, its risk and what it leaves undone", n)
 	return text + strings.Repeat(".", max(optionDescriptionBytes-len(text), 0))
 }
 
-// askRow is an ask's columns beyond what model.Ask holds as the row stores them: its author's and
-// its options' jsonb, its block's document and its anchor's, its hand-on, and whether its newest
-// reply hands it back.
 type askRow struct {
 	author, options string
 	anchor          *string
@@ -179,27 +148,6 @@ type askRow struct {
 	places          graphstore.AskPlaces
 }
 
-// writeAsks writes the issue's own asks (plannedAsks, or the one writeReviewedAsks plans) as the
-// ask writers store them. Each is opened as api's openAsk opens one (graphstore.AskFacts: its node,
-// in the issue's project, and its author; the row marked with the node; its ask.opened event, which
-// the node's facts are caused by), and an answered or a resolved one is then moved by the one
-// writer of an answer state, asks.Settle's plan, as the answer and the resolve routes move it
-// (answerTransition, docs.WriteAskResolution): its facts on the node, its row, and the ask.answered
-// or ask.resolved event they are caused by, by the planned ask's answerer where it names one.
-//
-// An ask of a group of the issue's facts (§5, asks) takes the group's kind, options, multiple,
-// urgency, hand-on to a person, anchor (on the issue's first document), edit, author and answer;
-// an approval names the issue's documents (the open ones first each document whose facts hold an
-// open request, so each such document reads that request, handed back where its facts say so),
-// and removed documents past those (approvalOf), the first moved where the group says; a group's
-// block asks name an ask block (b-ask-<n>) of a document of the issue the run's writes do not
-// upload, whose uploads make the other block asks again, or, for a decided ask of an issue all of
-// whose documents the writes upload, of one of those, by a block id no upload's text holds (an ask
-// whose block left its document, as production keeps it; the upload's settlement changes no
-// decided ask); and its replies are comments naming it,
-// the newest by the group's last_reply in its last_turn. reviewAsks gets, for each document an
-// approval names first, the approval to name as its latest review's ask (an answered one before
-// an open one), and for every other document of the issue the issue's first approval.
 func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, planned []plannedAsk, at time.Time,
 	written []writtenArtifact, reviewAsks map[string]string) error {
 	if len(planned) == 0 {
@@ -431,14 +379,6 @@ func (s *seeder) writeAsks(ctx context.Context, tx pgx.Tx, shape Shape, planned 
 	return nil
 }
 
-// writeReviewedAsks writes, for each document of written, the artifacts of a shape with no key,
-// whose owner is an issue no shape is of and whose latest review names an ask no ask the seed wrote
-// links (reviewAsks), the ask that review names: one approval ask of its owner issue naming the
-// document alone, written as writeAsks writes an issue's asks (its node, its row and its ask.opened
-// event, then its answer through asks.Settle), opened a second after the document's creation,
-// before any review of it, and answered by the review's actor; reviewAsks gets it. No census line
-// counts such an issue's asks, so the seed writes none but these. A document of an issue a shape
-// is of takes one of its issue's approval asks (writeAsks), or none where the issue holds none.
 func (s *seeder) writeReviewedAsks(ctx context.Context, tx pgx.Tx, written []writtenArtifact, reviewAsks map[string]string) error {
 	selected := 1
 	for _, document := range written {
@@ -455,14 +395,6 @@ func (s *seeder) writeReviewedAsks(ctx context.Context, tx pgx.Tx, written []wri
 	return nil
 }
 
-// writeApprovalRequests writes the open approval request of each project's document whose facts
-// hold one (§5, Approval request): an approval ask the document owns, by the request's author,
-// naming the document first and `documents - 1` other documents of its project the shape holds
-// (approvalOf, a removed one past those), moved where the facts say, with its replies, the newest
-// in the request's last turn and handed back where they say, its ask.opened event the document's,
-// and no node, so its row decides its state. reviewAsks gets the request as the ask the
-// document's latest review names. An issue's document's request is one of the issue's asks, which
-// writeAsks writes.
 func (s *seeder) writeApprovalRequests(ctx context.Context, tx pgx.Tx, written []writtenArtifact, reviewAsks map[string]string) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, document := range written {
@@ -512,13 +444,6 @@ func (s *seeder) writeApprovalRequests(ctx context.Context, tx pgx.Tx, written [
 	})
 }
 
-// writeReviews writes the reviews of each document whose facts hold some (§5, Reviews), the newest
-// last: a minute apart after its versions, with event seqs 1 to n where the latest has one, each
-// but the latest an approval by the seed of the latest's version, and the latest of its state and
-// kind at its newest version less behind, by its actor, with a reason, the ask reviewAsks names and
-// its seq where it has them. The insert trigger hashes the Markdown of the version a review names
-// (artifact_reviews_content_sha256_insert), so a document whose latest review has a hash has its
-// reviews written after its versions (afterVersions) and one whose latest has none before them.
 func (s *seeder) writeReviews(ctx context.Context, tx pgx.Tx, written []writtenArtifact, reviewAsks map[string]string, afterVersions bool) error {
 	var ids, states, kinds, actors []string
 	var numbers []int

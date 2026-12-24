@@ -12,17 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The store's own TestTheBacklinkCountMigrationsApplyBesideWritesInBothLockOrders holds every
-// stored count to Q after the count's fill, which runs in refs, and refs imports the store, so
-// this package, which may import both, lends it the fill.
 func init() {
 	store.RequireBacklinkCountsAreQAfterTheFill = requireBacklinkCountsAreQAfterTheFill
 }
 
-// requireBacklinkCountsAreQAfterTheFill registers this build's count definition over database, as
-// a server of this release registers it once it has migrated, runs the definition's fill until it
-// ends and its worker until it settles, and then holds every stored count to Q for a reader who
-// wrote nothing, for alice and for bob (refstest.RequireBacklinkCountsAreQ).
 func requireBacklinkCountsAreQAfterTheFill(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()

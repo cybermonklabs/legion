@@ -337,19 +337,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         break;
       case "backlink_count":
         if (frame.code === "INVALID_FRAME") {
-          // A process of an older build, reached during a roll, serves no such view and holds
-          // nothing of it. The page keeps the view for its next socket, which sends it again with
-          // every other subscription, and keeps this socket as it is: a reconnect now would only
-          // reach another process of the roll. The view is marked not held here, so nothing more
-          // of it goes out on this socket.
           sub.heldBySocket = false;
           return;
         }
-        // Dispatch starts the view before it checks the caller's right to the issue, so this
-        // refusal follows a running subscription that holds a slot of the socket's cap until the
-        // page unsubscribes it. The page drops the view and stays on the event feed, which
-        // refreshes the issue, so the socket stays too: a reconnect would not send the dropped
-        // view again.
         remove(sub, true);
         sub.handlers.onRefused(frame.code, frame.message);
         return;

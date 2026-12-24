@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The actors of the facts shapes, each as loadgen issue-reads-shapes materialises one of a
-// signature (dispatch://INFRA-7290/artifact/facts-contract-md §1), compact, as a shape file that
-// json.Marshal wrote holds them.
 const (
 	factsCreator   = `{"act":{"scopes":["scope-1","scope-2"],"session":"session-1","token_id":"token_id-1","token_name":"token_name-1"},"id":"actor-1","kind":"user","proven":true}`
 	factsClaimer   = `{"id":"session-9","kind":"session","origin":{"cwd":"cwd-2","host":"host-2","machine":"machine-2","session_title":"session_title-2"},"owner":"owner-2@example.com"}`
@@ -30,24 +27,6 @@ const (
 	factsChild     = `{"id":"session-10","kind":"session","owner":"owner-10@example.com"}`
 )
 
-// factsShapes are the three shapes of the checked list that give every fact (§4), which no shape
-// before them gave:
-//
-//   - PRJB-1, closed and done, of no priority or repository of its own under three ancestors
-//     (two of its project, the second of a priority and a repository and the first of components,
-//     and one of project ANC), its project of a default repository, two labels, an assignee, a
-//     live session's claim, a role route whose holder is unresponsive, two blockers, three
-//     external links, two design gates, a merged pull request, a task count, advances of its own
-//     (two, one live, which its parent and its ancestor of ANC each advance live too), three
-//     children of two tuples, asks of six groups (open questions handed on, anchored, edited and
-//     replied to, an open approval of two documents handed back, an open block ask, answered
-//     questions and an answered approval, a resolved question), and documents whose approvals
-//     stand approved, stale, changes requested and awaiting (two documents), versions dealt their
-//     authors, summaries, names and mimes, and a text target the block ask must not name;
-//   - project PRJB's document awaiting an approval request that moved, which names it and a
-//     document since removed;
-//   - PRJB-2, of one live advance under a parent of two live and one gone and a grandparent of two
-//     live, which advance more priorities than the issue.
 func factsShapes() []Shape {
 	created := checkedCreatedAt
 	yes, no, human, agent, merged := true, false, "human", "agent", "merged"
@@ -149,10 +128,6 @@ func factsShapes() []Shape {
 	}
 }
 
-// signatureOf is the signature of a decoded JSON value (§1, here to every depth): an object the
-// object of its keys, kind's value kept and every other value's own signature; an array its
-// length; any other value its JSON type's name. Two actors of one signature are what the
-// read-back's skeleton tells apart no further.
 func signatureOf(value any) any {
 	switch value := value.(type) {
 	case map[string]any:
@@ -178,8 +153,6 @@ func signatureOf(value any) any {
 	}
 }
 
-// sameActors says the read answered actors of the signatures of want: one actor, or a list of
-// them, or JSON null.
 func sameActors(t *testing.T, read json.RawMessage, want string) bool {
 	t.Helper()
 	signatures := func(raw []byte) any {
@@ -202,7 +175,6 @@ func sameActors(t *testing.T, read json.RawMessage, want string) bool {
 	return reflect.DeepEqual(signatures(read), signatures([]byte(want)))
 }
 
-// factsVersion is a version as the v1 reads answer one.
 type factsVersion struct {
 	Number  int             `json:"number"`
 	Named   bool            `json:"named"`
@@ -211,7 +183,6 @@ type factsVersion struct {
 	Mime    *string         `json:"mime"`
 }
 
-// factsArtifact is a document's read, GET /api/v1/artifacts/{id}.
 type factsArtifact struct {
 	CreatedBy json.RawMessage `json:"created_by"`
 	Versions  []factsVersion  `json:"versions"`
@@ -230,12 +201,10 @@ type factsArtifact struct {
 	} `json:"approval"`
 }
 
-// factsClaim is a claim as an issue's read and its children's answer one.
 type factsClaim struct {
 	Actor json.RawMessage `json:"actor"`
 }
 
-// factsIssue is what GET /api/v1/issues/{key} answers of the facts.
 type factsIssue struct {
 	Status           string                `json:"status"`
 	Priority         *int                  `json:"priority"`
@@ -294,11 +263,6 @@ type factsIssue struct {
 	CommentCount int `json:"comment_count"`
 }
 
-// checkTheFacts reads the facts shapes back through Dispatch's routes, each fact the way
-// production's reads answer it (factsShapes): PRJB-1's v1 read, its asks by state, its documents'
-// and its file's reads, and project PRJB's document's; PRJB-2's advances; and PRJA-1, a shape with
-// no facts, whose versions read as every version did before the facts. A fact the seed does not
-// write fails here, named.
 func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 	ctx := t.Context()
 	lookup := func(query string, args ...any) string {
@@ -355,14 +319,10 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 		{"route_status", issue.RouteStatus != nil && *issue.RouteStatus == model.RouteHolderUnresponsive, issue.RouteStatus},
 		{"blocked_by", len(issue.BlockedBy) == 2, issue.BlockedBy},
 		{"external_links", reflect.DeepEqual(kinds, map[string]int{"github_issue": 1, "url": 2}), issue.ExternalLinks},
-		// The seed stores both rows, as production holds them; the read leaves out the row of the
-		// retired `decisions` step (issueDesignGatesStatement, model.GatedStepsKnown).
 		{"design_gates", len(issue.DesignGates) == 1 && gates["spec"] != nil && *gates["spec"],
 			issue.DesignGates},
 		{"pull_request", issue.PullRequest != nil && issue.PullRequest.State == "merged", issue.PullRequest},
 		{"progress.tasks", issue.Progress.Tasks != nil && *issue.Progress.Tasks == model.ProgressCount{Done: 2, Total: 5}, issue.Progress.Tasks},
-		// The boot's recount takes every count without its stamp again, from the seeded document,
-		// which holds no task item; a seeded count it would take is not production's.
 		{"no task count the boot would count again", lookup(`select count(*)::text from issues i where i.tasks_total is not null and `+docs.TaskProgressDrift) == "0",
 			lookup(`select coalesce(string_agg(i.key, ' ' order by i.key), '') from issues i where i.tasks_total is not null and ` + docs.TaskProgressDrift)},
 		{"advances, one of its own that its ancestors advance too", ownAdvances == 1 && inherited == 0, issue.Advances},
@@ -377,8 +337,6 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 			t.Errorf("PRJB-1's %s reads back %+v, not the facts' (factsShapes)", fact.name, fact.read)
 		}
 	}
-	// PRJB-2's parent advances the issue's one live priority and one more, and its grandparent
-	// those two: the read answers two, the issue's own and one inherited (writeAdvances).
 	under := readJSON[factsIssue](t, handler, "/api/v1/issues/PRJB-2", false)
 	if own, inherited := advancesRead(under.Advances); own != 1 || inherited != 1 {
 		t.Errorf("PRJB-2's advances read back %+v, %d of its own and %d inherited; want one of each (factsShapes)",
@@ -535,8 +493,6 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 	}
 }
 
-// advancesRead counts the advances an issue's read answers: those of its own and those it
-// inherits.
 func advancesRead(advances []model.IssueAdvance) (own, inherited int) {
 	for _, advance := range advances {
 		if advance.Inherited {
@@ -548,8 +504,6 @@ func advancesRead(advances []model.IssueAdvance) (own, inherited int) {
 	return own, inherited
 }
 
-// An issue's own and inherited live priorities must form the union the skeleton answered.
-// Reuse after reaching that size must not give one ancestor duplicate tuples to the same priority.
 func checkAnsweredAdvances(t *testing.T) {
 	two, three, four, zero := 2, 3, 4, 0
 	rows := []struct {
@@ -610,9 +564,6 @@ func checkAnsweredAdvances(t *testing.T) {
 	}
 }
 
-// Only a document whose owner issue has no keyed shape can acquire an extra review ask: no census
-// count constrains that issue's asks. The ask must read as answered, name its document and owner,
-// precede the review, and credit the review's actor in its answer and answer event.
 func checkReviewedAsks(t *testing.T) {
 	document := func(name, owner, state, actor string, linked, hash bool) Artifact {
 		return Artifact{Name: name, Filename: name + ".md", Kind: "doc", OwnerKind: ownerIssue, Owner: owner,

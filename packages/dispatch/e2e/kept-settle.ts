@@ -1,10 +1,3 @@
-/** The wait for a settled ask kept count (`refs/kept_counts.go`) before a corpus run's first
- *  timed or compared request (`DISPATCH_E2E_CORPUS=1`). A corpus run's stack boots over a seeded or
- *  copied database, where each server's first start counts every ask beside whatever the run times;
- *  an ordinary run boots over a fresh, migrated database and does not wait. Settled: every ask
- *  has its `backlink_counts` row, keyed as the worker keys it (`refs/kept_counts_worker.go`:
- *  target_kind 'ask' and the ask's id as text), and `backlink_marks` and `backlink_pending` are
- *  empty; a database whose schema holds no `backlink_counts` owes the worker nothing. */
 import { sqlScriptAt } from "./psql";
 
 /** One reading as one line, `... settled=t` or `... settled=f`. psql's `\gset` and `\if` keep a
@@ -35,12 +28,8 @@ select 'kept=absent settled=t';
 
 const named = "e2e/kept-settle.ts";
 
-/** The bound of the wait when `DISPATCH_E2E_KEPT_SETTLE_SECONDS` names none: a seeded corpus's
- *  first start counts every ask, about 2.3 minutes for the 29,124 asks of c-shaped's copy, and a
- *  clone of a settled template reads settled at once. */
 const defaultBoundSeconds = 1800;
 
-/** How often the wait reads, and how often it says how far the count has come. */
 const pollMs = 2000;
 const progressMs = 60_000;
 

@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The facts of a shape (dispatch://INFRA-7290/artifact/facts-contract-md §4): what production's
-// reads answer of an issue and of an artifact beyond the counts a shape gives, as the census read
-// them (§2, §3) with each actor materialised (§1), and loadgen issue-reads-shapes carries them
-// (loadtest's seedIssueFacts and seedArtifactFacts, whose JSON names these types mirror). The seed
-// writes each actor as it is given, verbatim, and knows no signature. A shape with no facts, as
-// every shape file before them, is seeded as it was before.
-
 // IssueFacts is an issue's facts (§2): its row's own columns, its claim and its route as the
 // roster judges them, the rows of its other tables, its project's default repository, the issues
 // above it, its children by the tuple of their facts and its asks by the tuple of theirs.
@@ -206,14 +199,10 @@ type ApprovalRequestFacts struct {
 	Author     json.RawMessage `json:"author,omitempty"`
 }
 
-// ownFacts says the read names its version with facts of its own (§4: summary and named are
-// present exactly then, beside its authors), the test loadtest's plannedAuthors makes too.
 func (r VersionRead) ownFacts() bool {
 	return r.Authors != nil || r.Summary != nil || r.Named != nil
 }
 
-// actorJSON is an actor as a row stores it, the jsonb the shape gives written as it is, or
-// fallback where the shape gives none.
 func actorJSON(actor json.RawMessage, fallback string) string {
 	if len(actor) == 0 {
 		return fallback
@@ -221,8 +210,6 @@ func actorJSON(actor json.RawMessage, fallback string) string {
 	return string(actor)
 }
 
-// decodedActor is the actor stored as raw, as model.Actor reads it, for an event's payload, which
-// names an actor in the server's own encoding; nil for JSON null or a value no actor decodes from.
 func decodedActor(raw string) *model.Actor {
 	var actor *model.Actor
 	if json.Unmarshal([]byte(raw), &actor) != nil {
@@ -231,15 +218,11 @@ func decodedActor(raw string) *model.Actor {
 	return actor
 }
 
-// listOrNull says raw, an actor list as a version's authors stores it, is a JSON array or null.
 func listOrNull(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && (trimmed[0] == '[' || bytes.Equal(trimmed, []byte("null")))
 }
 
-// The values the facts name that the store checks (issue_components, design_gates,
-// pull_request_heads, asks, comments, artifact_reviews) or that the reads judge by
-// (route_roster's states, model.ParseRoute's forms).
 var (
 	componentModes  = []string{"explicit", "none"}
 	gateSteps       = []string{"decisions", "criteria", "spec"}
@@ -255,7 +238,6 @@ var (
 	ancestorProject = "ANC"
 )
 
-// issueDocuments is the documents of the shape's issue the shape holds, in its order.
 func (s Shape) issueDocuments() []Artifact {
 	artifacts := s.Artifacts
 	if s.aggregate() {
@@ -270,13 +252,6 @@ func (s Shape) issueDocuments() []Artifact {
 	return documents
 }
 
-// factsRefusal is the first fact of the shape's issue the seed cannot write, or "": a count below
-// 0, a value the store's checks refuse, more ancestors than the walks climb (refs.IssueDepthCap),
-// advances answered of fewer or more priorities than the levels' live ones can make, an ask group
-// making block asks where the issue holds no document the writes do not upload, and more replies
-// than the issue's comments, which count them. An ancestor of another project below one of the
-// issue's is written: the walks stop only at the cap. An approval naming more documents than the
-// issue holds is written, naming removed ones past those (approvalOf).
 func (s Shape) factsRefusal() string {
 	f := s.Facts
 	if f == nil {
@@ -371,10 +346,6 @@ func (s Shape) factsRefusal() string {
 			return name + " is a question naming documents to approve"
 		case g.LastTurn != nil && !slices.Contains(turns, *g.LastTurn):
 			return fmt.Sprintf("%s.last_turn %q is neither human nor agent", name, *g.LastTurn)
-		// A decided block ask may name a document the writes upload, by a block id no upload's
-		// text holds: production keeps such asks after their block left the document, and the
-		// upload's settlement changes no decided ask (docs' reconcileAskBlocks). An open one would
-		// be the settlement's to retract, so it needs a document no upload touches.
 		case g.Block && g.N > 0 && len(documents) == 0:
 			return name + " makes block asks, and the issue holds no document to hold their blocks"
 		case g.Block && g.N > 0 && g.State == "open" && !unloaded:
@@ -388,7 +359,6 @@ func (s Shape) factsRefusal() string {
 	return ""
 }
 
-// advancesRefusal refuses advances that count more live tuples than tuples.
 func advancesRefusal(name string, a AdvancesFacts) string {
 	switch {
 	case a.Tuples < 0 || a.Live < 0:
@@ -399,9 +369,6 @@ func advancesRefusal(name string, a AdvancesFacts) string {
 	return ""
 }
 
-// answeredRefusal refuses advances answered (facts.advances.answered) of fewer priorities than the
-// level of the most live ones advances, or of more than every level's live ones together: the
-// union writeAdvances makes holds each level's live priorities, and no more than all of them.
 func answeredRefusal(f *IssueFacts) string {
 	answered := f.Advances.Answered
 	if answered == nil {
@@ -420,8 +387,6 @@ func answeredRefusal(f *IssueFacts) string {
 	return ""
 }
 
-// componentsRefusal refuses components the store's checks refuse (a mode not explicit or none, a
-// mode none with no reason) or whose known members are more than its members.
 func componentsRefusal(name string, c *ComponentsFacts) string {
 	switch {
 	case c == nil:
@@ -438,10 +403,6 @@ func componentsRefusal(name string, c *ComponentsFacts) string {
 	return ""
 }
 
-// factsRefusal is the first fact of an artifact the seed cannot write, or "": a count below 0,
-// authors that are no list (a version's authors), an approval of what is no document, a review the
-// store's checks refuse or of a version below 1, and a request naming no document or handed back
-// with no reply.
 func (a Artifact) factsRefusal(name string) string {
 	for _, r := range a.Reads {
 		if r.ownFacts() && r.Authors != nil && !listOrNull(r.Authors) {
@@ -501,33 +462,16 @@ func (a Artifact) factsRefusal(name string) string {
 	return ""
 }
 
-// todayAuthors is the authors every version of an artifact with no facts holds: the seed's actor.
 const todayAuthors = "[" + shapeActor + "]"
 
-// markdownMime is the mime column of a Markdown version that has one: a variable, since a
-// version's mime column is a pointer to it.
 var markdownMime = "text/markdown"
 
-// dealing is the facts of an artifact's versions no read names with facts of its own, dealt by the
-// rule of dispatch://INFRA-7290/artifact/facts-contract-md §5 (Versions): those versions, from the
-// first to the newest in ascending number (the newest a text target leaves to the run's writes
-// among them), take the authors groups in their order, the first group's n versions first; the
-// first `summaries` of them a summary, the first `named` the name; of those stored as Markdown the
-// first `markdown_mimes` the mime text/markdown and the rest none; and those stored as bytes the
-// mime groups in their order. loadtest's plannedAuthors (loadtest/issue_reads_writes.go) is the
-// writes' copy of the rule for authors, by which the writes give a version they upload the authors
-// this seed would have written: a change to the one is a change to the other. place, markdown and
-// stored are each version's place among those versions, among those of them stored as Markdown and
-// among those stored as bytes, from 0, by its number less first; -1 for a version a read names with
-// its own facts.
 type dealing struct {
 	facts                   *ArtifactFacts
 	first                   int
 	place, markdown, stored []int
 }
 
-// newDealing deals a's facts over its versions, nil for an artifact with none. reads are a's
-// reads by number.
 func (a Artifact) newDealing(reads map[int]VersionRead) *dealing {
 	if a.Facts == nil {
 		return nil
@@ -557,11 +501,6 @@ func (a Artifact) newDealing(reads map[int]VersionRead) *dealing {
 	return d
 }
 
-// rowFacts sets version's authors, summary, name and mime column: a read's own where it names the
-// version with them, the dealing's where the artifact has facts (today's authors where the authors
-// groups run out, and today's mime where the mime groups do), and today's where it has none: the
-// seed's actor, a summary, the name of version 1 alone, and the mime of the version's bytes, or
-// text/markdown.
 func (d *dealing) rowFacts(version *plannedVersion, read *VersionRead) {
 	summary := "Version " + strconv.Itoa(version.number)
 	today := &markdownMime
@@ -612,16 +551,11 @@ func (d *dealing) rowFacts(version *plannedVersion, read *VersionRead) {
 	}
 }
 
-// placeholder is the next number of kind's placeholders, from 1: repo-1, priority-1, comp-1, ...
 func (s *seeder) placeholder(kind string) int {
 	s.placeholders[kind]++
 	return s.placeholders[kind]
 }
 
-// factsIssue sets issue's row from facts (§5, Issue row): its status, priority, repository,
-// assignee, closing an hour after its creation, labels, creator and task count, whose version is
-// the newest of its primary document (tasksVersion) and which writeIssues stamps, so the boot's
-// recount leaves it.
 func (s *seeder) factsIssue(issue *seedIssue, f *IssueFacts, tasksVersion int) {
 	issue.status = cmp.Or(f.Status, issue.status)
 	issue.priority = f.Priority
@@ -644,8 +578,6 @@ func (s *seeder) factsIssue(issue *seedIssue, f *IssueFacts, tasksVersion int) {
 	}
 }
 
-// primaryNewest is the number of the newest version of the shape's issue's primary document, 0
-// where it holds none.
 func (s Shape) primaryNewest() int {
 	for _, a := range s.issueDocuments() {
 		if a.Primary {
@@ -655,7 +587,6 @@ func (s Shape) primaryNewest() int {
 	return 0
 }
 
-// rosterSession is one session of the route roster's row, as envoy.Session's JSON names it.
 type rosterSession struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -668,12 +599,6 @@ type rosterSession struct {
 	State        string   `json:"state"`
 }
 
-// writeRoster writes the one route_roster row (§5, route_roster) when a shape has facts: answered,
-// sent now and fresh until 9999, so a server reads it and never asks the listener, listing a
-// session for each claim whose holder is live or unresponsive (the claim's session) and for each
-// route whose holder is (the session a session route names, or one holding a role route's role),
-// in the state the facts give, last seen now. A claim or a route of no such holder is judged
-// against the row as production's was: gone, no holder.
 func (s *seeder) writeRoster(ctx context.Context, tx pgx.Tx, shapes []Shape, issues map[string]*seedIssue) error {
 	sessions := []rosterSession{}
 	listed := map[string]bool{}
@@ -724,19 +649,11 @@ func (s *seeder) writeRoster(ctx context.Context, tx pgx.Tx, shapes []Shape, iss
 	return nil
 }
 
-// madeIssues is what writeOtherIssues wrote of a shape: the host its sources hang under ("" for
-// none) and the issues its facts say it is blocked by.
 type madeIssues struct {
 	host     string
 	blockers []string
 }
 
-// writeIssueFacts writes the facts of the shape's issue that its row, written with its external
-// links before every shape (writeNamed), and its children and asks do not hold (§5): the issues
-// above it, nearest first, each in its project, or in project ANC where it is in another, with its
-// own priority, repository, advances and components, the nearest its parent; its blocked_by links
-// to the issues made for them; its issue.created event's payload stating its row as it now
-// stands; its design gates, pull request, advances and components.
 func (s *seeder) writeIssueFacts(ctx context.Context, tx pgx.Tx, shape Shape, at time.Time, made madeIssues) error {
 	f := shape.Facts
 	if f == nil {
@@ -813,8 +730,6 @@ func (s *seeder) writeIssueFacts(ctx context.Context, tx pgx.Tx, shape Shape, at
 	return nil
 }
 
-// writeAncestors writes the issues above the shape's issue, nearest first, each in the issue's
-// project or in ANC, numbered after every issue of its project, and answers their keys.
 func (s *seeder) writeAncestors(ctx context.Context, tx pgx.Tx, shape Shape, at time.Time) ([]string, error) {
 	ancestors := shape.Facts.Ancestors
 	if len(ancestors) == 0 {
@@ -860,18 +775,8 @@ func (s *seeder) writeAncestors(ctx context.Context, tx pgx.Tx, shape Shape, at 
 	return keys, s.writeIssues(ctx, tx, issues)
 }
 
-// writeAdvances writes each level's tuples to priorities: the first Live to live nodes and the
-// rest to separate gone nodes. The issue read returns the union of the live priorities, marking
-// an id the issue advances itself as its own even when an ancestor also advances it.
-//
-// With answered set, make new live priorities until the union reaches that size, then reuse the
-// earliest priorities this level has not advanced. New priorities go at the end of live, so reuse
-// can walk from its beginning without visiting the new ones this level just made. answeredRefusal
-// ensures enough priorities exist for every level. Without answered, reuse the lower levels'
-// priorities first, preserving the old rule: the union is the largest level's live count.
 func (s *seeder) writeAdvances(ctx context.Context, tx pgx.Tx, keys []string, advances []AdvancesFacts, answered *int) error {
 	var issues, targets, priorities, states []string
-	// live is the live priorities the levels written so far advance, in the order they were made.
 	var live []string
 	for index, key := range keys {
 		reusedAt := 0
@@ -916,9 +821,6 @@ func (s *seeder) writeAdvances(ctx context.Context, tx pgx.Tx, keys []string, ad
 	return nil
 }
 
-// architecture is the architecture source and snapshot of project's components, written for its
-// first components (§5, components): a source the importer leaves, since it is disabled, and one
-// snapshot.
 func (s *seeder) architecture(ctx context.Context, tx pgx.Tx, project string) ([2]int64, error) {
 	if held, ok := s.architectures[project]; ok {
 		return held, nil
@@ -936,9 +838,6 @@ func (s *seeder) architecture(ctx context.Context, tx pgx.Tx, project string) ([
 	return ids, nil
 }
 
-// writeComponents writes the issue's own components (§5, components), where it has them: its
-// issue_components row of their mode and a reason where they give one, and its members, the first
-// `known` of them components the project's architecture holds and the rest ids it holds none of.
 func (s *seeder) writeComponents(ctx context.Context, tx pgx.Tx, key, project string, c *ComponentsFacts) error {
 	if c == nil {
 		return nil

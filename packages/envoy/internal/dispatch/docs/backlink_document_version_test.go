@@ -38,8 +38,6 @@ func TestADocumentVersionKeepsQ(t *testing.T) {
 	service.settle = time.Hour
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	readers := []model.Actor{alice, {Kind: "user", ID: "bob"}, {Kind: "user", ID: "carol"}, {}}
-	// version replaces the live text and settles the room, which writes the version numbered
-	// number.
 	version := func(markdown string, number int) {
 		t.Helper()
 		if _, err := joinedReplaceText(service, artifactID, markdown, alice); err != nil {

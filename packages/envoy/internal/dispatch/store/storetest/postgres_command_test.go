@@ -47,7 +47,6 @@ func TestPostgresCommandKeepsTheSharedPgURLCorpusPasswordsOutOfArgv(t *testing.T
 			if accepted.Password != nil {
 				wantPassword = *accepted.Password
 			}
-			// os/exec uses the last value of a repeated environment key.
 			var password string
 			var given bool
 			for _, entry := range command.Env {
@@ -58,8 +57,6 @@ func TestPostgresCommandKeepsTheSharedPgURLCorpusPasswordsOutOfArgv(t *testing.T
 			if !given || password != wantPassword {
 				t.Errorf("PGPASSWORD = %q (present: %t), want %q", password, given, wantPassword)
 			}
-			// The corpus's BOM-prefixed query key is not password: libpq refuses that key,
-			// and the corpus requires it to stay untouched rather than be treated as a secret.
 			if accepted.LibpqRefuses == "" && strings.Contains(command.String(), "not-a-secret") {
 				t.Errorf("the command line exposes a corpus password: %s", command.String())
 			}

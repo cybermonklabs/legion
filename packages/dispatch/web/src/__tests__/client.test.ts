@@ -1292,7 +1292,6 @@ test("API client exposes response status and server error code on failure", asyn
   });
 });
 
-/** What a Dispatch of the build before the stored counts answers an issue read in a stored form. */
 function storedFormRefused(): Response {
   return Response.json(
     { code: "INVALID_QUERY", error: "referenced_by_count must be given once, as none" },
@@ -1300,9 +1299,6 @@ function storedFormRefused(): Response {
   );
 }
 
-// While a release rolls out, a page of this build can reach a Dispatch of the build before it,
-// which refuses a stored form of the count (`400 INVALID_QUERY`): the issue is read once more,
-// under the caller's own signal, in a form that build takes, and that read is the answer.
 test("a stored_or_live issue read refused INVALID_QUERY is read again with the form left out", async () => {
   const stub = stubFetch(({ path }) =>
     path.includes("referenced_by_count=")
@@ -1323,8 +1319,6 @@ test("a stored_or_live issue read refused INVALID_QUERY is read again with the f
     "/api/v1/issues/CORE-1?referenced_by_count=stored_or_live",
     "/api/v1/issues/CORE-1",
   ]);
-  // Each request goes under a signal of the client's own, which the caller's aborts with its
-  // reason.
   const reason = new Error("the reader left");
   caller.abort(reason);
   expect(stub.requests[1]?.init?.signal?.reason).toBe(reason);
@@ -1375,8 +1369,6 @@ test("an issue read in a stored form that Dispatch takes is one request", async 
   ]);
 });
 
-// Only that one refusal is the older build's: any other, a 400 of another code or a 500, is the
-// read's answer, and nothing is asked again.
 test("an issue read in a stored form rejects with any other refusal after one request", async () => {
   const refusals = [
     [400, "INVALID_AS_OF"],

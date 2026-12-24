@@ -22,17 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The stored counts' definition is the hash of the build's statement, its node kinds,
-// what it reads, the code of the author rule and its
-// outputs, the visibility predicate, and the catalog's fingerprint of what it reads, mark triggers
-// included (backlink_definition.go); and a process keeps its definition current across the
-// migrations that change that catalog, whatever their numbers, while it is alive.
-
-// blockRefListedFunction is block_ref_listed as the build's lists name it: a function the count's
-// statement calls, which reads document_blocks.
 const blockRefListedFunction = "block_ref_listed(text[], text)"
 
-// cloneBacklinkBuild is a copy of build a check may change without changing build.
 func cloneBacklinkBuild(build *backlinkBuild) *backlinkBuild {
 	changed := *build
 	changed.nodeKinds = slices.Clone(build.nodeKinds)
@@ -43,7 +34,6 @@ func cloneBacklinkBuild(build *backlinkBuild) *backlinkBuild {
 	return &changed
 }
 
-// backlinkDefinitionIn is build's definition over the catalog q reads.
 func backlinkDefinitionIn(t *testing.T, q store.Queryer, build *backlinkBuild) BacklinkDefinition {
 	t.Helper()
 	catalog, err := readBacklinkCatalog(context.Background(), q, build, "")
@@ -57,9 +47,6 @@ func backlinkDefinitionIn(t *testing.T, q store.Queryer, build *backlinkBuild) B
 	return definition
 }
 
-// changedFunctionDefinition is signature's definition as pg_get_functiondef renders it through q,
-// with a comment line naming marker at the start of its body: the statement of a migration that
-// replaces the function with one that answers alike and whose definition differs.
 func changedFunctionDefinition(t *testing.T, q store.Queryer, signature, marker string) string {
 	t.Helper()
 	var definition string
@@ -73,8 +60,6 @@ func changedFunctionDefinition(t *testing.T, q store.Queryer, signature, marker 
 	return changed
 }
 
-// installedDefinitionMD5 is the md5 of the installed definition of the function signature,
-// through q, as the catalog read compares it.
 func installedDefinitionMD5(t *testing.T, q store.Queryer, signature string) string {
 	t.Helper()
 	var sum string
@@ -84,11 +69,6 @@ func installedDefinitionMD5(t *testing.T, q store.Queryer, signature string) str
 	return sum
 }
 
-// countedColumnTypeMigration changes the type of block_refs.artifact_id, a column the statement
-// reads, to a domain over uuid, so every read and write of it works as before. Postgres refuses
-// to change the type of a column that a trigger's WHEN clause or column list or a view names
-// (SQLSTATE 0A000); of the columns the statement reads, artifact_id is one none names, since the
-// marking triggers of the ask's kept count name graph_nodes' columns in their WHEN clauses.
 const countedColumnTypeMigration = `
 	create domain public.block_ref_artifact as uuid;
 	alter table public.block_refs alter column artifact_id type public.block_ref_artifact`
@@ -121,8 +101,6 @@ func TestDefinitionChanges(t *testing.T) {
 			return before, backlinkDefinitionIn(t, tx, base)
 		}
 	}
-	// ruleStatement changes a statement of the code the credential rule runs, in the check's own
-	// copy of the source, and requires the credential of every actor to stay what it was.
 	ruleStatement := func(file, old, replacement string) func(t *testing.T, changed *backlinkBuild) {
 		return func(t *testing.T, changed *backlinkBuild) {
 			changed.credentialRule = credentialRuleOf(t, credentialRuleOverlay(t, nil, file, old, replacement))
@@ -262,15 +240,11 @@ func TestTheBuildsExpectedDefinitionsAreCurrent(t *testing.T) {
 	})
 }
 
-// backlinkProcess is a process of the count kept in the background over a database, as a check
-// drives it: its identity, whose refreshes the check runs (Refresh), and the lines it writes.
 type backlinkProcess struct {
 	identity *BacklinkIdentity
 	logs     *logtest.Buffer
 }
 
-// newBacklinkProcess is a process named name of build over database, registered as a process
-// registers before it serves.
 func newBacklinkProcess(t *testing.T, database *store.Store, name string, build *backlinkBuild) *backlinkProcess {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -279,7 +253,6 @@ func newBacklinkProcess(t *testing.T, database *store.Store, name string, build 
 	return process
 }
 
-// refresh runs one refresh of the process's identity, as its identity loop runs one at each wake.
 func (p *backlinkProcess) refresh(t *testing.T) {
 	t.Helper()
 	if err := p.identity.Refresh(context.Background()); err != nil {
@@ -287,7 +260,6 @@ func (p *backlinkProcess) refresh(t *testing.T) {
 	}
 }
 
-// current is the process's definition, failing t where it holds none.
 func (p *backlinkProcess) current(t *testing.T) BacklinkDefinition {
 	t.Helper()
 	definition, ok := p.identity.Current()
@@ -297,8 +269,6 @@ func (p *backlinkProcess) current(t *testing.T) BacklinkDefinition {
 	return definition
 }
 
-// fill fills the process's definition until its fill ends, and settles its marks, through a worker
-// of the process (the fill loop's and the mark loop's own passes, run by the check).
 func (p *backlinkProcess) fill(t *testing.T, database *store.Store) *BacklinkWorker {
 	t.Helper()
 	worker := p.identity.worker(p.current(t))
@@ -307,7 +277,6 @@ func (p *backlinkProcess) fill(t *testing.T, database *store.Store) *BacklinkWor
 	return worker
 }
 
-// fillToTheEnd runs worker's fill rounds, each with one pass, until its fill ends.
 func fillToTheEnd(t *testing.T, worker *BacklinkWorker) {
 	t.Helper()
 	var failure error
@@ -324,8 +293,6 @@ func fillToTheEnd(t *testing.T, worker *BacklinkWorker) {
 	}
 }
 
-// applyBacklinkTestMigration commits statements as the migration numbered version does: in one
-// transaction, which records version in schema_migrations.
 func applyBacklinkTestMigration(t *testing.T, database *store.Store, version int64, statements string) {
 	t.Helper()
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
@@ -334,7 +301,6 @@ func applyBacklinkTestMigration(t *testing.T, database *store.Store, version int
 	})
 }
 
-// newestMigration is the newest migration database records.
 func newestMigration(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var version int64
@@ -344,7 +310,6 @@ func newestMigration(t *testing.T, database *store.Store) int64 {
 	return version
 }
 
-// freeMigrationBelow is the highest version below version that database records no migration of.
 func freeMigrationBelow(t *testing.T, database *store.Store, version int64) int64 {
 	t.Helper()
 	var free int64
@@ -356,8 +321,6 @@ func freeMigrationBelow(t *testing.T, database *store.Store, version int64) int6
 	return free
 }
 
-// requireStoredRead holds the stored read of issue under definition for the reader who proves no
-// author: the stored count Q(NULL) where stored, and no stored count otherwise.
 func requireStoredRead(t *testing.T, database *store.Store, issue, definition string, stored bool, when string) {
 	t.Helper()
 	read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, issue, definition, model.Actor{})
@@ -372,12 +335,6 @@ func requireStoredRead(t *testing.T, database *store.Store, issue, definition st
 	}
 }
 
-// storedBacklinkReadAndFingerprintCalls runs one stored read on a dedicated connection that
-// counts SQL function calls (track_functions = 'all', since 'pl' does not count the fingerprint).
-// pg_stat_xact_user_functions reads this session's unreported calls; a session reports them only
-// while idle outside a transaction, at most once a second. Its counts may include earlier calls,
-// but inside this transaction they change only by its own calls, so the difference counts this
-// read alone. Without the right to set track_functions it skips outside CI (testdb.SkipOutsideCI).
 func storedBacklinkReadAndFingerprintCalls(t *testing.T, database *store.Store, issue, definition string) (StoredBacklinkCount, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -416,7 +373,6 @@ func storedBacklinkReadAndFingerprintCalls(t *testing.T, database *store.Store, 
 	return read, fingerprintCalls("after") - before
 }
 
-// storedReadText is what a stored read answered, as a failure names it.
 func storedReadText(read StoredBacklinkCount) string {
 	if !read.Stored {
 		return "no stored count"
@@ -424,8 +380,6 @@ func storedReadText(read StoredBacklinkCount) string {
 	return fmt.Sprintf("the stored count %d", read.Count)
 }
 
-// requireTheLiveStatementIsQ holds the live statement, the issue read's count with no option
-// (BacklinkCounts), to Q(NULL) of issue: the count a read that finds no stored count answers.
 func requireTheLiveStatementIsQ(t *testing.T, database *store.Store, issue, when string) {
 	t.Helper()
 	counts, err := BacklinkCounts(context.Background(), database.Pool, model.Actor{}, "issue", []string{issue}, nil)
@@ -461,8 +415,6 @@ func requireTheLiveStatementIsQ(t *testing.T, database *store.Store, issue, when
 func TestAProcessAcrossACatalogChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// running is a database of its own with the correctness seed and a process of this build that
-	// has filled its definition, with ACME-2's stored count answered.
 	running := func(t *testing.T) (*store.Store, markSeed, *backlinkProcess, BacklinkDefinition, *BacklinkWorker) {
 		t.Helper()
 		database := storetest.Open(t)
@@ -473,9 +425,6 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 		requireStoredRead(t, database, "ACME-2", definition.ID, true, "before the migration,")
 		return database, seed, process, definition, worker
 	}
-	// requireKept holds a migration that changes nothing the statement reads to the process's
-	// definition: the stored count is still answered, and a refresh keeps the definition and
-	// writes no line of an object it cannot verify.
 	requireKept := func(t *testing.T, statements string) {
 		t.Helper()
 		database, _, process, definition, _ := running(t)
@@ -604,8 +553,6 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 	})
 }
 
-// registeredCatalogRows reads the persisted G2 stamp and the definition row's version. The
-// version lets an unchanged refresh prove that it writes no row.
 func registeredCatalogRows(t *testing.T, q store.Queryer, definition string) (stamp, version string) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
@@ -811,8 +758,6 @@ func TestAStoredReadThatFindsNoCountComputesNoCatalogGuard(t *testing.T) {
 	}
 }
 
-// blockRefListedCall is a call of block_ref_listed in a statement, whose arguments may hold one
-// call of their own (block_pointer_targets).
 var blockRefListedCall = regexp.MustCompile(`block_ref_listed\((?:[^()]|\([^()]*\))*\)`)
 
 // Two builds keep separate dependency lists across a migration one build's statement reads and

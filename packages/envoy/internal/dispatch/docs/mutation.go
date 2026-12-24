@@ -1316,10 +1316,6 @@ func (s *Service) textWithBlocksAndState(ctx context.Context, artifactID string)
 	return renderedWithBlocks(read, tree)
 }
 
-// renderedWithBlocks is textWithBlocksAndState's answer of a document's read, read and tree as
-// readDocument answers them: the rendering's markdown and a copy of its blocks where read holds
-// one, tree rendered where it does not, and neither for a document with no stored state, which has
-// neither.
 func renderedWithBlocks(read *documentRead, tree *pmdoc.Node) (markdown string, blocks []model.ArtifactBlock, hasState bool, err error) {
 	switch {
 	case read != nil:

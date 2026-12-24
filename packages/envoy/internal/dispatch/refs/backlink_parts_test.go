@@ -141,7 +141,6 @@ func TestClaimIsNotACount(t *testing.T) {
 	})
 }
 
-// requireClaimRows fails t unless issue has want claim rows.
 func requireClaimRows(t *testing.T, database *store.Store, issue string, want int) {
 	t.Helper()
 	var rows int
@@ -153,8 +152,6 @@ func requireClaimRows(t *testing.T, database *store.Store, issue string, want in
 	}
 }
 
-// privateCitation writes, in tx, a comment on ACME-1 whose node is reserved for the author
-// madeBy records, when madeBy is not empty, and its mention of ACME-4, and answers the comment.
 func privateCitation(t *testing.T, tx pgx.Tx, madeBy string) string {
 	t.Helper()
 	comment := createReferenceComment(t, tx, "ACME-1")
@@ -199,10 +196,8 @@ func TestPrivateParts(t *testing.T) {
 		name    string
 		madeBy  []string
 		readers []model.Actor
-		// then is a write after the first count, given the comments the row wrote.
-		then func(t *testing.T, tx pgx.Tx, comments []string)
-		// parts is how many parts ACME-4 holds once the worker settles, its first part among them.
-		parts int
+		then    func(t *testing.T, tx pgx.Tx, comments []string)
+		parts   int
 	}{
 		{name: "two-authors", madeBy: []string{backlinkAliceMadeBy, backlinkBobMadeBy},
 			readers: []model.Actor{backlinkAlice, backlinkBob, backlinkCarol, backlinkNobody}, parts: 3},
@@ -352,10 +347,6 @@ func TestPrivateParts(t *testing.T) {
 	})
 }
 
-// The credentials the interaction rows reserve an interaction for, each with the made_by a write
-// on it records: a session alice owns, which proves her as its author as her cookie
-// (backlinkAlice) does, so the two read one author part and two credential parts; and a session
-// the broker proved and nobody owns, whose author is the session itself.
 var (
 	backlinkAliceSession  = model.Actor{Kind: "session", ID: "alices-session", Owner: new("alice")}
 	backlinkProvedSession = model.Actor{Kind: "session", ID: "s9", Proven: true}
@@ -366,8 +357,6 @@ const (
 	backlinkProvedSessionMadeBy = `{"kind":"session","id":"s9","proven":true}`
 )
 
-// linkInteraction commits an interaction reserved for the credential madeBy records and a refs
-// row that links it into issue, and answers the interaction's id.
 func linkInteraction(t *testing.T, database *store.Store, madeBy, issue string) string {
 	t.Helper()
 	var interaction string
@@ -385,9 +374,6 @@ func linkInteraction(t *testing.T, database *store.Store, madeBy, issue string) 
 	return interaction
 }
 
-// requireTheInteractionCounts fails t unless issue's Q(reader) is above Q(NULL) plus reader's
-// author part: the interaction linked into it counts for reader, so a check of reader's credential
-// part holds a part the count counts.
 func requireTheInteractionCounts(t *testing.T, q store.Queryer, issue string, reader model.Actor) {
 	t.Helper()
 	credential := VisibilityArg(reader)
@@ -399,8 +385,6 @@ func requireTheInteractionCounts(t *testing.T, q store.Queryer, issue string, re
 	}
 }
 
-// requireTheCredentialPart fails t unless definition stores, of issue, reader's credential part:
-// Q for reader's credential with no author bound less Q(NULL), which is not 0.
 func requireTheCredentialPart(t *testing.T, q store.Queryer, issue, definition string, reader model.Actor) {
 	t.Helper()
 	_, credential := refstest.BacklinkReaderParts(t, q, VisibilityArg(reader))
@@ -414,9 +398,6 @@ func requireTheCredentialPart(t *testing.T, q store.Queryer, issue, definition s
 	}
 }
 
-// citedByTheNotes writes, committed, the notes document's node reserved for alice and its
-// mention of ACME-5, which the refs row names by the document's id and whose source is read
-// through the document's ref_key, so the mention counts only for alice.
 func citedByTheNotes(t *testing.T, database *store.Store, seed markSeed) {
 	t.Helper()
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
@@ -624,8 +605,6 @@ func TestAPassThatChangesNoPartSendsNoNotice(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	defer func() { _, _ = listener.Exec(context.Background(), `unlisten *`) }()
-	// noticesBefore sends marker from another connection, after the pass's commit, and answers
-	// every notification the listener has before it.
 	noticesBefore := func(marker string) []string {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, BacklinkCountsChannel, marker); err != nil {
@@ -694,7 +673,6 @@ func TestAPassThatChangesNoPartSendsNoNotice(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, "ACME-2")
 }
 
-// backlinkStoredRow is one part of an issue's stored count with what its pass stored beside it.
 type backlinkStoredRow struct {
 	count                     int
 	generation                int64
@@ -711,7 +689,6 @@ func (r backlinkStoredRow) equal(other backlinkStoredRow) bool {
 		r.countedAt.Equal(other.countedAt) && r.firstCountedAt.Equal(other.firstCountedAt)
 }
 
-// storedBacklinkRows is every part definition stores of issue, by part, read through q.
 func storedBacklinkRows(t *testing.T, q store.Queryer, issue, definition string) map[string]backlinkStoredRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -817,8 +794,6 @@ func TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues(t *testing.T) {
 			worker := newBacklinkWorker(t, database, "definition")
 			settleBacklinks(t, database, worker)
 			left, reached := baseBacklinkCount(t, database.Pool, "ACME-4", nil), baseBacklinkCount(t, database.Pool, "ACME-5", nil)
-			// The guard of the ask's kept count refuses an ask_blocks row whose node_id is not
-			// ask/<ask_id>#<block_id>, so an ask's block moves with its node.
 			move := ``
 			if kind == ItemAsk {
 				move = `, node_id = 'ask/' || ask_id || '#b9'`

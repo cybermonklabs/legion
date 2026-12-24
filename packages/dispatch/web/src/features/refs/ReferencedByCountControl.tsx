@@ -9,19 +9,11 @@ import {
 } from "../../theme/shell-classes";
 
 interface ReferencedByCountControlCommon {
-  /** Ref forwarded to the button element (used by Details' focus hand-off). */
   buttonRef?: Ref<HTMLButtonElement>;
-  /** `aria-controls` id of the open Referenced by panel. */
   controls: string;
-  /** The issue's `referenced_by_count`, or `null` while the background fill has not counted it. */
   count: number | null;
-  /** Whether the Referenced by panel is currently open (`aria-expanded`). */
   expanded: boolean;
-  /** The control's words, "Referenced by": its accessible name alone while the count is null, and
-   *  with the count after it otherwise (`Referenced by (N)`). Each page passes its own words, so
-   *  today's page reads none of the new page's word list (web/scripts/today-chunks.ts). */
   label: string;
-  /** Opens or closes the Referenced by panel. Ignored when `count === 0`. */
   onToggle: () => void;
 }
 

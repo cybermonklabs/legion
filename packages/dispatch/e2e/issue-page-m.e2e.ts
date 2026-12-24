@@ -5514,8 +5514,6 @@ async function showEveryEntry(
 test("each list of Details shows 20 entries and a control for the next 20", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedLongLists, async (page, seeded) => {
-    // Referenced by's control draws the count the worker stored, and the row reads its number:
-    // a count stored before the seed's last writes were counted would draw a number short of them.
     await untilCountSettled(seeded.key);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await openDetails(page);

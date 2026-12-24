@@ -13,18 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The checks of the count kept in the background hold what a definition stores to the oracle,
-// Q(a): the base's statement of an issue's own count (Base5b70d2adBacklinkCountSQL), with $1 the
-// issue's key, $2 BacklinkKinds and $3 the reader's credential (refs.VisibilityArg). A check
-// writes, lets the worker settle (SettleBacklinks) and then holds what is stored
-// (RequireBacklinkCountsAreQ): the first part is Q(NULL), each author's part Q bound as that
-// author alone less Q(NULL), each credential's part Q for that credential with no author bound
-// less Q(NULL), and the stored read for a reader a is Q(a). refs's own checks run them, and so do
-// the checks of the packages whose writers write what the count reads (api's
-// TestEveryWriterGroupKeepsQ, docs's TestADocumentVersionKeepsQ). What of refs they read through,
-// the worker's pass, the reader's credential and the stored read, each check hands in, since this
-// package imports nothing of refs.
-
 // The kinds of a stored part's key beside the first part's empty one: an author's part is keyed
 // by BacklinkAuthorPart and the author's key (graphstore.AuthorKeySQL), a credential's by
 // BacklinkCredentialPart and the credential (graphstore.CredentialKeySQL), so no author's key and no
@@ -147,12 +135,6 @@ func BacklinkReaderParts(t testing.TB, q store.Queryer, credential any) (author,
 	return author, credentialPart
 }
 
-// backlinkCandidateParts is every part a node reserved for its author can add to a count, read
-// through q: for each author such a node names (graphstore.AuthorKeySQL), that author's part, and for
-// each credential such a node records (graphstore.CredentialKeySQL), that credential's part. A node
-// whose kind's predicate compares the author adds nothing to a credential's count, and one whose
-// kind's predicate compares the credential nothing to an author's, so the part it cannot reach
-// counts 0 and is no part (wantBacklinkParts).
 func backlinkCandidateParts(t testing.TB, q store.Queryer) []BacklinkReaderPart {
 	t.Helper()
 	author, credential := graphstore.AuthorKeySQL("n.made_by"), graphstore.CredentialKeySQL("n.made_by")
@@ -189,7 +171,6 @@ func WantBacklinkParts(t testing.TB, q store.Queryer, issue string) map[string]i
 	return wantBacklinkParts(t, q, issue, backlinkCandidateParts(t, q))
 }
 
-// wantBacklinkParts is WantBacklinkParts over candidates, the parts backlinkCandidateParts read.
 func wantBacklinkParts(t testing.TB, q store.Queryer, issue string, candidates []BacklinkReaderPart) map[string]int {
 	t.Helper()
 	public := BacklinkCount(t, q, issue, nil)
@@ -263,7 +244,6 @@ func RequireBacklinkCountsAreQ[R any](t testing.TB, q store.Queryer, reads Backl
 	}
 }
 
-// storedText is what a stored read answered, as a failure names it.
 func storedText(count int, stored bool) string {
 	if !stored {
 		return "no stored count"

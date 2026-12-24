@@ -1,6 +1,3 @@
-// The `AWAITED_ACTS` table of awaited-save drivers (`e2e/backlink-count-awaited.e2e.ts`), one
-// entry per row id of `e2e/awaited-saves.ts`.
-
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
@@ -91,9 +88,6 @@ import { sessionIds } from "./session-ids";
  * each act's comment names where.
  */
 export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
-  // A child of the run's own takes the large issue as its parent: today's from its header's
-  // Details (`issue.e2e.ts`'s parent rows, `IssueHeaderForms.tsx`), the new page's from Details'
-  // Parent row (`issue-page-h.e2e.ts`'s "(9) TWO's parent", `IssueMargin.tsx`).
   "set-or-clear-parent": {
     prepare: async ({ page, pageKind, tag }) => {
       const child = await awaitedIssue(tag);
@@ -138,8 +132,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // An issue of the run's own waits on the large issue, from Details' Blocked by row
-  // (`issue-page-h.e2e.ts`'s "(11) TWO's blockers", `BlockedByControl.tsx`).
   "save-blocked-by": {
     prepare: async ({ page, tag }) => {
       const waiter = await awaitedIssue(tag);
@@ -173,12 +165,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
 
   "status-move-unlinks-children": statusMoveAct(),
 
-  // A comment citing the large issue, posted on an issue of the run's own: today's from the
-  // Conversation's composer (`conversation.e2e.ts`'s sends, its `turn`), the new page's from the
-  // box at the foot with Enter (`issue-page-l.ts`'s `sendFromComposer`, `issue-page-l.e2e.ts`'s
-  // `expectLandedOn`). Not on the large issue's host, whose page draws the corpus's thousands of
-  // citing items again after every send: the act times the save, which changes the large
-  // issue's count wherever the citing comment stands.
   "post-citing-item": {
     prepare: async ({ page, pageKind, tag }) => {
       const said = `Awaited save ${tag} cites`;
@@ -186,10 +172,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await loadIssue(page, pageKind, host.key);
       if (pageKind === "today") {
         const composer = page.getByRole("form", { name: "Comment composer" });
-        // The draft's pill reads the cited issue's summary 250 ms after the last keystroke
-        // (`draft-pills.tsx`'s `useDraftPills`); without this wait that read can land in the act's
-        // timed window on either server. The page is loaded afresh (`loadIssue`), so nothing on
-        // it has read that summary before the fill.
         const summaryRead = page.waitForResponse(
           (response) =>
             response.request().method() === "GET" &&
@@ -198,9 +180,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         );
         await composer.getByRole("textbox", { name: "Comment" }).fill(`${said} ${CITATION}.`);
         await summaryRead;
-        // The pill drawn from that summary, named as the stored record names the reference
-        // (`RefLink`): the cited issue's key, then its status's words and its title
-        // (`<key>, <status>, <title>`), or its key and title where it draws no status.
         await expect(
           composer
             .getByRole("region", { exact: true, name: "References" })
@@ -244,11 +223,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // The reader's own comment on an issue of the run's own, citing nothing, edited to cite the
-  // large issue: today's from its Conversation card (`mention-reference.e2e.ts`'s
-  // `expandedComment` and `edit`), the new page's from Details' facts of its row, whose Edit aims
-  // the box at the foot (`issue-page-m.ts`'s `focusedRowFacts`, `FocusedNodeFacts.tsx`'s Edit).
-  // Not on the large issue's host, for the reason the post gives.
   "edit-comment-citation": {
     prepare: async ({ page, pageKind, tag }) => {
       const said = `Awaited save ${tag}`;
@@ -265,9 +239,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         const field = card.getByRole("textbox", { name: "Edit comment" });
         await field.fill(edited);
         return {
-          // At 390 px the page can draw two turns of the one comment after the save, so `.first()`
-          // avoids a strict-mode refusal; the edited words drawn in one of them is the saved
-          // result.
           drawn: async () => {
             await expect(field).toHaveCount(0);
             await expect(card.filter({ hasText: `${said} now cites` }).first()).toBeVisible();
@@ -287,7 +258,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const facts = await focusedRowFacts(page, comment.id);
       await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
       await expect(composerTarget(page), "Edit aimed the box at the foot at nothing").toBeVisible();
-      // Details is a sheet over the box at 390 px; closing it leaves the box aimed at the edit.
       await closeDetails(page);
       const field = composerField(page);
       await expect(field).toHaveValue(`${said} cites nothing yet.`);
@@ -307,10 +277,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // A new thread on an issue of the run's own whose first message cites the large issue, sent to
-  // an agent the thread's chooser lists, from Threads' New thread (`issue-page-threads.e2e.ts`'s
-  // New thread rows, `issue-page-threads.ts`'s `newThreadPanel` and `openedRecord`,
-  // `threads/MessageBox.tsx`).
   "new-message-thread": {
     beforeRuns: async () => {
       await setLiveSessions([listedSession(sessionIds.planner, "Planner")]);
@@ -318,7 +284,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
     prepare: async ({ page, tag }) => {
       const said = `Awaited save ${tag} cites`;
-      // On an issue of the run's own, for the reason the post gives.
       const host = await awaitedIssue(tag);
       await loadThreads(page, host.key);
       await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
@@ -346,13 +311,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // An agent's question on an issue of the run's own, which waits on its assignee, answered with
-  // words that cite the large issue: today's from its Conversation turn (`answers.e2e.ts`'s turn,
-  // `pictures.e2e.ts`'s "Your answer" and Answer), the new page's from the question's record in
-  // Threads, which draws the ask's body (`issue-page-threads.e2e.ts`'s open ask answered in its
-  // ask body, `ThreadRecord.tsx`'s `DashboardAskBody`): the new page's row Answer only marks the
-  // question, and its line at the foot answers no ask (`outline-writer.tsx`'s `answer`). An
-  // ask's own references are its question's, so the answer is one more link of its parts alone.
   "answer-decline-clarify-ask": {
     prepare: async ({ page, pageKind, tag }) => {
       const host = await awaitedIssue(tag, { assignee: "alice" });
@@ -390,7 +348,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const body = openedRecord(page).locator("[data-ask-body]");
       await body.locator("[data-ask-answer]").fill(`${said} ${CITATION}.`);
       return {
-        // The settled ask's record draws its answer and a reply box at its foot.
         drawn: async () => {
           await expect(openedRecord(page)).toContainText(said);
           await expect(recordBox(page, "foot")).toHaveCount(1);
@@ -412,12 +369,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // A picture pasted into the draft of the large issue's own box, which uploads it to the issue
-  // and writes its reference into the draft: today's Conversation composer, the new page's box
-  // at the foot (`pictures.e2e.ts`'s paste rows, `sends.ts`'s `pastePicture`,
-  // `ArtifactUpload.tsx`). The draft is emptied after the act, so no kept draft holds it, and the
-  // picture the paste uploaded is removed (`removeUpload`), which takes the large issue's
-  // artifacts and versions back down by the one each that the act moved.
   "paste-or-drop-file": {
     prepare: async (run) => {
       const { page, pageKind, tag } = run;
@@ -428,8 +379,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
               .getByRole("form", { name: "Comment composer" })
               .getByRole("textbox", { name: "Comment" })
           : composerField(page);
-      // `field`, as the page's drawn watch reads it (`issue-page-l.ts`'s `composerField` on the
-      // new page).
       const fieldTarget =
         pageKind === "today"
           ? byRole(
@@ -463,12 +412,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // A document uploaded on a small corpus issue's Artifacts tab, whose count its documents arm
-  // holds: the picked file, the corpus document `awaited-save-upload.md` (`inRun`), is staged,
-  // and its Upload stores it (`artifacts.e2e.ts`'s "Upload artifact", `confirmUpload` and its
-  // `artifact-<slug>` row, with the margin cleared off it). The document the upload stored is
-  // removed after the act, and the tab draws its row gone (`removeUpload`); the large issue's
-  // arms move with neither.
   "new-document-or-upload": {
     prepare: async (run) => {
       const { page, phone, tag } = run;
@@ -504,21 +447,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // A version named of a document whose live text holds a citation of the large issue that no
-  // version holds yet, from the document's Name version (`doc.e2e.ts`'s "Name this version"
-  // dialog and its Version list, `ProofDocument.tsx`'s `nameVersion`). Naming the version
-  // settles the typed text into blocks that cite the issue. The room also settles typed text by
-  // itself once its last update is a settle delay old, 250 ms in this harness
-  // (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`, in place of `docs.DefaultSettle`'s 2 s),
-  // so the citation is typed in `ready`, after the count is read and after every untimed wait of
-  // the run, and the dialog is filled at once after it; a run in which the room settled the
-  // citation before the timed Save fails (`changedBySave`), since its Save did not write what
-  // changed the count. The Version list is the shared single pick (`SpecToolbar.tsx`'s
-  // `MultiSelect`), whose closed trigger shows the version on screen and not the list: the named
-  // version is read in the open list, as `doc.e2e.ts` reads it (`openVersions`), on both servers
-  // alike. The page's own watch opens that list, by the control `openVersions` presses, at the
-  // first frame where the dialog is gone (`DrawnWhen.opens`), so that press stands inside the
-  // timed span on both servers alike, and no poll from Node of the dialog comes before it.
   "new-version-or-rebuild": {
     prepare: async ({ page, tag }) => {
       const said = `Awaited save ${tag}`;
@@ -527,7 +455,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await expect(documentEditor(page)).toContainText(said);
       await expect(connectedDot(page)).toHaveText("connected");
       const spec = primaryDocument(host);
-      // The spec's newest version before `ready` types the citation.
       const newestBefore = Math.max(
         0,
         ...((await getArtifact(spec)).versions ?? []).map((version) => version.number)
@@ -535,12 +462,9 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       const dialog = page.getByRole("dialog", { name: "Name this version" });
       const dialogGone = toHaveCount(byRole("dialog", { has: "Name this version" }), 0);
       return {
-        // The list opened to read the named version closes before the next run loads its page.
         after: async () => {
           await page.keyboard.press("Escape");
         },
-        // The first version written since the citation was typed is the one the timed Save
-        // named: a settlement the room ran by itself before it would be an earlier one, unnamed.
         changedBySave: async () => {
           const written = ((await getArtifact(spec)).versions ?? [])
             .filter((version) => version.number > newestBefore)
@@ -550,8 +474,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
             `the spec's first version after ${newestBefore} is not the one the timed Save named "${said}": the room settled the typed citation by itself before the Save, so the Save did not write what changed the count`
           ).toMatchObject({ named: true, summary: said });
         },
-        // The watch opened the list, so its expects read the open list rather than press its
-        // control again, which would close it.
         drawn: async () => {
           await expect(dialog).toHaveCount(0);
           await expect(versionsList(page)).toContainText(said);
@@ -576,11 +498,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // A suggestion on an issue of the run's own whose replacement cites the large issue, accepted:
-  // today's from its Conversation card (`threads.e2e.ts`'s "Accept suggestion" and the card it
-  // leaves decided, `ThreadCard.tsx`), the new page's from Details' facts of its row
-  // (`issue-page-m.ts`'s `focusedRowFacts`, `FocusedNodeFacts.tsx`'s Accept). An accept writes
-  // the document's blocks, whose rows the settlement shapes, so the act names none of them.
   "accept-suggestion": {
     prepare: async ({ page, pageKind, tag }) =>
       decideSuggestion(page, pageKind, tag, {
@@ -589,16 +506,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       }),
   },
 
-  // An insert suggestion on an issue of the run's own whose words cite the large issue, rejected:
-  // today's from its Conversation card (`margin.e2e.ts`'s "Reject suggestion", `ThreadCard.tsx`),
-  // the new page's from Details' facts of its row (`issue-page-m.ts`'s `focusedRowFacts`,
-  // `FocusedNodeFacts.tsx`'s Reject). Only an insert's reject takes its words, and their link,
-  // out of the document (`docs/marks.go`'s `applySuggestion`, `docs/reject.go`'s
-  // `rejectedInsert`); a replace's leaves the document as it was. The page writes no insert, which
-  // only an editor in suggestion mode writes around the words it typed, so the spec holds the
-  // words and the test hook marks them as one (`api.ts`'s `markInsertSuggestion`). Making the
-  // issue cites the large issue from its spec, and the reject's settlement moves the rows the
-  // spec's blocks carry, so neither step names an arm.
   "reject-suggestion": {
     prepare: async ({ page, pageKind, tag }) => {
       const words = `these words cite ${CITATION}`;
@@ -618,21 +525,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // A decision of an issue of the run's own, changed by a comment that cites the large issue.
-  // The decision is a `decision` block in the `## Decisions` part of the issue's spec, which an
-  // agent writes over the agent bearer, as `decision-records.e2e.ts`'s `decisionsPart` does; the
-  // spec's statement and that part are the corpus document `awaited-save-decision.md`, split where
-  // the part opens and each written into the run (`inRun`). Its `decided_by` names a session, so
-  // the server's decisions read answers it waiting for review, and its `shaped` names the spec's
-  // one statement, which its words name too, so the new page's review list holds it as well
-  // (`decision-review.ts`'s `inReviewList`). Alice, the issue's assignee, reads both pages.
-  // Today's act is the Decisions tab's Change
-  // (`decision-records.e2e.ts`'s "Waiting for your review", `Change <decision>` form and Send
-  // change), the new page's the Change on the decision's row in the Decisions view, whose node is
-  // the spec's block (`blockNodeId`; `issue-page-q.e2e.ts`'s `data-row-action="change"`, "Your
-  // change" and Send change, `DecisionActions.tsx`'s `ChangeComposer`). The saved result is the
-  // change drawn: today's form closed, the new row asking for its change with no Keep and no
-  // Change left.
   "change-decision-by-comment": {
     prepare: async ({ page, pageKind, tag }) => {
       const heading = `Awaited save ${tag}`;
@@ -646,7 +538,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         spec: inRun(shape.slice(0, decisionsAt), tag),
       });
       const spec = primaryDocument(host);
-      // The corpus document's decision block.
       const decisionBlock = "d1";
       await editArtifact(
         spec,
@@ -707,13 +598,6 @@ export const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // An agent's approval request of the spec of an issue of the run's own, which waits on its
-  // assignee, sent back from the header's Request changes with a reason that cites the large
-  // issue: today's header (`approval.e2e.ts`'s header rows), the new page's (`issue-page-p.e2e.ts`'s
-  // Request changes and its "Changes requested", `ApprovalChip.tsx`). The review answers the
-  // request's ask with the reason, which is one more link of the ask's parts. On the new page the
-  // dialog closes only once the reads the review makes stale have landed, so the page's own clock
-  // holds it there to three limits too (`requestChangesClock`).
   "request-changes-approval": {
     prepare: async ({ page, pageKind, tag }) => {
       const host = await awaitedIssue(tag, {

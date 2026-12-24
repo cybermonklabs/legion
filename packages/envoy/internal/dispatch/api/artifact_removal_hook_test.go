@@ -16,13 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// removeWithTheHook sends POST /api/v1/artifacts/{id}/_test/remove as alice, who made the artifact.
 func removeWithTheHook(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/remove", nil, "alice")
 }
 
-// artifactRowHeld reports whether the artifacts table still holds the row of id.
 func artifactRowHeld(t *testing.T, database *store.Store, id string) bool {
 	t.Helper()
 	var held bool
@@ -33,9 +31,6 @@ func artifactRowHeld(t *testing.T, database *store.Store, id string) bool {
 	return held
 }
 
-// assertRemovedWhole fails unless the artifact went as a removal takes one: no artifact row and no
-// row of the catalogue naming it (assertNoRowNamesTheDocument), one artifact.removed event on its
-// issue carrying it, and its node stated gone under that event.
 func assertRemovedWhole(t *testing.T, handler http.Handler, database *store.Store, issueKey string, artifact model.Artifact) {
 	t.Helper()
 	if artifactRowHeld(t, database, artifact.ID) {
@@ -66,10 +61,6 @@ func assertRemovedWhole(t *testing.T, handler http.Handler, database *store.Stor
 	requireDocumentNode(t, database, artifact.RefKey, graphstore.StateGone, artifactEvent(t, database, "artifact.removed", artifact.ID))
 }
 
-// requireBlockNodesGone fails unless every block node of blocks, a removed document's as they
-// stood before the removal, is gone, and each of them that was live then is caused by the
-// removal's event and states gone as its newest state (requireNode), under that event and by
-// alice, who removed the document.
 func requireBlockNodesGone(t *testing.T, database *store.Store, blocks []graphstore.Node, event int64) {
 	t.Helper()
 	for _, block := range blocks {
@@ -89,7 +80,6 @@ func requireBlockNodesGone(t *testing.T, database *store.Store, blocks []graphst
 	}
 }
 
-// blockMentions is every mention the store states now out of the block nodes at addresses.
 func blockMentions(t *testing.T, database *store.Store, addresses []string) []graphstore.Tuple {
 	t.Helper()
 	var mentions []graphstore.Tuple
@@ -103,8 +93,6 @@ func blockMentions(t *testing.T, database *store.Store, addresses []string) []gr
 	return mentions
 }
 
-// citedIssueBacklinks is how many backlinks the issue key counts as alice reads them, the count
-// of graph_edges' arms into it (refs.BacklinkCounts).
 func citedIssueBacklinks(t *testing.T, database *store.Store, key string) int {
 	t.Helper()
 	counts, err := refs.BacklinkCounts(context.Background(), database.Pool, model.Actor{Kind: "user", ID: "alice"}, "issue", []string{key}, nil)
@@ -127,9 +115,6 @@ func citedIssueBacklinks(t *testing.T, database *store.Store, key string) int {
 // artifact stays.
 func TestTheRemovalHookRemovesAWrittenDocumentAndAPictureWhole(t *testing.T) {
 	t.Parallel()
-	// The settlement is held back past the run (pastTheRun), so the written document's second
-	// version is the one this test settles, at once through the server's own settlement
-	// (settleDocumentNow), and no settlement of the server's own runs beside it.
 	handler, database, deps := newTestServer(t, testServerOptions{testHooks: true, settle: pastTheRun})
 	spec := createInteractionIssue(t, handler, "TEST", "A spec of its own", "# Spec\n\nA passage.\n")
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -137,13 +122,9 @@ func TestTheRemovalHookRemovesAWrittenDocumentAndAPictureWhole(t *testing.T) {
 	t.Run("a document with a written version goes whole", func(t *testing.T) {
 		issue := titleIssue(t, handler, "A document a test wrote in")
 		cited := titleIssue(t, handler, "An issue the notes cite")
-		// What the cited issue counts before the document cites it: its own spec's attachment.
 		uncited := citedIssueBacklinks(t, database, cited.Key)
 		document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "Written notes",
 			"# Notes\n\nA passage citing dispatch://"+cited.Key+".\n").Artifact
-		// The document is written in and settled: a second version holding words, and the
-		// stored updates it settled. The settlement appends the version's event and what its block
-		// index stated under it, as every version a person writes does.
 		if _, err := replaceDocumentText(database, deps.Docs, document.ID,
 			"# Notes\n\nA passage, written again, citing dispatch://"+cited.Key+".\n", alice); err != nil {
 			t.Fatalf("write in the document: %v", err)
@@ -152,8 +133,6 @@ func TestTheRemovalHookRemovesAWrittenDocumentAndAPictureWhole(t *testing.T) {
 		if versions := readDocument(t, handler, document.ID).Versions; len(versions) != 2 {
 			t.Fatalf("the written document holds %d versions, want 2", len(versions))
 		}
-		// Its heading and its passage are block nodes of the store, live, and the passage's
-		// mention of the cited issue is a link out of a block, which that issue's count counts.
 		blocks := blockNodesOfDocument(t, database, document.ID)
 		var live []string
 		for _, block := range blocks {
@@ -276,8 +255,6 @@ func TestTheRemovalHookRemovesAWrittenDocumentAndAPictureWhole(t *testing.T) {
 // tuple retracting the ask under the removal's event and by alice (refs' heldCopiedFrom).
 func TestTheRemovalHookKeepsATypedBlocksSupertagAndRetractsACopysCopiedFrom(t *testing.T) {
 	t.Parallel()
-	// The settlement is held back past the run (pastTheRun), so each document settles when this
-	// test settles the issue (settleIssue), and no settlement of the server's own runs beside it.
 	handler, database, deps := newTestServer(t, testServerOptions{testHooks: true, settle: pastTheRun})
 	documents := deps.Docs.(*docs.Service)
 	issue := createInteractionIssue(t, handler, "TEST", "A copy a test wrote", "# Spec\n\nA passage.\n")
@@ -291,10 +268,6 @@ func TestTheRemovalHookKeepsATypedBlocksSupertagAndRetractsACopysCopiedFrom(t *t
 		shipAsk).Artifact
 	settleIssue(t, documents, issue.Key)
 
-	// The fixture holds what the removal must take: the decision's and the reading's nodes live
-	// under their own supertags, and the ask block's node live and a copy of the other document's
-	// ask. The copy holds no ask row of its own, which the hook's delete would meet as a foreign key
-	// (testArtifactRemovalClears).
 	blocks := blockNodesOfDocument(t, database, copied.ID)
 	held := make(map[string]graphstore.Node, len(blocks))
 	for _, block := range blocks {
@@ -363,15 +336,6 @@ func TestTheRemovalHookTakesTheStoreLockOrder(t *testing.T) {
 	}
 }
 
-// hookRemoval is the test hook's removal of a document of the issue (removeTestArtifact), through
-// its route on the rig's test hooks: it takes the issue's owner lock (beginArtifactWrite) and the
-// document's room, clears what the document's own delete would leave behind, states the
-// document's node gone (graphstore's PlanUncaused and QueueNodes, an update of the node its create
-// wrote), deletes the document's row, which names that node, and appends artifact.removed and the
-// gone statement under it in one batch (appendCausingEvent). Each run removes a document of its
-// own, made just before it by typing a title (emptyDocument). The gone statement is the removal's
-// first write of graph_nodes and the delete its first write of artifacts, so each is held as its
-// table, and so are the event and the tuples it causes.
 func (r *storeWriterRig) hookRemoval() storeWriter {
 	return storeWriter{
 		name: "removeTestArtifact",
@@ -386,25 +350,7 @@ func (r *storeWriterRig) hookRemoval() storeWriter {
 	}
 }
 
-// lensedHookRemoval is the test hook's removal of a document of the issue that a lens stands on
-// (removeTestArtifact), through its route: the steps hookRemoval holds it to up to the row's
-// delete - the issue's owner lock, the document's node stated gone, the document's row - then,
-// in the same transaction and under that owner lock, the lens cascade: the node rows of the lens,
-// stale once the row it recorded is deleted, and of its finding, in ascending (kind, id), so the
-// finding's, a block node, first, then the state tuple of each, at the sentinel, all in one
-// graphstore.Write; and last artifact.removed and the gone statement under it, in one batch
-// (appendCausingEvent). Each run removes a document of its own, made just before it by typing a
-// title (emptyDocument), on which alice then invokes a trade-off analysis holding one finding.
-//
-// The lens's and the finding's rows stand before the run, so each is held `for update`, which the
-// cascade's node write waits on. Their state tuples are at the sentinel, which no repeat key
-// covers, so they are held as the writes of graph_tuples, which the cascade's node move waits on
-// as it appends them: the path's first write of that table. The gone statement's tuples come after
-// the event, and a hold of that table would stop the path at the cascade first, so the gone tuple
-// is held by its repeat key instead (holdGoneTupleUnderTheNextEvents).
 func (r *storeWriterRig) lensedHookRemoval() storeWriter {
-	// refKey, lens and finding are the document the run under way removes, the lens on it and the
-	// lens's finding, which the run's ready makes and the holds of its steps name.
 	var refKey, lens, finding string
 	removal := objectNodeSteps("the document", "artifacts", "delete from artifacts where id = $1")
 	node, row, event, gone := removal[0], removal[1], removal[2], removal[3]
@@ -448,7 +394,6 @@ func (r *storeWriterRig) lensedHookRemoval() storeWriter {
 	}
 }
 
-// requireMarkWriteRefused fails unless response is status with code, its message holding each of words.
 func requireMarkWriteRefused(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string, words ...string) {
 	t.Helper()
 	refusal := decodeBody[refusedWrite](t, response)

@@ -34,7 +34,6 @@ export function IssueOutlinePage(): ReactNode {
         {route === undefined ? (
           <NotFoundPage />
         ) : (
-          // The count subscription and local drafts belong to one issue's keyed subtree.
           <IssuePageReadProvider form="stored" issueKey={route.key} key={route.key}>
             <IssueOutline route={route} />
           </IssuePageReadProvider>

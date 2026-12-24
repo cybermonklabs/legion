@@ -5,11 +5,6 @@ import (
 	"strings"
 )
 
-// base5b70d2adIssueOne is the issue's own count's statement over one address as
-// refs.backlinkCountSQL("issue", nil, true) emitted it at main commit
-// 5b70d2ad1add6411676826d9d85736465b43209c of cybermonklabs/legion.
-// The worker counts with this statement, and the stored counts are held to it.
-//
 //go:embed base-5b70d2ad-backlink-count/issue-one.sql
 var base5b70d2adIssueOne string
 

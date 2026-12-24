@@ -158,8 +158,6 @@ func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]preparedStatement{}, portals: map[string]SentStatement{}}
 }
 
-// preparedStatement is a statement the server acknowledged preparing: its SQL and the parameter
-// types its Parse named.
 type preparedStatement struct {
 	query string
 	types []uint32

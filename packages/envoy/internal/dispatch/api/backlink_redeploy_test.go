@@ -22,28 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// baseServerBinary is the setting that names a Dispatch server binary built from the base the
-// count kept in the background is compared with (the plan's pinned base), which a check runs over
-// a database this build migrated.
 const baseServerBinary = "DISPATCH_BASE_BINARY"
 
-// baseServerAgentToken is the agent token the base's server is started with: a fixed value of the
-// test's own, since the check signs in by the trusted header and never sends it.
 const baseServerAgentToken = "base-server-agent"
 
-// baseServer is a Dispatch server of the base, its own process, over a database of the check, on a
-// loopback port the check held for it, and the client the check sends to it with: a transport of
-// its own, so no test server's Close drops its connections
-// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 type baseServer struct {
 	process *cmdtest.Process
 	port    int
 	client  *http.Client
 }
 
-// startBaseServer starts binary over database with header sign-in, no NATS and the test hooks, as
-// cmd/dispatch's process tests start a build, and the settings of settings beside them, each
-// NAME=value, and waits until it serves.
 func startBaseServer(t *testing.T, binary string, database *store.Store, settings ...string) *baseServer {
 	t.Helper()
 	home := t.TempDir()
@@ -79,7 +67,6 @@ func startBaseServer(t *testing.T, binary string, database *store.Store, setting
 	return server
 }
 
-// send sends body, as JSON where it is not nil, to path as alice, and answers the status and body.
 func (s *baseServer) send(method, path string, body any) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
@@ -104,7 +91,6 @@ func (s *baseServer) send(method, path string, body any) (int, []byte, error) {
 	return response.StatusCode, answer, err
 }
 
-// call is send, failing t unless the base answers status.
 func (s *baseServer) call(t *testing.T, method, path string, body any, status int) []byte {
 	t.Helper()
 	got, answer, err := s.send(method, path, body)
@@ -133,7 +119,6 @@ func TestTheBaseServersWritesAreCountedAfterRedeploy(t *testing.T) {
 	ctx := context.Background()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "ACME")
-	// Each title shares no word with another, so no create is refused as a possible duplicate.
 	issue := func(title string) string {
 		t.Helper()
 		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "ACME", "title": title}, "alice")

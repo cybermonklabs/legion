@@ -279,15 +279,6 @@ function owe(state: SchedulerState, query: Query, requestedAt: number): void {
   state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
 }
 
-/**
- * The options a refresh of `query` runs. TanStack runs a fetch with the options an observer wrote
- * last, and two observers of one key can read it two ways: a page that gathers its reads sends the
- * read inside its read of several records (`readTogetherOptions`, whose options carry
- * `meta.referenceReadGathered`), another reader sends it alone. Which of them drew last is no rule,
- * so the refresh takes the readers there are now: the page's reads only while every enabled
- * observer gathers the read, a single read where any enabled observer reads it alone, and, where no
- * observer is enabled (a query an owner holds, `ownQuery`), the options the query holds.
- */
 function refreshOptions(query: Query) {
   const enabled = query.observers.filter((observer) => {
     const { enabled: on, queryFn } = observer.options;

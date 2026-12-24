@@ -16,11 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// landingRoute is the dashboard's landing read, whose issue parts answer as the issue read with
-// no form does.
 const landingRoute = "/api/v1/landing"
 
-// routerServesLanding is whether the route table register mounts holds GET /api/v1/landing.
 func routerServesLanding() bool {
 	for _, route := range (&server{}).routes() {
 		if route.Version == apiV1 && route.Method == http.MethodGet && route.Pattern == landingRoute {
@@ -30,8 +27,6 @@ func routerServesLanding() bool {
 	return false
 }
 
-// landingPart is the issue at path, a list of member names, in the answer of GET target as login,
-// which must answer 200: any other answer is the route's, not the absence of one.
 func landingPart(t *testing.T, handler http.Handler, target, login string, path ...string) json.RawMessage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
@@ -53,7 +48,6 @@ func landingPart(t *testing.T, handler http.Handler, target, login string, path 
 	return part
 }
 
-// decodedIssue is an issue's JSON as an object, its numbers kept as written.
 func decodedIssue(t *testing.T, what string, issue json.RawMessage) map[string]any {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(issue))
@@ -93,7 +87,6 @@ func TestTheLandingIssuePartsAnswerAsTheReadWithNoForm(t *testing.T) {
 	}
 	handler, _, _ := newTestServer(t, testServerOptions{store: raw, backlinkCounts: identity})
 	createReferenceAPIProject(t, handler, "ACME")
-	// Each title shares no word with another, so no create is refused as a possible duplicate.
 	issue := func(fields map[string]any) model.Issue {
 		t.Helper()
 		fields["project"] = "ACME"
@@ -113,7 +106,6 @@ func TestTheLandingIssuePartsAnswerAsTheReadWithNoForm(t *testing.T) {
 		_, err := worker.Pass(ctx)
 		return err
 	}, definition.ID)
-	// The worker is paused from here: this comment's mark stays owed.
 	createThreadComment(t, handler, host, map[string]any{"body": "Still waits on dispatch://" + target.Key + "."}, "alice")
 	awaitSettledDocuments(t, raw)
 	q := refstest.BacklinkCount(t, raw.Pool, target.Key, nil)
@@ -130,8 +122,6 @@ func TestTheLandingIssuePartsAnswerAsTheReadWithNoForm(t *testing.T) {
 		t.Fatal("the last comment left no mark owed")
 	}
 
-	// A question written as a decision block of the spec, tied to its first block as the landing's
-	// own checks tie one: settlement, which indexes a document's ask blocks, never runs here.
 	blocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/artifacts/"+target.PrimaryArtifactID+"/blocks", nil, "alice"))
 	if len(blocks) == 0 {

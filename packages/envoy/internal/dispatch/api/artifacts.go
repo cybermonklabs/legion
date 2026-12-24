@@ -1318,16 +1318,11 @@ func describeBlocksFrom(blocks []model.ArtifactBlock, references map[string]mode
 	}
 }
 
-// blockDescription is what describeBlocks reads of one document to write onto its blocks
-// (describeBlocksFrom): the comments and asks anchored to each (blockReferencesStatement) and where
-// meaning search stands on each (refs.QueueBlockEmbeddingStates).
 type blockDescription struct {
 	references map[string]model.BlockReferences
 	embedding  map[string]string
 }
 
-// queue queues in batch the two statements describeBlocks sends for the document artifactID, in
-// its order, which write what they read into description once the batch's results close.
 func (description *blockDescription) queue(batch *pgx.Batch, artifactID string) {
 	batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
 		var err error

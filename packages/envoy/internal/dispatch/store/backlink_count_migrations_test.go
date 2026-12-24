@@ -12,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// backlinkCountLastVersion is the last of the backlink count's migrations, which run from
-// backlinkMarksVersion through it.
 const backlinkCountLastVersion = 20261223220014
 
-// backlinkCountMigrationFiles are the fifteen migrations of the backlink count, in the order a
-// runner applies them: the tables, their two indexes and the functions, which lock no existing
-// table above ACCESS SHARE, then each counted relation's four triggers, in the store's lock order,
-// each migration taking SHARE ROW EXCLUSIVE on its relation alone, which `create trigger` takes.
 var backlinkCountMigrationFiles = []migrationLockSpec{
 	{"20261223220000_issue_backlink_counts.up.sql", map[string][]string{}, []string{"issue_backlink_count_definitions", "issue_backlink_issue_marks", "issue_backlink_mark_queue"}},
 	{"20261223220001_issue_backlink_mark_graph_nodes_triggers.up.sql", map[string][]string{"graph_nodes": {"ShareRowExclusiveLock"}}, []string{"graph_nodes"}},
@@ -38,8 +32,6 @@ var backlinkCountMigrationFiles = []migrationLockSpec{
 	{"20261223220014_issue_backlink_mark_graph_tuples_triggers.up.sql", map[string][]string{"graph_tuples": {"ShareRowExclusiveLock"}}, []string{"graph_tuples"}},
 }
 
-// backlinkCountRelationOrder is the counted relations in the order their trigger migrations
-// apply, each trigger migration's one locked table.
 func backlinkCountRelationOrder() []string {
 	order := make([]string, 0, len(backlinkCountMigrationFiles)-1)
 	for _, spec := range backlinkCountMigrationFiles[1:] {
@@ -48,17 +40,8 @@ func backlinkCountRelationOrder() []string {
 	return order
 }
 
-// backlinkCountMarkTrigger is a mark trigger of the backlink count as a migration creates it, any
-// of the four of a relation, and the relation it is on.
 var backlinkCountMarkTrigger = regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?trigger\s+"?issue_backlink_mark_\w+"?\s.*?\bon\s+(?:only\s+)?(?:"?public"?\.)?"?(\w+)"?`)
 
-// requireTheBacklinkCountMarksOneRelationAMigration reads every shipped migration and holds the
-// ones that create a mark trigger of the backlink count to the trigger migrations of
-// backlinkCountMigrationFiles, each creating the triggers of the one relation its spec locks and
-// no other's: a migration that created the triggers of two relations would hold the first's
-// SHARE ROW EXCLUSIVE while it waited for the second's, behind a writer that writes the two in the
-// other order. It reads the statements and no database, so it fails such a migration wherever it
-// is numbered and whatever order a server grants locks in.
 func requireTheBacklinkCountMarksOneRelationAMigration(t *testing.T) {
 	t.Helper()
 	want := make(map[string]string, len(backlinkCountMigrationFiles)-1)
@@ -113,9 +96,6 @@ func TestTheBacklinkCountMigrationsLockOneTableEach(t *testing.T) {
 // ends and its worker until it settles, and holds every stored count to Q.
 var RequireBacklinkCountsAreQAfterTheFill func(t *testing.T, db *Store)
 
-// backlinkCountWriterGroups are the acts that write the relations the backlink count reads, each
-// with the counted relations one transaction of the act writes, the event's update of its owner's
-// row in issues or artifacts among them: the writers of the count's matrix, grouped by act.
 var backlinkCountWriterGroups = []struct {
 	act       string
 	relations []string
@@ -136,7 +116,6 @@ var backlinkCountWriterGroups = []struct {
 		[]string{"ask_blocks", "ask_block_refs", "refs", "graph_nodes", "graph_tuples", "issues", "artifacts", "document_blocks", "block_refs"}},
 }
 
-// The rows the lock-order scenario's writes stand on: an issue's spec, and an item of each kind.
 const (
 	backlinkLockOrderSpec    = "7c0b8d2e-0101-4c6a-9a51-000000000001"
 	backlinkLockOrderComment = "7c0b8d2e-0102-4c6a-9a51-000000000002"
@@ -144,8 +123,6 @@ const (
 	backlinkLockOrderAsk     = "7c0b8d2e-0104-4c6a-9a51-000000000004"
 )
 
-// backlinkLockOrderItems is each item kind's block table, its block refs table, the column that
-// names the item, the item's id and whether its blocks record their revision.
 var backlinkLockOrderItems = []struct {
 	blocks, refs, column, id, kind string
 	revisions                      bool
@@ -155,18 +132,11 @@ var backlinkLockOrderItems = []struct {
 	{"ask_blocks", "ask_block_refs", "ask_id", backlinkLockOrderAsk, "ask", true},
 }
 
-// backlinkCountWrite is one statement that writes one counted relation, and a predicate that is
-// true once its row has committed.
 type backlinkCountWrite struct {
 	statement lockOrderStatement
 	written   string
 }
 
-// backlinkCountWriteOf is the write numbered n of relation: an insert of a row no other write
-// of the scenario inserts, over the rows of backlinkLockOrderSeed, which takes ROW EXCLUSIVE on
-// relation and changes no row another write holds. Where the relation is one an issue's count reads
-// a link from, the row is a link into an issue (BCLO-1, or BCLO-<10+n>), so the write moves that
-// issue's Q.
 func backlinkCountWriteOf(relation string, n int) backlinkCountWrite {
 	target := fmt.Sprintf("BCLO-%d", 10+n)
 	write := func(insert, written string) backlinkCountWrite {
@@ -224,12 +194,6 @@ func backlinkCountWriteOf(relation string, n int) backlinkCountWrite {
 	panic("no write of " + relation + ", a relation the backlink count does not read")
 }
 
-// backlinkLockOrderSeed is the rows every write of the lock-order scenario stands on, written
-// before the count's migrations: project BCLO with issues BCLO-1 to BCLO-<issues>, BCLO-2 a child of
-// BCLO-1 and BCLO-3 blocked by it, BCLO-3's node reserved for bob, so BCLO-1's count has a part of
-// bob's; BCLO-1's spec with one block citing BCLO-2, in block_refs and as a tuple; a comment's
-// mention of BCLO-2 in refs; and of each item kind an item on BCLO-1 with a first block citing
-// BCLO-3. issues covers BCLO-<10+n> for every write's n.
 func backlinkLockOrderSeed(issues int) []lockOrderStatement {
 	const alice = `'{"kind":"user","id":"alice"}'`
 	seed := []lockOrderStatement{
@@ -276,11 +240,6 @@ func backlinkLockOrderSeed(issues int) []lockOrderStatement {
 	return seed
 }
 
-// backlinkLockOrderPairs is each pair of counted relations that one of backlinkCountWriterGroups
-// writes in one transaction, once each, in the order of order, the counted relations in the order
-// their trigger migrations apply, with the two writes that take the pair in opposite orders: the
-// held write, number 1, takes the pair's later relation first, and the other, number 2, its
-// earlier one first.
 func backlinkLockOrderPairs(t *testing.T, order []string) []lockOrderPair {
 	t.Helper()
 	place := make(map[string]int, len(order))
@@ -321,7 +280,6 @@ func backlinkLockOrderPairs(t *testing.T, order []string) []lockOrderPair {
 	return pairs
 }
 
-// backlinkLockOrderWrite is the write named name, numbered n, that writes first and then second.
 func backlinkLockOrderWrite(name string, n int, first, second string) lockOrderWrite {
 	a, b := backlinkCountWriteOf(first, n), backlinkCountWriteOf(second, n)
 	return lockOrderWrite{name: name, first: a.statement, second: b.statement, committed: "select " + a.written + " and " + b.written}

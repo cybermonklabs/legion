@@ -303,10 +303,6 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
-# Per-process DISPATCH_TEST_* settings handed to Dispatch B alone by e2e/harness-listeners.ts from
-# DISPATCH_E2E_B_ENV, read before the sweep below and passed after the sweep under
-# DISPATCH_TEST_HOOKS=1 only. Any setting outside DISPATCH_TEST_* (or DISPATCH_TEST_HOOKS itself)
-# is refused.
 server_test_env=()
 if [ -n "${DISPATCH_E2E_SERVER_TEST_ENV:-}" ]; then
   while IFS= read -r entry; do

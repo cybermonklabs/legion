@@ -1389,8 +1389,6 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	rig.callStore = storetest.SingleConnection(t, database)
 	callDeps := deps
 	callDeps.Store = rig.callStore
-	// The test hooks, for the one write under test that is a hook's (nodeVisibility). Their
-	// listener dials from the store's listener pool, so the one connection stays the writes'.
 	callDeps.TestHooksEnabled = true
 	call := http.NewServeMux()
 	testcleanup.Add(t, Register(call, t.Context(), callDeps).Wait)

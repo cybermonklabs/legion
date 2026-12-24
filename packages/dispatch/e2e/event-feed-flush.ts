@@ -1,28 +1,9 @@
-/**
- * Browser-side watcher and Node-side waiter for the request window on today's issue page.
- * The window runs from the click until the later of two points. The first is the end of the
- * flush wait: the event feed's 100 ms batch (`web/src/api/event-feed.ts`,
- * `BATCH_WINDOW_MS = 100`) that carries the act's last event has flushed and every `/api/` read
- * that flush sent (and any earlier `/api/` read still in flight from the click) has answered. The
- * second is the floor, `REQUEST_WINDOW_FLOOR_MS` after the click. Past the window's end the waiter
- * keeps tracing for `AFTER_WINDOW_TRACE_MS`: the record names the requests that start there, and
- * the run does not count them.
- *
- * Works identically on `main`'s untouched web bundle and the head's untouched web bundle because
- * `event-feed.ts` and `live-socket.ts`'s `addEventListener("message", ...)` listener are identical
- * on both.
- */
-
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { Page, Request } from "@playwright/test";
 
-/** How long `awaitEventFeedFlush` waits for the event, its 100 ms batch flush, and the flush's
- *  reads to finish before it gives up on them (`found: false`) and ends the flush wait. */
 const EVENT_FEED_FLUSH_TIMEOUT_MS = 5_000;
 
-/** How often `awaitEventFeedFlush` polls the browser watcher while waiting for the batch flush or
- *  an in-flight read to finish. */
 const EVENT_FEED_FLUSH_POLL_MS = 15;
 
 /** One completed 100 ms event-feed batch observed by the browser watcher. `pendingTimers` is how
@@ -43,9 +24,6 @@ export interface CompletedFlushBatch {
   readonly drives?: readonly FlushDrive[];
 }
 
-/** One drive the flush deferred (`driveAfter`): when the flush scheduled it, its delay, when it
- *  fired, and the reads it started, by path and query. The read names the query it drives: the
- *  bundle is untouched, so the scheduler's own query key is not visible. */
 interface FlushDrive {
   readonly scheduledAt: number;
   readonly delay: number;
@@ -53,8 +31,6 @@ interface FlushDrive {
   readonly reads: readonly string[];
 }
 
-/** One `/ws/live` event that arrived when neither an existing batch nor a newly scheduled 100 ms
- *  flush timer held it. */
 interface MissedLiveEvent {
   readonly id: string;
   readonly at: number;
@@ -70,7 +46,6 @@ export interface FlushWatcherSnapshot {
   readonly lastDeliveredEventId: string | null;
 }
 
-/** Mutable form of a completed batch stored inside the browser watcher state. */
 interface MutableCompletedBatch {
   readonly id: number;
   readonly maxEventId: string;
@@ -84,7 +59,6 @@ interface MutableCompletedBatch {
   drives: { scheduledAt: number; delay: number; firedAt: number | null; reads: string[] }[];
 }
 
-/** Internal mutable state kept on `window.__dispatchEventFeedFlush` inside the page. */
 interface FlushWatcherState {
   completedBatches: MutableCompletedBatch[];
   missedEvents: MissedLiveEvent[];
@@ -103,7 +77,6 @@ interface FlushWatcherState {
     drives: { scheduledAt: number; delay: number; firedAt: number | null; reads: string[] }[];
   } | null;
   lastDeliveredEventId: bigint | null;
-  /** When the page last started an `/api/` fetch, by its own clock. */
   lastApiFetchAt: number | null;
 }
 
@@ -114,35 +87,22 @@ interface FlushWatcherWindow extends Window {
 /** The `request_window` object emitted on each `c-page:awaited-save` JSON line for today's page. */
 export interface RequestWindowRecord {
   readonly act_last_event_id: string;
-  /** Each request that started within the trace past the window's end (`AFTER_WINDOW_TRACE_MS`
-   *  after `window_end_ms`), written as `late_requests` is: traced, and counted by no run. */
   readonly after_requests: readonly string[];
   readonly before_event_id: string;
   readonly flush_at_ms: number | null;
-  /** The refresh scheduler's deferred drives the flush scheduled, whose reads the window waited
-   *  for too. */
   readonly flush_deferred_drives?: number;
-  /** Each deferred drive, in ms from the click: when the flush scheduled it, its delay, when it
-   *  fired, and the reads it started. */
   readonly flush_drives?: readonly {
     readonly scheduled_at_ms: number;
     readonly delay_ms: number;
     readonly fired_at_ms: number | null;
     readonly reads: readonly string[];
   }[];
-  /** When the flush wait ended, in ms from the click: the moment the flush and every
-   *  read it awaited had answered, or the moment the wait for them ended (`found: false`). */
   readonly flush_end_ms: number;
   readonly flush_reads: number;
   readonly found: boolean;
   readonly last_answer_at_ms: number | null;
-  /** Each request that started within the last `LATE_REQUEST_MS` up to `window_end_ms`, as the
-   *  run's line writes a request (`METHOD /path?query +Nms`, in ms from the click): the run counts
-   *  it, but whether a run counts it turns on where the window ends. */
   readonly late_requests: readonly string[];
   readonly reason?: string;
-  /** Where the window ended, in ms from the click: the later of `flush_end_ms` and the floor
-   *  (`REQUEST_WINDOW_FLOOR_MS`). The run counts the requests that start by then. */
   readonly window_end_ms: number;
 }
 
@@ -165,37 +125,24 @@ export interface AwaitEventFeedFlushOptions {
   readonly page: Page;
   readonly beforeEventId: bigint;
   readonly actLastEventId: bigint;
-  /** Browser `performance.now()` sampled right before `started`. */
   readonly clickPageNow: number;
-  /** Node `performance.now()` sampled right before `prepared.save()`. */
   readonly started: number;
-  /** API requests captured by `page.on("request", ...)` from the click onward. */
   readonly sent: readonly WindowApiRequest[];
-  /** Currently in-flight API requests tracked via `requestfinished`/`requestfailed`. */
   readonly inFlight: ReadonlySet<Request>;
-  /** Node `performance.now()` at which each finished/failed API request settled. */
   readonly finishedAt: ReadonlyMap<Request, number>;
-  /** Override for tests; defaults to `EVENT_FEED_FLUSH_TIMEOUT_MS`. */
   readonly timeoutMs?: number;
-  /** Override for tests; defaults to `EVENT_FEED_FLUSH_POLL_MS`. */
   readonly pollMs?: number;
-  /** Override for tests; defaults to `REQUEST_WINDOW_FLOOR_MS`. */
   readonly floorMs?: number;
-  /** Override for tests; defaults to `AFTER_WINDOW_TRACE_MS`. */
   readonly traceAfterMs?: number;
-  /** Called once when the window ends, before the trace past its end: the caller reads there
-   *  what the window counts beside its requests, such as the live socket's notices. */
   readonly onWindowEnd?: () => void;
 }
 
-/** Rounds `ms` to 0.01 ms; preserves null. */
 function hundredths(ms: number): number;
 function hundredths(ms: number | null): number | null;
 function hundredths(ms: number | null): number | null {
   return ms === null ? null : Math.round(ms * 100) / 100;
 }
 
-/** The flush's deferred drives in ms from the click (`clickPageNow`, the page's own clock). */
 function flushDrives(
   batch: Pick<CompletedFlushBatch, "drives">,
   clickPageNow: number
@@ -208,36 +155,19 @@ function flushDrives(
   }));
 }
 
-/** The refresh scheduler's interval (`MIN_REFETCH_INTERVAL_MS` in
- *  `web/src/api/query-refresh.ts`): a flush within it of a query's last fetch defers that read. */
 const SCHEDULER_INTERVAL_MS = 1_000;
 
-/** The floor of today's request window, in ms after the click: the window ends no earlier,
- *  whenever the flush end comes. A query the act's first refresh fetched is fetched again no
- *  sooner than `SCHEDULER_INTERVAL_MS` later, on the refresh scheduler's one-second step: about
- *  1,033 to 1,104 ms after the click on both servers, a few ms either side of the flush end. The
- *  floor lies past that step, so a read the scheduler sends on it is counted in every run on both
- *  servers rather than only in the runs whose flush ended after it. */
 const REQUEST_WINDOW_FLOOR_MS = 2_000;
 
-/** How far before the window's end a request starts for the record to name it (`late_requests`):
- *  the run counts it, and a window that ended a little earlier would not. */
 const LATE_REQUEST_MS = 100;
 
-/** How long `awaitEventFeedFlush` keeps tracing past the window's end (`after_requests`): the
- *  scheduler can step again at about 2,033 to 2,104 ms after the click, so the record names a
- *  request that starts within this of the window's end, which no run counts. */
 const AFTER_WINDOW_TRACE_MS = 150;
 
-/** How long `awaitPreparationQuiet` waits for the page's preparation to fall quiet. */
 const PREPARATION_QUIET_TIMEOUT_MS = 10_000;
 
 /** The preparation's last fetch before the click, as each run's line records it. */
 export interface PreparationQuiet {
-  /** ms from the preparation's last `/api/` fetch to the moment the wait ended, or null where
-   *  the page sent none since it loaded. */
   readonly last_fetch_to_click_ms: number | null;
-  /** Whether the scheduler's interval passed with nothing in flight within the bound. */
   readonly reached: boolean;
 }
 
@@ -254,8 +184,6 @@ export async function awaitPreparationQuiet(
 ): Promise<PreparationQuiet> {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
-    // Polled inside the bounded loop: the page's own last fetch time decides whether a second
-    // has passed, and no settled state of the page carries that time.
     const read = await page.evaluate(() => {
       const state = (window as FlushWatcherWindow).__dispatchEventFeedFlush;
       return {
@@ -271,8 +199,6 @@ export async function awaitPreparationQuiet(
     if (performance.now() >= deadline) {
       return { last_fetch_to_click_ms: gap === null ? null : hundredths(gap), reached: false };
     }
-    // The page's last fetch has no Playwright event that marks the interval's end, so the wait
-    // sleeps out the rest of the interval since that fetch, or one poll while a read is in flight.
     await sleep(
       gap === null || read.inFlight > 0
         ? EVENT_FEED_FLUSH_POLL_MS
@@ -405,15 +331,11 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
     let seq = 0;
     let inLiveEventDispatch: bigint | null = null;
     let activeFlushBatch: MutableBatch | null = null;
-    // The batch whose flush handler, or one of whose deferred drives, is running synchronously
-    // now: a timer of at most the scheduler's interval scheduled then is a drive the flush owes.
     let inFlushSync: MutableBatch | null = null;
-    // The deferred drive running now, whose reads its record names.
     let activeDrive: MutableBatch["drives"][number] | null = null;
     const ownedTimers = new Map<number, MutableBatch>();
     const FLUSH_DRIVE_MAX_DELAY_MS = 1_000;
 
-    // Copies a batch's live counters onto its completed entry, once the flush has pushed one.
     const syncCompleted = (batch: MutableBatch): void => {
       const completed = state.completedBatches.find((entry) => entry.id === batch.id);
       if (completed === undefined) return;
@@ -452,8 +374,6 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
 
     const rawAddEventListener = WebSocket.prototype.addEventListener;
     const rawRemoveEventListener = WebSocket.prototype.removeEventListener;
-    // Map original listener -> wrapped listener per (socket, listener) so removeEventListener still
-    // works if a caller ever removes its message handler.
     const wrappedListeners = new WeakMap<
       WebSocket,
       WeakMap<EventListenerOrEventListenerObject, EventListener>
@@ -596,9 +516,6 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
         batch.timerId = Number(timerId);
         return batch.timerId;
       }
-      // A drive the flush defers by the scheduler's interval (`driveAfter`): the read it starts
-      // when it fires is one the flush sent, so the batch waits for it, and that read, and any
-      // drive it defers again, are the batch's too.
       const owner = inFlushSync;
       const wait = Number(delay ?? 0);
       if (
@@ -726,9 +643,6 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
   });
 }
 
-/** Reads the current watcher snapshot from `page`, optionally yielding one macrotask turn
- *  (`setTimeout(..., 0)`) first so any `driveAfter(..., 0)` follow-up from a settled in-flight
- *  query runs before we read. */
 function readWatcherSnapshot(page: Page, drainMacrotask = false): Promise<FlushWatcherSnapshot> {
   return page.evaluate((drain): Promise<FlushWatcherSnapshot> | FlushWatcherSnapshot => {
     const takeSnapshot = (): FlushWatcherSnapshot => {
@@ -761,7 +675,6 @@ function readWatcherSnapshot(page: Page, drainMacrotask = false): Promise<FlushW
   }, drainMacrotask);
 }
 
-/** Formats the URLs of requests still in flight for timeout diagnostics. */
 function pendingRequestUrls(inFlight: ReadonlySet<Request>): string[] {
   return [...inFlight].map((request) => {
     const url = new URL(request.url());
@@ -776,8 +689,6 @@ export function windowRequestLine({ at, request }: WindowApiRequest, started: nu
   return `${request.method()} ${url.pathname}${url.search} +${Math.round(at - started)}ms`;
 }
 
-/** The requests of `sent` that started after `fromMs` and at most `toMs` from `started`, as the
- *  run's line writes them. */
 function requestsStartedWithin(
   sent: readonly WindowApiRequest[],
   started: number,
@@ -789,23 +700,17 @@ function requestsStartedWithin(
     .map((entry) => windowRequestLine(entry, started));
 }
 
-/** Holds the waiter until the Node clock reads `at`, reading it again after each sleep, since a
- *  timer may fire a fraction of a millisecond before the span it was handed. */
 async function holdUntil(at: number): Promise<void> {
   for (let left = at - performance.now(); left > 0; left = at - performance.now()) {
-    // This wait is the measurement and stands in for no state: the request window holds open to
-    // its floor, and the trace past its end lasts its span, by definition.
     await sleep(left);
   }
 }
 
-/** What a record holds once the flush wait ends, before the window has ended. */
 type FlushRecord = Omit<
   RequestWindowRecord,
   "after_requests" | "flush_end_ms" | "late_requests" | "window_end_ms"
 >;
 
-/** What `closeWindow` reads of `awaitEventFeedFlush`'s options, their defaults applied. */
 interface WindowClose {
   readonly floorMs: number;
   readonly onWindowEnd: (() => void) | undefined;
@@ -814,10 +719,6 @@ interface WindowClose {
   readonly traceAfterMs: number;
 }
 
-/** Ends the window after the flush wait, on every path that returns a record: holds it open to
- *  `floorMs` after the click where that is still ahead, calls `onWindowEnd`, keeps tracing for
- *  `traceAfterMs`, and completes `record` with both ends and the requests that started near the
- *  window's end. */
 async function closeWindow(
   record: FlushRecord,
   { floorMs, onWindowEnd, sent, started, traceAfterMs }: WindowClose
@@ -889,11 +790,7 @@ export async function awaitEventFeedFlush({
     pendingBatchMaxEventId: null,
   };
 
-  // Phase 1: poll the browser watcher until the batch carrying `actLastEventId` flushes or a
-  // missed event is recorded without a flush timer.
   while (matchedBatch === null) {
-    // Poll the browser watcher inside a bounded loop until the batch carrying the act's last event
-    // flushes or the 5 s deadline expires.
     lastSnapshot = await readWatcherSnapshot(page);
     const match = selectFlushedBatch(lastSnapshot, actLastEventId);
     if (match.kind === "missed") {
@@ -933,22 +830,14 @@ export async function awaitEventFeedFlush({
         close
       );
     }
-    // The browser event-feed batch timer flushes in the page with no Playwright event to wait on,
-    // so the watcher snapshot is polled at short intervals until it completes.
     await sleep(pollMs);
   }
 
-  // Phase 2: wait for one macrotask turn after `flushDoneAt` and for both browser-side
-  // `inFlightApi === 0` and Node-side `inFlight.size === 0`, repeating the macrotask drain if a
-  // new `/api/` request starts during the drain (catches `driveAfter(..., 0)` follow-ups without
-  // waiting for 1,000 ms `MIN_REFETCH_INTERVAL_MS` timers).
   let currentBatch: CompletedFlushBatch = matchedBatch;
   const matchedId = currentBatch.id;
   let drainedQuiet = false;
   for (;;) {
     const sentBeforeDrain = sent.length;
-    // Drain one macrotask turn in the page inside the bounded wait so a zero-delay follow-up from
-    // a settled query runs before the flush wait ends.
     lastSnapshot = await readWatcherSnapshot(page, true);
     currentBatch =
       lastSnapshot.completedBatches.find((entry) => entry.id === matchedId) ?? currentBatch;
@@ -966,12 +855,7 @@ export async function awaitEventFeedFlush({
     if (performance.now() >= deadline) {
       break;
     }
-    // When a follow-up request started during the drain, loop immediately if it already settled,
-    // otherwise wait briefly before polling again: for in-flight reads, and for a drive the flush
-    // deferred by the scheduler's interval, which fires within a second of the flush.
     if (drivesPending || lastSnapshot.inFlightApi > 0 || inFlight.size > 0) {
-      // Nothing emits a single Playwright event for browser-side fetch counter and Node-side
-      // in-flight set settling together, so poll at short intervals until both reach zero.
       await sleep(pollMs);
     }
   }

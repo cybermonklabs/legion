@@ -24,8 +24,6 @@ async function expectLoadCounted(
   row: keyof typeof LOAD_SETTLED_EXPECTED
 ): Promise<void> {
   const expected = LOAD_SETTLED_EXPECTED[row];
-  // Until the seed's backlink count is stored, the page reads the issue again on its count's first
-  // frame or on the notice of the count landing, and the load's count would hold those reads.
   await untilCountSettled(key);
   const traffic = watchApiRequests(page);
   await page.goto(presetPath(key, "spec"));

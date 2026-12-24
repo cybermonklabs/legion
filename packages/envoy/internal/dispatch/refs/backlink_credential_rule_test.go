@@ -25,18 +25,12 @@ import (
 	"testing"
 )
 
-// envoyModule is the module path of packages/envoy, which every package of this tree begins with.
 const envoyModule = "github.com/sjawhar/envoy"
 
-// credentialRuleModuleRoot is packages/envoy from this package's directory, where go test and
-// Bazel both run the tests; under Bazel refs_test's data holds the go_files of each package the
-// walk enters.
 const credentialRuleModuleRoot = "../../.."
 
-// credentialRuleUpdate is the command that writes backlink_credential_rule.txt again.
 const credentialRuleUpdate = "go test ./internal/dispatch/refs -run TestTheCredentialRuleIsTheCodeItReaches -update"
 
-// credentialRuleHeader opens backlink_credential_rule.txt, and is hashed with it.
 const credentialRuleHeader = `The code the backlink count's credential rule runs: graphstore.ActingCredential and every
 declaration it reaches, comments left out. Its sha256 is the count definition's credential_rule,
 so a change here gives the backlink count a new definition, and the fill counts every issue again
@@ -45,9 +39,6 @@ on deploy. Written by: ` + credentialRuleUpdate + `
 
 var updateCredentialRule = flag.Bool("update", false, "rewrite backlink_credential_rule.txt from the code the credential rule reaches")
 
-// ruleTree is the source the credential rule's walk reads: each package's non-test Go files under
-// packages/envoy as a linux/amd64 build compiles them, with overlay's text, by path in
-// packages/envoy, in place of a file's own or as a file of its own.
 type ruleTree struct {
 	overlay  map[string]string
 	fset     *token.FileSet
@@ -57,14 +48,14 @@ type ruleTree struct {
 type rulePackage struct {
 	path, dir string
 	funcs     map[string]*ruleFunc
-	methods   map[string]map[string]*ruleFunc // receiver type name, then method name
+	methods   map[string]map[string]*ruleFunc
 	types     map[string]*ruleType
 	values    map[string]*ruleValue
 	inits     []*ruleFunc
 }
 
 type ruleFile struct {
-	path    string // in packages/envoy
+	path    string
 	imports map[string]string
 }
 
@@ -72,7 +63,7 @@ type ruleFunc struct {
 	pkg  *rulePackage
 	file *ruleFile
 	fn   *ast.FuncDecl
-	key  string // the entry's header
+	key  string
 }
 
 type ruleType struct {
@@ -87,7 +78,7 @@ type ruleValue struct {
 	file  *ruleFile
 	decl  *ast.GenDecl
 	spec  *ast.ValueSpec
-	group bool // the decl reads iota, so it is printed whole
+	group bool
 }
 
 func newRuleTree(overlay map[string]string) *ruleTree {
@@ -102,7 +93,6 @@ func (t *ruleTree) read(file string) (string, error) {
 	return string(text), err
 }
 
-// load parses the package at importPath, once.
 func (t *ruleTree) load(importPath string) (*rulePackage, error) {
 	if p, ok := t.packages[importPath]; ok {
 		return p, nil
@@ -253,8 +243,6 @@ func (t *ruleTree) parse(p *rulePackage, name string) error {
 	return nil
 }
 
-// receiverType is the name of a method's receiver type, with its type parameters left out, and
-// whether the receiver is a pointer.
 func receiverType(expr ast.Expr) (string, bool) {
 	pointer := false
 	for {
@@ -275,16 +263,15 @@ func receiverType(expr ast.Expr) (string, bool) {
 	}
 }
 
-// ruleKind is what the walk knows of an expression's type.
 type ruleKind int
 
 const (
-	kindUnknown   ruleKind = iota
-	kindModule             // a named type declared in packages/envoy (typ)
-	kindOutside            // a named type of the standard library: its methods are not followed
-	kindUnnamed            // a builtin or unnamed type, which declares no method
-	kindInterface          // an interface: a call on it cannot be placed
-	kindFunc               // a function type: a call of it is a call through a function value
+	kindUnknown ruleKind = iota
+	kindModule
+	kindOutside
+	kindUnnamed
+	kindInterface
+	kindFunc
 )
 
 type ruleTypeOf struct {
@@ -292,9 +279,6 @@ type ruleTypeOf struct {
 	typ  *ruleType
 }
 
-// ruleScope is a function the walk inspects, or a package-level value's initializer, and the
-// names it declares itself: each with the type expression it was declared with, or the expression
-// it was assigned (and which result of it), or neither where the walk cannot tell.
 type ruleScope struct {
 	pkg    *rulePackage
 	file   *ruleFile
@@ -307,7 +291,6 @@ type ruleLocal struct {
 	unknown    bool
 }
 
-// ruleWalk walks the code the credential rule runs from graphstore.ActingCredential.
 type ruleWalk struct {
 	tree     *ruleTree
 	entries  map[string]string
@@ -320,10 +303,6 @@ type ruleWalk struct {
 	failures []string
 }
 
-// walkCredentialRule is the text of backlink_credential_rule.txt for the tree with overlay's
-// files: the header, then each entry the walk from graphstore.ActingCredential reaches, by its
-// header line, each with its declaration printed with no comment. It fails, naming each, on every
-// call or reference the walk cannot place.
 func walkCredentialRule(overlay map[string]string) (string, error) {
 	w := &ruleWalk{tree: newRuleTree(overlay), entries: map[string]string{}, funcs: map[*ruleFunc]bool{},
 		types: map[*ruleType]bool{}, deep: map[*ruleType]bool{}, methods: map[*ruleType]bool{}, values: map[*ruleValue]bool{}}
@@ -371,9 +350,6 @@ func (w *ruleWalk) reach(f *ruleFunc) {
 	w.queue = append(w.queue, f)
 }
 
-// reachInits reaches each init function of an entered package that names a reached
-// package-level var, since it can set what the rule reads before the rule runs. It answers
-// whether it reached one.
 func (w *ruleWalk) reachInits() bool {
 	reached := false
 	for _, p := range w.tree.packages {
@@ -418,8 +394,6 @@ func (w *ruleWalk) includeType(t *ruleType) {
 	w.entries[fmt.Sprintf("type %s.%s (%s)", t.pkg.path, t.spec.Name.Name, t.file.path)] = w.print(&ast.GenDecl{Tok: token.TYPE, Specs: []ast.Spec{t.spec}})
 }
 
-// includeDeep includes t and the declared type of each of its fields, as a composite literal of
-// t, or a value of it a call the walk does not follow takes, reads every field.
 func (w *ruleWalk) includeDeep(t *ruleType) {
 	w.includeType(t)
 	if w.deep[t] {
@@ -437,8 +411,6 @@ func (w *ruleWalk) includeDeep(t *ruleType) {
 	})
 }
 
-// includeMethods reaches every method declared on t and on the types of its fields, which a call
-// the walk does not follow (encoding/json's, fmt's) can run through reflection or an interface.
 func (w *ruleWalk) includeMethods(t *ruleType) {
 	w.includeDeep(t)
 	if w.methods[t] {
@@ -495,9 +467,6 @@ func (w *ruleWalk) includeValue(v *ruleValue) {
 	}
 }
 
-// print is node as gofmt prints it, with no comment and no blank line outside a raw string. It is
-// formatted again once its blank lines are gone, so where a removed comment stood leaves neither a
-// line nor a break in the alignment of a struct's fields.
 func (w *ruleWalk) print(node ast.Node) string {
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch n := n.(type) {
@@ -528,8 +497,6 @@ func (w *ruleWalk) print(node ast.Node) string {
 	return withoutBlankLines(bytes.TrimPrefix(formatted, []byte(file)))
 }
 
-// withoutBlankLines is text without its blank lines, but for those inside a raw string literal,
-// so that a comment line removed from a body leaves no line of its own behind.
 func withoutBlankLines(text []byte) string {
 	type span struct{ from, to int }
 	var raw []span
@@ -558,7 +525,6 @@ func withoutBlankLines(text []byte) string {
 	return strings.TrimRight(kept.String(), "\n")
 }
 
-// ruleScopeOf is the names f declares, with what the walk can tell of each one's type.
 func ruleScopeOf(f *ruleFunc) *ruleScope {
 	scope := &ruleScope{pkg: f.pkg, file: f.file, locals: map[string]ruleLocal{}}
 	declare := func(name string, local ruleLocal) {
@@ -655,7 +621,6 @@ func (w *ruleWalk) inspectFunc(f *ruleFunc) {
 	}
 }
 
-// inspect reaches what node names and calls, in scope.
 func (w *ruleWalk) inspect(scope *ruleScope, node ast.Node) {
 	called := map[ast.Expr]bool{}
 	selected := map[*ast.Ident]bool{}
@@ -675,7 +640,6 @@ func (w *ruleWalk) inspect(scope *ruleScope, node ast.Node) {
 			if of.kind == kindModule {
 				w.includeDeep(of.typ)
 			}
-			// A struct literal's keys are its type's field names, not names of the package.
 			_, literal := n.Type.(*ast.StructType)
 			if literal || of.kind == kindModule && isStruct(of.typ) {
 				for _, elt := range n.Elts {
@@ -720,8 +684,6 @@ func (s *ruleScope) local(name string) bool {
 	return ok
 }
 
-// name reaches the package-level declaration an identifier of scope's package names, unless a
-// name scope declares itself is the one it reads; a call of it call places.
 func (w *ruleWalk) name(scope *ruleScope, id *ast.Ident, call bool) {
 	if scope.local(id.Name) {
 		return
@@ -737,8 +699,6 @@ func (w *ruleWalk) name(scope *ruleScope, id *ast.Ident, call bool) {
 	}
 }
 
-// selector reaches what x.Sel names where it is not the callee of a call (call), which call
-// places: a package's declaration, or a field of a type the walk knows, never a method value.
 func (w *ruleWalk) selector(scope *ruleScope, sel *ast.SelectorExpr, call bool) {
 	if x, ok := sel.X.(*ast.Ident); ok && !scope.local(x.Name) {
 		if imported, ok := scope.file.imports[x.Name]; ok {
@@ -785,7 +745,6 @@ func (w *ruleWalk) selector(scope *ruleScope, sel *ast.SelectorExpr, call bool) 
 	}
 }
 
-// field is the declared type of t's field name, or nil where t declares no such field of its own.
 func (w *ruleWalk) field(t *ruleType, name string) ast.Expr {
 	structType, ok := t.spec.Type.(*ast.StructType)
 	if !ok {
@@ -801,9 +760,6 @@ func (w *ruleWalk) field(t *ruleType, name string) ast.Expr {
 	return nil
 }
 
-// call places a call: into a function or method the walk follows, into the standard library,
-// which it does not follow (each argument of a type of packages/envoy brings in its methods), or a
-// builtin or a conversion; anything else fails the walk.
 func (w *ruleWalk) call(scope *ruleScope, call *ast.CallExpr) {
 	switch callee := unwrapCallee(call.Fun).(type) {
 	case *ast.Ident:
@@ -885,8 +841,6 @@ func (w *ruleWalk) packageCall(scope *ruleScope, call *ast.CallExpr, imported, n
 	}
 }
 
-// outsideCall is a call the walk does not follow: every argument of a type of packages/envoy
-// brings in that type's methods, and an argument whose type the walk cannot tell fails it.
 func (w *ruleWalk) outsideCall(scope *ruleScope, call *ast.CallExpr) {
 	for _, arg := range call.Args {
 		switch of := w.typeOf(scope, arg, 0); of.kind {
@@ -899,8 +853,6 @@ func (w *ruleWalk) outsideCall(scope *ruleScope, call *ast.CallExpr) {
 	}
 }
 
-// resolveType is what the walk knows of the type expr names in scope's file, bringing in the
-// declaration of a type of packages/envoy.
 func (w *ruleWalk) resolveType(scope *ruleScope, expr ast.Expr) ruleTypeOf {
 	switch e := expr.(type) {
 	case *ast.Ident:
@@ -962,7 +914,6 @@ func (w *ruleWalk) named(t *ruleType) ruleTypeOf {
 	return ruleTypeOf{kind: kindModule, typ: t}
 }
 
-// typeOf is what the walk knows of the type of expr in scope; depth bounds a chain of locals.
 func (w *ruleWalk) typeOf(scope *ruleScope, expr ast.Expr, depth int) ruleTypeOf {
 	if depth > 16 {
 		return ruleTypeOf{}
@@ -1058,7 +1009,6 @@ func (w *ruleWalk) typeOf(scope *ruleScope, expr ast.Expr, depth int) ruleTypeOf
 	return ruleTypeOf{}
 }
 
-// declaredValueType is the type of the package-level value name of v.
 func (w *ruleWalk) declaredValueType(v *ruleValue, name string, depth int) ruleTypeOf {
 	scope := &ruleScope{pkg: v.pkg, file: v.file}
 	if v.spec.Type != nil {
@@ -1075,9 +1025,6 @@ func (w *ruleWalk) declaredValueType(v *ruleValue, name string, depth int) ruleT
 	return ruleTypeOf{}
 }
 
-// valueType is the type of result of expr: a conversion's type, a builtin's, or a result of a
-// function or method of packages/envoy. A call outside the repository answers no type, since a
-// generic one can answer a type of the caller's.
 func (w *ruleWalk) valueType(scope *ruleScope, expr ast.Expr, result, depth int) ruleTypeOf {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
@@ -1160,8 +1107,6 @@ func (w *ruleWalk) valueType(scope *ruleScope, expr ast.Expr, result, depth int)
 	return ruleTypeOf{}
 }
 
-// credentialRuleOverlay is the tree's file at path in packages/envoy with each of edits applied in
-// turn (old, new pairs), failing t where a file holds no old to replace.
 func credentialRuleOverlay(t *testing.T, overlay map[string]string, file string, edits ...string) map[string]string {
 	t.Helper()
 	tree := newRuleTree(overlay)
@@ -1184,8 +1129,6 @@ func credentialRuleOverlay(t *testing.T, overlay map[string]string, file string,
 	return merged
 }
 
-// credentialRuleOf is the credential rule's hash over the tree with overlay, failing t where the
-// walk fails.
 func credentialRuleOf(t *testing.T, overlay map[string]string) string {
 	t.Helper()
 	text, err := walkCredentialRule(overlay)

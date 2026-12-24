@@ -71,29 +71,13 @@ func TestTheSeededShapeSurvivesReindex(t *testing.T) {
 	}
 }
 
-// drainListed is how many rows of each queue one pass of drainTheReindexQueues lists, and
-// drainPasses how many passes it makes before it calls the drain stuck: the small shape owes one
-// row for each item it writes, and a source's re-index settles its row in every queue that holds
-// it, so the drain ends in a pass or two.
 const (
 	drainListed = 500
 	drainPasses = 20
 )
 
-// seedOrigins is the deployment the drain reads the seeded text against, which a server reads
-// from its own settings (text.ServerOrigins). The text names the issue as `dispatch://<key>`,
-// which every deployment reads alike, so no origin of the run changes the links the drain writes.
 var seedOrigins = text.NewOrigins("https://dispatch.example")
 
-// drainTheReindexQueues re-indexes the text of every comment, issue message and ask the three
-// queues of the re-index owe one (refs.ReindexOwed), until none is owed, which is what the drains
-// of a running server do: the block index and the reconciliation of the reference forms hand each
-// such row to that same call. What is left owed is the rows that name no text of their own, which
-// the call refuses and the document service drains: the `artifact` and `scope` rows a document
-// version writes. The seed's citing documents hold no version, so no such row names one, and the
-// versions of the issue's own documents hold no reference, so the index those rows owe writes no
-// link an arm counts. A row of any other kind left owed fails here rather than passing as a row
-// the drain may leave.
 func drainTheReindexQueues(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -107,8 +91,6 @@ func drainTheReindexQueues(t *testing.T, database *store.Store) {
 			for _, source := range listed {
 				switch source.Kind {
 				case "comment", "message", "ask":
-					// A source two queues owe is re-indexed once: the re-index settles its row in
-					// each of them, and a second call on the row it settled would write nothing.
 					if !slices.ContainsFunc(texts, func(held refs.Owed) bool {
 						return held.Kind == source.Kind && held.ID == source.ID
 					}) {
@@ -139,10 +121,6 @@ func drainTheReindexQueues(t *testing.T, database *store.Store) {
 	}
 }
 
-// countsInASnapshot is each count of issueReadBacks of the issue key and the base statement's
-// Q(NULL) of it, read in one REPEATABLE READ transaction: every arm and the count then read one
-// state of the database, as the settle step of the corpus's Job reads each copy in one snapshot
-// of the settled template.
 func countsInASnapshot(t *testing.T, database *store.Store, key string) (map[string]int64, int) {
 	t.Helper()
 	ctx := t.Context()
@@ -158,9 +136,6 @@ func countsInASnapshot(t *testing.T, database *store.Store, key string) (map[str
 	return counts, refstest.BacklinkCount(t, tx, key, nil)
 }
 
-// armFailures is a line for each count of one copy that differs from what the shape implies
-// (wantCounts, countMismatches), and none where every one holds: what a copy of the corpus must
-// hold before anything is timed on it.
 func armFailures(counts map[string]int64, shape Shape, owned ownedCounts) []string {
 	return countMismatches(shape.Key, counts, wantCounts(shape, owned))
 }

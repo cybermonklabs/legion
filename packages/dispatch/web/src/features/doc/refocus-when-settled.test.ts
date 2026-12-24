@@ -204,10 +204,6 @@ test("a caller with no drawn root and no diagram waiting arms nothing", async ()
   }
 });
 
-/** A page 2,000 px tall in a window 720 px tall, which content drawn below the document lengthens
- *  without moving anything above it: happy-dom lays nothing out, so the page is as tall as the
- *  row says, and the body the content is drawn in is resized when the row says it was. The page
- *  stands where the row scrolls it (`pageScroll`). */
 function pageHeight(): { lengthen(by: number): void } {
   let height = 2_000;
   const root = document.documentElement;
@@ -228,15 +224,12 @@ function pageHeight(): { lengthen(by: number): void } {
 test("content drawn below the document that lengthens the page at its end focuses the target again, once", async () => {
   const scroll = pageScroll();
   const page = pageHeight();
-  // The target is the document's last line, so the focus stopped at the page's end.
   await scroll.to(1_280);
   const drawn = drawnRoot();
   let focused = 0;
   const stop = refocusWhenSettled(() => (focused += 1), drawn.element);
 
   try {
-    // The line drawn under the document lets the page go 70 px further and moves nothing above
-    // it.
     page.lengthen(70);
     await nextFrame();
     expect(focused).toBe(1);

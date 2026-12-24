@@ -241,8 +241,6 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     `dispatch://${source.key}/spec#b-${await blockId(source.primary_artifact_id, anchor)}`,
   ].join("\n");
   await createMessage(source.key, { body: [links, extras].join("\n") }, bob);
-  // The window counts every read the page sends, the source's own among them: a count of the
-  // source stored once the page is open would add the read its notice sends.
   await untilCountSettled(source.key);
 
   const alice = await asUser(browser, "alice");
@@ -343,8 +341,6 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
 }, testInfo) => {
   test.setTimeout(120_000);
   const { source, targets } = await seedCitations();
-  // The first load counts one read of the source: a count of it stored during the load would add
-  // the read its notice sends.
   await untilCountSettled(source.key);
   const alice = await asUser(browser, "alice");
   try {
@@ -387,8 +383,6 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
   const cited = targets[0];
   if (cited === undefined) throw new Error("setup: no cited issue");
   const uncited = await createIssue({ project: "CORE", title: "Uncited issue" });
-  // The windows count every read of an issue the page sends, the source's own among them: a count
-  // of the source stored once the page is open would add the read its notice sends.
   await untilCountSettled(source.key);
   const alice = await asUser(browser, "alice");
   try {
@@ -685,8 +679,6 @@ test("assignee write: an assignee moved between two other people sends no read f
   const hers = await createIssue({ project: "CORE", title: "Alice's own" });
   await createAsk(hers.key, { question: "Alice's decision" }, bob);
   const theirs = await createIssue({ project: "CORE", title: "Bob's issue" }, { login: "bob" });
-  // The window counts every read the page sends, the open issue's among them: a count of it stored
-  // once the page is open would add the read its notice sends.
   await untilCountSettled(open.key);
 
   const alice = await asUser(browser, "alice");
@@ -746,8 +738,6 @@ test("project default: a project's default moved to this reader reads her Inbox 
     await patchIssue(unheld.key, { assignee: null }, bob);
     await createAsk(unheld.key, { question: `Anyone's decision in ${project}` }, bob);
   }
-  // Each window counts every read the page sends, the open issue's among them: a count of it
-  // stored once the page is open would add the read its notice sends.
   await untilCountSettled(open.key);
 
   const alice = await asUser(browser, "alice");

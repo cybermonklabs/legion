@@ -1731,13 +1731,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	var links []model.ExternalLink
 	issueCounts := map[string]int{}
 	missing := false
-	// At a cut the read reads neither the design gates nor the issue's backlink count, which keep
-	// no history and which the answer leaves out (issueAtTheCut).
 	_, atCut := asof.CutFrom(ctx)
-	// The issue's own backlink count, in the form the read asks for (backlinkCountForm), is the
-	// stored read of the process's definition, a column of the row's statement. A process that
-	// holds no definition has no stored count to read, so it sends the live statement in this batch
-	// in every requested count form but stored.
 	var definition refs.BacklinkDefinition
 	storedRead := false
 	if parts.referencedByCount && !atCut {
@@ -1851,8 +1845,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 
-	// A stored-count miss needs the live fallback even when no artifacts or asks need batch 2.
-	// The stored form must not run that fallback.
 	var queueLive func(*pgx.Batch) error
 	if storedRead && !stored.Stored && parts.countForm != backlinkCountStored {
 		queueLive = func(batch *pgx.Batch) error {

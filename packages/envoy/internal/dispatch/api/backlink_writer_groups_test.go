@@ -12,21 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The readers whose stored read each writer group's check holds to Q: alice, the author of the
-// rig's node reserved for its author, bob and carol, who wrote no such node, and a credential that
-// proves nobody, which binds null.
 var (
 	backlinkWriterAlice   = model.Actor{Kind: "user", ID: "alice"}
 	backlinkWriterNobody  = model.Actor{}
 	backlinkWriterReaders = []model.Actor{backlinkWriterAlice, {Kind: "user", ID: "bob"}, {Kind: "user", ID: "carol"}, backlinkWriterNobody}
 )
 
-// backlinkWriterRig is one writer group's check: a server over a database of its own, project
-// ACME's issues written through it, and a worker of the count kept in the background over that
-// database, which the check passes itself, as no test server runs the mark loop. hub has a child,
-// child, whose issue node is reserved for alice, its author, straight in the store
-// (reserveForItsAuthor), so hub's count has a part of alice's own; other is an issue nothing links
-// into, and host the issue the groups write their comments, messages and asks on.
 type backlinkWriterRig struct {
 	handler                 http.Handler
 	database                *store.Store
@@ -38,7 +29,6 @@ func newBacklinkWriterRig(t *testing.T) *backlinkWriterRig {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "ACME")
-	// Each title shares no word with another, so no create is refused as a possible duplicate.
 	issue := func(title, parent string) string {
 		t.Helper()
 		input := map[string]string{"project": "ACME", "title": title}
@@ -73,14 +63,11 @@ func newBacklinkWriterRig(t *testing.T) *backlinkWriterRig {
 	return rig
 }
 
-// q is Q(who) of issue: the base's statement, bound as the oracle binds it.
 func (r *backlinkWriterRig) q(t *testing.T, issue string, who model.Actor) int {
 	t.Helper()
 	return refstest.BacklinkCount(t, r.database.Pool, issue, refs.VisibilityArg(who))
 }
 
-// settle passes the worker until it settles: no raw mark it has not taken and no issue mark of
-// its definition, seen from a connection of the pool after each pass.
 func (r *backlinkWriterRig) settle(t *testing.T) {
 	t.Helper()
 	refstest.SettleBacklinks(t, r.database.Pool, func(ctx context.Context) error {
@@ -89,9 +76,6 @@ func (r *backlinkWriterRig) settle(t *testing.T) {
 	}, r.worker.Definition)
 }
 
-// requireKept holds the group's write to the count: it moved issue's Q(who) from before, so the
-// check compares counts the write changed, and once the worker settles, every issue's stored
-// first part is Q(NULL), each author's part Q(a) − Q(NULL), and each reader's stored read Q(a).
 func (r *backlinkWriterRig) requireKept(t *testing.T, issue string, who model.Actor, before int) {
 	t.Helper()
 	if after := r.q(t, issue, who); after == before {
@@ -172,8 +156,6 @@ func TestEveryWriterGroupKeepsQ(t *testing.T) {
 		t.Parallel()
 		rig := newBacklinkWriterRig(t)
 		parent := createThreadComment(t, rig.handler, rig.host, map[string]any{"body": "Waiting on dispatch://" + rig.other + "."}, "alice")
-		// What an older build's write leaves: the comment's stored text moved on and its index
-		// owed, still holding the citation of the text before.
 		if _, err := rig.database.Pool.Exec(context.Background(), `update comments set body = $2 where id = $1`,
 			parent.ID, "Waiting on dispatch://"+rig.hub+"."); err != nil {
 			t.Fatalf("write the parent's newer text: %v", err)

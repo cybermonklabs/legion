@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# The local replay's restore of its seed dump (replay.sh, restore_replay_seed), with stand-ins for
-# stack.sh's helpers and for pg_restore: no PostgreSQL. pg_restore loads every table's rows before
-# it makes the triggers, so the restore ends by marking every issue for the backlink count.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -9,7 +6,6 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 ROOT=$work/root LOGS=$work/logs PGBIN=$work/pgbin
 mkdir -p "$ROOT/replay" "$LOGS" "$PGBIN"
-# restore_replay_seed runs pg_restore under env -i with base_env, so the stand-in finds its log there.
 base_env=(PATH="$PATH" RESTORE_TEST_CALLS="$work/calls")
 
 note() { :; }

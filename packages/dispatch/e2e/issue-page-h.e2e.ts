@@ -501,8 +501,6 @@ test("every property with a value is visible in Details at every width @phone", 
           ),
         ],
         [
-          // The control draws the issue's stored count once the worker has counted it, and its
-          // label alone before (`referencedByControlName`).
           "Referenced by's control",
           marginSection(page, "references").getByRole("button", {
             name: new RegExp(`^${referencedByControlName(null)}( \\(\\d+\\))?$`),

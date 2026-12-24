@@ -107,8 +107,6 @@ func requireDocumentNode(t *testing.T, database *store.Store, refKey, state stri
 	requireNode(t, database, graphstore.KindArtifact, refKey, state, event)
 }
 
-// requireNode fails unless the node of kind at id is in state, caused by event, and states that
-// state as its newest state tuple under the same event, and answers that tuple.
 func requireNode(t *testing.T, database *store.Store, kind, id, state string, event int64) graphstore.Tuple {
 	t.Helper()
 	ctx := context.Background()

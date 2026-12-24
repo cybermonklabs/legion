@@ -196,8 +196,6 @@ func requireWhatTheRowsRead(t *testing.T, rows []map[string]json.RawMessage) {
 func TestAListOfDocumentsAnswersEachRowsBlocksAsItsBlocksReadDoes(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
-	// No settlement runs but the ones the test runs, so no version is written and no ask opened
-	// between a list's read and the reads it is held to.
 	writer, database, deps := newTestServer(t, testServerOptions{embedder: embedder, settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	issue := createInteractionIssue(t, writer, "BLKS", "Listed blocks", "# Spec\n\nThe blocks a list reads.\n")
@@ -274,7 +272,6 @@ func TestAListOfDocumentsAnswersEachRowsBlocksAsItsBlocksReadDoes(t *testing.T) 
 	}
 }
 
-// listedRows is each row of the page GET target answers, as alice, member by member.
 func listedRows(t *testing.T, handler http.Handler, target string) []map[string]json.RawMessage {
 	t.Helper()
 	response := textRead(t, handler, target, false)
@@ -293,8 +290,6 @@ func listedRows(t *testing.T, handler http.Handler, target string) []map[string]
 	return rows
 }
 
-// readBlocksAlone writes into alone, by id, what GET /api/v1/artifacts/{id}/blocks answers for the
-// document of each row of rows that the list carries blocks on: a document with no delete mark.
 func readBlocksAlone(t *testing.T, handler http.Handler, rows []map[string]json.RawMessage, alone map[string]json.RawMessage) {
 	t.Helper()
 	for _, row := range rows {
@@ -311,8 +306,6 @@ func readBlocksAlone(t *testing.T, handler http.Handler, rows []map[string]json.
 	}
 }
 
-// listedDocument is the id of row, a row of a list of artifacts, and whether include=blocks
-// carries blocks on it: whether it is a document with no delete mark (artifactRowsV2).
 func listedDocument(t *testing.T, row map[string]json.RawMessage) (string, bool) {
 	t.Helper()
 	var id, kind string
@@ -326,11 +319,6 @@ func listedDocument(t *testing.T, row map[string]json.RawMessage) (string, bool)
 	return id, kind == "doc" && !deleted
 }
 
-// listedBlocksDifferences is each way listed, a page of a list read with include=blocks, differs
-// from that page as include=blocks answered it when it read each document's blocks alone: plain,
-// the same page read with no include=, with, on the row of each document with no delete mark, a
-// blocks member of what that read answers, alone[id] (GET /api/v1/artifacts/{id}/blocks), null
-// answered as the empty list (textBlocks). Each member is compared byte for byte.
 func listedBlocksDifferences(listed, plain []map[string]json.RawMessage, alone map[string]json.RawMessage) []string {
 	if len(listed) != len(plain) {
 		return []string{fmt.Sprintf("it lists %d rows, where the page with no include= lists %d", len(listed), len(plain))}
@@ -370,9 +358,6 @@ func listedBlocksDifferences(listed, plain []map[string]json.RawMessage, alone m
 	return differences
 }
 
-// requireOneChangedByteFound is the control of listedBlocksDifferences: with one byte of the first
-// document's blocks read alone changed, a digit of its first block's end, it must find that one
-// difference, on that document, in listed, a page that it found none in against plain and alone.
 func requireOneChangedByteFound(t *testing.T, listed, plain []map[string]json.RawMessage, alone map[string]json.RawMessage) {
 	t.Helper()
 	var changed string
@@ -403,10 +388,6 @@ func requireOneChangedByteFound(t *testing.T, listed, plain []map[string]json.Ra
 	t.Logf("the control: with one byte of document %s's blocks changed, the comparison finds %s", changed, differences[0])
 }
 
-// requireWhatTheBlocksRead fails unless rows, a list's rows with their blocks, hold what each
-// statement the blocks of a page's documents are read with reads, so no comparison of them passes
-// on rows that leave one out: a block that counts an anchored comment and one that counts an
-// anchored ask, and blocks whose windows are embedded, pending and absent.
 func requireWhatTheBlocksRead(t *testing.T, rows []map[string]json.RawMessage) {
 	t.Helper()
 	embedding := map[string]bool{}
@@ -435,11 +416,6 @@ func requireWhatTheBlocksRead(t *testing.T, rows []map[string]json.RawMessage) {
 	}
 }
 
-// requireATextReadRendersOtherBlocks fails unless the text read of the document named name among
-// rows, with ?blocks=true, answers other blocks than the row carries in each of its two forms
-// (textRead): its live tree holds an ask block's server-owned attributes, which a text read takes
-// off before it renders the blocks, so a list that read its blocks through a text read would
-// answer that row otherwise.
 func requireATextReadRendersOtherBlocks(t *testing.T, handler http.Handler, rows []map[string]json.RawMessage, name string) {
 	t.Helper()
 	for _, row := range rows {
@@ -493,8 +469,6 @@ func TestAListOfDocumentsReadsItsPagesBlocksInTwoBatches(t *testing.T) {
 			t.Fatalf("GET %s lists %d documents, want the project's %d", target, len(listed), len(ids))
 		}
 	}
-	// The first read folds each document into the reading server's read cache, from which the
-	// second reads each document's rendering with no statement of its own.
 	read()
 	since := trips.mark()
 	read()
@@ -514,24 +488,18 @@ func TestAListOfDocumentsReadsItsPagesBlocksInTwoBatches(t *testing.T) {
 	}
 }
 
-// roundTripTrace records each round trip to the database of a request whose context carries
-// roundTripMark: a statement sent alone, or a batch with every statement it holds.
 type roundTripTrace struct {
 	mu    sync.Mutex
 	trips []roundTrip
 }
 
-// roundTripMark marks a request whose round trips roundTripTrace records.
 type roundTripMark struct{}
 
-// roundTrip is one round trip roundTripTrace recorded: the arguments each statement it sent bound,
-// and whether it sent them as a batch.
 type roundTrip struct {
 	batch     bool
 	arguments [][]any
 }
 
-// binds reports whether a statement of trip binds one of ids.
 func (trip roundTrip) binds(ids map[string]bool) bool {
 	for _, arguments := range trip.arguments {
 		for _, argument := range arguments {
@@ -552,14 +520,12 @@ func (r *roundTripTrace) record(ctx context.Context, trip roundTrip) {
 	r.trips = append(r.trips, trip)
 }
 
-// mark is where the round trips recorded from now on start (since).
 func (r *roundTripTrace) mark() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.trips)
 }
 
-// since is every round trip recorded from mark on, in order.
 func (r *roundTripTrace) since(mark int) []roundTrip {
 	r.mu.Lock()
 	defer r.mu.Unlock()

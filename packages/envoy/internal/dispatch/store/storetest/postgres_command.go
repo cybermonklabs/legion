@@ -29,10 +29,6 @@ func PostgresCommand(t testing.TB, at string, tool string, args ...string) *exec
 	return command
 }
 
-// splitPostgresURL follows lib/pg-url.sh: libpq's first @ ends the credentials, an empty
-// user-info password is absent, and the last percent-decoded password= query key wins.
-// Every other URL byte is kept. Refusals name only the fault, since libpq's own errors can
-// print a malformed password. The shared scripts/fixtures/pg-url.json holds all ports to this.
 func splitPostgresURL(at string) (bare, password string, given bool, err error) {
 	scheme, rest, ok := strings.Cut(at, "://")
 	if !ok || (scheme != "postgres" && scheme != "postgresql") {
@@ -64,7 +60,6 @@ func splitPostgresURL(at string) (bare, password string, given bool, err error) 
 		return "", "", false, postgresURLRefused("a host holds a raw @")
 	}
 
-	// Walk hosts as libpq does, including bracketed IPv6 hosts and comma-separated lists.
 	tail := location
 	for {
 		if strings.HasPrefix(tail, "[") {
@@ -92,8 +87,6 @@ func splitPostgresURL(at string) (bare, password string, given bool, err error) 
 	}
 	head := location[:len(location)-len(tail)]
 
-	// Copy only when removing a password, retaining the original spelling and order of every
-	// other parameter. QueryUnescape is not libpq's decoding: it changes a literal + to a space.
 	query := strings.TrimPrefix(tail, "?")
 	var kept strings.Builder
 	removed, keptCount, offset := false, 0, 0
@@ -128,7 +121,6 @@ func splitPostgresURL(at string) (bare, password string, given bool, err error) 
 	return scheme + "://" + user + head + tail, password, given, nil
 }
 
-// postgresURLTail is text from its first delimiter, or empty when it holds none.
 func postgresURLTail(text, delimiters string) string {
 	if index := strings.IndexAny(text, delimiters); index >= 0 {
 		return text[index:]
@@ -136,7 +128,6 @@ func postgresURLTail(text, delimiters string) string {
 	return ""
 }
 
-// postgresURLDecode keeps + literal and refuses the escapes libpq refuses in a password.
 func postgresURLDecode(text string) (string, bool) {
 	if strings.Contains(text, "%00") {
 		return "", false

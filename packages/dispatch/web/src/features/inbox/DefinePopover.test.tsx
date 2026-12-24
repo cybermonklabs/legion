@@ -58,7 +58,6 @@ function renderPopover({
 }: {
   client?: QueryClient;
   onClose?: () => void;
-  /** The issue page the popover opens inside (`IssuePageReadContext`); none outside the pages. */
   page?: IssuePageRead;
   place?: DefinitionPlace;
   range?: Range;
@@ -92,26 +91,20 @@ function renderPopover({
   );
 }
 
-/** A spec's text with its blocks as Define's citation reads it: requirement R3 alone. */
 const CITED_SPEC = {
   blocks: [{ from: 0, id: "r3", to: 19, type: "requirement" }],
   markdown: "**R3. Flip audit.**",
 };
 
-/** An issue as Define's citation reads it: the id of its spec, the one field it takes. */
 function issueOf(key: string): IssueDetails {
   return { key, primary_artifact_id: `${key}-spec` } as unknown as IssueDetails;
 }
 
-/** A read of an issue: its key, and the count form it sends (`?referenced_by_count=<form>`),
- *  undefined for a bare read. */
 interface IssueRead {
   readonly form: string | undefined;
   readonly key: string;
 }
 
-/** Stubs Define's answer, citing `links`, and the reads its citation of a spec makes; answers the
- *  reads of an issue the citation sends, in the order sent. */
 function stubCitedDefinition(links: string[]): IssueRead[] {
   const reads: IssueRead[] = [];
   restores.push(
@@ -127,10 +120,6 @@ function stubCitedDefinition(links: string[]): IssueRead[] {
   return reads;
 }
 
-// Inside an issue page every read of the page's own issue shares the page's entry, in the count
-// form the page sends, and none is bare; a read of another issue, and every read outside the
-// pages, is bare: it sends no count form. Define's citation of a spec reads the spec's issue for
-// the id of its spec.
 test("inside an issue page, a citation of the page's own spec reads its issue in the page's form, and another issue's spec reads its issue bare", async () => {
   const reads = stubCitedDefinition(["dispatch://CORE-1/spec#b-r3", "dispatch://CORE-9/spec#b-r3"]);
   const cases: { readonly page?: IssuePageRead; readonly sent: IssueRead[] }[] = [

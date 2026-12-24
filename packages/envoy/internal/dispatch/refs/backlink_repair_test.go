@@ -20,21 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each repair check writes what the count reads with no trigger firing, shows the write left no
-// mark and a stored count off Q, marks every
-// issue as the repair does, and holds every stored count to Q once the worker settles, a key the
-// write removed from issues holding none.
-
-// backlinkBaseNewestMigration is the newest migration of the base the count kept in the
-// background stands on (63ade0de of cybermonklabs/legion): the schema of a dump made before the
-// count's own migrations, 20261223220000_issue_backlink_counts and the fourteen after it.
 const backlinkBaseNewestMigration = 20261129030553
 
-// commitWithTriggersOff commits write in one transaction whose session_replication_role is
-// replica, set local as its first statement, as a restore's or a logical-replication apply's
-// writes run: no ordinary trigger fires for what write writes, the marks' among them. Only a
-// superuser may set it: CI's login and the checks' Job's are one, and a login that is not fails
-// here, naming the setting.
 func commitWithTriggersOff(t *testing.T, database *store.Store, write func(tx pgx.Tx)) {
 	t.Helper()
 	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
@@ -44,8 +31,6 @@ func commitWithTriggersOff(t *testing.T, database *store.Store, write func(tx pg
 	})
 }
 
-// everyIssueAndStoredKey is every key of issues and every issue_key any definition stores a part
-// of, read through q, in byte order: what a mark of every issue names.
 func everyIssueAndStoredKey(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select key from issues union select issue_key from issue_backlink_counts`)
@@ -60,8 +45,6 @@ func everyIssueAndStoredKey(t *testing.T, q store.Queryer) []string {
 	return keys
 }
 
-// requireStoredOffQ fails t unless issue's stored parts under definition are not its count now: a
-// write left the count to repair.
 func requireStoredOffQ(t *testing.T, q store.Queryer, issue, definition, when string) {
 	t.Helper()
 	if stored, want := storedBacklinkParts(t, q, issue, definition), wantBacklinkParts(t, q, issue); maps.Equal(stored, want) {
@@ -189,12 +172,6 @@ func TestMarkEveryIssueMarksEveryIssue(t *testing.T) {
 	}
 }
 
-// replaceIssueLinks is the migration of TestAReplacedRelationMarksOldAndNewTargets/
-// issue-links-replaced, read through q from the database it runs on: it marks every issue, copies
-// into a new relation the rows of issue_links that keep, a condition over them, selects, drops the
-// old relation with every view that reads it, renames the copy, makes those views and the old
-// relation's triggers again from the catalog's own text of them, and marks every issue as its
-// last statement.
 func replaceIssueLinks(t *testing.T, q store.Queryer, keep string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -384,13 +361,8 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 	})
 }
 
-// corpusCopyPath is the copy run's restore script in packages/envoy/scripts, from this package's
-// directory.
 var corpusCopyPath = filepath.Join("..", "..", "..", "scripts", "corpus-copy.sh")
 
-// corpusCopyMark is the statement corpus-copy.sh's stage mark_every_issue runs on the database it
-// restored: the text of the function's one heredoc. corpus-copy.test.sh holds the script to run
-// that stage after the load and the prune of the rows and before the restart.
 func corpusCopyMark(t *testing.T) string {
 	t.Helper()
 	text, err := os.ReadFile(corpusCopyPath)
@@ -483,7 +455,6 @@ func TestTheCorpusCopyEndsByMarkingEveryIssue(t *testing.T) {
 	})
 }
 
-// restoreMarks is every raw mark q holds whose op is restore.
 func restoreMarks(t *testing.T, q store.Queryer) []backlinkMark {
 	t.Helper()
 	var marks []backlinkMark

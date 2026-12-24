@@ -373,7 +373,6 @@ test("the page's frames carry every key of their types, and the socket reads eac
   expect(keysOf(subscribeEvents.resume)).toEqual(sorted(EVENTS_RESUME_KEYS));
   expect(keysOf(subscribeAgent)).toEqual(subscribeKeys.filter((key) => key !== "resume"));
   expect(keysOf(subscribeAgent.view)).toEqual(sorted(agentViewKeys));
-  // Nor does a backlink_count view.
   expect(keysOf(subscribeBacklinkCount)).toEqual(subscribeKeys.filter((key) => key !== "resume"));
   expect(keysOf(subscribeBacklinkCount.view)).toEqual(sorted(backlinkCountViewKeys));
   expect(keysOf(unsubscribe)).toEqual(sorted(CLIENT_FRAME_KEYS.unsubscribe));

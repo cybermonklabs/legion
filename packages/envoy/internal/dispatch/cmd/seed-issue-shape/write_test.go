@@ -21,22 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// seedActor is who the seed writes every row as, and shapeActor its JSON.
 var seedActor = model.Actor{Kind: "user", ID: "shape-seed"}
 
 const shapeActor = `{"kind":"user","id":"shape-seed"}`
 
-// seeder writes shapes into a migrated database. fileStore is where a served object-backed
-// version's bytes go, nil where the run names no file store (readShapes then refuses a file
-// whose shapes serve one). now is the time a shape that names none is created at. issues is each
-// issue of a shape as writeNamed wrote it, which the shape's own transaction states again in its
-// issue.created once it hangs the issue under its ancestors and blocks it (writeIssueFacts);
-// shaped records which issue keys have their own shape, unlike bare artifact owners;
-// placeholders the last number of each kind of placeholder the facts take (placeholder);
-// architectures each project's architecture source and snapshot (architecture); cites what each
-// item that cites a shape's issue holds (citingItems); bare, the control of the copy of R7,
-// writes the filler's links as bare refs rows (writeBareFiller); and form is the database's
-// version form (versions.ReadForm), through which the block index reads a document's versions.
 type seeder struct {
 	database      *store.Store
 	fileStore     files.Store
@@ -53,9 +41,6 @@ type seeder struct {
 	form          versions.Form
 }
 
-// written is what the seed wrote, which the report counts. Primaries counts the primary documents
-// of a shape's other issues (writePrimaries), which Artifacts, Versions and Indexed count too;
-// Filler and FillerLinks the filler's issues of the copy of R7 and their links.
 type written struct {
 	Issues      int   `json:"issues"`
 	Artifacts   int   `json:"artifacts"`
@@ -76,11 +61,6 @@ func newSeeder(database *store.Store, fileStore files.Store) *seeder {
 		issues: map[string]*seedIssue{}, placeholders: map[string]int{}, architectures: map[string][2]int64{}, cites: citingItems}
 }
 
-// seedIssue is one issue row the seed writes, with what its issue.created event records: its
-// key, title, parent, the issues it is blocked by, creation, and the columns an issue's facts set
-// (factsIssue), each as an issue with no facts holds it where it has none: status triage, no
-// priority, repository, assignee or close, no label, created by the seed, no task count; its claim
-// and its route; and its external links by kind.
 type seedIssue struct {
 	key, project   string
 	number         int
@@ -100,16 +80,11 @@ type seedIssue struct {
 	links          map[string]int
 }
 
-// seedClaim is an issue's claim: its actor's jsonb, written as it is, and when it was taken.
 type seedClaim struct {
 	actor string
 	at    time.Time
 }
 
-// seed writes every shape: first, in one transaction, each project and each issue the file
-// names (each shape's own and each artifact's owner), then each shape in a transaction of its
-// own, its other issues numbered after every issue the file names in their project, and last the
-// filler of the copy of R7, whose sources share hosts (writeFiller).
 func (s *seeder) seed(ctx context.Context, shapes []Shape) error {
 	form, err := versions.ReadForm(ctx, s.database.Pool)
 	if err != nil {
@@ -141,12 +116,6 @@ func (s *seeder) seed(ctx context.Context, shapes []Shape) error {
 	return nil
 }
 
-// datedProjects moves each project's created_at back to its earliest issue or project document. The
-// seed writes a project at its own run, and each issue and document at production's created_at, so
-// without it a read at a cut before the run finds no project: a read of a project's list at a cut
-// answers 404 PROJECT_NOT_FOUND where the project was created after the cut (asof's
-// projectsShadow). In production a project is created before its content. The census holds no
-// project's created_at.
 func (s *seeder) datedProjects(ctx context.Context) error {
 	if _, err := s.database.Pool.Exec(ctx, `
 		update projects p set created_at = d.at
@@ -161,7 +130,6 @@ func (s *seeder) datedProjects(ctx context.Context) error {
 	return nil
 }
 
-// shapeName names a shape in a failure: its key, else its first artifact.
 func shapeName(shape Shape) string {
 	if shape.Key != "" {
 		return shape.Key
@@ -188,14 +156,6 @@ func (s *seeder) inTransaction(ctx context.Context, write func(pgx.Tx) error) er
 	return nil
 }
 
-// writeNamed writes each project and each issue the shapes name: a shape's issue with its
-// claim, its route and the row its facts give (shapedIssue), at its created_at, and each issue an
-// artifact names as its owner that no shape is of, bare, at its earliest artifact's created_at.
-// A project any of whose shapes says its project has a default repository holds one
-// (repo-default-<key>), and project ANC is written where a shape's ancestors are in another
-// project. Each project's next issue number is then moved past every issue of it, so the shapes'
-// other issues, and an issue a person creates on the stack later, take keys no named issue holds.
-// Where a shape has facts, the route roster is written too (writeRoster).
 func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 	projects := []string{}
 	project := func(key string) {
@@ -269,16 +229,12 @@ func (s *seeder) writeNamed(ctx context.Context, shapes []Shape) error {
 	})
 }
 
-// newIssue is issue key, created at at, as an issue no facts describe is written.
 func (s *seeder) newIssue(key string, at time.Time) *seedIssue {
 	project, number, _ := splitKey(key)
 	return &seedIssue{key: key, project: project, number: number, title: "Issue shape " + key, createdAt: at,
 		status: "triage", createdBy: shapeActor}
 }
 
-// shapedIssue is the shape's issue: its claim, by its holder, its actor the facts' where they
-// give one; its route, session:route-<n>, or role:route-<n> where the facts say its form is a
-// role; and the row and the external links its facts give.
 func (s *seeder) shapedIssue(shape Shape) *seedIssue {
 	issue := s.newIssue(shape.Key, shape.createdAt(s.now))
 	f := shape.Facts
@@ -307,10 +263,8 @@ func (s *seeder) shapedIssue(shape Shape) *seedIssue {
 	return issue
 }
 
-// appended takes the event an append wrote, which the seed reads nothing of.
 func appended(model.Event) {}
 
-// sourcesProject is the project the shape's other issues take.
 func (s Shape) sourcesProject() string {
 	if s.SourcesProject != "" {
 		return s.SourcesProject
@@ -318,7 +272,6 @@ func (s Shape) sourcesProject() string {
 	return s.project()
 }
 
-// createdAt is when the shape's issue was created.
 func (s Shape) createdAt(now time.Time) time.Time {
 	if s.CreatedAt != nil {
 		return s.CreatedAt.UTC()
@@ -326,8 +279,6 @@ func (s Shape) createdAt(now time.Time) time.Time {
 	return now
 }
 
-// payload is the issue.created payload of issue: the issue as its row holds it
-// (model.IssueEventPayload), the blocked_by and the external links it states among it.
 func (issue seedIssue) payload() (string, error) {
 	var claim *model.IssueClaim
 	if issue.claim != nil {
@@ -357,8 +308,6 @@ func (issue seedIssue) payload() (string, error) {
 	return string(payload), nil
 }
 
-// externalLinks is the issue's external links, kind by kind in the order of their names, each at
-// https://example.com/<key>/<n>, a URL no other issue's link holds.
 func (issue seedIssue) externalLinks() []model.ExternalLink {
 	links := []model.ExternalLink{}
 	for _, kind := range slices.Sorted(maps.Keys(issue.links)) {
@@ -369,11 +318,6 @@ func (issue seedIssue) externalLinks() []model.ExternalLink {
 	return links
 }
 
-// writeIssues writes issues and each one's issue.created event at its created_at: a read at a cut
-// finds an issue only through an issue.created, issue.updated or issue.closed event at or before
-// the cut (asof/shadows_issues.go). The event is the first of its issue (seq 1), and its payload
-// is the issue as the row holds it (seedIssue.payload). Each issue's blocked_by links and external
-// links are written beside it.
 func (s *seeder) writeIssues(ctx context.Context, tx pgx.Tx, issues []seedIssue) error {
 	if len(issues) == 0 {
 		return nil
@@ -431,10 +375,6 @@ func (s *seeder) writeIssues(ctx context.Context, tx pgx.Tx, issues []seedIssue)
 		claims, claimed, routes, done, total, versions); err != nil {
 		return fmt.Errorf("create %d issues: %w", len(keys), err)
 	}
-	// A build that stamps task counts recounts at its boot every count without its stamp
-	// (docs.TaskProgressDrift), from the seeded primary document, which holds none of the task items
-	// production's holds; so each seeded count is stamped as production's own is, where the
-	// database has the stamps.
 	var stamps bool
 	if err := tx.QueryRow(ctx, `select pg_catalog.to_regclass('public.issue_task_progress_rules') is not null`).Scan(&stamps); err != nil {
 		return fmt.Errorf("find the task count stamps: %w", err)
@@ -474,8 +414,6 @@ func (s *seeder) writeIssues(ctx context.Context, tx pgx.Tx, issues []seedIssue)
 	return nil
 }
 
-// allocate takes count issue numbers of project, after every number it holds, and answers the
-// first.
 func allocate(ctx context.Context, tx pgx.Tx, project string, count int) (int, error) {
 	var first int
 	err := tx.QueryRow(ctx, `update projects set next_number = next_number + $2 where key = $1 returning next_number - $2`,
@@ -486,14 +424,10 @@ func allocate(ctx context.Context, tx pgx.Tx, project string, count int) (int, e
 	return first, nil
 }
 
-// hasSources says the shape names a source that cites its issue, which hangs under a host issue.
 func (s Shape) hasSources() bool {
 	return s.CitingDocuments > 0 || s.Comments.Items > 0 || s.Messages.Items > 0 || s.Asks.Items > 0
 }
 
-// writeShape writes one shape: for an issue, its other issues (the host its sources hang under,
-// its subtree, the issues it blocks and those its facts block it by), its facts, its own comments
-// and asks, its artifacts and its sources; for a shape of artifacts alone, its artifacts.
 func (s *seeder) writeShape(ctx context.Context, tx pgx.Tx, shape Shape) error {
 	artifacts := shape.Artifacts
 	if shape.aggregate() {
@@ -512,8 +446,6 @@ func (s *seeder) writeShape(ctx context.Context, tx pgx.Tx, shape Shape) error {
 	if err := s.writeIssueFacts(ctx, tx, shape, at, made); err != nil {
 		return err
 	}
-	// The issue's own comments count its asks' replies (census.sql's own.comments), which the
-	// asks write: the rest are comments of their own.
 	planned := shape.plannedAsks()
 	if comments := shape.OwnComments - replies(planned); comments > 0 {
 		if _, err := tx.Exec(ctx, `
@@ -534,9 +466,6 @@ func (s *seeder) writeShape(ctx context.Context, tx pgx.Tx, shape Shape) error {
 	return s.writeSources(ctx, tx, made.host, []Shape{shape})
 }
 
-// writeSources writes the sources citing each of shapes' issues under host (sourceSteps), then the
-// citing asks' opening events: a read that lists an ask without its opening fails
-// (applyOpenedEventIDs in api/asks.go), so without them every read of the host's asks would.
 func (s *seeder) writeSources(ctx context.Context, tx pgx.Tx, host string, shapes []Shape) error {
 	for _, step := range sourceSteps(host, shapes, s.cites) {
 		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
@@ -547,8 +476,6 @@ func (s *seeder) writeSources(ctx context.Context, tx pgx.Tx, host string, shape
 		`select id::text, question from asks where issue_key = $1 order by id`, host)
 }
 
-// childGroups is the group of the facts each of the shape's children takes, nil for a child no
-// group describes: the groups in their order, the first group's n children first.
 func (s Shape) childGroups() []*ChildGroup {
 	if s.Facts == nil {
 		return nil
@@ -564,15 +491,6 @@ func (s Shape) childGroups() []*ChildGroup {
 	return groups
 }
 
-// writeOtherIssues writes the shape's issues in its sources project, numbered in this order: the
-// host its sources hang under, where it has any; its subtree, its children first, then a chain
-// under the first child down to the subtree's depth, then the rest of the subtree as children of
-// the first child; the issues it blocks; the issues its facts say it is blocked by (blocked_by);
-// and the issues its children need beyond the subtree and the blocked issues. A child its facts
-// describe (childGroups) takes its group's status, external links and claim, and is blocked by as
-// many issues as its group needs: the blocked issues, then the subtree's others, then the issues
-// made for it. Each of them holds its primary document (writePrimaries). It answers the host's
-// key, "" for none, and the issue's blockers.
 func (s *seeder) writeOtherIssues(ctx context.Context, tx pgx.Tx, shape Shape, at time.Time) (madeIssues, error) {
 	tree := shape.subtree()
 	hosts, blockers, needs := 0, 0, 0
@@ -659,9 +577,6 @@ func (s *seeder) writeOtherIssues(ctx context.Context, tx pgx.Tx, shape Shape, a
 	return made, s.writePrimaries(ctx, tx, issues, at)
 }
 
-// writePrimaries gives each of issues its primary document, an empty spec.md of one version, as
-// an issue's create writes it (api/issue_create.go): today's issue page draws nothing of an issue
-// without one, so a page of a shape's host or child would draw nothing either.
 func (s *seeder) writePrimaries(ctx context.Context, tx pgx.Tx, issues []seedIssue, at time.Time) error {
 	artifacts := make([]Artifact, 0, len(issues))
 	for _, issue := range issues {
@@ -672,10 +587,6 @@ func (s *seeder) writePrimaries(ctx context.Context, tx pgx.Tx, issues []seedIss
 	return s.writeArtifacts(ctx, tx, artifacts, ownerIssue, "", at, nil)
 }
 
-// appendAskOpenings runs statement, which answers (id::text, question) of asks under issueKey,
-// and appends each ask's opening event through the broker, the one writer of the event log
-// (events.Broker.Append), which takes the issue's next sequence under its row lock. A failure
-// names what.
 func (s *seeder) appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, what, statement string, args ...any) error {
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
@@ -701,10 +612,8 @@ func (s *seeder) appendAskOpenings(ctx context.Context, tx pgx.Tx, issueKey, wha
 	})
 }
 
-// versionBatch is how many filler versions one statement writes.
 const versionBatch = 20000
 
-// fillerVersions are the columns of the filler versions one statement writes.
 type fillerVersions struct {
 	ids             []string
 	numbers         []int
@@ -725,7 +634,6 @@ func (f *fillerVersions) add(id string, version plannedVersion, at time.Time) {
 	f.mime, f.named = append(f.mime, version.storedMime), append(f.named, version.named)
 }
 
-// slice is the versions from start to end.
 func (f *fillerVersions) slice(start, end int) fillerVersions {
 	return fillerVersions{
 		ids: f.ids[start:end], numbers: f.numbers[start:end], markdown: f.markdown[start:end], sizes: f.sizes[start:end],
@@ -734,10 +642,6 @@ func (f *fillerVersions) slice(start, end int) fillerVersions {
 	}
 }
 
-// fillerStatement writes filler versions, each of its size: markdown of one repeated letter; a
-// file's bytes in the row where its source is row, hashed; a row of the size and a hash of no
-// bytes at all where its source is object; and neither bytes nor a hash where it is none. Its
-// authors, summary, name and mime column are its own (dealing.rowFacts).
 const fillerStatement = `
 	insert into artifact_versions (artifact_id, number, markdown, content, mime, size, sha256, authors, summary, named, created_at)
 	select v.id, v.number,
@@ -753,29 +657,18 @@ const fillerStatement = `
 	            $9::text[], $10::bool[])
 	     as v(id, number, md, size, mime, source, at, authors, summary, named)`
 
-// servedVersion is one version whose bytes the seed writes in full.
 type servedVersion struct {
 	id, name string
 	at       time.Time
 	version  plannedVersion
 }
 
-// writtenArtifact is an artifact whose row the seed wrote: the artifact, its id and address, its
-// owner and when it was created.
 type writtenArtifact struct {
 	Artifact
 	id, ref, ownerKind, owner string
 	createdAt                 time.Time
 }
 
-// writeArtifacts writes artifacts, each of an issue shape's issue unless it names another owner
-// (ownerKind and owner, "" for a shape of artifacts alone): their rows (writeArtifactRows); then
-// the asks callback (writeAsks for a keyed shape, writeReviewedAsks for a keyless one) records the
-// approval each document's latest review names in reviewAsks, and projects' documents get requests
-// (writeApprovalRequests); then each one's versions (writeVersions) between its reviews, those
-// whose latest review the insert trigger must find no Markdown for first, the rest after
-// (writeReviews); then the block index of each document whose newest version the seed wrote
-// (indexDocuments).
 func (s *seeder) writeArtifacts(ctx context.Context, tx pgx.Tx, artifacts []Artifact, ownerKind, owner string, at time.Time,
 	asks func(written []writtenArtifact, reviewAsks map[string]string) error) error {
 	written, err := s.writeArtifactRows(ctx, tx, artifacts, ownerKind, owner, at)
@@ -803,9 +696,6 @@ func (s *seeder) writeArtifacts(ctx context.Context, tx pgx.Tx, artifacts []Arti
 	return s.indexDocuments(ctx, tx, written)
 }
 
-// writeArtifactRows writes the row of each of artifacts, created at its created_at (at where it
-// names none), by its facts' creator where they name one and by the seed where not, and answers
-// them as written.
 func (s *seeder) writeArtifactRows(ctx context.Context, tx pgx.Tx, artifacts []Artifact, ownerKind, owner string, at time.Time) ([]writtenArtifact, error) {
 	if len(artifacts) == 0 {
 		return nil, nil
@@ -858,15 +748,6 @@ func (s *seeder) writeArtifactRows(ctx context.Context, tx pgx.Tx, artifacts []A
 	return written, nil
 }
 
-// writeVersions writes each written artifact's versions (Artifact.plannedVersions): every version
-// one second after the one before it, its newest last, the first at the artifact's created_at. A
-// version no read serves is filler of its size, written in SQL (fillerStatement): markdown text
-// that compresses well, so its stored size is far below production's, which no read of R1 reads;
-// a row of the size and a hash with no object for a file version whose bytes are in the file
-// store; the bytes in the row where production keeps them there. A served Markdown version is
-// filler of its exact size too, whose text the run's writes give the block structure production's
-// has (loadgen issue-reads-writes). A served file version gets bytes of its exact size
-// (servedBytes), hashed into its row, and an object in the file store where production's is one.
 func (s *seeder) writeVersions(ctx context.Context, tx pgx.Tx, artifacts []writtenArtifact) error {
 	var filler fillerVersions
 	var served []servedVersion
@@ -880,9 +761,6 @@ func (s *seeder) writeVersions(ctx context.Context, tx pgx.Tx, artifacts []writt
 			filler.add(a.id, version, versionAt)
 		}
 	}
-	// Each artifact's versions are planned newest first: the issue search's trigger then rewrites
-	// an issue's search for its primary document's newest version alone, as every older one finds a
-	// newer beside it once the statement's rows are in (artifact_versions_issues_search).
 	for start := 0; start < len(filler.ids); start += versionBatch {
 		batch := filler.slice(start, min(start+versionBatch, len(filler.ids)))
 		if _, err := tx.Exec(ctx, fillerStatement, batch.ids, batch.numbers, batch.markdown, batch.sizes, batch.mime,
@@ -899,9 +777,6 @@ func (s *seeder) writeVersions(ctx context.Context, tx pgx.Tx, artifacts []writt
 	return nil
 }
 
-// writeServed writes one served file version: bytes of its exact size (servedBytes), in the file
-// store under their hash where production's are an object, else in the row, and its row holding
-// their size and hash, its authors, summary, name and mime column.
 func (s *seeder) writeServed(ctx context.Context, tx pgx.Tx, served servedVersion) error {
 	version := served.version
 	body := servedBytes(served.name, version.number, version.mime, *version.served)

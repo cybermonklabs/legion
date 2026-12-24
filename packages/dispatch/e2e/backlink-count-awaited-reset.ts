@@ -1,9 +1,3 @@
-// The reset between two turns of an awaited act whose next run loads its page afresh
-// (`e2e/backlink-count-awaited.e2e.ts`): the turn's page goes, and the server has logged what it
-// sent before the other side's turn starts. A request whose page goes before its answer is logged
-// as failed (status 499, `accesslog.StatusClientClosed`), so the page goes only once nothing it
-// sent is in flight, and nothing it would send after that reaches the server.
-
 import type { Route } from "@playwright/test";
 
 import {
@@ -22,15 +16,11 @@ export interface TurnResetPage {
 
 export interface TurnReset {
   readonly page: TurnResetPage;
-  /** Resolves once nothing the page sent is in flight. */
   readonly settled: () => Promise<void>;
-  /** The server log's offset at the turn's start (`serverLogOffset`). */
   readonly from: number;
-  /** How many live sockets the page opened since the turn's start. */
   readonly sockets: number;
 }
 
-/** The page's requests to the server's API, which the reset holds from its start. */
 const API_REQUESTS = "**/api/**";
 
 /** Leaves the turn's page once nothing it sent is in flight, with each API request it sends from
@@ -45,8 +35,6 @@ export async function resetTurn({ page, settled, from, sockets }: TurnReset): Pr
   } finally {
     await page.unroute(API_REQUESTS, hold);
   }
-  // Playwright drops a socket's close event when its document goes; the server logs the
-  // upgrade's completion only once its handler and socket have closed.
   await awaitAccessLines(
     from,
     Array.from({ length: sockets }, () => ({ method: "GET", path: "/ws/live" }))

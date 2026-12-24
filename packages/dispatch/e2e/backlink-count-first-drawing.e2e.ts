@@ -16,13 +16,8 @@ import { asUser } from "./users";
 
 const MARGIN = '[data-referenced-by-control="margin"]';
 
-/** How the reader reaches the new page: the setting stored for their login, or `issue_page=new`
- *  in the address with nothing stored. */
 type Choice = "setting" | "address";
 
-/** A cold load of the new page of `issue`, in a context of its own so that no read of an earlier
- *  load is in its cache, which fails unless the count control's name is `expected` in the first
- *  frame that shows the control and again once the load has settled. */
 async function expectFirstDrawing(
   browser: Browser,
   issue: string,
@@ -53,26 +48,16 @@ async function expectFirstDrawing(
   }
 }
 
-// The new page reads its own issue in the stored form, so its first drawing shows the count the
-// worker stored, or Referenced by with no number before the worker has counted the issue: a live
-// number there comes from a read in another form. The row holds the worker off its own two issues
-// alone, so the counts of the other rows on the same stack go on.
-// SLOW(>=2s): a project, two issues and a comment written, a wait for the worker's first count, and
-// four cold loads of the new page.
 test("the new page's first drawing never shows a live number", async ({ browser }) => {
-  // Four cold loads that each wait for their reads to settle, after two waits on the worker.
   test.setTimeout(120_000);
   await createProject({ key: "DRAW", name: "First drawing" });
   const unfilled = "DRAW-1";
   const trailing = "DRAW-2";
   try {
-    // Held before it exists, so neither the fill nor the mark loop ever counts it.
     await holdBacklinkIssues([unfilled]);
     expect((await createIssue({ project: "DRAW", title: "Never counted" })).key).toBe(unfilled);
 
     expect((await createIssue({ project: "DRAW", title: "Counted once" })).key).toBe(trailing);
-    // Held once its stored read answers its live count, so that no count pass already under way
-    // stores another number after the hold.
     await expect
       .poll(
         async () => {

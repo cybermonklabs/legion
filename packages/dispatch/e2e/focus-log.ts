@@ -1,6 +1,5 @@
 import type { Page } from "@playwright/test";
 
-/** How many of the page's latest focus changes the log keeps. */
 const FOCUS_LOG_ENTRIES = 800;
 
 /**

@@ -78,17 +78,7 @@ interface ClassifiedSite {
   readonly reason: string;
 }
 
-/**
- * Every non-test call site in `web/src` that reads or writes an issue's detail query
- * (`issueQuery`, `issuePageQuery`, `useIssueRead`, `useIssueDetail`, `api.getIssue`, and
- * `setQueryData`, `getQueryData`, `invalidateQueries` on a key starting `["issue", …]`).
- *
- * Keyed by `<file>#<enclosing>` (the module path under `web/src` and the nearest named enclosing
- * function or `<top-level>`). Any new call site fails `IssueCacheReaderWriterInventory` until
- * classified here with its expected request form and cache behaviour.
- */
 const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
-  // Query definitions and issue-page read helper
   "api/queries.ts#issueQuery": {
     allowedCallees: ["api.getIssue"],
     classification: "query-definition",
@@ -106,7 +96,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     reason: "Reads issuePageQuery when IssuePageReadContext holds the key, else issueQuery.",
   },
 
-  // Readers inside the two issue pages (must read via useIssueRead / useIssueDetail)
   "features/issue/useIssueDetail.ts#useIssueDetail": {
     allowedCallees: ["useIssueRead"],
     classification: "inside-issue-page",
@@ -150,14 +139,12 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
       "Define's citation of the enclosing page's own spec reads issuePageQuery in its page form; another issue's spec, and any spec outside the pages, keeps the bare api.getIssue.",
   },
 
-  // App shell on an issue page's address
   "features/search/recents.ts#useRecordRecents": {
     allowedCallees: ["issuePageQuery"],
     classification: "shell-on-issue-address",
     reason: "Records the open issue page's title using the form of the page that address opens.",
   },
 
-  // Readers outside the two issue pages (must keep bare issueQuery)
   "features/inbox/ThreadBody.tsx#CommentThreadBody": {
     allowedCallees: ["issueQuery"],
     classification: "outside-pages",
@@ -199,7 +186,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     reason: "Project issues table bulk fetch is outside the issue pages.",
   },
 
-  // Cache readers that inspect cached issue details directly
   "api/event-refresh.ts#cachedIssueDocumentIds": {
     allowedCallees: ["getQueryData"],
     classification: "cache-helper",
@@ -211,7 +197,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     reason: "Reads issue detail from shared and both page entries for optimistic field looks.",
   },
 
-  // Cache writers (exact keys — must reach both page entries and keep each entry's count)
   "api/issue-cache.ts#mergeIssue": {
     allowedCallees: ["setQueryData"],
     classification: "writer-exact",
@@ -223,7 +208,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     reason: "Optimistic components write and rollback reach shared and both page entries.",
   },
 
-  // Cache invalidators (prefix keys — already reach shared and both page entries)
   "api/issue-cache.ts#landIssueWrite": {
     allowedCallees: ["invalidateQueries"],
     classification: "writer-prefix",
@@ -311,8 +295,6 @@ function enclosingName(node: ts.Node): string {
       ts.isVariableDeclaration(current.parent) &&
       ts.isIdentifier(current.parent.name)
     ) {
-      // Only treat top-level / named function variables as enclosing, not tiny inline callbacks
-      // when nested inside a named function.
       let ancestor: ts.Node | undefined = current.parent.parent;
       let insideNamedFunction = false;
       while (ancestor !== undefined) {
@@ -414,8 +396,6 @@ function collectIssueKeyVars(sourceFile: ts.SourceFile): Set<string> {
         if (param !== undefined && ts.isIdentifier(param.name)) vars.add(param.name.text);
       }
     }
-    // An array an issue key is pushed onto (`keys.push(["issue", key])`) holds that key, so a
-    // loop over it binds one (the `for … of` rule above).
     if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
@@ -569,7 +549,6 @@ describe("IssueCacheReaderWriterInventory", () => {
     });
 
     try {
-      // 1. Inside today's page (stored_or_live): reads page entry for its own issue, shared entry for another.
       const todayClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const todayHook = renderHook(
         () => ({
@@ -603,7 +582,6 @@ describe("IssueCacheReaderWriterInventory", () => {
       );
       todayHook.unmount();
 
-      // 2. Inside the new page (stored): reads page entry for its own issue, shared entry for another.
       const newClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const newHook = renderHook(
         () => ({
@@ -637,7 +615,6 @@ describe("IssueCacheReaderWriterInventory", () => {
       );
       newHook.unmount();
 
-      // 3. Outside the pages (no context): sends no count form and reads the shared entry.
       const outsideClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const outsideHook = renderHook(() => useIssueRead("CORE-1"), {
         wrapper: ({ children }: { children: ReactNode }) =>
@@ -653,8 +630,6 @@ describe("IssueCacheReaderWriterInventory", () => {
       ).toBeUndefined();
       outsideHook.unmount();
 
-      // 4. App shell recents hook: sends stored_or_live on today's page, stored on the new page,
-      // and sends no issue read on another address.
       const recentsTodayClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       recentsTodayClient.setQueryData(["whoami"], {
         event_head: "0",
@@ -841,7 +816,6 @@ describe("IssueCacheReaderWriterInventory", () => {
         resultPromise = hook.result.current.submit({ mode: "none", reason: "Not arch" });
       });
 
-      // Optimistic write updated all three entries while keeping each entry's own count.
       await waitFor(() => {
         expect(client.getQueryData<IssueDetails>(["issue", fixture.key])?.components?.mode).toBe(
           "none"
@@ -867,13 +841,10 @@ describe("IssueCacheReaderWriterInventory", () => {
           ?.referenced_by_count
       ).toBe(22);
 
-      // Simulate a backlink count arriving on the new page while the components write is in flight.
       client.setQueryData<IssueDetails>(["issue", fixture.key, "page", "stored"], (current) =>
         current === undefined ? undefined : { ...current, referenced_by_count: 33 }
       );
 
-      // Fail the write with a terminal refusal and verify rollback restores components on all three
-      // while keeping each entry's own referenced_by_count.
       await act(async () => {
         save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "Issue is closed" }));
         await resultPromise;
@@ -914,7 +885,6 @@ describe("IssueCacheReaderWriterInventory", () => {
     expect(cacheOf(["issue", "CORE-1", "references"])).toBeUndefined();
 
     const client = new QueryClient();
-    // Only the new page entry is cached: cachedLook still finds the issue's priority.
     client.setQueryData<IssueDetails>(["issue", fixture.key, "page", "stored"], {
       ...fixture,
       priority: 1,
@@ -925,7 +895,6 @@ describe("IssueCacheReaderWriterInventory", () => {
       cachedLook(client, { field: "priority", issueKey: fixture.key, value: 0 })?.fields.priority
     ).toBe(1);
 
-    // shownOn applies a field pick to shared and both page entries without altering referenced_by_count.
     seedThreeEntries(client, { priority: 2, resolved_priority: 2 });
     const showing = [
       {
@@ -971,8 +940,6 @@ describe("IssueCacheReaderWriterInventory", () => {
   });
 
   test("the Inbox's thread body sends no referenced_by_count parameter of any value", async () => {
-    // The issue read is answered where it reaches the network, so the request is read as the
-    // thread body sent it, whatever helper built it.
     const issueReads: URL[] = [];
     answerRequests(
       http.get("/api/v1/issues/:key", ({ request }) => {

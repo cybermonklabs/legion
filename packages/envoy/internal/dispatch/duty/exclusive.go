@@ -152,8 +152,6 @@ func ExclusiveAttempt(ctx context.Context, logger *slog.Logger, leases Leases, n
 	return attemptOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
 }
 
-// attemptOn is ExclusiveAttempt with the bound of each lease statement on c, as exclusiveOn has
-// it, and the body of Exclusive as well: Exclusive is an attempt whose pass always completes.
 func attemptOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) bool) Outcome {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
@@ -220,12 +218,6 @@ func attemptOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases L
 		return NotRun
 	}
 	if !completed {
-		// The pass ran and reports that it did not do the work of its period, so what it did is a
-		// part of a pass and not one, as with a pass shutdown cut short: the period is left
-		// unserved, and the next attempt inside it, whichever process makes it, runs the pass
-		// again. A record here would hold every process off for the whole period over work that
-		// is not done. The line says so, with the due and the period the attempt fell in, so the
-		// attempts that were repeated are findable beside the one that served the period.
 		logTo(logger).Info("dispatch duty: leased pass incomplete; its period is left unserved", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return Incomplete
 	}

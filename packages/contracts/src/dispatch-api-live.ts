@@ -74,7 +74,6 @@ export interface AgentLiveView {
  *  may not read alike, `NOT_FOUND`; a build that predates the view refuses it `INVALID_FRAME`. */
 export interface BacklinkCountLiveView {
   readonly kind: "backlink_count";
-  /** The issue's key. */
   readonly issue: string;
 }
 export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView | BacklinkCountLiveView;
