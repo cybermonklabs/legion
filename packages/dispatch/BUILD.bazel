@@ -1074,7 +1074,7 @@ _MULTIPROCESS_DATA = _BUILT_DATA + [
     "//packages/contracts:dist",
 ]
 
-_MULTIPROCESS_RUNFILES = {
+_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
@@ -1144,7 +1144,7 @@ _MULTIPROCESS_PHASES = [
         command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"] + args,
         data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
-        env = _MULTIPROCESS_RUNFILES | ({
+        env = _BUILT_RUNFILES | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         } if phase.startswith("two_builds_") else {}),
         env_inherit = _SEALED_BROWSER_ENV,
@@ -1212,7 +1212,7 @@ bun_script_test(
         _MULTIPROCESS_RELEASE,
     ],
     directory = "packages/dispatch",
-    env = _MULTIPROCESS_RUNFILES | {
+    env = _BUILT_RUNFILES | {
         "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
         "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
     },
@@ -1317,115 +1317,76 @@ bun_script_test(
     ],
 )
 
+genrule(
+    name = "layout_postgres_template",
+    srcs = [
+        ":web_dist",
+        "//packages/envoy:dispatch_e2e_binaries",
+    ],
+    outs = ["layout-postgres.tar"],
+    cmd = " ".join([
+        "bash $(location e2e/build-layout-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
+        '"$(location :web_dist)"',
+        '"$@"',
+    ]),
+    tools = [
+        "e2e/build-layout-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+)
+
 _LAYOUT_DATA = _BUILT_DATA + [
     _RUN_IDENTITY_DATA,
     "e2e/layout-shard-run.sh",
     ":e2e_harness_data",
+    ":layout_postgres_template",
+    "//packages/contracts:dist",
 ] + E2E_LAYOUT_SPECS
 
-bun_script_test(
-    name = "e2e_layout_shard_1",
-    size = "medium",
-    before = _HOST_BROWSER_BEFORE,
-    command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
-        "e2e/layout-shard-run.sh",
-        "--shard=1/3",
-        "--project=chromium-layout",
-    ],
-    data = _LAYOUT_DATA,
-    deadline = 285,
-    directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-lane:layout",
-        "e2e-shard:1",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS,
-)
+_LAYOUT_SHARDS = 26
 
-bun_script_test(
-    name = "e2e_layout_shard_2",
-    size = "medium",
-    before = _HOST_BROWSER_BEFORE,
-    command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
-        "e2e/layout-shard-run.sh",
-        "--shard=2/3",
-        "--project=chromium-layout",
-    ],
-    data = _LAYOUT_DATA,
-    deadline = 285,
-    directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-lane:layout",
-        "e2e-shard:2",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS,
-)
-
-bun_script_test(
-    name = "e2e_layout_shard_3",
-    size = "medium",
-    before = _HOST_BROWSER_BEFORE,
-    command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
-        "e2e/layout-shard-run.sh",
-        "--shard=3/3",
-        "--project=chromium-layout",
-    ],
-    data = _LAYOUT_DATA,
-    deadline = 285,
-    directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-lane:layout",
-        "e2e-shard:3",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS,
-)
+[
+    bun_script_test(
+        name = "e2e_layout_shard_%d" % shard,
+        size = "small",
+        command = [_RUN_IDENTITY] + _BUILT + [
+            "e2e/layout-shard-run.sh",
+            "--shard=%d/%d" % (shard, _LAYOUT_SHARDS),
+            "--project=chromium-layout",
+        ],
+        data = _LAYOUT_DATA,
+        deadline = 59,
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+        },
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = API_GENERATED,
+        tags = [
+            "browser",
+            "cpu:16",
+            "e2e-lane:layout",
+            "e2e-shard:%d" % shard,
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for shard in range(
+        1,
+        _LAYOUT_SHARDS + 1,
+    )
+]
 
 test_suite(
     name = "e2e_layout",
-    tests = [
-        ":e2e_layout_shard_1",
-        ":e2e_layout_shard_2",
-        ":e2e_layout_shard_3",
-    ],
+    tests = [":e2e_layout_shard_%d" % shard for shard in range(
+        1,
+        _LAYOUT_SHARDS + 1,
+    )],
 )
 
 filegroup(
