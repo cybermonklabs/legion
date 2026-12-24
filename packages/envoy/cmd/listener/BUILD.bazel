@@ -265,6 +265,7 @@ go_binary(
     name = "listener_test_default",
     embed = [":listener_lib"],
     race = "off",
+    visibility = ["//packages/envoy/cmd/envoy-probe:__pkg__"],
 )
 
 # keep
