@@ -40,6 +40,7 @@ harness_test(
         "change-base.sh",
         "size_ratchet.py",
         "size_ratchet_test.py",
+        "//:.github/scripts/ci-effective-test-timeouts.py",
     ],
 )
 
