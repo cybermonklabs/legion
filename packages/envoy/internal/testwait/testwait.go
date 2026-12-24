@@ -14,42 +14,7 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// Margin is how long before the test binary's deadline a wait of this package gives up
-// (GiveUpAt, MainGiveUpAt; Eventually keeps its own end): the time the failing test's cleanups,
-// each later wait of the test (which then fails at once) and the test's report have before go
-// test's alarm panics the binary, which prints no running test's log. It is a quarter
-// (marginShare) of the binary's budget, the span from the process's start to its deadline, and at
-// most marginCap, which a binary with no deadline (-timeout 0) takes too. So a short binary keeps
-// most of its budget for its waits, while a long one keeps 30 s for its cleanups and its failure.
-// A budget already exhausted at the process's start leaves no margin. The deadline
-// is the one go test's alarm rings at (Run's, else -test.timeout counted from the process's
-// start), or bazel/sh/deadline.sh's outer deadline (LEGION_DEADLINE_END) where that comes first.
-// The first call reckons it, parsing the flags if they are not parsed yet, and every later call in
-// the binary answers the same.
-func Margin() time.Duration { return margin() }
-
-const (
-	marginCap   = 30 * time.Second
-	marginShare = 4
-)
-
-var margin = sync.OnceValue(func() time.Duration {
-	if !flag.Parsed() {
-		flag.Parse()
-	}
-	return marginBefore(shared.ByOuterDeadline(flagDeadline()))
-})
-
-func marginBefore(deadline time.Time, bounded bool) time.Duration {
-	if !bounded {
-		return marginCap
-	}
-	return marginOf(deadline.Sub(started))
-}
-
-func marginOf(budget time.Duration) time.Duration {
-	return min(marginCap, max(budget, 0)/marginShare)
-}
+const marginCeiling = 30 * time.Second
 
 const pace = 10 * time.Millisecond
 
@@ -68,7 +33,7 @@ func Eventually(t testing.TB, what string, holds func() bool) {
 
 func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
 	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
-	if deadline, bounded := Deadline(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
+	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
 		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, shared.DeadlineLess(eventuallySpare)
 	}
 	return end, when, description
@@ -238,25 +203,14 @@ func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T 
 }
 
 func GiveUpAt(t testing.TB) (time.Time, bool) {
-	return lessMargin(Deadline(t))
-}
-
-// Deadline is t's real deadline, with no margin taken off: the earliest of t's own, the one go
-// test's alarm rings at and bazel/sh/deadline.sh's outer deadline (LEGION_DEADLINE_END), which
-// also bounds a TestMain's setup before Run sets that alarm. A caller that keeps a spare of its own
-// counts it back from here, so it cannot wait past the wrapper that ends the binary.
-func Deadline(t testing.TB) (time.Time, bool) {
-	return shared.ByOuterDeadline(deadlineOf(t))
+	return lessMargin(deadlineOf(t))
 }
 
 func deadlineOf(t testing.TB) (time.Time, bool) {
-	deadline, bounded := flagDeadline()
 	if named, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
-		if testDeadline, set := named.Deadline(); set && (!bounded || testDeadline.Before(deadline)) {
-			return testDeadline, true
-		}
+		return named.Deadline()
 	}
-	return deadline, bounded
+	return flagDeadline()
 }
 
 func Context(t testing.TB) context.Context {
@@ -413,7 +367,10 @@ func expiryAt(end time.Time, bounded bool) (<-chan time.Time, func() bool) {
 }
 
 func MainGiveUpAt() (time.Time, bool) {
-	return lessMargin(MainDeadline())
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	return lessMargin(flagDeadline())
 }
 
 func MainDeadline() (time.Time, bool) {
@@ -423,6 +380,10 @@ func MainDeadline() (time.Time, bool) {
 	return shared.ByOuterDeadline(flagDeadline())
 }
 
+func DeadlineGivingUpAt(end time.Time) time.Time {
+	return end.Add(Margin())
+}
+
 func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	if !bounded {
 		return time.Time{}, false
@@ -430,23 +391,41 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline.Add(-Margin()), true
 }
 
+// Margin is how long before the test binary's deadline a wait gives up, and so what its test keeps
+// for its cleanup to end and report: 30 s, or a quarter of the binary's -test.timeout where that is
+// shorter, so a 60-second test's binary keeps three quarters of its time for its waits.
+func Margin() time.Duration {
+	if span, ok := timeoutFlag(); ok && span/4 < marginCeiling {
+		return span / 4
+	}
+	return marginCeiling
+}
+
 func flagDeadline() (time.Time, bool) {
 	if at, set := shared.AlarmDeadline(); set {
 		return at, true
 	}
-	timeout := flag.Lookup("test.timeout")
-	if timeout == nil {
-		return time.Time{}, false
-	}
-	getter, ok := timeout.Value.(flag.Getter)
+	span, ok := timeoutFlag()
 	if !ok {
 		return time.Time{}, false
 	}
+	return started.Add(span), true
+}
+
+func timeoutFlag() (time.Duration, bool) {
+	timeout := flag.Lookup("test.timeout")
+	if timeout == nil {
+		return 0, false
+	}
+	getter, ok := timeout.Value.(flag.Getter)
+	if !ok {
+		return 0, false
+	}
 	span, ok := getter.Get().(time.Duration)
 	if !ok || span <= 0 {
-		return time.Time{}, false
+		return 0, false
 	}
-	return started.Add(span), true
+	return span, true
 }
 
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)

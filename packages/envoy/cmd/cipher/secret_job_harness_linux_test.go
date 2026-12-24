@@ -166,11 +166,11 @@ func (s *promptShell) waitFrom(from int, wants ...string) (string, int) {
 }
 
 func helperTimeout(t *testing.T) string {
-	deadline, ok := testwait.GiveUpAt(t)
+	deadline, ok := t.Deadline()
 	if !ok {
 		return ""
 	}
-	return " -test.timeout=" + max(time.Until(deadline), time.Millisecond).String()
+	return " -test.timeout=" + max(time.Until(deadline)-waitMargin(), time.Millisecond).String()
 }
 
 func (s *promptShell) start(wrapper bool, background bool) bool {

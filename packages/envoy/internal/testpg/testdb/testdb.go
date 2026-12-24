@@ -295,7 +295,15 @@ func connectTimeout(end time.Time, bounded bool) string {
 const NoDeadlineConnectTimeout = 2 * time.Minute
 
 func ConnectEnd(t testing.TB) (time.Time, bool) {
-	return testwait.GiveUpAt(t)
+	named, ok := t.(interface{ Deadline() (time.Time, bool) })
+	if !ok {
+		return time.Time{}, false
+	}
+	deadline, bounded := named.Deadline()
+	if !bounded {
+		return time.Time{}, false
+	}
+	return deadline.Add(-testwait.Margin()), true
 }
 
 func TimeoutUntil(end time.Time) time.Duration {

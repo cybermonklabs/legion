@@ -19,10 +19,9 @@ func TestTheTemplateDropsEndByTheirDeadlineWhenTheServerNeverAnswers(t *testing.
 	deadline := time.Now().Add(time.Second)
 	dropped := make(chan error, 1)
 	go func() { dropped <- dropTemplates(admin, names, deadline) }()
-	late := testwait.Margin() / 2
-	err, returned := testwait.Within(dropped, time.Until(deadline.Add(late)))
+	err, returned := testwait.Within(dropped, time.Until(deadline.Add(testwait.Margin()/2)))
 	if !returned {
-		t.Fatalf("the drops on a server that never answers had not returned %s past their deadline: they wait past it", late)
+		t.Fatalf("the drops on a server that never answers had not returned %s past their deadline: they wait past it", testwait.Margin()/2)
 	}
 	if err == nil {
 		t.Fatal("the drops on a server that never answers returned no error")

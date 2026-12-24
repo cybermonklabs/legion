@@ -590,19 +590,27 @@ func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 		select {
 		case <-closed:
 		case <-guard.C:
-			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPast(testwait.Margin()))
+			t.Fatalf("storetest: every connection of %s had not come back at the hang guard, %s past the connect end, so a connection was never given back and the pool did not close", what, hangGuardPastEnd())
 		}
 	})
 }
 
+// hangGuardMargin is the most a hang guard leaves before go test's alarm (the binary's deadline),
+// for the failure it reports and the cleanups after it: hangGuardMargin, or half of testwait's
+// Margin where that is shorter, so the guard is always past the connect end.
 const hangGuardMargin = 5 * time.Second
 
-func hangGuardAt(end time.Time) time.Time {
-	return end.Add(hangGuardPast(testwait.Margin()))
+// hangGuardPastEnd is how long past the connect end (testdb.ConnectEnd) the hang guard is.
+func hangGuardPastEnd() time.Duration {
+	return testwait.Margin() - min(hangGuardMargin, testwait.Margin()/2)
 }
 
-func hangGuardPast(margin time.Duration) time.Duration {
-	return margin - min(hangGuardMargin, margin/4)
+// hangGuardAt is the moment a wait past the connect end (end, testdb.ConnectEnd) gives up: past
+// that end the shared wait cannot serve, since it gives up there itself, so such a wait runs until
+// the binary's deadline less what the hang guard leaves (hangGuardMargin). Only a call that never
+// returns reaches it: a guard against a hang, never a bound a row proves.
+func hangGuardAt(end time.Time) time.Time {
+	return end.Add(hangGuardPastEnd())
 }
 
 // AwaitStopped waits, in a cleanup, for done, closed when a goroutine the test started has
@@ -623,7 +631,7 @@ func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
 	select {
 	case <-done:
 	case <-guard.C:
-		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, hangGuardPast(testwait.Margin()))
+		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, hangGuardPastEnd())
 	}
 }
 

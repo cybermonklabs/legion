@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+// CleanupShare is a third of Margin: what a test's cleanup gives one process or goroutine to end
+// after the test stopped it.
 func CleanupShare() time.Duration { return Margin() / 3 }
 
 func UntilGiveUp(t *testing.T) time.Duration {
