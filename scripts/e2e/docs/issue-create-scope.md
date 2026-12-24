@@ -52,7 +52,7 @@ Such a run shows those parts and never records `v-issue-create-scope`: the check
 | (e) | `fixed-session` | `scope-create-9-fresh-v1` and `scope-create-9-fresh-v2` fail with `403 ISSUE_CREATE_SCOPE_REQUIRED`, but (4) still succeeds |
 | (f) | `apply-caller-create-scope` | `inline-view-created` fails when Dispatch refuses to create the view |
 
-The [build-graph checks](control-patches.md) apply and compile each patch independently of the live proof.
+Of these patches only `fixed-session` and `pod-name` have a [build-graph check](control-patches.md), which applies and compiles the patch independently of the live proof.
 
 ## What stands in for production
 
