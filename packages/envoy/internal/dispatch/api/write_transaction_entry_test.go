@@ -32,7 +32,7 @@ var rawWriteExceptions = map[guardSite]string{
 	{"processes", "deregister"}:                 "Registration.Deregister passes the registry's own pool, which deletes the process's admission row and its rows in the registration tables at shutdown.",
 	{"textversions", "filler.batch"}:            "Leases().For reserves a connection budget for the background keyword backfill; its batches are not request writes.",
 	{"textversions", "filler.sweep"}:            "The spec vector pass narrows replaced issue versions in batches of its own: in a serving process between the keyword fill's passes, on its leased pool, and from SweepToEnd in tests; never inside a request.",
-	{"textversions", "filler.restoreTx"}:        "The keyword-versions-restore command writes narrowed rows whole again in batches of its own, outside any request.",
+	{"textversions", "filler.restoreTx"}:        "The keyword-versions-restore command writes narrowed rows whole again on store.Pool through the classed type, in batches of its own, outside any request.",
 }
 
 func TestEveryWriteTransactionComesFromTheType(t *testing.T) {
