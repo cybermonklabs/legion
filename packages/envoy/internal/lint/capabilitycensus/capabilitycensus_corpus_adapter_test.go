@@ -101,7 +101,10 @@ func (table corpusTable) census(pins string) Census {
 	}
 	census.Contexts = entries(table.contexts)
 	census.Rewrites = siteEntries(table.rewrites)
-	census.WriterReads = entries(table.writerReads)
+	census.WriterReads = make(map[string]WriterRead, len(table.writerReads))
+	for name, entry := range table.writerReads {
+		census.WriterReads[name] = WriterRead{Reason: entry.reason, Code: entry.code, Beneath: entry.beneath}
+	}
 	return census
 }
 
