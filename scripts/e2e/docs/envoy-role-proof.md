@@ -146,7 +146,7 @@ A bubble the walk cannot see cannot be judged, so three more are findings:
   It reaches them when it, or a body it reaches through its direct calls, the function values it names and the calls that reach's fixpoint resolved, calls one or names one as a value.
   So a table entry of type `func(*testing.T)` whose body calls `synctest.Test`, called through a value the walk cannot see, is a finding, though its type is neither of `synctest`'s signatures.
 
-A call outside a bubble that does not resolve because one of its callees is a repository function whose body the walk cannot enter, such as one written in assembly, is a finding of this row too, since what it reaches cannot be judged, unless the boundary row lists it or it may start a bubble the walk cannot see.
+A call outside a bubble that does not resolve because one of its callees is a repository function whose body the walk cannot enter, such as one written in assembly, or that hands such a function to code that may call it, is a finding of this row too, since what it reaches cannot be judged, unless the boundary row lists it or it may start a bubble the walk cannot see.
 
 A socket operation is a call of a function or method outside the repository, by its package, receiver type and name:
 
@@ -347,7 +347,7 @@ Where these rules are silent, the inventory reads code as follows:
   So a goroutine, a deferred call and a `t.Run` or `t.Cleanup` callback run where they are handed out.
   Its parameters hold what code outside passes, which the walk cannot see, except that a NATS value a NATS call passes it belongs to that call's connections.
   Its receiver holds what the method value or the conversion that handed it out was taken from.
-  A repository function whose body the walk cannot enter, such as one written in assembly, handed out this way, as a bubble's callback, a candidate for one or otherwise, is a fault of the runner: the run stops with exit 2 and a `runner defect:` line, since no row can judge what it runs.
+  A repository function whose body the walk cannot enter, such as one written in assembly, handed out this way is a finding the base cannot exempt, since no row can judge what it runs: as a bubble's callback, a key of the clock row in that bubble, and otherwise a finding of the clock row at the call that hands it out, `<call>: hands <function>, a repository function whose body the walk cannot enter, to code that may call it`.
 
 - Another test or `TestMain` can leave a value in a package-level variable.
   The binary's fixpoint holds the stores of every body that can run in the binary, so a walk sees such a value.
@@ -417,7 +417,7 @@ A key the base holds fails its row however many occurrences the base holds, with
 
 - a call that does not resolve, or a bubble whose callback the walk cannot see, where code the range adds or alters assigns a value to the place the call reads the value it calls through, or passes a value as an argument to a repository parameter that flows to that place: code the finding's own fixpoint holds, or, for a place of shared package state, code the test binary's fixpoint holds;
 
-- a call that does not resolve because one of its callees is a repository function whose body the walk cannot enter, which is a fault of the runner;
+- a call that does not resolve because one of its callees is a repository function whose body the walk cannot enter, or that hands such a function to code that may call it, as a bubble's callback or otherwise, which is a fault of the runner;
 
 - a test that reaches real NATS in a package whose logic status cannot be read.
 

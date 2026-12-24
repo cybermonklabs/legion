@@ -53,10 +53,11 @@ type binary struct {
 // consulted. A state above the base adds objects to nodes and callees to sites over the base's, so
 // the read stands for a state whose layers above the base hold none of them.
 type baseRead struct {
-	read  *bodyRead
-	base  *state
-	nodes []*node
-	sites []*callSite
+	read    *bodyRead
+	base    *state
+	nodes   []*node
+	sites   []*callSite
+	holders []*funcNode
 }
 
 func (br baseRead) stands(s *state) bool {
@@ -68,6 +69,11 @@ func (br baseRead) stands(s *state) bool {
 		}
 		for _, site := range br.sites {
 			if len(l.callees[site]) > 0 || l.calleeless[site] {
+				return false
+			}
+		}
+		for _, holder := range br.holders {
+			if len(l.handed[holder]) > 0 {
 				return false
 			}
 		}
@@ -256,10 +262,11 @@ func (b *binary) prepareTestFixpoints() {
 func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead {
 	reads := make(map[*funcNode]baseRead, len(bodies))
 	for _, fn := range bodies {
-		track := &consulted{nodes: map[*node]bool{}, sites: map[*callSite]bool{}}
+		track := &consulted{nodes: map[*node]bool{}, sites: map[*callSite]bool{}, holders: map[*funcNode]bool{}}
 		view := &state{p: base.p, bin: b, parent: base, track: track}
 		read := newReader(view).body(fn)
-		reads[fn] = baseRead{read: read, base: base, nodes: slices.Collect(maps.Keys(track.nodes)), sites: slices.Collect(maps.Keys(track.sites))}
+		reads[fn] = baseRead{read: read, base: base, nodes: slices.Collect(maps.Keys(track.nodes)), sites: slices.Collect(maps.Keys(track.sites)),
+			holders: slices.Collect(maps.Keys(track.holders))}
 	}
 	return reads
 }

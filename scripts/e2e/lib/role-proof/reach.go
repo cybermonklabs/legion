@@ -331,6 +331,21 @@ func (r *reader) body(fn *funcNode) *bodyRead {
 		for _, site := range t.calls {
 			r.s.classify(site, &read.items, &read.bubbles, &read.unresolved)
 		}
+		for _, h := range r.s.handedBy(fn) {
+			if h.via != nil && slices.ContainsFunc(read.bubbles, func(b bubbleStart) bool { return b.site == h.via }) {
+				continue
+			}
+			const reason = "a repository function whose body the walk cannot enter"
+			it := item{kind: kindUnresolved, callee: h.fn.FullName(), reason: reason, defect: true, call: h.via, in: fn.holder()}
+			if h.via != nil {
+				it.pos, it.site = h.via.call.Pos(), h.via.call.Pos()
+				it.text = fmt.Sprintf("%s: hands %s, %s, to code that may call it", h.via.callExpr(), h.fn.FullName(), reason)
+			} else {
+				it.pos, it.site = fn.decl.Pos(), fn.decl.Pos()
+				it.text = fmt.Sprintf("%s hands %s, %s, to code that may call it", fn.name(r.s.p.fset), h.fn.FullName(), reason)
+			}
+			read.items = append(read.items, heldItem{it, fn})
+		}
 		return read
 	})
 }
@@ -366,6 +381,8 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 			case objFunc:
 				if body := s.p.decls[o.fn]; body != nil {
 					queue = append(queue, body)
+				} else if s.p.inRepo(o.fn.Pkg()) {
+					unseen = append(unseen, o.fn.FullName()+", a repository function whose body the walk cannot enter")
 				} else if label := r.s.p.socketOp(o.fn); label != "" {
 					it := item{kind: kindSocket, pos: b.pos, text: label, in: in, site: b.pos, callee: o.fn.FullName()}
 					read.items = append(read.items, heldItem{it, nil})
@@ -382,7 +399,8 @@ func (r *reader) bubble(b bubbleStart) *bubbleRead {
 			const cannotSee = "its callback is a value the walk cannot see, so it cannot see what runs in the bubble: "
 			text := b.site.callExpr() + ": " + cannotSee + unseen[0]
 			for _, why := range reasonKeys(unseen) {
-				read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.pos, callee: b.expr, reason: cannotSee + why, call: b.site, callback: true}, b.holder})
+				read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.pos, callee: b.expr, reason: cannotSee + why, call: b.site, callback: true,
+					defect: strings.HasSuffix(why, "a repository function whose body the walk cannot enter")}, b.holder})
 			}
 		}
 		seen := map[*funcNode]bool{}
