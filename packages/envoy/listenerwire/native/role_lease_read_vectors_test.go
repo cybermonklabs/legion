@@ -135,12 +135,13 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 		"no lease with a holder":             {Result: native.LeaseResultNoLease, Holder: holder},
 		"no lease with an epoch pair":        {Result: native.LeaseResultNoLease, HolderGeneration: 2, HolderEpoch: 8},
 		"no lease with a serving side":       {Result: native.LeaseResultNoLease, ServingSide: native.ServingRoleService},
-		"a holder whose session is no id":    {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses.a", HolderState: native.HolderLive}, ServingSide: native.ServingListener},
-		"a client instance id past 64":       {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses_a", ClientInstanceID: strings.Repeat("a", native.PresenceClientInstanceIDMaxBytes+1), HolderState: native.HolderLive}, ServingSide: native.ServingListener},
-		"a holder with no holder state":      {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses_a"}, ServingSide: native.ServingListener},
+		"a holder whose session is no id":    {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses.a", HolderState: native.HolderLive}, HolderGeneration: 1, ServingSide: native.ServingListener},
+		"a client instance id past 64":       {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses_a", ClientInstanceID: strings.Repeat("a", native.PresenceClientInstanceIDMaxBytes+1), HolderState: native.HolderLive}, HolderGeneration: 1, ServingSide: native.ServingListener},
+		"a holder with no holder state":      {Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses_a"}, HolderGeneration: 1, ServingSide: native.ServingListener},
+		"a lease at holder generation 0":     {Result: native.LeaseResultLease, Holder: holder, ServingSide: native.ServingListener},
 		"a vacant lease with no side":        {Result: native.LeaseResultLease, HolderGeneration: 2, HolderEpoch: 8},
 		"an unknown result":                  {Result: "expired"},
-		"an epoch past the largest JSON one": {Result: native.LeaseResultLease, HolderEpoch: native.JSONSequenceMax + 1, ServingSide: native.ServingListener},
+		"an epoch past the largest JSON one": {Result: native.LeaseResultLease, HolderGeneration: 1, HolderEpoch: native.JSONSequenceMax + 1, ServingSide: native.ServingListener},
 	} {
 		if raw, err := native.EncodeRoleLeaseRead(bad); err == nil {
 			t.Errorf("EncodeRoleLeaseRead of %s = %s, want a refusal", name, raw)

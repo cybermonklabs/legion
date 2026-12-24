@@ -445,6 +445,16 @@
       "refused": true
     },
     {
+      "name": "a held lease at holder_generation 0, a generation the role service never sets",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\"},\"holder_generation\":0,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a vacant lease at holder_generation 0",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_generation\":0,\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
       "name": "a no_lease answer carrying a holder",
       "read": "{\"protocol\":1,\"result\":\"no_lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\"}}",
       "refused": true
