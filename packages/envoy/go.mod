@@ -26,6 +26,7 @@ require (
 	github.com/aws/smithy-go v1.28.6
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/docker/docker v28.5.2+incompatible
+	github.com/docker/go-connections v0.6.0
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/go-logr/logr v1.4.4
 	github.com/go-logr/stdr v1.2.2
@@ -114,7 +115,6 @@ require (
 	github.com/cpuguy83/dockercfg v0.3.2 // indirect
 	github.com/dgraph-io/ristretto v0.2.0 // indirect
 	github.com/distribution/reference v0.6.0 // indirect
-	github.com/docker/go-connections v0.6.0 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/dylibso/observe-sdk/go v0.0.0-20240828172851-9145d8ad07e1 // indirect
@@ -224,6 +224,12 @@ require (
 //   Doc.OnGuardedRefused, reaches every peer once, and drains the ordinary parked structs it
 //   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
 //   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
+// - Server.OnPeerSend's hook decides when each message to a peer goes: a message waits until the
+//   channel the hook returns closes, held messages keep their order and only awareness, Pong and
+//   Auth pass them, every close path drops them, and a panic in the hook closes the peer with 4205
+//   (internal/dispatch/docs/send_hold.go). Server.AnswerParkedNotApplied answers 0 a frame whose
+//   apply leaves part of it past the store, and Server.ResyncPeer asks a peer for its state again
+//   (internal/dispatch/docs/parked_resync.go).
 // - Under Server.AnswerOnceStored, a frame is answered 1 only once every commit the room made
 //   before the answer was decided is stored, numbered from the document's update log under its
 //   lock; a frame that only parks is answered as one that commits nothing. The update log also

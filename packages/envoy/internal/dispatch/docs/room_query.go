@@ -31,7 +31,6 @@ const (
 const (
 	roomQueryWait  = 500 * time.Millisecond
 	roomShareLimit = 64 << 10
-	roomFlushPoll  = 2 * time.Millisecond
 )
 
 type roomQuery struct {
@@ -448,15 +447,21 @@ func awaitStored(ctx context.Context, instance *roomInstance, classes []*queuedC
 	if instance == nil || len(classes) == 0 {
 		return nil
 	}
-	ticker := time.NewTicker(roomFlushPoll)
-	defer ticker.Stop()
 	for {
-		listed := instance.unstoredUpdates()
-		if !slices.ContainsFunc(classes, func(class *queuedClass) bool { return slices.Contains(listed, class) }) {
+		instance.unstoredMu.Lock()
+		listed := slices.ContainsFunc(classes, func(class *queuedClass) bool {
+			return slices.Contains(instance.unstored, class) || slices.Contains(instance.parked, class)
+		})
+		var wake <-chan struct{}
+		if listed {
+			wake = instance.delivery.stored.wait()
+		}
+		instance.unstoredMu.Unlock()
+		if !listed {
 			return nil
 		}
 		select {
-		case <-ticker.C:
+		case <-wake:
 		case <-ctx.Done():
 			return ctx.Err()
 		}

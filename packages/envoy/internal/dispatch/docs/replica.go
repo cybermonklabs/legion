@@ -26,6 +26,7 @@ type roomRendering struct {
 	delivered uint64
 	classify  drainClassifier
 	cursor    *roomCursor
+	instance  *roomInstance
 	sizeHolds *heldSizes
 
 	rendering *layoutRendering
@@ -327,6 +328,10 @@ type commitHooks struct {
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	r.seq++
+	if r.instance != nil {
+		r.instance.delivery.committed.Store(r.seq)
+		r.instance.noteCommit(txn, view)
+	}
 	note := &commitNote{seq: r.seq}
 	moved := false
 	fragment := r.fragment
@@ -1079,17 +1084,19 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 		// The kind of the commit at seq, which the note could not tell: its own transaction
 		// had committed by then, and only the logged entry says what the commit parked.
 		r.kindForLiveWrite(seq, len(entry.Parked) > 0)
-		if r.classify == nil || (seq == 0 && len(entry.Parked) == 0) {
-			continue
+		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
+			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
+			target := &through
+			if seq > split {
+				target = &after
+			}
+			target.settles = target.settles || settled
+			target.changed = target.changed || credited
+			target.local = target.local || made
 		}
-		settled, credited, made := r.classify(entry, seq, contentChanged, asks)
-		target := &through
-		if seq > split {
-			target = &after
+		if seq != 0 {
+			r.instance.classifiedThrough(seq)
 		}
-		target.settles = target.settles || settled
-		target.changed = target.changed || credited
-		target.local = target.local || made
 	}
 	return through, after
 }

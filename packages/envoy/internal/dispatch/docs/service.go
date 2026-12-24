@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
@@ -42,8 +43,28 @@ import (
 var (
 	ErrIssueClosed        = errors.New("issue is closed")
 	ErrServiceUnavailable = errors.New("document service unavailable")
-	errRoomReloading      = fmt.Errorf("%w: the document's room is reloading", ErrServiceUnavailable)
+	// ErrEarlierPageRefused refuses a write of text from an earlier page (webcaps.EarlierPage) to a
+	// document whose count of deletes is above 0: the page's code cannot see a delete, so its text
+	// can predate one. Nothing is written, and the page keeps what it sent. The page reads
+	// EarlierPageRefusedMessage.
+	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
+	// ErrDocumentDeletedSinceRead refuses a write of caller content made at a count of deletes
+	// other than the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
+	// document has been deleted since the caller read the text it wrote against, and maybe
+	// restored, so the write can carry what the delete took away. Nothing is written, and the
+	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage.
+	ErrDocumentDeletedSinceRead = errors.New("the write was refused: the document has been deleted since its text was read")
+	errRoomReloading            = fmt.Errorf("%w: the document's room is reloading", ErrServiceUnavailable)
 )
+
+// EarlierPageRefusedMessage is what an earlier page reads, beside EARLIER_PAGE_REFUSED, when its
+// write of text, or its document socket, is refused for a document deleted since
+// (ErrEarlierPageRefused).
+const EarlierPageRefusedMessage = "This page was built before a document could be deleted and restored, and this document has been deleted since: nothing was written. Reload the page; what you typed stays in this browser."
+
+// DocumentDeletedSinceReadMessage is what a caller reads, beside DOCUMENT_DELETED_SINCE_READ, when
+// its write is refused for a document deleted since it read the text (ErrDocumentDeletedSinceRead).
+const DocumentDeletedSinceReadMessage = "This document has been deleted since the text this change was made on was read, and may have been restored: nothing was written. Read the document again and make the change on what it holds now."
 
 const maxSettleFailures = 3
 
@@ -62,33 +83,37 @@ type Deps struct {
 	Identity               identity.Identity
 	Origins                text.Origins
 	Settle                 time.Duration
-	SettlementResumePeriod time.Duration
 	MarkWait               time.Duration
 	UnrecordedMarkTTL      time.Duration
 	MaxLiveRooms           int
 	MaxDocConnections      int
 	DeferBlockIndexBlocks  int
 	TestHooks              bool
+	SafeDeleteHooks        *safedeletehooks.Switches
 	EditNoticeQuiet        time.Duration
 	ShutdownDrainDeadline  clock.Deadline
 	PeerWriteDeadline      clock.Deadline
 	CloseFrameDeadline     clock.Deadline
+	StoreDeliveryLimit     time.Duration
+	PeerWriteQueueBytes    int64
 	RoomQueryDeadline      clock.Deadline
 	Clock                  clock.Clock
 	BuildCommit            string
 	RoomIdleTimeout        time.Duration
 	CloseMargin            time.Duration
 	Logger                 *slog.Logger
+	SettlementResumePeriod time.Duration
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
 }
 
+// a settlement reads (storeParkedEntry). AppendRoomUpdatesTx appends such a run inside a durable
 type VersionedStore interface {
 	persistence.VersionedPersistence
 	AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error)
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
-	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
+	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
@@ -171,8 +196,10 @@ type Service struct {
 	afterRoomClosePinned        func(room string)
 	afterRoomClosed             func(room string)
 	beforeFailedEviction        func(room string)
+	awaitingCloseFrames         func(room string)
 	beforeRefusedAppendClose    func(room string)
 	beforeParkedAppend          func(room string)
+	awaitingParkedAppends       func()
 	betweenCloseSnapshotReads   func(room string)
 	settlementWoke              func(room string)
 	admissionRendered           func(room string)
@@ -193,10 +220,10 @@ type Service struct {
 	now                         func() time.Time
 	settles                     duty.Work
 	evictions                   duty.Work
+	parkedAppends               duty.Work
 	refusals                    duty.Work
 	pageApplies                 sync.Map
 	pageCheckJudged             func(crdt.InsertedItem)
-	beforePeerApply             func(room string)
 	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
 	gateMu                      sync.Mutex
 	nextSettleTimer             atomic.Uint64
@@ -229,9 +256,12 @@ type Service struct {
 	schemaSwitches              atomic.Uint64
 	residentBytes               atomic.Int64
 	appendFigures               roomAppendFigures
+	holdTimings                 holdTimings
 	settlementWakeups           atomic.Uint64
 	warmingAppends              atomic.Bool
 	hooks                       *testHooks
+	safeDeleteHooks             *safedeletehooks.Switches
+	storeDelivery               time.Duration
 	compactions                 *compactionQueue
 	processID                   string
 	roomSyncSender              *roomSyncSender
@@ -240,6 +270,7 @@ type Service struct {
 	roomQueries                 *roomQueries
 	hostname                    string
 	logger                      *slog.Logger
+	beforePeerApply             func(room string)
 }
 
 func (s *Service) log() *slog.Logger {
@@ -309,6 +340,7 @@ type suppressSlot struct {
 	discarded bool
 	consumed  bool
 	committed []byte
+	instance  *roomInstance
 }
 
 type identityClosureOrigin struct{ slot *suppressSlot }
@@ -379,12 +411,17 @@ func (s *Service) applySuppressed(ctx context.Context, room string, want *crdt.D
 
 func (s *Service) finishSuppressedPersistence(slot *suppressSlot, update []byte) {
 	s.suppressMu.Lock()
-	defer s.suppressMu.Unlock()
 	if slot.canceled || slot.update != nil {
+		s.suppressMu.Unlock()
 		return
 	}
 	slot.update = append([]byte(nil), update...)
 	close(slot.ready)
+	took := slot.instance
+	s.suppressMu.Unlock()
+	if took != nil {
+		took.unlistRepair(slot)
+	}
 }
 
 func (s *Service) discardSuppressedPersistence(room string, slots ...*suppressSlot) {
@@ -590,6 +627,8 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		safeDeleteHooks:   deps.SafeDeleteHooks,
+		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -630,12 +669,13 @@ func New(deps Deps) *Service {
 	srv.Logger = deps.Logger
 	srv.PersistCoalesceWindow = -1
 	srv.AnswerOnceStored = true
+	srv.AnswerParkedNotApplied = true
 	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
 	srv.MaxPendingItems = service.maxPendingItems
 	srv.MaxMessageBytes = maxMessageBytes
 	srv.PeerWriteQueueSize = peerWriteQueueFrames
-	srv.PeerWriteQueueBytes = peerWriteQueueBytes
+	srv.PeerWriteQueueBytes = cmp.Or(deps.PeerWriteQueueBytes, peerWriteQueueBytes)
 	srv.PeerWriteTimeout = socketWriteTimeout(deps.PeerWriteDeadline, peerWriteTimeout)
 	srv.CloseFrameTimeout = socketWriteTimeout(deps.CloseFrameDeadline, 0)
 	srv.RoomIdleTimeout = deps.RoomIdleTimeout
@@ -656,6 +696,8 @@ func New(deps Deps) *Service {
 	srv.OnTokenAuthContext = service.authorizeSchemaVersion
 	srv.OnInject = service.allowInject
 	srv.OnPeerUpdate = service.onPeerUpdate
+	srv.OnPeerSend = service.onPeerSend
+	srv.OnPeerJoin = service.joinDelivery
 	srv.OnLoadDocument = service.onLoadDocument
 	srv.OnRoomReady = service.onRoomReady
 	srv.OnFirstPeer = service.takeUpSettlementRoom
@@ -678,22 +720,23 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 }
 
 type RoomFigures struct {
-	ResidentRooms      int64             `json:"resident_rooms"`
-	RoomRecords        int               `json:"room_records"`
-	Connections        int64             `json:"connections"`
-	PendingUpdates     int               `json:"pending_updates"`
-	PendingUpdateBytes int               `json:"pending_update_bytes"`
-	DurableAppends     int64             `json:"durable_appends"`
-	AppendBatches      uint64            `json:"append_batches"`
-	AppendedUpdates    uint64            `json:"appended_updates"`
-	AppendRoundTrips   uint64            `json:"append_round_trips"`
-	BatchSizes         map[string]uint64 `json:"batch_sizes"`
-	Pools              RoomPoolFigures   `json:"pools"`
-	ReadCache          ReadCacheFigures  `json:"read_cache"`
-	Preloads           int               `json:"preloads"`
-	ResidentBytes      int64             `json:"resident_bytes"`
-	SettlementWakeups  uint64            `json:"settlement_wakeups"`
-	LiveWriteReleases  map[string]uint64 `json:"live_write_releases"`
+	ResidentRooms      int64                        `json:"resident_rooms"`
+	RoomRecords        int                          `json:"room_records"`
+	Connections        int64                        `json:"connections"`
+	PendingUpdates     int                          `json:"pending_updates"`
+	PendingUpdateBytes int                          `json:"pending_update_bytes"`
+	DurableAppends     int64                        `json:"durable_appends"`
+	AppendBatches      uint64                       `json:"append_batches"`
+	AppendedUpdates    uint64                       `json:"appended_updates"`
+	AppendRoundTrips   uint64                       `json:"append_round_trips"`
+	BatchSizes         map[string]uint64            `json:"batch_sizes"`
+	Pools              RoomPoolFigures              `json:"pools"`
+	ReadCache          ReadCacheFigures             `json:"read_cache"`
+	Preloads           int                          `json:"preloads"`
+	ResidentBytes      int64                        `json:"resident_bytes"`
+	SettlementWakeups  uint64                       `json:"settlement_wakeups"`
+	LiveWriteReleases  map[string]uint64            `json:"live_write_releases"`
+	HoldMs             map[string]map[string]uint64 `json:"hold_ms"`
 }
 
 type RoomPoolFigures struct {
@@ -726,6 +769,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		ResidentBytes:     s.residentBytes.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
 		LiveWriteReleases: s.liveWrites.releasesByCause(),
+		HoldMs:            s.holdTimings.figures(),
 	}
 	lower := 1
 	for index, upper := range roomAppendBatchSizes {
@@ -870,7 +914,11 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	if drainErr != nil {
 		return drainErr
 	}
-	return s.srv.Shutdown(ctx)
+	err := s.srv.Shutdown(ctx)
+	if s.awaitingParkedAppends != nil {
+		s.awaitingParkedAppends()
+	}
+	return errors.Join(err, s.parkedAppends.WaitContext(ctx))
 }
 
 func (s *Service) roomsOwingSettlement(ctx context.Context, rooms []string) (map[string]bool, error) {
@@ -1334,6 +1382,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if s.beforeSettleCommit != nil {
 		s.beforeSettleCommit(room)
 	}
+	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
 		return advanced, err
 	}
@@ -1769,6 +1818,9 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 	}
 }
 
+// clears it. A document that build restored keeps its room unless it is still retired. A room of a
+// document marked deleted has every socket closed first, each with its own code, before the room's
+// eviction ends them (closeDeletedRoomSockets). Every close
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1781,12 +1833,15 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	switch owner, _, err := lockArtifactOwner(ctx, tx, artifactID); {
+	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return err
 	case !owner.Removed && !owner.Retired:
 		return nil
+	case owner.Removed:
+		s.closeDeletedRoomSockets(artifactID)
 	}
 	return s.Evict(ctx, artifactID)
 }
@@ -1852,52 +1907,66 @@ func (s *Service) recheckRemovedRooms(ctx context.Context) {
 }
 
 func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
-	if instance != nil && !instance.issueCloseStarted.CompareAndSwap(false, true) {
-		return
-	}
-	state := s.lockExistingState(room)
-	if state == nil {
-		return
-	}
-	closed := state.closed
-	s.unlockState(room, state)
-	if !closed {
-		s.log().Info("dispatch: closing a document room whose issue closed before this process heard of it", "room", room)
-	}
-	tracked := s.admit(&s.evictions)
-	go func() {
-		if tracked {
-			defer s.evictions.Done()
-		}
-		if s.beforeRefusedAppendClose != nil {
-			s.beforeRefusedAppendClose(room)
-		}
-		ctx := poolguard.WithTransactionTracking(context.Background())
-		if instance == nil {
-			s.setRoomIssueOpen(ctx, room, false, true)
-			return
-		}
-		s.closeRefusedAppendRoom(ctx, room, instance)
-	}()
+	s.closeRefusedAppend(room, instance, appendCloseIssue, fmt.Errorf("%w: the document's issue is closed", errStoreDropped))
 }
 
 func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstance) {
-	if instance != nil && !instance.deleteCloseStarted.CompareAndSwap(false, true) {
+	s.closeRefusedAppend(room, instance, appendCloseDelete, fmt.Errorf("%w: the document is deleted", errStoreDropped))
+}
+
+const (
+	appendCloseNone uint32 = iota
+	appendCloseIssue
+	appendCloseDelete
+	appendCloseAccess
+)
+
+func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusal uint32, cause error) {
+	if instance == nil && refusal == appendCloseAccess {
 		return
+	}
+	if refusal == appendCloseDelete {
+		instance.failDeliveryForDelete(cause, s.safeDeleteHooks.EarlierPageClosedWith4410())
+	} else {
+		instance.failDelivery(cause)
+	}
+	if instance != nil && !instance.refusedAppendClose.CompareAndSwap(appendCloseNone, refusal) {
+		return
+	}
+	if refusal == appendCloseIssue {
+		state := s.lockExistingState(room)
+		if state == nil {
+			return
+		}
+		closed := state.closed
+		s.unlockState(room, state)
+		if !closed {
+			s.log().Info("dispatch: closing a document room whose issue closed before this process heard of it", "room", room)
+		}
 	}
 	tracked := s.admit(&s.evictions)
 	go func() {
 		if tracked {
 			defer s.evictions.Done()
 		}
-		if s.beforeRefusedAppendClose != nil {
+		if refusal != appendCloseAccess && s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
 		}
 		if instance == nil {
-			s.documentRemoved(poolguard.WithTransactionTracking(context.Background()), room)
+			ctx := poolguard.WithTransactionTracking(context.Background())
+			if refusal == appendCloseIssue {
+				s.setRoomIssueOpen(ctx, room, false, true)
+			} else {
+				s.documentRemoved(ctx, room)
+			}
 			return
 		}
-		s.closeDeletedRefusalRoom(room, instance)
+		s.awaitCloseFrames(room, instance)
+		if refusal == appendCloseIssue {
+			s.closeRefusedAppendRoom(poolguard.WithTransactionTracking(context.Background()), room, instance)
+		} else {
+			s.evictRefusedInstance(room, instance)
+		}
 	}()
 }
 
@@ -1910,7 +1979,7 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 	return true
 }
 
-func (s *Service) closeDeletedRefusalRoom(room string, instance *roomInstance) {
+func (s *Service) evictRefusedInstance(room string, instance *roomInstance) {
 	var state *roomState
 	err := s.srv.closeOwned(room,
 		func() bool {
@@ -1922,7 +1991,7 @@ func (s *Service) closeDeletedRefusalRoom(room string, instance *roomInstance) {
 		},
 		func(err error) error { return s.forgetEvicted(room, state, err) })
 	if err != nil {
-		s.log().Error("dispatch: close the editor room of a deleted document whose append was refused", "room", room, "error", err)
+		s.log().Error("dispatch: close the editor room whose append was refused", "room", room, "error", err)
 	}
 }
 
@@ -2176,6 +2245,12 @@ func (s *Service) forgetEvicted(room string, state *roomState, err error) error 
 	return nil
 }
 
+func (s *Service) delayObserver() {
+	if delay := s.safeDeleteHooks.ObserverDelay(); delay > 0 {
+		time.Sleep(delay)
+	}
+}
+
 func (s *Service) failRoom(room string, cause error) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
@@ -2194,6 +2269,8 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
+	failed := s.liveInstance(room)
+	failed.failDelivery(cause)
 	state.shadow = nil
 	tracked := s.admit(&s.evictions)
 	go func() {
@@ -2203,6 +2280,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)
 		}
+		s.awaitCloseFrames(room, failed)
 		if err := s.evictFailed(room, state); err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
 		}
@@ -2264,12 +2342,12 @@ func (s *Service) issueOpen(ctx context.Context, q store.Queryer, artifactID str
 }
 
 func readLiveDeletes(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
-	var deletes int64
-	if err := q.QueryRow(ctx, `
-		select coalesce(d.delete_count, 0) from artifacts a left join artifact_deletions d on d.artifact_id = a.id
-		where a.id = $1 and a.kind = 'doc' and d.deleted_at is null
-	`, artifactID).Scan(&deletes); err != nil {
-		return 0, fmt.Errorf("read the live document's count of deletes: %w", err)
+	deletes, marked, err := readDeletes(ctx, q, artifactID)
+	switch {
+	case err != nil:
+		return 0, err
+	case marked:
+		return 0, fmt.Errorf("read the live document's count of deletes: the document is marked deleted: %w", pgx.ErrNoRows)
 	}
 	return deletes, nil
 }

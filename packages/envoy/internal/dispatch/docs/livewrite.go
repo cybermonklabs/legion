@@ -257,6 +257,9 @@ func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Do
 	if err := s.openWrite(ctx, write); err != nil {
 		return nil, err
 	}
+	if err := refuseStaleContentAt(ctx, write.deletes); err != nil {
+		return nil, err
+	}
 	doc, err := s.changeDocument(ctx, write)
 	if err != nil {
 		return nil, err

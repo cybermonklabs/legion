@@ -26,6 +26,16 @@ type connectionState struct {
 
 type connectionContextKey struct{}
 
+func socketAdmissionOf(ctx context.Context) *schemaAdmission {
+	if ctx == nil {
+		return nil
+	}
+	if connection, _ := ctx.Value(connectionContextKey{}).(*connectionState); connection != nil {
+		return connection.admission
+	}
+	return nil
+}
+
 type ownerVerifiedContextKey struct{}
 
 type ownerVerifiedToken struct{ _ byte }
@@ -182,6 +192,9 @@ func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room
 
 var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 
+// persistence only what a commit integrated, and the room's appender stores the parked bytes on
+// their own (parked_appender.go); the store hold keeps the frame's SyncStatus back until they are
+// stored (send_hold.go, "The receipt"). StoreUpdateStored reads, in this order, since a
 func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room string, update []byte) (stored bool, err error) {
 	if a.service.roomFailed(room) {
 		a.dropUpdate(room, update)
@@ -191,7 +204,11 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	if found {
 		defer a.service.finishUpdateClass(room, counted, class)
 	}
-	defer class.instance.unlistUnstored(class)
+	defer func() {
+		if class.instance.unlistUnstored(class) {
+			a.service.failInstance(room, class.instance, errStoreDropped)
+		}
+	}()
 	defer class.credit.landed()
 	taken, discarded := a.service.consumeSuppressedPersistence(room, update)
 	if discarded || a.service.roomFailed(room) {
@@ -210,8 +227,14 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			ContentChanged: class.contentChanged,
 			Credit:         class.credit,
 			Observed:       class.observed,
+			admission:      class.admission,
+			instance:       class.instance,
 		}}
-		if _, err := a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates); err != nil {
+		err = a.service.failNextAppend(room)
+		if err == nil {
+			_, err = a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates)
+		}
+		if err != nil {
 			return false, a.service.appendFailed(room, class.instance, err)
 		}
 		return true, nil
@@ -237,7 +260,11 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 		return true, nil
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
-	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
+	err = a.service.failNextAppend(room)
+	if err == nil {
+		_, err = a.store.AppendRoomFlush(ctx, room, flush, through, class.credit)
+	}
+	if err != nil {
 		return false, a.service.appendFailed(room, class.instance, err)
 	}
 	if flush.storedContentChange() {
@@ -254,15 +281,21 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 }
 
 func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
-	if errors.Is(err, ErrIssueClosed) {
+	switch {
+	case errors.Is(err, ErrIssueClosed):
 		s.refuseClosedIssueAppend(room, instance)
 		return nil
-	}
-	if errors.Is(err, ErrDocumentDeleted) {
+	case errors.Is(err, errSocketProjectAccess):
+		s.closeRefusedAppend(room, instance, appendCloseAccess, err)
+		return nil
+	case errors.Is(err, ErrDocumentDeleted):
 		s.refuseDeletedDocumentAppend(room, instance)
 		return nil
+	case instance == nil:
+		s.failRoom(room, err)
+	default:
+		s.failInstance(room, instance, err)
 	}
-	s.failRoom(room, err)
 	return err
 }
 
@@ -417,6 +450,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
+	refused, err := readRefusedSuffixes(ctx, rooms, room)
+	if err != nil {
+		return err
+	}
 	deletes, err := readLiveDeletes(ctx, rooms, room)
 	if err != nil {
 		return err
@@ -495,8 +532,8 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	}
 	s.unlockState(room, state)
 	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
-	instance := s.keepInstance(room, doc, counted, retired, deletes)
-	rendering.cursor = &instance.cursor
+	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
+	rendering.cursor, rendering.instance = &instance.cursor, instance
 	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
@@ -510,8 +547,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 		if repair, identityRepair := origin.(*identityClosureOrigin); identityRepair {
 			s.recordSuppressedCommit(repair.slot, update)
-		} else if s.beforeObserveUpdate != nil {
-			s.beforeObserveUpdate(room)
+		} else {
+			s.delayObserver()
+			if s.beforeObserveUpdate != nil {
+				s.beforeObserveUpdate(room)
+			}
 		}
 		s.observeRoomUpdates(room, rendering)
 	})
@@ -533,13 +573,23 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
+	if refusal := s.refuseRefusedSuffixes(info); refusal != nil {
+		return refusal
+	}
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
+	instance := s.instanceOf(info.Doc)
+	admission := socketAdmissionOf(info.Context)
+	instance.notePeer(info.Origin, admission)
+	instance.beginFrame(info.Origin, admission, info.Update)
+	stood := false
+	defer func() { instance.endFrame(info.Doc, info.Origin, stood) }()
 	if s.beforePeerApply != nil {
 		s.beforePeerApply(info.Room)
 	}
 	err := apply()
-	s.storeParked(info.Room)
+	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
+	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }
 
@@ -585,39 +635,6 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 	}
 }
 
-func (s *Service) storeParked(room string) {
-	for {
-		state := s.lockExistingState(room)
-		if state == nil || len(state.parked) == 0 {
-			if state != nil {
-				s.unlockState(room, state)
-			}
-			return
-		}
-		next := state.parked[0]
-		state.parked = slices.Delete(state.parked, 0, 1)
-		s.unlockState(room, state)
-		if s.roomFailed(room) || next.instance.cursor.droppedRefusal() {
-			next.instance.unlistUnstored(next.listed)
-			continue
-		}
-		if s.beforeParkedAppend != nil {
-			s.beforeParkedAppend(room)
-		}
-		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
-		var err error
-		if next.guarded {
-			_, err = s.persistence.AppendGuardedUpdate(ctx, room, next.update)
-		} else {
-			_, err = s.persistence.AppendParkedUpdate(ctx, room, next.update)
-		}
-		next.instance.unlistUnstored(next.listed)
-		if err != nil {
-			s.appendFailed(room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
-		}
-	}
-}
-
 var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
 
 func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
@@ -630,15 +647,19 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	_, remote := logged.Origin.(*remoteUpdateOrigin)
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
 	if !published && !remote && held {
-		state := s.lockState(room)
+		var entries []parkedBytes
 		if len(logged.Parked) > 0 {
+			seq, admission := instance.queueParked(logged.Origin)
 			listed := &queuedClass{documentUpdateClass: documentUpdateClass{update: logged.Parked, instance: instance}}
-			instance.listUnstored(listed)
-			state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance, listed: listed})
+			instance.listParked(listed)
+			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission, listed: listed})
 		}
 		if len(logged.Guarded) > 0 {
-			state.parked = append(state.parked, parkedBytes{update: logged.Guarded, instance: instance, guarded: true})
+			seq, admission := instance.queueParked(logged.Origin)
+			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq})
 		}
+		state := s.lockState(room)
+		state.parked = append(state.parked, entries...)
 		s.unlockState(room, state)
 	}
 	if held && bytes.Equal(logged.Update, emptyUpdateV1) {
@@ -650,6 +671,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		cursor:         &instance.cursor,
 		resident:       instance.resident,
 		observed:       time.Now(),
+		admission:      instance.senderAdmission(logged.Origin),
 	}
 	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
 		if ranges, err := insertedRanges(logged.Update); err == nil {
@@ -658,8 +680,9 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			s.log().Warn("dispatch: read the clocks a guarded landing stored", "room", room, "error", err)
 		}
 	}
-	if _, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
+	if repair, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
 		s.queueUpdateClass(room, logged.Update, class, true)
+		s.listRepair(instance, seq, repair.slot)
 		return false, false, false
 	}
 	var attributed map[string]model.Actor
@@ -790,6 +813,9 @@ func (s *Service) removeConnection(room string, id uint64) {
 }
 
 func (s *Service) settleLastPeer(_ context.Context, room string) {
+	if s.liveInstance(room).deliveryFailure() != nil {
+		return
+	}
 	state := s.lockExistingState(room)
 	if state == nil {
 		return

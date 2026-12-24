@@ -306,7 +306,8 @@ func TestAReadOfARoomBehindTheHeadHoldsAParkedEditAPublishReleased(t *testing.T)
 			func(txn *crdt.Transaction, run *crdt.YXmlText) { run.Insert(txn, 1, parked, nil) })
 		go func() {
 			defer close(appended)
-			pair.reader.storeParked(pair.artifactID)
+			pair.reader.handOffParked(pair.artifactID)
+			pair.reader.parkedAppends.Wait()
 		}()
 		testwait.Receive(t, "the parked bytes' append to start", entered)
 		return readPointApply(ctx, pair.reader, pair.artifactID,
