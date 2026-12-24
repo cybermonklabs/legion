@@ -2,18 +2,16 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 )
+
+const crEntryGiveUp = "give_up"
 
 var (
 	crDispatchNames       = []string{crDispatchA, crDispatchB, crDispatchC}
@@ -66,6 +64,10 @@ type crColdHeads struct {
 
 type crEvidenceSet struct {
 	run          crRunRecord
+	at           time.Time
+	observers    []crBoundaryObserver
+	caughtUp     bool
+	sources      []crSourceFault
 	kv           []crKVEntry
 	notes        []crNotification
 	history      []crHeadEvent
@@ -76,111 +78,16 @@ type crEvidenceSet struct {
 	coldPrepared []crArrival
 	coldArrivals []crArrival
 	leases       []crLeaseSample
+	records      []crRecordRow
 	listener     []crLogLine
 	dispatch     []crLogLine
 }
 
-type crLoad struct {
-	name    string
-	read    func(path string) error
-	pastCut func(c crCut) bool
-}
-
-type crDamage struct {
-	crLoad
-	err error
-}
-
-func crRowsOf[T any](name string, into *[]T, past func(c crCut, row T) bool) crLoad {
-	return crLoad{name: name,
-		read: func(path string) error {
-			rows, err := crReadJSONL[T](path)
-			*into = rows
-			return err
-		},
-		pastCut: func(c crCut) bool { return len(*into) > 0 && past(c, (*into)[len(*into)-1]) },
+func (ev *crEvidenceSet) until(t time.Time) time.Time {
+	if ev.caughtUp {
+		return t
 	}
-}
-
-func crLoadEvidence(dir string, run crRunRecord, cold bool, processes []string) (ev *crEvidenceSet, missing []string, damaged []crDamage) {
-	ev = &crEvidenceSet{run: run}
-	arrival := func(c crCut, a crArrival) bool { return a.Finished.After(c.At) }
-	loads := []crLoad{
-		crRowsOf("kv.jsonl", &ev.kv, func(c crCut, e crKVEntry) bool { return e.Rev > c.KV }),
-		crRowsOf("notifications.jsonl", &ev.notes, func(c crCut, n crNotification) bool { return n.Seq > c.Notes }),
-		crRowsOf("github-heads.jsonl", &ev.history, func(c crCut, h crHeadEvent) bool { return h.T.After(c.At) }),
-		crRowsOf("github-requests.jsonl", &ev.calls, func(c crCut, r crGitHubRequest) bool { return r.Done.After(c.At) }),
-		crRowsOf("arrivals.jsonl", &ev.arrivals, arrival),
-		crRowsOf("webhooks.jsonl", &ev.deliveries, func(c crCut, d crWebhookLine) bool { return d.Done.After(c.At) }),
-		crRowsOf("preparation.jsonl", &ev.prepared, arrival),
-		crRowsOf("lease.jsonl", &ev.leases, func(c crCut, l crLeaseSample) bool { return l.T.After(c.At) }),
-	}
-	if cold {
-		loads = append(loads, crRowsOf("cold-preparation.jsonl", &ev.coldPrepared, arrival), crRowsOf("cold-arrivals.jsonl", &ev.coldArrivals, arrival))
-	}
-	names := append([]string{"listener"}, processes...)
-	logs := make([][]crLogLine, len(names))
-	for i, name := range names {
-		var last time.Time
-		loads = append(loads, crLoad{name: "logs/" + name + ".log",
-			read: func(path string) (err error) {
-				logs[i], last, err = crReadLogs(path, name)
-				return err
-			},
-			pastCut: func(c crCut) bool { return last.After(c.At) },
-		})
-	}
-	errs := make([]error, len(loads))
-	var wg sync.WaitGroup
-	for i, l := range loads {
-		wg.Go(func() { errs[i] = l.read(filepath.Join(dir, l.name)) })
-	}
-	wg.Wait()
-	for i, err := range errs {
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			missing = append(missing, loads[i].name)
-		case err != nil:
-			damaged = append(damaged, crDamage{crLoad: loads[i], err: err})
-		}
-	}
-	ev.listener = logs[0]
-	for _, l := range logs[1:] {
-		ev.dispatch = append(ev.dispatch, l...)
-	}
-	sort.SliceStable(ev.dispatch, func(a, b int) bool { return ev.dispatch[a].T.Before(ev.dispatch[b].T) })
-	return ev, missing, damaged
-}
-
-func crKeep[T any](rows []T, keep func(T) bool) []T {
-	out := make([]T, 0, len(rows))
-	for _, row := range rows {
-		if keep(row) {
-			out = append(out, row)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func (ev *crEvidenceSet) cut(c crCut, run crRunRecord) *crEvidenceSet {
-	return &crEvidenceSet{
-		run:          run,
-		kv:           crKeep(ev.kv, c.kv),
-		notes:        crKeep(ev.notes, c.note),
-		history:      crKeep(ev.history, c.head),
-		calls:        crKeep(ev.calls, c.call),
-		arrivals:     crKeep(ev.arrivals, c.arrival),
-		deliveries:   crKeep(ev.deliveries, c.webhook),
-		prepared:     crKeep(ev.prepared, c.arrival),
-		coldPrepared: crKeep(ev.coldPrepared, c.arrival),
-		coldArrivals: crKeep(ev.coldArrivals, c.arrival),
-		leases:       crKeep(ev.leases, c.lease),
-		listener:     crKeep(ev.listener, c.log),
-		dispatch:     crKeep(ev.dispatch, c.log),
-	}
+	return t.Add(-crCatchUpBound)
 }
 
 type crCensusSpec struct {
@@ -565,10 +472,10 @@ type crPhaseFaults struct {
 	end       time.Time
 	intervals []crInterval
 	errors    map[string]string
-	broken    []string
+	sources   []crSourceFault
 }
 
-func crFaults(kv []crKVEntry, gaps []crGap, kvCovered bool, bounds []crInterval, calls []crGitHubRequest, end time.Time) crPhaseFaults {
+func crFaults(kv []crKVEntry, gaps []crGap, kvCovered bool, bounds []crInterval, calls []crGitHubRequest, end time.Time, sources []crSourceFault) crPhaseFaults {
 	f := crPhaseFaults{end: end, intervals: slices.Clone(bounds), errors: map[string]string{}}
 	for _, g := range gaps {
 		span := crInterval{Reason: fmt.Sprintf("a KV observer gap of revisions %d to %d", g.From, g.To)}
@@ -583,7 +490,8 @@ func crFaults(kv []crKVEntry, gaps []crGap, kvCovered bool, bounds []crInterval,
 		f.intervals = append(f.intervals, span)
 	}
 	if !kvCovered && len(kv) > 0 {
-		f.intervals = append(f.intervals, crInterval{From: kv[len(kv)-1].T, Reason: "the KV observer wrote nothing after its last revision"})
+		last := slices.MaxFunc(kv, func(a, b crKVEntry) int { return a.T.Compare(b.T) })
+		f.intervals = append(f.intervals, crInterval{From: last.T, Reason: "the KV observer wrote nothing after its last revision"})
 	}
 	for _, call := range calls {
 		if call.Done.After(end) || call.SHA == "" || !call.Injected && (call.Status < 400 || call.Route == crRouteUnmodelled) {
@@ -593,13 +501,23 @@ func crFaults(kv []crKVEntry, gaps []crGap, kvCovered bool, bounds []crInterval,
 			f.errors[call.SHA] = fmt.Sprintf("GitHub %d on %s at %s", call.Status, call.Route, crTimeText(call.T))
 		}
 	}
+	for _, s := range sources {
+		if !s.from.After(end) {
+			f.sources = append(f.sources, s)
+		}
+	}
 	return f
 }
 
-func (f crPhaseFaults) exclusions(head string, written time.Time) []string {
+func (f crPhaseFaults) exclusions(kind, head string, written time.Time) []string {
 	var why []string
 	if e, ok := f.errors[crHeadSHAFromKey(head)]; ok {
 		why = append(why, "its head received a harness-made "+e)
+	}
+	for _, s := range f.sources {
+		if s.from.IsZero() && slices.Contains(s.kinds, kind) {
+			why = append(why, s.describe())
+		}
 	}
 	if written.IsZero() {
 		return why
@@ -613,28 +531,20 @@ func (f crPhaseFaults) exclusions(head string, written time.Time) []string {
 			why = append(why, iv.Reason)
 		}
 	}
-	return why
-}
-
-func crJudgedFrom(kind string) []string {
-	if kind != crKeyRead {
-		return []string{"kv.jsonl", "github-requests.jsonl", "logs/listener.log"}
-	}
-	files := []string{"kv.jsonl", "github-requests.jsonl", "github-heads.jsonl"}
-	for _, name := range crDispatchNames {
-		files = append(files, "logs/"+name+".log")
-	}
-	return files
-}
-
-func (f crPhaseFaults) unprovable(kind string) []string {
-	var why []string
-	for _, file := range crJudgedFrom(kind) {
-		if slices.Contains(f.broken, file) {
-			why = append(why, file+", which this request is judged from, is missing or cut short at a damaged line")
+	for _, s := range f.sources {
+		if !s.from.IsZero() && slices.Contains(s.kinds, kind) && (crInterval{From: s.from}).meets(written, to) {
+			why = append(why, s.describe())
 		}
 	}
 	return why
+}
+
+func (f crPhaseFaults) problems() []string {
+	var out []string
+	for _, s := range f.sources {
+		out = append(out, s.describe())
+	}
+	return out
 }
 
 func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crPhaseFaults, window func(time.Time) string) []crCensusEntry {
@@ -645,13 +555,13 @@ func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crP
 	for _, ep := range j.Verify {
 		out = append(out, crCensusEntry{Kind: crKeyVerify, Key: ep.Key, Head: ep.Head, Episode: ep.Episode, Written: ep.Created, Window: window(ep.Created),
 			Outcome: ep.Outcome, AnsweredAt: ep.AcceptedAt, AnswerMs: ep.AnswerMs, GaveUpAt: ep.GaveUpAt, PastBound: ep.PastBound,
-			Fails: ep.Outcome != "settled", Excluded: append(f.exclusions(ep.Head, ep.Created), f.unprovable(crKeyVerify)...)})
+			Fails: ep.Outcome != "settled", Excluded: f.exclusions(crKeyVerify, ep.Head, ep.Created)})
 	}
 	for _, r := range j.Reads {
 		past := r.Delete.Rev == 0 && f.end.Sub(r.Created) >= crAnswerBound || r.Delete.Rev != 0 && !crWithinBound(r.Created, r.Delete.T)
 		out = append(out, crCensusEntry{Kind: crKeyRead, Key: r.Key, Head: r.Head, Rev: r.Rev, Written: r.Created, Window: window(r.Created),
 			Outcome: r.Outcome, AnsweredAt: r.Delete.T, AnswerMs: r.AnswerMs, PastBound: past,
-			Fails: r.Outcome != "answered", Excluded: append(f.exclusions(r.Head, r.Created), f.unprovable(crKeyRead)...)})
+			Fails: r.Outcome != "answered", Excluded: f.exclusions(crKeyRead, r.Head, r.Created)})
 	}
 	for _, l := range j.GiveUps {
 		head, request := l.head(), l.uint("request")
@@ -665,11 +575,11 @@ func crEntries(j *crJudgment, episodes []*crVerifyEpisode, from time.Time, f crP
 		if ep != nil && (from.IsZero() || ep.Created.After(from)) {
 			continue
 		}
-		e := crCensusEntry{Kind: "give_up", Key: "verify." + head, Head: head, Rev: request, Window: window(l.T), Outcome: "gave_up", GaveUpAt: l.T, Fails: true}
+		e := crCensusEntry{Kind: crEntryGiveUp, Key: "verify." + head, Head: head, Rev: request, Window: window(l.T), Outcome: "gave_up", GaveUpAt: l.T, Fails: true}
 		if ep != nil {
 			e.Episode, e.Written, e.PastBound = ep.Episode, ep.Created, l.T.Sub(ep.Created) >= crAnswerBound
 		}
-		e.Excluded = append(f.exclusions(head, e.Written), f.unprovable(e.Kind)...)
+		e.Excluded = f.exclusions(e.Kind, head, e.Written)
 		out = append(out, e)
 	}
 	return out
@@ -686,14 +596,14 @@ func crSettle(j *crJudgment, invalid []string) []string {
 			continue
 		}
 		what := e.describe() + " (" + strings.Join(e.Excluded, "; ") + ")"
-		if e.Kind == "give_up" || !e.GaveUpAt.IsZero() {
+		if e.Kind == crEntryGiveUp || !e.GaveUpAt.IsZero() {
 			giveUps = append(giveUps, what)
 		} else {
 			requests = append(requests, what)
 		}
 	}
 	if len(requests) > 0 {
-		invalid = append(invalid, fmt.Sprintf("%d requests are not judged, since a KV observer gap, a missed harness bound or a harness-made GitHub error falls in their ten minutes or on their head, or a file they are judged from is missing or damaged; the first: %s", len(requests), requests[0]))
+		invalid = append(invalid, fmt.Sprintf("%d requests are not judged, since a KV observer gap, a missed harness bound or a harness-made GitHub error falls in their ten minutes or on their head, or a source of their kind is not whole in the seal they are judged from; the first: %s", len(requests), requests[0]))
 	}
 	if len(giveUps) > 0 {
 		invalid = append(invalid, fmt.Sprintf("%d give-ups of requests the harness-fault rules exclude are reported, never passing; the first: %s", len(giveUps), giveUps[0]))
@@ -820,13 +730,13 @@ func crColdSamples(passes []crReconcilePass, kv []crKVEntry, run *crRunRecord, r
 	survivor := crSurvivor(run).Name
 	last := crBackgroundCase{Case: "survivor's last completed reconcile pass before the cold signal", Holder: survivor, Before: k, Required: required}
 	for _, pass := range passes {
-		if survivor != "" && !k.IsZero() && pass.Process == survivor && pass.T.Before(k) && crLived(run.Processes, pass) && (last.Pass == nil || pass.T.After(last.Pass.T)) {
+		if survivor != "" && !k.IsZero() && pass.Process == survivor && pass.T.Before(k) && (last.Pass == nil || pass.T.After(last.Pass.T)) {
 			last.Pass = &pass
 		}
 	}
 	if last.Pass != nil {
 		last.VerifyRequests, last.ReadRequests = crPassRequests(*last.Pass, kv)
-		last.Qualified = last.Pass.HeadsHeld > 0 && last.Pass.HeadsWaiting > 0
+		last.Qualified = crLived(run.Processes, *last.Pass) && last.Pass.HeadsHeld > 0 && last.Pass.HeadsWaiting > 0
 	}
 	r := run.Replacement
 	var exited time.Time
@@ -863,7 +773,7 @@ func crSampleProblems(samples []crBackgroundCase) []string {
 		}
 		what := "no pass"
 		if c.Pass != nil {
-			what = fmt.Sprintf("its pass logged at %s has heads_held=%d heads_waiting=%d, and no older pass substitutes", crTimeText(c.Pass.T), c.Pass.HeadsHeld, c.Pass.HeadsWaiting)
+			what = fmt.Sprintf("its pass started at %s and logged at %s has heads_held=%d heads_waiting=%d, and needs both above 0 inside its process's recorded lifetime; no older pass substitutes", crTimeText(c.Pass.Started), crTimeText(c.Pass.T), c.Pass.HeadsHeld, c.Pass.HeadsWaiting)
 		}
 		invalid = append(invalid, fmt.Sprintf("retry-state sample missing: the %s (%s, from %s, before %s): %s", c.Case, c.Holder, crTimeText(c.From), crTimeText(c.Before), what))
 	}
@@ -873,29 +783,48 @@ func crSampleProblems(samples []crBackgroundCase) []string {
 func crInRange(n int, r [2]int) bool { return r[0] > 0 && n >= r[0] && n <= r[1] }
 
 func crJudgeWarmView(dir string) (*crJudgment, error) {
-	var run crRunRecord
-	if err := readJSONFile(filepath.Join(dir, "run.json"), &run); err != nil {
-		return nil, err
+	files := map[string][]byte{}
+	for _, name := range []string{"summary.json", "census.json", "reproduction.json"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil && name != "reproduction.json" {
+			return nil, err
+		}
+		if err == nil {
+			files[name] = raw
+		}
 	}
-	ev, missing, damaged := crLoadEvidence(dir, run, false, []string{crDispatchA, crDispatchB})
-	if len(damaged) > 0 {
-		return nil, damaged[0].err
-	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("the warm view %s lacks %s", dir, strings.Join(missing, ", "))
-	}
-	return crJudgeWarm(ev), nil
+	return crWarmJudgmentOf(files)
 }
 
-func crJudgeWarm(ev *crEvidenceSet) *crJudgment {
+func crWarmJudgmentOf(files map[string][]byte) (*crJudgment, error) {
+	var j crJudgment
+	if err := json.Unmarshal(files["summary.json"], &j); err != nil {
+		return nil, fmt.Errorf("no readable summary.json: %w", err)
+	}
+	var census crCensusFile
+	if err := json.Unmarshal(files["census.json"], &census); err != nil {
+		return nil, fmt.Errorf("no readable census.json: %w", err)
+	}
+	j.Entries, j.Verify, j.Reads, j.GiveUps = census.Entries, census.Verify, census.Read, census.GiveUps
+	if raw, ok := files["reproduction.json"]; ok {
+		var r crReproduction
+		if err := json.Unmarshal(raw, &r); err == nil {
+			j.Reproduction = &r
+		}
+	}
+	return &j, nil
+}
+
+func crJudgeWarm(ev *crEvidenceSet) (*crJudgment, []string) {
 	run := &ev.run
 	t := run.Timing
 	w := run.ObservationEnd
+	end := ev.until(w)
 	window := func(at time.Time) string { return crWindow(at, run.T0, run.Kill.SignalAt, run.MeasuredEnd) }
-	c := crCensus(ev, crCensusSpec{phase: "warm", end: w, window: window, names: crWindowNames, required: crWarmRequiredWindows,
+	c := crCensus(ev, crCensusSpec{phase: "warm", end: end, window: window, names: crWindowNames, required: crWarmRequiredWindows,
 		holders: crDispatchNames, failUntil: run.T0.Add(t.InjectedFailures)})
 	j := c.j
-	invalid := slices.Clone(run.Errors)
+	invalid := crFaultTexts(run.Errors)
 	if !run.Completed {
 		invalid = append(invalid, fmt.Sprintf("the warm phase was truncated: its observation ended at %s, before W", crTimeText(w)))
 	}
@@ -905,11 +834,14 @@ func crJudgeWarm(ev *crEvidenceSet) *crJudgment {
 	if len(run.Resources) == 0 {
 		invalid = append(invalid, "missing resource evidence")
 	}
-	if len(run.WarmObservers) == 0 {
+	switch {
+	case !ev.caughtUp:
+	case len(ev.observers) == 0:
 		invalid = append(invalid, "no warm catch-up was recorded at W")
-	}
-	for _, o := range run.WarmObservers {
-		invalid = append(invalid, o.problems(w)...)
+	default:
+		for _, o := range ev.observers {
+			invalid = append(invalid, o.problems(w)...)
+		}
 	}
 	invalid = append(invalid, crUnexpectedExits(run.Processes, func(at time.Time) bool { return !at.After(w) })...)
 	invalid = append(invalid, c.invalid...)
@@ -955,21 +887,28 @@ func crJudgeWarm(ev *crEvidenceSet) *crJudgment {
 			invalid = append(invalid, "no actual reconcile pass evidence")
 		}
 	}
-	kv, _ := crKVAt(crObserversAt(run, w, run.WarmObservers))
-	j.Entries = crEntries(j, c.episodes, time.Time{}, crFaults(ev.kv, kv.Gaps, kv.covered(), crMissedBounds(run), ev.calls, w), window)
+	kv, _ := crKVAt(ev.observers)
+	faults := crFaults(ev.kv, kv.Gaps, kv.covered(), crMissedBounds(run), ev.calls, end, ev.sources)
+	invalid = append(invalid, faults.problems()...)
+	j.Entries = crEntries(j, c.episodes, time.Time{}, faults, window)
+	return j, invalid
+}
+
+func crWarmJudgment(ev *crEvidenceSet) *crJudgment {
+	j, invalid := crJudgeWarm(ev)
 	j.Invalid = crSettle(j, invalid)
-	crDecide(j, run.Mode, len(j.Invalid) == 0)
+	crDecide(j, ev.run.Mode, len(j.Invalid) == 0)
 	return j
 }
 
-func crJudgeCold(ev *crEvidenceSet, broken []string) (*crJudgment, []string) {
+func crJudgeCold(ev *crEvidenceSet) (*crJudgment, []string) {
 	run := &ev.run
 	t := run.Timing
 	w, k := run.WarmEnd, run.Cold.SignalAt
 	trafficEnd := k.Add(t.ColdTraffic)
-	end := crColdEnd(run)
-	if w.IsZero() {
-		return &crJudgment{Phase: "cold", End: end}, []string{"the appended phase never began: the run ended before W"}
+	end := ev.until(ev.at)
+	if w.IsZero() || !ev.at.After(w) {
+		return &crJudgment{Phase: "cold", End: end}, append([]string{"the appended phase never began: no seal holds evidence after W"}, crFaults(nil, nil, true, nil, nil, end, ev.sources).problems()...)
 	}
 	window := func(at time.Time) string { return crColdWindow(at, k, trafficEnd) }
 	after := func(at time.Time) bool { return at.After(w) }
@@ -978,17 +917,19 @@ func crJudgeCold(ev *crEvidenceSet, broken []string) (*crJudgment, []string) {
 	j := c.j
 	var invalid []string
 	switch {
-	case !run.Completed || run.ObservationEnd.IsZero():
-		invalid = append(invalid, fmt.Sprintf("the appended phase was truncated: observation stopped at %s, before O = K + %s + %s", crTimeText(run.Ended), t.ColdTraffic, t.Drain))
+	case !run.Completed:
+		invalid = append(invalid, fmt.Sprintf("the appended phase was truncated: its seal is at %s, before O = K + %s + %s", crTimeText(end), t.ColdTraffic, t.Drain))
 	case !k.IsZero() && (!run.ColdTrafficEnd.Equal(trafficEnd) || run.ObservationEnd.Before(trafficEnd.Add(t.Drain)) || run.RealElapsedSeconds < trafficEnd.Add(t.Drain).Sub(run.T0).Seconds()):
 		invalid = append(invalid, "appended traffic or the cold drain was truncated")
 	}
-	if run.Completed && !run.ObservationEnd.IsZero() && len(run.ColdObservers) == 0 {
+	switch {
+	case !ev.caughtUp:
+	case len(ev.observers) == 0:
 		invalid = append(invalid, "no cold catch-up was recorded at O")
-	}
-	observers := crObserversAt(run, end, run.ColdObservers)
-	for _, o := range observers {
-		invalid = append(invalid, o.problems(end)...)
+	default:
+		for _, o := range ev.observers {
+			invalid = append(invalid, o.problems(end)...)
+		}
 	}
 	invalid = append(invalid, crUnexpectedExits(run.Processes, func(at time.Time) bool { return at.After(w) && !at.After(end) })...)
 	invalid = append(invalid, c.invalid...)
@@ -1064,18 +1005,11 @@ func crJudgeCold(ev *crEvidenceSet, broken []string) (*crJudgment, []string) {
 			invalid = append(invalid, fmt.Sprintf("the appended half-hour had %d distinct new verify-request heads, below Verification v28's %d; warm and preparation heads do not count", j.ColdHeads.DistinctNewVerifyHeads, j.ColdHeads.Minimum))
 		}
 	}
-	kv, _ := crKVAt(observers)
-	faults := crFaults(ev.kv, kv.Gaps, kv.covered(), crMissedBounds(run), ev.calls, end)
-	faults.broken = broken
+	kv, _ := crKVAt(ev.observers)
+	faults := crFaults(ev.kv, kv.Gaps, kv.covered(), crMissedBounds(run), ev.calls, end, ev.sources)
+	invalid = append(invalid, faults.problems()...)
 	j.Entries = crEntries(j, c.episodes, w, faults, window)
 	return j, invalid
-}
-
-func crColdEnd(run *crRunRecord) time.Time {
-	if !run.Completed || run.ObservationEnd.IsZero() {
-		return run.Ended
-	}
-	return run.ObservationEnd
 }
 
 func crColdPreparationProblems(ev *crEvidenceSet, w, k time.Time) []string {
@@ -1163,71 +1097,202 @@ func crIdentityProblems(run *crRunRecord) []string {
 	return problems
 }
 
-func crFrozenWarm(dir string, run *crRunRecord) (*crJudgment, []string) {
+func crFrozenWarm(dir, digest string, w *crSeal, mode string) (*crJudgment, []string) {
 	archive, err := os.ReadFile(filepath.Join(dir, crWarmArchive))
 	if err != nil {
 		return nil, []string{fmt.Sprintf("no retained warm census: %v", err)}
 	}
 	var problems []string
 	sum := sha256Hex(archive)
-	if digest, err := os.ReadFile(filepath.Join(dir, crWarmDigest)); err == nil && !strings.HasPrefix(string(digest), sum+" ") {
+	if written, err := os.ReadFile(filepath.Join(dir, crWarmDigest)); err == nil && !strings.HasPrefix(string(written), sum+" ") {
 		problems = append(problems, fmt.Sprintf("%s does not name the archive's sha256 %s", crWarmDigest, sum))
 	}
-	if sum != run.WarmCensus.SHA256 {
-		return nil, append(problems, fmt.Sprintf("%s has sha256 %s, not the recorded %q: the retained warm census is not the frozen one, so it decides nothing", crWarmArchive, sum, run.WarmCensus.SHA256))
+	if sum != digest {
+		return nil, append(problems, fmt.Sprintf("%s has sha256 %s, not the %q the seal written before its copy holds: the retained warm census is not the frozen one, so it decides nothing", crWarmArchive, sum, digest))
 	}
-	files, err := crUnpackWarm(archive, crWarmDir+"/summary.json", crWarmDir+"/census.json", crWarmDir+"/reproduction.json")
+	files := map[string][]byte{}
+	unpacked, err := crUnpackWarm(archive, crWarmDir+"/summary.json", crWarmDir+"/census.json", crWarmDir+"/reproduction.json", crWarmDir+"/manifest.json")
 	if err != nil {
 		return nil, append(problems, "the retained warm census is no readable archive: "+err.Error())
 	}
-	var j crJudgment
-	if err := json.Unmarshal(files[crWarmDir+"/summary.json"], &j); err != nil {
-		return nil, append(problems, "the retained warm census has no readable summary.json: "+err.Error())
+	for name, raw := range unpacked {
+		files[strings.TrimPrefix(name, crWarmDir+"/")] = raw
 	}
-	var census crCensusFile
-	if err := json.Unmarshal(files[crWarmDir+"/census.json"], &census); err != nil {
-		return nil, append(problems, "the retained warm census has no readable census.json: "+err.Error())
+	j, err := crWarmJudgmentOf(files)
+	if err != nil {
+		return nil, append(problems, "the retained warm census has "+err.Error())
 	}
-	j.Entries, j.Verify, j.Reads, j.GiveUps = census.Entries, census.Verify, census.Read, census.GiveUps
-	if raw, ok := files[crWarmDir+"/reproduction.json"]; ok {
-		var r crReproduction
-		if err := json.Unmarshal(raw, &r); err == nil {
-			j.Reproduction = &r
+	if w == nil {
+		return j, problems
+	}
+	var manifest []crManifestFile
+	if err := json.Unmarshal(files["manifest.json"], &manifest); err != nil {
+		j.Invalid = append(j.Invalid, "the retained warm census has no readable manifest.json, so its sources cannot be held against the W seal: "+err.Error())
+		crDecide(j, mode, false)
+		return j, problems
+	}
+	for _, src := range crSources {
+		if src.cold {
+			continue
+		}
+		sealed := w.source(src.file)
+		i := slices.IndexFunc(manifest, func(m crManifestFile) bool { return m.File == src.file && m.Sealed != nil })
+		if i < 0 || manifest[i].Sealed.Bytes != sealed.Bytes || manifest[i].Sealed.Lines != sealed.Lines || manifest[i].Sealed.SHA256 != sealed.SHA256 {
+			j.Invalid = append(j.Invalid, fmt.Sprintf("the retained warm census was not cut from the prefix of %s that %s holds (%d bytes, %d lines, sha256 %s)", src.file, w.describe(), sealed.Bytes, sealed.Lines, sealed.SHA256))
 		}
 	}
-	return &j, problems
+	if len(j.Invalid) > 0 {
+		crDecide(j, mode, false)
+	}
+	return j, problems
 }
 
-func crInMemoryWarm(ev *crEvidenceSet, missing []string, loadErr error, run crRunRecord) *crJudgment {
-	w := run.WarmEnd
-	if w.IsZero() {
-		w = run.Ended
-		if planned := run.MeasuredEnd.Add(run.Timing.Drain); !run.MeasuredEnd.IsZero() && planned.Before(w) {
-			w = planned
+func (e crCensusEntry) id() string {
+	return fmt.Sprintf("%s %s %d %d", e.Kind, e.Key, e.Episode, e.Rev)
+}
+
+type crSealReader struct {
+	dir  string
+	read map[int]*crEvidenceSet
+}
+
+func (r *crSealReader) evidence(s *crSeal) *crEvidenceSet {
+	if ev := r.read[s.Number]; ev != nil {
+		return ev
+	}
+	ev := crReadSealed(r.dir, s, nil)
+	r.read[s.Number] = ev
+	return ev
+}
+
+func (r *crSealReader) latest(seals []crSeal, files ...string) *crEvidenceSet {
+	for i := len(seals) - 1; i >= 0; i-- {
+		if crSealHolds(r.dir, &seals[i], files...) {
+			return r.evidence(&seals[i])
 		}
 	}
-	why := ""
+	return nil
+}
+
+func crJudgeFrom(dir string, seals []crSeal, judge func(*crEvidenceSet) (*crJudgment, []string)) (*crJudgment, []string) {
+	r := &crSealReader{dir: dir, read: map[int]*crEvidenceSet{}}
+	end := &seals[len(seals)-1]
+	ev := r.evidence(end)
+	j, invalid := judge(ev)
+	for _, kind := range crEveryKind {
+		if !slices.ContainsFunc(ev.sources, func(f crSourceFault) bool { return f.from.IsZero() && slices.Contains(f.kinds, kind) }) {
+			continue
+		}
+		i := len(seals) - 2
+		for i >= 0 && !crSealHolds(dir, &seals[i], crKindFiles(kind)...) {
+			i--
+		}
+		if i < 0 {
+			continue
+		}
+		earlier, _ := judge(r.evidence(&seals[i]))
+		held := map[string]crCensusEntry{}
+		for _, e := range earlier.Entries {
+			if e.Kind == kind {
+				held[e.id()] = e
+			}
+		}
+		later := r.exclusions(seals[i+1:], j.End)
+		for n := range j.Entries {
+			h, ok := held[j.Entries[n].id()]
+			if !ok {
+				continue
+			}
+			for _, f := range later {
+				for _, why := range f.exclusions(h.Kind, h.Head, h.Written) {
+					if !slices.Contains(h.Excluded, why) {
+						h.Excluded = append(h.Excluded, why)
+					}
+				}
+			}
+			j.Entries[n] = h
+		}
+		invalid = append(invalid, fmt.Sprintf("the %s requests are judged from %s, the latest seal whose sources of their kind match", kind, seals[i].describe()))
+	}
+	return j, invalid
+}
+
+func (r *crSealReader) exclusions(later []crSeal, end time.Time) []crPhaseFaults {
+	var out []crPhaseFaults
+	if ev := r.latest(later, crFileRecord, crFileKV); ev != nil {
+		kv, _ := crKVAt(ev.observers)
+		out = append(out, crFaults(ev.kv, kv.Gaps, true, nil, nil, end, nil))
+	}
+	if ev := r.latest(later, crFileRecord); ev != nil {
+		out = append(out, crFaults(nil, nil, true, crMissedBounds(&ev.run), nil, end, nil))
+	}
+	if ev := r.latest(later, crFileCalls); ev != nil {
+		out = append(out, crFaults(nil, nil, true, nil, ev.calls, end, nil))
+	}
+	return out
+}
+
+func crSealedRun(dir string, seals []crSeal) (crRunRecord, bool) {
+	for i := len(seals) - 1; i >= 0; i-- {
+		s := &seals[i]
+		var rows []crRecordRow
+		if crReadSealedSource(filepath.Join(dir, crFileRecord), s.source(crFileRecord), crKeepInto(&rows, crCutOf(s.At, s.Observers).record), nil) == "" {
+			run, _ := crFoldRecord(rows, s.Observers)
+			return run, true
+		}
+	}
+	return crRunRecord{}, false
+}
+
+func crWarmPhase(dir string, seals []crSeal, w time.Time, warm, retain *crSeal, mode string) (*crJudgment, []string) {
+	var arm []string
+	if retain != nil {
+		j, problems := crFrozenWarm(dir, retain.Archive, warm, mode)
+		if j != nil {
+			return j, problems
+		}
+		arm = problems
+	}
+	held := slices.DeleteFunc(slices.Clone(seals), func(s crSeal) bool { return !w.IsZero() && s.At.After(w) })
+	if len(held) == 0 {
+		j := &crJudgment{Phase: "warm", Invalid: []string{"no seal at or before W holds the warm phase"}}
+		crDecide(j, mode, false)
+		return j, arm
+	}
+	j, invalid := crJudgeFrom(dir, held, func(ev *crEvidenceSet) (*crJudgment, []string) {
+		ev.run = crWarmView(ev.run, ev.at)
+		return crJudgeWarm(ev)
+	})
+	j.Invalid = crSettle(j, append([]string{fmt.Sprintf("no retained warm census matches the digest a seal recorded before its copy: the warm phase is judged from the seals up to %s over the run's files, and only its failures that stand are final", held[len(held)-1].describe())}, invalid...))
+	crDecide(j, mode, false)
+	return j, arm
+}
+
+func crJudgeArm(dir string) *crJudgment {
+	seals, arm := crReadSeals(dir)
+	var warm, retain *crSeal
+	cold := seals
+	for i := range seals {
+		switch s := &seals[i]; s.Kind {
+		case crSealKindWarm:
+			warm = s
+		case crSealKindRetain:
+			retain = s
+		case crSealKindCold:
+			cold = seals[:i+1]
+		}
+	}
+	run, recorded := crSealedRun(dir, cold)
 	switch {
-	case loadErr != nil:
-		why = loadErr.Error()
-	case len(missing) > 0:
-		why = "missing " + strings.Join(missing, ", ")
-	case run.T0.IsZero():
-		why = "no measured T0"
+	case len(seals) == 0:
+		arm = append(arm, "no seal: nothing of the run is recorded")
+	case !recorded:
+		arm = append(arm, "no seal holds a run record that matches it")
 	}
-	if why != "" {
-		j := &crJudgment{Phase: "warm", End: w, Invalid: []string{"no retained warm census matching the recorded digest, and the warm phase cannot be judged from the evidence: " + why}}
-		crDecide(j, run.Mode, false)
-		return j
+	if n := len(cold); n > 0 && cold[n-1].Kind != crSealKindCold {
+		arm = append(arm, fmt.Sprintf("no O seal: the arm is judged from the seals up to %s, the newest, so it is INVALID and only the failures that stand in them are final", cold[n-1].describe()))
 	}
-	j := crJudgeWarm(ev.cut(crCutOf(w, crObserversAt(&run, w, run.WarmObservers)), crWarmView(run, w)))
-	j.Invalid = append([]string{"no retained warm census matching the recorded digest: the warm phase is judged in memory from the evidence up to " + crTimeText(w) + ", and only its failures that stand are final"}, j.Invalid...)
-	crDecide(j, run.Mode, false)
-	return j
-}
-
-func crJudgeArm(dir string, run crRunRecord) (*crJudgment, error) {
-	arm := slices.Clone(run.Errors)
+	arm = append(arm, crFaultTexts(run.Errors)...)
 	if want := crScenarioTiming(run.Options.Drain, run.Options.Inputs.InjectedFailureWindow, run.Preflight); run.Timing != want {
 		arm = append(arm, fmt.Sprintf("the recorded chronology %+v is not the scenario's %+v", run.Timing, want))
 	}
@@ -1238,40 +1303,19 @@ func crJudgeArm(dir string, run crRunRecord) (*crJudgment, error) {
 	if !run.Preflight {
 		arm = append(arm, run.Options.Inputs.departures()...)
 	}
-	warm, problems := crFrozenWarm(dir, &run)
+	warmPhase, problems := crWarmPhase(dir, seals, run.WarmEnd, warm, retain, run.Mode)
 	arm = append(arm, problems...)
-	ev, missing, damaged := crLoadEvidence(dir, run, true, crDispatchNames)
-	if run.Replacement.Started.IsZero() {
-		missing = slices.DeleteFunc(missing, func(name string) bool { return name == "logs/"+crDispatchC+".log" })
+	if retained := run.WarmCensus.Retain; !retained.retained() || run.Retained.IsZero() {
+		arm = append(arm, fmt.Sprintf("the warm census was not retained outside the pod: the retain command ended with exit %d %s at %s", retained.Exit, retained.Error, crTimeText(retained.Ended)))
 	}
-	end := crColdEnd(&run)
-	cut := crCutOf(end, crObserversAt(&run, end, run.ColdObservers))
-	var broken []string
-	var damage []error
-	for _, d := range damaged {
-		if !d.pastCut(cut) {
-			broken, damage = append(broken, d.name), append(damage, d.err)
-		}
+	coldPhase, invalid := &crJudgment{Phase: "cold"}, []string{"the appended phase never began: no seal holds evidence after W"}
+	if len(cold) > 0 {
+		coldPhase, invalid = crJudgeFrom(dir, cold, crJudgeCold)
 	}
-	loadErr := errors.Join(damage...)
-	if warm == nil {
-		warm = crInMemoryWarm(ev, missing, loadErr, run)
-	}
-	if retain := run.WarmCensus.Retain; !retain.retained() || run.Retained.IsZero() {
-		arm = append(arm, fmt.Sprintf("the warm census was not retained outside the pod: the retain command ended with exit %d %s at %s", retain.Exit, retain.Error, crTimeText(retain.Ended)))
-	}
-	var coldInvalid []string
-	if loadErr != nil {
-		coldInvalid = append(coldInvalid, "the appended evidence cannot be decoded after a damaged line within O's cut, so the cold phase is INVALID and judges only the requests whose own files are intact: "+loadErr.Error())
-	}
-	if len(missing) > 0 {
-		coldInvalid = append(coldInvalid, "the appended evidence is missing ("+strings.Join(missing, ", ")+"), so the cold phase is INVALID and judges only the requests whose own files are intact")
-	}
-	cold, invalid := crJudgeCold(ev.cut(cut, run), slices.Concat(missing, broken))
-	cold.Invalid = crSettle(cold, append(coldInvalid, invalid...))
-	valid := len(arm) == 0 && len(warm.Invalid) == 0 && len(cold.Invalid) == 0
-	crDecide(cold, run.Mode, valid)
-	return crCombine(&run, warm, cold, arm, valid), nil
+	coldPhase.Invalid = crSettle(coldPhase, invalid)
+	valid := len(arm) == 0 && len(warmPhase.Invalid) == 0 && len(coldPhase.Invalid) == 0
+	crDecide(coldPhase, run.Mode, valid)
+	return crCombine(&run, warmPhase, coldPhase, arm, valid)
 }
 
 func crCombine(run *crRunRecord, warm, cold *crJudgment, arm []string, valid bool) *crJudgment {

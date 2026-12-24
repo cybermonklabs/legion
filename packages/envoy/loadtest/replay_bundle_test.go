@@ -76,7 +76,7 @@ func writeTestBundle(t *testing.T, dir string) {
 		"raw/issues.json":    []byte("[]"),
 	}
 	for rel, data := range files {
-		if err := writeFileAtomic(filepath.Join(dir, filepath.FromSlash(rel)), data); err != nil {
+		if err := writeFileAtomic(filepath.Join(dir, filepath.FromSlash(rel)), data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

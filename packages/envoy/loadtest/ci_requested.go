@@ -19,7 +19,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -119,11 +121,7 @@ func runCIRequested(args []string) error {
 	fmt.Fprintf(os.Stderr, "ci-requested: evidence=%s mode=%s probe=%t preflight=%t\n", o.Out, o.Mode, o.Probe, o.Preflight)
 	record := crRunRecord{Version: crEvidenceVersion, Mode: o.Mode, Probe: o.Probe, Preflight: o.Preflight, InheritsRetryState: o.InheritRetryState,
 		Timing: crScenarioTiming(o.Drain, o.Inputs.InjectedFailureWindow, o.Preflight), Started: time.Now().UTC(), Options: o, InputLines: o.Inputs.lines()}
-	runErr := crExecute(o, &record)
-	if runErr != nil {
-		record.Errors = append(record.Errors, runErr.Error())
-	}
-	record.Ended = time.Now().UTC()
+	_ = crExecute(o, &record)
 	if err := crWriteJSON(filepath.Join(o.Out, "run.json"), record); err != nil {
 		return err
 	}
@@ -316,48 +314,45 @@ type crProcessTime struct {
 }
 
 type crRunRecord struct {
-	Version              int                  `json:"version"`
-	View                 string               `json:"view,omitempty"`
-	Mode                 string               `json:"mode"`
-	Probe                bool                 `json:"probe"`
-	Preflight            bool                 `json:"preflight"`
-	InheritsRetryState   bool                 `json:"inherits_retry_state"`
-	Timing               crTiming             `json:"timing"`
-	Started              time.Time            `json:"started"`
-	Ended                time.Time            `json:"ended"`
-	Options              crOptions            `json:"options"`
-	InputLines           []crInputLine        `json:"inputs"`
-	Resources            map[string]string    `json:"resources"`
-	BinaryRecords        []crBinaryRecord     `json:"binaries"`
-	Ports                crPorts              `json:"ports"`
-	Schema               crSchemaRecord       `json:"schema"`
-	Seeded               time.Time            `json:"seeded"`
-	KVIdentity           int64                `json:"kv_stream_identity"`
-	ObserverAttached     time.Time            `json:"observer_attached"`
-	PreparationStart     time.Time            `json:"preparation_start"`
-	T0                   time.Time            `json:"t0"`
-	Healthy              []crProcessTime      `json:"dispatch_healthy"`
-	MeasuredEnd          time.Time            `json:"measured_end"`
-	WarmEnd              time.Time            `json:"warm_end"`
-	WarmObservers        []crBoundaryObserver `json:"warm_observers"`
-	WarmCensus           crWarmCensus         `json:"warm_census"`
-	Retained             time.Time            `json:"retained"`
-	ColdPreparationStart time.Time            `json:"cold_preparation_start"`
-	Cold                 crColdRecord         `json:"cold"`
-	Replacement          crReplacementRecord  `json:"replacement"`
-	NoDispatch           crInterval           `json:"no_dispatch"`
-	ColdTrafficEnd       time.Time            `json:"cold_traffic_end"`
-	ObservationEnd       time.Time            `json:"observation_end"`
-	ColdObservers        []crBoundaryObserver `json:"cold_observers"`
-	Identities           crIdentities         `json:"identities"`
-	RealElapsedSeconds   float64              `json:"real_elapsed_seconds_from_t0"`
-	Kill                 crKillRecord         `json:"kill"`
-	KVObserver           crObserverRecord     `json:"kv_observer"`
-	NotificationObserver crObserverRecord     `json:"notification_observer"`
-	Processes            []crProcessRecord    `json:"processes"`
-	Completed            bool                 `json:"completed"`
-	Errors               []string             `json:"errors"`
-	ErrorsAfterEnd       []string             `json:"errors_after_observation_end,omitempty"`
+	Version              int                 `json:"version"`
+	View                 string              `json:"view,omitempty"`
+	Mode                 string              `json:"mode"`
+	Probe                bool                `json:"probe"`
+	Preflight            bool                `json:"preflight"`
+	InheritsRetryState   bool                `json:"inherits_retry_state"`
+	Timing               crTiming            `json:"timing"`
+	Started              time.Time           `json:"started"`
+	Ended                time.Time           `json:"ended"`
+	Options              crOptions           `json:"options"`
+	InputLines           []crInputLine       `json:"inputs"`
+	Resources            map[string]string   `json:"resources"`
+	BinaryRecords        []crBinaryRecord    `json:"binaries"`
+	Ports                crPorts             `json:"ports"`
+	Schema               crSchemaRecord      `json:"schema"`
+	Seeded               time.Time           `json:"seeded"`
+	KVIdentity           int64               `json:"kv_stream_identity"`
+	ObserverAttached     time.Time           `json:"observer_attached"`
+	PreparationStart     time.Time           `json:"preparation_start"`
+	T0                   time.Time           `json:"t0"`
+	Healthy              []crProcessTime     `json:"dispatch_healthy"`
+	MeasuredEnd          time.Time           `json:"measured_end"`
+	WarmEnd              time.Time           `json:"warm_end"`
+	WarmCensus           crWarmCensus        `json:"warm_census"`
+	Retained             time.Time           `json:"retained"`
+	ColdPreparationStart time.Time           `json:"cold_preparation_start"`
+	Cold                 crColdRecord        `json:"cold"`
+	Replacement          crReplacementRecord `json:"replacement"`
+	NoDispatch           crInterval          `json:"no_dispatch"`
+	ColdTrafficEnd       time.Time           `json:"cold_traffic_end"`
+	ObservationEnd       time.Time           `json:"observation_end"`
+	Identities           crIdentities        `json:"identities"`
+	RealElapsedSeconds   float64             `json:"real_elapsed_seconds_from_t0"`
+	Kill                 crKillRecord        `json:"kill"`
+	KVObserver           crObserverRecord    `json:"kv_observer"`
+	NotificationObserver crObserverRecord    `json:"notification_observer"`
+	Processes            []crProcessRecord   `json:"processes"`
+	Completed            bool                `json:"completed"`
+	Errors               []crFaultRecord     `json:"errors"`
 }
 
 type crFault struct {
@@ -365,18 +360,77 @@ type crFault struct {
 	Err error
 }
 
-func crRecordFault(record *crRunRecord, f crFault) {
-	if !record.ObservationEnd.IsZero() && f.At.After(record.ObservationEnd) {
-		record.ErrorsAfterEnd = append(record.ErrorsAfterEnd, crTimeText(f.At)+" "+f.Err.Error())
-		return
-	}
-	record.Errors = append(record.Errors, f.Err.Error())
+type crFaultRecord struct {
+	At    time.Time `json:"at"`
+	Error string    `json:"error"`
 }
 
-func crCloseLogs(record *crRunRecord, files []*crJSONL) {
-	for _, f := range files {
-		if f.close() != nil {
-			crRecordFault(record, f.fault())
+// UnmarshalJSON also reads a version 1 record's error, a bare string with no time.
+func (f *crFaultRecord) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		*f = crFaultRecord{}
+		return json.Unmarshal(b, &f.Error)
+	}
+	type plain crFaultRecord
+	return json.Unmarshal(b, (*plain)(f))
+}
+
+func crFaultTexts(faults []crFaultRecord) []string {
+	var out []string
+	for _, f := range faults {
+		out = append(out, f.Error)
+	}
+	return out
+}
+
+type crFaultLog struct {
+	mu     sync.Mutex
+	faults []crFaultRecord
+	rows   *crJSONL
+}
+
+func (l *crFaultLog) add(f crFault) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r := crFaultRecord{At: f.At, Error: f.Err.Error()}
+	l.faults = append(l.faults, r)
+	if l.rows != nil {
+		l.rows.write(func(time.Time) any { return crRecordRow{T: r.At, Fault: &r} })
+	}
+}
+
+func (l *crFaultLog) attach(rows *crJSONL) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.rows = rows
+}
+
+func (l *crFaultLog) all() []crFaultRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.faults)
+}
+
+func (l *crFaultLog) held() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.faults) > 0
+}
+
+var errCrFaulted = errors.New("the run stopped on a fault it recorded")
+
+func crForward(ctx context.Context, faults <-chan crFault, fail func(crFault)) {
+	select {
+	case f := <-faults:
+		fail(f)
+	case <-ctx.Done():
+	}
+}
+
+func crCloseLogs(faults *crFaultLog, writers map[string]*crJSONL) {
+	for _, src := range crSources {
+		if w := writers[src.file]; w != nil && w.close() != nil {
+			faults.add(w.fault())
 		}
 	}
 }
@@ -387,6 +441,87 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	timing := record.Timing
+	faults := &crFaultLog{}
+	writers := map[string]*crJSONL{}
+	var supervisor *crSupervisor
+	var nc *nats.Conn
+	var fakeServer *crGitHubServer
+	var kv, notifications *crStreamObserver
+	var lease *crLeasePoller
+	var prepareDone, driveDone, coldPrepareDone, coldDriveDone chan error
+	var takeover chan crLeaseSample
+	var ready chan time.Time
+	var stopping atomic.Bool
+	var t0Clock time.Time
+	var snapshot func(change func(at time.Time))
+	var sealExit func(at time.Time)
+	defer func() {
+		if err != nil && !errors.Is(err, errCrFaulted) {
+			faults.add(crFault{At: time.Now().UTC(), Err: err})
+		}
+		stopping.Store(true)
+		cancel()
+		if snapshot == nil {
+			record.Ended = time.Now().UTC()
+		} else {
+			snapshot(func(at time.Time) { record.Ended = at })
+		}
+		if sealExit != nil {
+			sealExit(record.Ended)
+		}
+		if !t0Clock.IsZero() {
+			record.RealElapsedSeconds = time.Since(t0Clock).Seconds()
+		}
+		for _, done := range []chan error{prepareDone, driveDone, coldPrepareDone, coldDriveDone} {
+			if done != nil {
+				<-done
+			}
+		}
+		if takeover != nil {
+			<-takeover
+		}
+		if ready != nil {
+			<-ready
+		}
+		if supervisor != nil {
+			supervisor.stop(crDispatchA, crDispatchB, crDispatchC, "listener")
+		}
+		if lease != nil {
+			lease.close()
+		}
+		for _, item := range []struct {
+			observer *crStreamObserver
+			target   *crObserverRecord
+		}{
+			{kv, &record.KVObserver}, {notifications, &record.NotificationObserver},
+		} {
+			if item.observer == nil {
+				continue
+			}
+			seq, caught := item.observer.catchUp(context.Background(), crCatchUpBound)
+			item.observer.stop()
+			*item.target = item.observer.record(item.observer.filter)
+			item.target.EndSeq, item.target.CaughtUp = seq, caught
+		}
+		if nc != nil {
+			nc.Close()
+		}
+		if fakeServer != nil {
+			if e := fakeServer.close(); e != nil {
+				faults.add(crFault{At: time.Now().UTC(), Err: e})
+			}
+		}
+		if supervisor != nil {
+			supervisor.stop()
+			record.Processes = supervisor.records()
+			if e := os.RemoveAll(filepath.Join(o.Out, "runtime")); e != nil {
+				faults.add(crFault{At: time.Now().UTC(), Err: fmt.Errorf("fixture cleanup: %w", e)})
+			}
+		}
+		faults.attach(nil)
+		crCloseLogs(faults, writers)
+		record.Errors = faults.all()
+	}()
 	record.Resources, err = crResources(o.Out)
 	if err != nil {
 		return err
@@ -411,149 +546,58 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		if sha256Hex(raw) != o.Inputs.LatencyInputSHA256 {
 			return errors.New("-latency-input changed since validation")
 		}
-		if err := crWriteAtomic(filepath.Join(o.Out, "latency-input.json"), raw); err != nil {
+		if err := writeFileAtomic(filepath.Join(o.Out, "latency-input.json"), raw, 0o600); err != nil {
 			return err
 		}
 	}
-	supervisor, err := newCrSupervisor(o.Out)
-	if err != nil {
-		return err
-	}
-	var files []*crJSONL
-	newLog := func(name string) (*crJSONL, error) {
-		f, err := crCreateJSONL(filepath.Join(o.Out, name+".jsonl"))
-		if err == nil {
-			files = append(files, f)
-		}
-		return f, err
-	}
-	var nc *nats.Conn
-	var fakeServer *crGitHubServer
-	var kv, notifications *crStreamObserver
-	var lease *crLeasePoller
-	var prepareDone, driveDone, coldPrepareDone, coldDriveDone chan error
-	var takeover chan crLeaseSample
-	var ready chan time.Time
-	var stopping atomic.Bool
-	var t0Clock time.Time
-	faults := make(chan crFault, 1)
-	defer func() {
-		if !t0Clock.IsZero() {
-			record.RealElapsedSeconds = time.Since(t0Clock).Seconds()
-		}
-		select {
-		case f := <-faults:
-			crRecordFault(record, f)
-		default:
-		}
-		stopping.Store(true)
-		cancel()
-		for _, done := range []chan error{prepareDone, driveDone, coldPrepareDone, coldDriveDone} {
-			if done != nil {
-				<-done
-			}
-		}
-		if takeover != nil {
-			<-takeover
-		}
-		if ready != nil {
-			<-ready
-		}
-		supervisor.stop(crDispatchA, crDispatchB, crDispatchC, "listener")
-		if lease != nil {
-			lease.close()
-		}
-		for _, item := range []struct {
-			observer *crStreamObserver
-			target   *crObserverRecord
-		}{
-			{kv, &record.KVObserver}, {notifications, &record.NotificationObserver},
-		} {
-			if item.observer == nil {
-				continue
-			}
-			seq, caught := item.observer.catchUp(context.Background(), crCatchUpBound)
-			item.observer.stop()
-			*item.target = item.observer.record(item.observer.filter)
-			item.target.EndSeq, item.target.CaughtUp = seq, caught
-		}
-		if nc != nil {
-			nc.Close()
-		}
-		if fakeServer != nil {
-			if e := fakeServer.close(); e != nil {
-				record.Errors = append(record.Errors, e.Error())
-			}
-		}
-		supervisor.stop()
-		record.Processes = supervisor.records()
-		crCloseLogs(record, files)
-		if e := os.RemoveAll(filepath.Join(o.Out, "runtime")); e != nil {
-			crRecordFault(record, crFault{At: time.Now().UTC(), Err: fmt.Errorf("fixture cleanup: %w", e)})
-		}
-	}()
-	fail := func(f crFault) {
-		select {
-		case faults <- f:
-		default:
-		}
-		cancel()
-	}
-	go func() {
-		select {
-		case f := <-supervisor.failed:
-			fail(f)
-		case <-ctx.Done():
-		}
-	}()
 	for _, line := range record.InputLines {
 		fmt.Fprintf(os.Stderr, "ci-requested input %s=%s (%s)\n", line.Flag, line.Value, line.Source)
 	}
-	save := func() error { return crWriteJSON(filepath.Join(o.Out, "run.json"), record) }
-	if err := save(); err != nil {
+	if err := crWriteJSON(filepath.Join(o.Out, "run.json"), record); err != nil {
 		return err
 	}
-
-	requestsLog, err := newLog("github-requests")
+	for _, src := range crSources {
+		if src.child {
+			continue
+		}
+		w, err := crCreateJSONL(filepath.Join(o.Out, src.file))
+		if err != nil {
+			return err
+		}
+		writers[src.file] = w
+	}
+	recordLog := writers[crFileRecord]
+	faults.attach(recordLog)
+	snapshot = func(change func(at time.Time)) {
+		recordLog.write(func(at time.Time) any {
+			if change != nil {
+				change(at)
+			}
+			if !t0Clock.IsZero() {
+				record.RealElapsedSeconds = time.Since(t0Clock).Seconds()
+			}
+			r := *record
+			r.Processes, r.Errors = nil, nil
+			return crRecordRow{T: at, Record: &r}
+		})
+	}
+	snapshot(nil)
+	supervisor, err = newCrSupervisor(o.Out, recordLog)
 	if err != nil {
 		return err
 	}
-	historyLog, err := newLog("github-heads")
+	fail := func(f crFault) {
+		faults.add(f)
+		cancel()
+	}
+	go crForward(ctx, supervisor.failed, fail)
+	sealer, err := newCrSealer(o.Out, writers)
 	if err != nil {
 		return err
 	}
-	kvLog, err := newLog("kv")
-	if err != nil {
-		return err
-	}
-	notificationLog, err := newLog("notifications")
-	if err != nil {
-		return err
-	}
-	leaseLog, err := newLog("lease")
-	if err != nil {
-		return err
-	}
-	arrivalsLog, err := newLog("arrivals")
-	if err != nil {
-		return err
-	}
-	webhookLog, err := newLog("webhooks")
-	if err != nil {
-		return err
-	}
-	preparationLog, err := newLog("preparation")
-	if err != nil {
-		return err
-	}
-	coldPreparationLog, err := newLog("cold-preparation")
-	if err != nil {
-		return err
-	}
-	coldArrivalsLog, err := newLog("cold-arrivals")
-	if err != nil {
-		return err
-	}
+	requestsLog, historyLog, kvLog, notificationLog := writers[crFileCalls], writers[crFileHistory], writers[crFileKV], writers[crFileNotifications]
+	leaseLog, arrivalsLog, webhookLog, preparationLog := writers[crFileLease], writers[crFileArrivals], writers[crFileWebhooks], writers[crFilePreparation]
+	coldPreparationLog, coldArrivalsLog := writers[crFileColdPreparation], writers[crFileColdArrivals]
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return err
@@ -642,12 +686,12 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	if err != nil {
 		return err
 	}
-	if kv, err = startCrKVObserver(ctx, nc, js, kvLog); err != nil {
+	if kv, err = startCrKVObserver(ctx, nc, js, kvLog, recordLog); err != nil {
 		return err
 	}
 	stream := kv.stream
 	record.KVIdentity = stream.CachedInfo().Created.UnixNano()
-	notifications, err = startCrStreamObserver(ctx, js, bus.Stream, bus.Stream, crSettlementSubjects(), notificationLog,
+	notifications, err = startCrStreamObserver(ctx, js, bus.Stream, bus.Stream, crSettlementSubjects(), notificationLog, recordLog,
 		func(seq uint64, t time.Time, subject string, header nats.Header, b []byte) any {
 			return crDecodeNotification(seq, t, subject, header, b)
 		})
@@ -655,46 +699,40 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		return err
 	}
 	record.ObserverAttached = time.Now().UTC()
-	for _, obs := range []*crStreamObserver{kv, notifications} {
-		go func(obs *crStreamObserver) {
-			select {
-			case e := <-obs.failed:
-				fail(crFault{At: time.Now().UTC(), Err: e})
-			case <-ctx.Done():
-			}
-		}(obs)
+	observers := []*crStreamObserver{kv, notifications}
+	for _, obs := range observers {
+		go crForward(ctx, obs.failed, fail)
+	}
+	sealNow := func(kind, archive string) error {
+		_, err := sealer.seal(kind, time.Now().UTC(), []crBoundaryObserver{kv.tick(), notifications.tick()}, archive)
+		return err
+	}
+	sealExit = func(at time.Time) {
+		if _, err := sealer.seal(crSealKindExit, at, crCatchUp(at, observers, crCatchUpBound), ""); err != nil {
+			faults.add(crFault{At: time.Now().UTC(), Err: fmt.Errorf("seal the exit: %w", err)})
+		}
 	}
 	lease, err = startCrLeasePoller(ctx, crDSN(p.Postgres, "ci-requested-lease-observer"), leaseLog)
 	if err != nil {
 		return err
 	}
-	go func() {
-		select {
-		case e := <-lease.failed:
-			fail(crFault{At: time.Now().UTC(), Err: e})
-		case <-ctx.Done():
-		}
-	}()
+	go crForward(ctx, lease.failed, fail)
 	faulted := func() error {
-		select {
-		case f := <-faults:
-			return f.Err
-		default:
-			return ctx.Err()
+		if faults.held() {
+			return errCrFaulted
 		}
+		return ctx.Err()
 	}
 	if !o.Probe {
 		planned := time.Now().UTC().Add(timing.PrepareFirst + time.Second)
 		record.PreparationStart = planned.Add(-timing.PrepareFirst)
 		plan := crPreparationPlan(planned, timing.PrepareFirst, timing.PrepareLast, o.Inputs)
 		record.Identities.WarmPreparation = crPlanRange(plan)
+		snapshot(nil)
 		prepareDone = make(chan error, 1)
 		go func() {
 			prepareDone <- crDrive(ctx, fake, crURL(p.Listener), webhookSecret, o.Inputs, plan, o.WebhookConcurrency, o.MaxArrivalLateness, preparationLog, webhookLog)
 		}()
-		if err := save(); err != nil {
-			return err
-		}
 		atT0 := time.NewTimer(time.Until(planned))
 		defer atT0.Stop()
 		for waiting := true; waiting; {
@@ -716,6 +754,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	record.MeasuredEnd = record.T0.Add(timing.WarmTraffic)
 	record.Kill.Scheduled = record.T0.Add(timing.Kill)
 	fake.injectFailures(record.T0, record.T0.Add(timing.InjectedFailures))
+	snapshot(nil)
 	a, err := supervisor.dispatch(crDispatchA, p.DispatchA, o.Binaries, p, appPEM, apiToken, agentToken, signingKey)
 	if err != nil {
 		return err
@@ -726,13 +765,14 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	}
 	if o.Probe {
 		h := crNewHead(crKindSettled, crWarmArrivalBase, crHeadSHA(crWarmArrivalBase), o.Inputs.shape(), record.T0)
-		fake.register(h, record.T0)
+		fake.register(h)
 		if err := crSendHead(ctx, fake, crURL(p.Listener), webhookSecret, h.SHA, webhookLog); err != nil {
 			return err
 		}
 	} else {
 		plan := crArrivalPlan(record.T0, record.MeasuredEnd, o.Inputs, crWarmArrivalBase)
 		record.Identities.Warm = crPlanRange(plan)
+		snapshot(nil)
 		driveDone = make(chan error, 1)
 		go func() {
 			driveDone <- crDrive(ctx, fake, crURL(p.Listener), webhookSecret, o.Inputs, plan, o.WebhookConcurrency, o.MaxArrivalLateness, arrivalsLog, webhookLog)
@@ -745,10 +785,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		if err := crEventually(ctx, 3*time.Minute, func(ctx context.Context) error { return crHTTPReady(ctx, crURL(d.port)+"/healthz", "", true) }); err != nil {
 			return fmt.Errorf("%s: %w", d.name, err)
 		}
-		record.Healthy = append(record.Healthy, crProcessTime{Name: d.name, At: time.Now().UTC()})
-	}
-	if err := save(); err != nil {
-		return err
+		snapshot(func(at time.Time) { record.Healthy = append(record.Healthy, crProcessTime{Name: d.name, At: at}) })
 	}
 	if o.Probe {
 		if err := crEventually(ctx, 3*time.Minute, func(context.Context) error {
@@ -759,7 +796,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		}); err != nil {
 			return err
 		}
-		record.ObservationEnd, record.Completed = time.Now().UTC(), true
+		snapshot(func(at time.Time) { record.ObservationEnd, record.Completed = at, true })
 		return nil
 	}
 	ticker := time.NewTicker(time.Minute)
@@ -774,6 +811,9 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 			case <-timer.C:
 				return nil
 			case <-ticker.C:
+				if err := sealNow(crSealKindTick, ""); err != nil {
+					return fmt.Errorf("seal the run at its tick: %w", err)
+				}
 				fresh, err := stream.Info(ctx)
 				if err != nil {
 					return fmt.Errorf("observe CI stream identity: %w", err)
@@ -781,9 +821,9 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 				if fresh.Created.UnixNano() != record.KVIdentity {
 					return errors.New("the CI stream was replaced during the run")
 				}
-				for _, f := range files {
-					if err := f.failure(); err != nil {
-						return err
+				for _, src := range crSources {
+					if w := writers[src.file]; w != nil && w.failure() != nil {
+						return w.failure()
 					}
 				}
 			case e := <-prepareDone:
@@ -808,16 +848,10 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 				}
 			case s := <-takeover:
 				takeover = nil
-				record.Kill.Takeover = s
-				if err := save(); err != nil {
-					return err
-				}
+				snapshot(func(time.Time) { record.Kill.Takeover = s })
 			case at := <-ready:
 				ready = nil
-				record.Replacement.Ready = at
-				if err := save(); err != nil {
-					return err
-				}
+				snapshot(func(time.Time) { record.Replacement.Ready = at })
 			}
 		}
 	}
@@ -828,40 +862,41 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	if err != nil {
 		return err
 	}
+	snapshot(nil)
 	takeover = make(chan crLeaseSample, 1)
 	go func(name string, from time.Time) { takeover <- crWatchTakeover(ctx, lease, name, from) }(survivor.record.Name, record.Kill.SignalAt)
-	if err := save(); err != nil {
-		return err
-	}
 	if err := wait(record.MeasuredEnd.Add(timing.Drain)); err != nil {
 		return err
 	}
 	if driveDone != nil || prepareDone != nil {
 		return errors.New("the warm event driver did not finish by the end of the warm drain")
 	}
-	record.WarmEnd = time.Now().UTC()
-	record.WarmObservers = crCatchUp(record.WarmEnd, []*crStreamObserver{kv, notifications}, crCatchUpBound)
+	snapshot(func(at time.Time) { record.WarmEnd = at })
+	warmObservers := crCatchUp(record.WarmEnd, observers, crCatchUpBound)
 	record.KVObserver, record.NotificationObserver = kv.record(kv.filter), notifications.record(notifications.filter)
-	record.Processes = supervisor.records()
-	view := crWarmView(*record, record.WarmEnd)
-	view.RealElapsedSeconds = time.Since(t0Clock).Seconds()
-	if err := crFreezeWarm(o.Out, record, view, save); err != nil {
-		return err
+	warm, err := sealer.seal(crSealKindWarm, record.WarmEnd, warmObservers, "")
+	if err != nil {
+		return fmt.Errorf("seal W: %w", err)
+	}
+	census, err := crSealWarm(o.Out, warm)
+	if err != nil {
+		return fmt.Errorf("seal the warm census: %w", err)
+	}
+	snapshot(func(time.Time) { record.WarmCensus = census })
+	if err := sealNow(crSealKindRetain, census.SHA256); err != nil {
+		return fmt.Errorf("seal the warm census's digest before the copy: %w", err)
 	}
 	return crAfterRetention(ctx, record, func(ctx context.Context) crRetainRecord {
 		return crRetain(ctx, o.RetainCommand, filepath.Join(o.Out, crWarmArchive), crRetainedName(record.WarmCensus.SHA256), crRetainBound)
 	}, func(from time.Time) error {
-		record.ColdPreparationStart = from
+		snapshot(func(time.Time) { record.ColdPreparationStart = from })
 		coldPlan := crColdPreparationPlan(from, timing.ColdPreparationStep, o.Inputs)
 		record.Identities.ColdPreparation = crPlanRange(coldPlan)
 		coldPrepareDone = make(chan error, 1)
 		go func() {
 			coldPrepareDone <- crDrive(ctx, fake, crURL(p.Listener), webhookSecret, o.Inputs, coldPlan, o.WebhookConcurrency, o.MaxArrivalLateness, coldPreparationLog, webhookLog)
 		}()
-		record.Cold.Scheduled = from.Add(timing.ColdSignal)
-		if err := save(); err != nil {
-			return err
-		}
+		snapshot(func(time.Time) { record.Cold.Scheduled = from.Add(timing.ColdSignal) })
 		if err := wait(record.Cold.Scheduled); err != nil {
 			return err
 		}
@@ -883,20 +918,20 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		}); err != nil {
 			return err
 		}
+		snapshot(nil)
 		ready = make(chan time.Time, 1)
 		go func() { ready <- crWatchReady(ctx, crURL(p.DispatchC)+"/healthz") }()
-		if err := save(); err != nil {
-			return err
-		}
 		if err := wait(record.ColdTrafficEnd.Add(timing.Drain)); err != nil {
 			return err
 		}
 		if coldDriveDone != nil || coldPrepareDone != nil {
 			return errors.New("the appended event driver did not finish by the end of the cold drain")
 		}
-		record.ObservationEnd = time.Now().UTC()
-		record.ColdObservers = crCatchUp(record.ObservationEnd, []*crStreamObserver{kv, notifications}, crCatchUpBound)
-		record.Completed = true
+		snapshot(func(at time.Time) { record.ObservationEnd, record.Completed = at, true })
+		coldObservers := crCatchUp(record.ObservationEnd, observers, crCatchUpBound)
+		if _, err := sealer.seal(crSealKindCold, record.ObservationEnd, coldObservers, ""); err != nil {
+			return fmt.Errorf("seal O: %w", err)
+		}
 		return nil
 	})
 }
@@ -1004,25 +1039,7 @@ func crWriteJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return crWriteAtomic(path, append(b, '\n'))
-}
-
-func crWriteAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-	}
-	return err
+	return writeFileAtomic(path, append(b, '\n'), 0o600)
 }
 
 func crReaderSHA256(r io.Reader) (string, error) {

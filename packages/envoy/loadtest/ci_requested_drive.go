@@ -48,7 +48,7 @@ func (in crInputs) seededKind(i int) crHeadKind {
 	switch {
 	case i < in.EmptySeededHeads:
 		return crKindEmpty
-	case i < in.EmptySeededHeads+in.FailingSeededHeads:
+	case i-in.EmptySeededHeads < in.FailingSeededHeads:
 		return crKindFailing
 	case i < in.UnreadHeads:
 		return crKindUnread
@@ -79,7 +79,7 @@ func crSeedHeads(ctx context.Context, dsn string, fake *crFake, in crInputs) err
 			stamp = nil
 		}
 		if kind != crKindPrepared {
-			fake.register(crNewHead(kind, number, sha, in.shape(), at), at)
+			fake.register(crNewHead(kind, number, sha, in.shape(), at))
 		}
 		_, err := tx.Exec(ctx, `insert into pull_request_heads
 			(repo, number, head_sha, head_ref, base_ref, state, title, url, event_at, ci_read_sha)
@@ -177,7 +177,7 @@ func crArrivalPlan(start, end time.Time, in crInputs, base int) []crPlannedHead 
 		if row.rate <= 0 {
 			continue
 		}
-		interval := time.Duration(float64(time.Hour) / row.rate)
+		interval := crArrivalInterval(row.rate, end.Sub(start))
 		for at := start; at.Before(end); at = at.Add(interval) {
 			plan = append(plan, crPlannedHead{at: at, kind: row.kind})
 		}
@@ -187,6 +187,13 @@ func crArrivalPlan(start, end time.Time, in crInputs, base int) []crPlannedHead 
 		plan[i].number = base + i
 	}
 	return plan
+}
+
+func crArrivalInterval(rate float64, length time.Duration) time.Duration {
+	if interval := float64(time.Hour) / rate; interval < float64(length) {
+		return time.Duration(interval)
+	}
+	return length
 }
 
 func crPlanRange(plan []crPlannedHead) [2]int {
@@ -227,13 +234,18 @@ func crDrive(ctx context.Context, fake *crFake, listener, secret string, in crIn
 			defer free()
 			a := crArrival{Scheduled: item.at, Started: time.Now().UTC(), Number: item.number, SHA: crHeadSHA(item.number), Kind: string(item.kind)}
 			a.LatenessMs = float64(a.Started.Sub(item.at)) / float64(time.Millisecond)
-			defer func() { a.Finished = time.Now().UTC(); arrivals.write(a) }()
+			defer func() {
+				arrivals.write(func(at time.Time) any {
+					a.Finished = at
+					return a
+				})
+			}()
 			if a.Started.Sub(item.at) > maxLate {
 				a.Error = fmt.Sprintf("arrival started %s late, over -max-arrival-lateness %s", a.Started.Sub(item.at), maxLate)
 				note(fmt.Errorf("head %d: %s", item.number, a.Error))
 				return
 			}
-			fake.register(crNewHead(item.kind, item.number, a.SHA, in.shape(), a.Started), a.Started)
+			fake.register(crNewHead(item.kind, item.number, a.SHA, in.shape(), a.Started))
 			if err := crSendHead(ctx, fake, listener, secret, a.SHA, webhooks); err != nil {
 				a.Error = err.Error()
 				note(err)
@@ -244,7 +256,7 @@ func crDrive(ctx context.Context, fake *crFake, listener, secret string, in crIn
 				if !sleepUntil(ctx, time.Now().Add(in.WithheldCompleteAfter)) {
 					return
 				}
-				if err := fake.complete(a.SHA, time.Now().UTC()); err != nil {
+				if err := fake.complete(a.SHA); err != nil {
 					note(err)
 				}
 			}
@@ -293,8 +305,10 @@ func crSendHead(ctx context.Context, fake *crFake, listener, secret, sha string,
 		} else {
 			line.Error = err.Error()
 		}
-		line.Done = time.Now().UTC()
-		out.write(line)
+		out.write(func(at time.Time) any {
+			line.Done = at
+			return line
+		})
 		if err != nil {
 			return fmt.Errorf("webhook %s: %w", line.Delivery, err)
 		}

@@ -206,23 +206,38 @@ func TestCIRequestedJudgeCountsActualDistinctHeads(t *testing.T) {
 const crFixtureStream int64 = 424242
 
 type crEvidence struct {
-	run          crRunRecord
-	kv           []crKVEntry
-	notes        []crNotification
-	history      []crHeadEvent
-	calls        []crGitHubRequest
-	arrivals     []crArrival
-	preparation  []crArrival
-	coldPrepared []crArrival
-	coldArrivals []crArrival
-	webhooks     []crWebhookLine
-	leases       []crLeaseSample
-	listener     []string
-	dispatch     map[string][]string
-	passes       []crReconcilePass
-	rev          uint64
-	kvLines      crRowLines[crKVEntry]
-	noteLines    crRowLines[crNotification]
+	run           crRunRecord
+	warmObservers []crBoundaryObserver
+	coldObservers []crBoundaryObserver
+	until         time.Time
+	ticks         []time.Time
+	kv            []crKVEntry
+	notes         []crNotification
+	history       []crHeadEvent
+	calls         []crGitHubRequest
+	arrivals      []crArrival
+	preparation   []crArrival
+	coldPrepared  []crArrival
+	coldArrivals  []crArrival
+	webhooks      []crWebhookLine
+	leases        []crLeaseSample
+	listener      []string
+	dispatch      map[string][]string
+	passes        []crReconcilePass
+	rev           uint64
+	kvLines       crRowLines[crKVEntry]
+	noteLines     crRowLines[crNotification]
+	failed        map[string]time.Time
+	late          []crLateLine
+	lateKV        []crKVEntry
+	lateNotes     []crNotification
+	final         time.Time
+}
+
+type crLateLine struct {
+	after time.Time
+	file  string
+	line  string
 }
 
 const crFixtureRetain = `"$RT_STORE" put "$1" "$2"`
@@ -280,15 +295,19 @@ func crAnsweredEvidence(mode string) *crEvidence {
 func (e *crEvidence) clone() *crEvidence {
 	c := *e
 	c.run.Processes, c.run.Errors = slices.Clone(e.run.Processes), slices.Clone(e.run.Errors)
-	c.run.WarmObservers, c.run.ColdObservers = slices.Clone(e.run.WarmObservers), slices.Clone(e.run.ColdObservers)
+	c.warmObservers, c.coldObservers, c.ticks = slices.Clone(e.warmObservers), slices.Clone(e.coldObservers), slices.Clone(e.ticks)
 	c.run.KVObserver.Gaps, c.run.KVObserver.Errors = slices.Clone(e.run.KVObserver.Gaps), slices.Clone(e.run.KVObserver.Errors)
 	c.run.NotificationObserver.Gaps, c.run.NotificationObserver.Errors = slices.Clone(e.run.NotificationObserver.Gaps), slices.Clone(e.run.NotificationObserver.Errors)
 	c.kv, c.notes, c.history, c.calls = slices.Clone(e.kv), slices.Clone(e.notes), slices.Clone(e.history), slices.Clone(e.calls)
 	c.arrivals, c.preparation, c.coldPrepared, c.coldArrivals = slices.Clone(e.arrivals), slices.Clone(e.preparation), slices.Clone(e.coldPrepared), slices.Clone(e.coldArrivals)
-	c.webhooks, c.leases, c.listener, c.passes = slices.Clone(e.webhooks), slices.Clone(e.leases), slices.Clone(e.listener), slices.Clone(e.passes)
-	c.dispatch = map[string][]string{}
+	c.webhooks, c.leases, c.listener, c.passes, c.late = slices.Clone(e.webhooks), slices.Clone(e.leases), slices.Clone(e.listener), slices.Clone(e.passes), slices.Clone(e.late)
+	c.lateKV, c.lateNotes = slices.Clone(e.lateKV), slices.Clone(e.lateNotes)
+	c.dispatch, c.failed = map[string][]string{}, map[string]time.Time{}
 	for name, lines := range e.dispatch {
 		c.dispatch[name] = slices.Clone(lines)
+	}
+	for file, at := range e.failed {
+		c.failed[file] = at
 	}
 	return &c
 }
@@ -320,10 +339,6 @@ func crBuiltEvidence(mode string, firstHour, secondHour, coldHalfHour int) *crEv
 		ObserverAttached: t0.Add(-10 * time.Minute),
 		PreparationStart: t0.Add(-crPrepareFirst),
 		T0:               t0, MeasuredEnd: end, WarmEnd: w,
-		WarmObservers: []crBoundaryObserver{
-			{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", CaughtUp: true, CaughtUpAt: w.Add(40 * time.Millisecond)},
-			{Stream: "notifications", Filter: crSettlementSubjects(), CaughtUp: true, CaughtUpAt: w.Add(60 * time.Millisecond)},
-		},
 		WarmCensus: crWarmCensus{Dir: crWarmDir, Archive: crWarmArchive,
 			Retain: crRetainRecord{Command: crFixtureRetain, Started: w.Add(time.Minute), Ended: f, Exit: 0, Output: []string{"stored warm-census.tar"}}},
 		Retained: f, ColdPreparationStart: f,
@@ -332,10 +347,6 @@ func crBuiltEvidence(mode string, firstHour, secondHour, coldHalfHour int) *crEv
 		Replacement:    crReplacementRecord{Name: crDispatchC, PID: 103, Started: k.Add(40 * time.Millisecond), Ready: k.Add(3 * time.Second), StartedWithinBound: true},
 		NoDispatch:     crInterval{From: k.Add(15 * time.Millisecond), Until: k.Add(40 * time.Millisecond)},
 		ColdTrafficEnd: coldEnd, ObservationEnd: o, RealElapsedSeconds: o.Sub(t0).Seconds(),
-		ColdObservers: []crBoundaryObserver{
-			{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", CaughtUp: true, CaughtUpAt: o.Add(40 * time.Millisecond)},
-			{Stream: "notifications", Filter: crSettlementSubjects(), CaughtUp: true, CaughtUpAt: o.Add(60 * time.Millisecond)},
-		},
 		Identities: crIdentities{WarmPreparation: [2]int{695, 703}, Warm: [2]int{crWarmArrivalBase, crWarmArrivalBase + 99_999},
 			ColdPreparation: [2]int{crColdPreparationBase, crColdPreparationBase + 8}, Cold: [2]int{crColdArrivalBase, crColdArrivalBase + 99_999}},
 		Kill: crKillRecord{Scheduled: t0.Add(time.Hour), Sample: crLeaseSample{T: kill.Add(-100 * time.Millisecond), Holder: crDispatchA, Holders: 1},
@@ -352,6 +363,14 @@ func crBuiltEvidence(mode string, firstHour, secondHour, coldHalfHour int) *crEv
 			{Name: crDispatchC, PID: 103, Binary: dispatchBin, Started: k.Add(40 * time.Millisecond), Exited: o.Add(20 * time.Second), Exit: "signal: terminated"},
 		},
 		Completed: true,
+	}
+	e.warmObservers = []crBoundaryObserver{
+		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", CaughtUp: true, CaughtUpAt: w.Add(40 * time.Millisecond)},
+		{Stream: "notifications", Filter: crSettlementSubjects(), CaughtUp: true, CaughtUpAt: w.Add(60 * time.Millisecond)},
+	}
+	e.coldObservers = []crBoundaryObserver{
+		{Stream: crKVStream, Filter: crKVSubjectPrefix + ">", CaughtUp: true, CaughtUpAt: o.Add(40 * time.Millisecond)},
+		{Stream: "notifications", Filter: crSettlementSubjects(), CaughtUp: true, CaughtUpAt: o.Add(60 * time.Millisecond)},
 	}
 	e.leases = []crLeaseSample{{T: t0.Add(-10 * time.Minute)}, {T: t0.Add(5 * time.Second), Holder: crDispatchA, Holders: 1}, {T: kill.Add(30 * time.Second), Holder: crDispatchB, Holders: 1}}
 	e.listenerLog(t0.Add(-11*time.Minute), crListenerGuardOn, "verify_via_dispatch", true)
@@ -611,14 +630,14 @@ func (e *crEvidence) write(t *testing.T) string {
 func (e *crEvidence) lastWritten(stream string, at time.Time) uint64 {
 	var last uint64
 	if stream == crKVStream {
-		for _, entry := range e.kv {
+		for _, entry := range append(slices.Clone(e.kv), e.lateKV...) {
 			if at.IsZero() || !entry.T.After(at) {
 				last = max(last, entry.Rev)
 			}
 		}
 		return last
 	}
-	for _, n := range e.notes {
+	for _, n := range append(slices.Clone(e.notes), e.lateNotes...) {
 		if at.IsZero() || !n.T.After(at) {
 			last = max(last, n.Seq)
 		}
@@ -630,10 +649,6 @@ func (e *crEvidence) catchUp(observers []crBoundaryObserver, at time.Time) []crB
 	observers = slices.Clone(observers)
 	for i := range observers {
 		o := &observers[i]
-		record := e.run.NotificationObserver
-		if o.Stream == crKVStream {
-			record = e.run.KVObserver
-		}
 		written := e.lastWritten(o.Stream, at)
 		if o.TargetSeq == 0 && o.Error == "" {
 			o.TargetSeq = written
@@ -641,9 +656,55 @@ func (e *crEvidence) catchUp(observers []crBoundaryObserver, at time.Time) []crB
 		if o.WrittenSeq == 0 {
 			o.WrittenSeq = written
 		}
-		o.Gaps, o.Errors = crObserverCut(record, at, o.cut())
 	}
 	return observers
+}
+
+func (e *crEvidence) tick(at time.Time) []crBoundaryObserver {
+	var out []crBoundaryObserver
+	for _, record := range []crObserverRecord{e.run.KVObserver, e.run.NotificationObserver} {
+		written := e.lastWritten(record.Stream, at)
+		out = append(out, crBoundaryObserver{Stream: record.Stream, Filter: record.Filter, TargetSeq: written, WrittenSeq: written})
+	}
+	return out
+}
+
+func (e *crEvidence) recordRows() []crRecordRow {
+	var rows []crRecordRow
+	for _, p := range e.run.Processes {
+		started := p
+		started.Exited, started.Exit, started.Unexpected = time.Time{}, "", false
+		rows = append(rows, crRecordRow{T: p.Started, Process: &started})
+		if !p.Exited.IsZero() {
+			exited := p
+			rows = append(rows, crRecordRow{T: p.Exited, Process: &exited})
+		}
+	}
+	for _, f := range e.run.Errors {
+		rows = append(rows, crRecordRow{T: f.At, Fault: &f})
+	}
+	for _, o := range []crObserverRecord{e.run.KVObserver, e.run.NotificationObserver} {
+		for _, g := range o.Gaps {
+			rows = append(rows, crRecordRow{T: g.At, Stream: o.Stream, Gap: &g})
+		}
+		for _, n := range o.Errors {
+			rows = append(rows, crRecordRow{T: n.At, Stream: o.Stream, Note: &n})
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b crRecordRow) int { return a.T.Compare(b.T) })
+	return rows
+}
+
+func (e *crEvidence) appendRecord(t *testing.T, dir string, rows []crRecordRow, at, through time.Time) []crRecordRow {
+	t.Helper()
+	var add []crRecordRow
+	for len(rows) > 0 && !rows[0].T.After(through) {
+		add, rows = append(add, rows[0]), rows[1:]
+	}
+	snapshot := crRunAt(e.run, at)
+	snapshot.Processes, snapshot.Errors = nil, nil
+	crAppendRows(t, filepath.Join(dir, crFileRecord), append(add, crRecordRow{T: at, Record: &snapshot}))
+	return rows
 }
 
 func (e *crEvidence) seal(t *testing.T, dir string) {
@@ -654,23 +715,189 @@ func (e *crEvidence) seal(t *testing.T, dir string) {
 			o.EndSeq = o.LastSeq
 		}
 	}
-	e.run.WarmObservers = e.catchUp(e.run.WarmObservers, e.run.WarmEnd)
-	if e.run.ObservationEnd.IsZero() {
-		e.run.ColdObservers = nil
-	} else {
-		e.run.ColdObservers = e.catchUp(e.run.ColdObservers, e.run.ObservationEnd)
-	}
-	view := crWarmView(e.run, e.run.WarmEnd)
-	view.RealElapsedSeconds = e.run.WarmEnd.Sub(e.run.T0).Seconds()
-	census, err := crSealWarm(dir, view)
+	sealer, err := newCrSealer(dir, nil)
 	if err != nil {
-		t.Fatalf("seal the warm census: %v", err)
+		t.Fatal(err)
 	}
-	census.Retain = e.run.WarmCensus.Retain
-	e.run.WarmCensus = census
+	until := e.until
+	if until.IsZero() {
+		until = crWholeCut.At
+	}
+	type step struct {
+		at   time.Time
+		kind string
+	}
+	var steps []step
+	for _, at := range e.ticks {
+		steps = append(steps, step{at, crSealKindTick})
+	}
+	for _, s := range []step{{e.run.WarmEnd, crSealKindWarm}, {e.run.WarmCensus.Retain.Started, crSealKindRetain}, {e.run.ObservationEnd, crSealKindCold}} {
+		if !s.at.IsZero() {
+			steps = append(steps, s)
+		}
+	}
+	slices.SortStableFunc(steps, func(a, b step) int { return a.at.Compare(b.at) })
+	rows := e.recordRows()
+	failed, appended := map[string]bool{}, 0
+	slices.SortStableFunc(e.late, func(a, b crLateLine) int { return a.after.Compare(b.after) })
+	flush := func(at, through time.Time) {
+		rows = e.appendRecord(t, dir, rows, at, through)
+		for file, from := range e.failed {
+			if h := sealer.logs[file]; !failed[file] && !from.After(at) {
+				if err := h.extend(filepath.Join(dir, file)); err != nil {
+					t.Fatal(err)
+				}
+				h.failed, h.err, failed[file] = from, "no space left on device", true
+			}
+		}
+	}
+	for _, s := range steps {
+		if s.at.After(until) {
+			break
+		}
+		var err error
+		switch s.kind {
+		case crSealKindWarm:
+			flush(s.at, s.at.Add(crCatchUpBound))
+			var w crSeal
+			if w, err = sealer.seal(s.kind, s.at, e.catchUp(e.warmObservers, s.at), ""); err == nil {
+				var census crWarmCensus
+				if census, err = crSealWarm(dir, w); err == nil {
+					census.Retain = e.run.WarmCensus.Retain
+					e.run.WarmCensus = census
+				}
+			}
+		case crSealKindRetain:
+			flush(s.at, s.at)
+			_, err = sealer.seal(s.kind, s.at, e.tick(s.at), e.run.WarmCensus.SHA256)
+		case crSealKindCold:
+			flush(s.at, s.at.Add(crCatchUpBound))
+			_, err = sealer.seal(s.kind, s.at, e.catchUp(e.coldObservers, s.at), "")
+		default:
+			flush(s.at, s.at)
+			_, err = sealer.seal(s.kind, s.at, e.tick(s.at), "")
+		}
+		if err != nil {
+			t.Fatalf("the %s seal at %s: %v", s.kind, s.at, err)
+		}
+		for ; appended < len(e.late) && !e.late[appended].after.After(s.at); appended++ {
+			crAppendLine(t, filepath.Join(dir, e.late[appended].file), e.late[appended].line)
+		}
+	}
+	if !e.final.IsZero() {
+		flush(e.final, e.final)
+		if _, err := crSealFinal(dir, e.final); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := crWriteJSON(filepath.Join(dir, "run.json"), e.run); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func crAppendRows(t *testing.T, path string, rows []crRecordRow) {
+	t.Helper()
+	for _, row := range rows {
+		crAppendLine(t, path, string(crMarshal(t, row)))
+	}
+}
+
+func crAppendLine(t *testing.T, path, line string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(line + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func crRunAt(run crRunRecord, at time.Time) crRunRecord {
+	v := run
+	v.Healthy = slices.DeleteFunc(slices.Clone(run.Healthy), func(p crProcessTime) bool { return p.At.After(at) })
+	if run.Ended.After(at) {
+		v.Ended = time.Time{}
+	}
+	if run.WarmEnd.After(at) {
+		v.WarmEnd = time.Time{}
+	}
+	switch {
+	case run.WarmEnd.IsZero() || !at.After(run.WarmEnd):
+		v.WarmCensus = crWarmCensus{}
+	case run.WarmCensus.Retain.Ended.After(at):
+		v.WarmCensus.Retain = crRetainRecord{}
+	}
+	if run.Retained.After(at) {
+		v.Retained, v.ColdPreparationStart, v.Identities.ColdPreparation, v.Cold.Scheduled = time.Time{}, time.Time{}, [2]int{}, time.Time{}
+	}
+	switch {
+	case run.Cold.SignalAt.After(at):
+		v.Cold = crColdRecord{Scheduled: v.Cold.Scheduled}
+		v.ColdTrafficEnd, v.Identities.Cold = time.Time{}, [2]int{}
+	case run.Cold.ExitedAt.After(at):
+		v.Cold.ExitedAt, v.Cold.ExitWithinBound = time.Time{}, false
+	}
+	switch {
+	case run.Replacement.Started.After(at):
+		v.Replacement, v.NoDispatch = crReplacementRecord{}, crInterval{}
+	case run.Replacement.Ready.After(at):
+		v.Replacement.Ready = time.Time{}
+	}
+	if run.ObservationEnd.After(at) {
+		v.ObservationEnd = time.Time{}
+	}
+	v.Completed = run.Completed && !run.ObservationEnd.IsZero() && !run.ObservationEnd.After(at)
+	switch {
+	case run.Kill.SignalAt.After(at):
+		v.Kill = crKillRecord{Scheduled: run.Kill.Scheduled}
+	case run.Kill.Takeover.T.After(at):
+		v.Kill.Takeover = crLeaseSample{}
+	}
+	if elapsed := at.Sub(run.T0).Seconds(); !run.T0.IsZero() && run.RealElapsedSeconds > elapsed {
+		v.RealElapsedSeconds = elapsed
+	}
+	return v
+}
+
+func (e *crEvidence) endBefore(at time.Time) {
+	e.until, e.ticks = at, append(e.ticks, at)
+	e.run.Completed, e.run.ObservationEnd, e.run.Ended = false, time.Time{}, at
+}
+
+func crSealOf(t *testing.T, dir, kind string) (crSeal, string) {
+	t.Helper()
+	seals, problems := crReadSeals(dir)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	for i := len(seals) - 1; i >= 0; i-- {
+		if seals[i].Kind == kind {
+			return seals[i], filepath.Join(dir, crSealDir, crSealName(seals[i].Number, kind))
+		}
+	}
+	t.Fatalf("%s holds no %s seal", dir, kind)
+	return crSeal{}, ""
+}
+
+func crRowsIn[T any](t *testing.T, path string) []T {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []T
+	for _, line := range bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n")) {
+		var row T
+		if err := json.Unmarshal(line, &row); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func (e *crEvidence) sorted() ([]crKVEntry, []crNotification) {

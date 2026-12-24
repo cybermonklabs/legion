@@ -41,59 +41,53 @@ func TestCIRequestedPostgresIsTheInstallationStackJSONRecords(t *testing.T) {
 	}
 }
 
-func TestCIRequestedAChildExitAfterOLeavesTheRunErrorsUnchanged(t *testing.T) {
+func TestCIRequestedAnEarlyChildExitIsAFaultAtItsExit(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name          string
-		end           func(started, exited time.Time) time.Time
-		errors, after int
-	}{
-		{"an exit after O", func(started, _ time.Time) time.Time { return started }, 1, 1},
-		{"an exit at O", func(_, exited time.Time) time.Time { return exited }, 2, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			s, err := newCrSupervisor(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			started := time.Now().UTC()
-			if _, err := s.start("early", "/bin/sh", nil, false, "-c", "exit 3"); err != nil {
-				t.Fatal(err)
-			}
-			var f crFault
-			select {
-			case f = <-s.failed:
-			case <-time.After(10 * time.Second):
-				t.Fatal("the supervisor reported no fault for a child that exited early")
-			}
-			exited := s.records()[0].Exited
-			record := crRunRecord{ObservationEnd: row.end(started, exited), Errors: []string{"a fault before O"}}
-			crRecordFault(&record, f)
-			if len(record.Errors) != row.errors || record.Errors[0] != "a fault before O" || len(record.ErrorsAfterEnd) != row.after {
-				t.Errorf("O %s, exit %s: errors %q, after O %q; want %d errors, the first unchanged, and %d after O", record.ObservationEnd, exited, record.Errors, record.ErrorsAfterEnd, row.errors, row.after)
-			}
-		})
+	dir := t.TempDir()
+	rows, err := crCreateJSONL(filepath.Join(dir, crFileRecord))
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func crRecordAtW(t *testing.T, e *crEvidence) (string, crRunRecord) {
-	t.Helper()
-	dir := e.write(t)
-	for _, o := range []*crObserverRecord{&e.run.KVObserver, &e.run.NotificationObserver} {
-		if o.LastSeq == 0 {
-			o.LastSeq = e.lastWritten(o.Stream, time.Time{})
-			o.EndSeq = o.LastSeq
+	t.Cleanup(func() { _ = rows.close() })
+	s, err := newCrSupervisor(dir, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.start("early", "/bin/sh", nil, false, "-c", "exit 3"); err != nil {
+		t.Fatal(err)
+	}
+	var f crFault
+	select {
+	case f = <-s.failed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the supervisor reported no fault for a child that exited early")
+	}
+	exited := s.records()[0].Exited
+	if !f.At.Equal(exited) {
+		t.Fatalf("the fault is stamped %s, not at the child's exit %s", f.At, exited)
+	}
+	faults := &crFaultLog{}
+	faults.attach(rows)
+	faults.add(f)
+	for _, row := range []struct {
+		name string
+		at   time.Time
+		kept bool
+	}{
+		{"a seal at the exit holds it", exited, true},
+		{"a seal before the exit does not", exited.Add(-time.Nanosecond), false},
+	} {
+		var held []crRecordRow
+		for _, r := range crRowsIn[crRecordRow](t, filepath.Join(dir, crFileRecord)) {
+			if (crCut{At: row.at}).record(r) {
+				held = append(held, r)
+			}
+		}
+		run, _ := crFoldRecord(held, nil)
+		if (len(run.Errors) == 1) != row.kept || len(run.Processes) != 1 || (!run.Processes[0].Exited.IsZero()) != row.kept {
+			t.Errorf("%s: errors %+v, process %+v", row.name, run.Errors, run.Processes)
 		}
 	}
-	e.run.WarmObservers = e.catchUp(e.run.WarmObservers, e.run.WarmEnd)
-	record := e.run
-	record.Completed, record.ObservationEnd, record.Ended, record.Retained = false, time.Time{}, time.Time{}, time.Time{}
-	record.WarmCensus, record.ColdPreparationStart, record.ColdObservers = crWarmCensus{}, time.Time{}, nil
-	record.Cold, record.Replacement, record.NoDispatch, record.ColdTrafficEnd = crColdRecord{}, crReplacementRecord{}, crInterval{}, time.Time{}
-	record.Identities.ColdPreparation, record.Identities.Cold = [2]int{}, [2]int{}
-	record.Processes = slices.DeleteFunc(slices.Clone(record.Processes), func(p crProcessRecord) bool { return p.Name == crDispatchC })
-	return dir, record
 }
 
 func TestCIRequestedAJobKilledDuringTheCopyKeepsTheFrozenWarmVerdict(t *testing.T) {
@@ -115,37 +109,17 @@ func TestCIRequestedAJobKilledDuringTheCopyKeepsTheFrozenWarmVerdict(t *testing.
 			t.Parallel()
 			e := row.evidence("fixed")
 			row.plant(e)
-			dir, record := crRecordAtW(t, e)
-			view := crWarmView(record, record.WarmEnd)
-			view.RealElapsedSeconds = record.WarmEnd.Sub(record.T0).Seconds()
-			if err := crFreezeWarm(dir, &record, view, func() error { return crWriteJSON(filepath.Join(dir, "run.json"), &record) }); err != nil {
-				t.Fatalf("freeze the warm census: %v", err)
+			e.until = e.run.WarmCensus.Retain.Started.Add(time.Second)
+			e.run.Completed, e.run.ObservationEnd = false, time.Time{}
+			dir := e.sealed(t)
+			if retain, _ := crSealOf(t, dir, crSealKindRetain); retain.Archive == "" || !retain.At.Before(e.run.WarmCensus.Retain.Ended) {
+				t.Fatalf("seal %+v; want the archive's digest sealed before the copy ends", retain)
 			}
-			killed := t.TempDir()
-			if err := os.CopyFS(filepath.Join(killed, crWarmDir), os.DirFS(filepath.Join(dir, crWarmDir))); err != nil {
-				t.Fatal(err)
-			}
-			for _, name := range []string{crWarmArchive, crWarmDigest, "run.json"} {
-				raw, err := os.ReadFile(filepath.Join(dir, name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(killed, name), raw, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			var saved crRunRecord
-			if err := readJSONFile(filepath.Join(killed, "run.json"), &saved); err != nil {
-				t.Fatal(err)
-			}
-			if frozen, problems := crFrozenWarm(killed, &saved); frozen == nil || len(problems) != 0 {
-				t.Fatalf("run.json saved before the copy records warm census sha256 %q; the frozen warm read refused the archive: %q", saved.WarmCensus.SHA256, problems)
-			}
-			j, err := crJudgeRun(killed)
+			j, err := crJudgeRun(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			crRequireVerdict(t, j, row.verdict)
+			crRequireVerdict(t, j, row.verdict, "no O seal")
 			crRequirePhase(t, j.Warm, row.warm)
 			crRequirePhase(t, j.Cold, "INVALID")
 		})
@@ -158,32 +132,31 @@ func TestCIRequestedAJobKilledDuringTheCutKeepsAWarmFailureThatStands(t *testing
 	const head = 1_000_034
 	late := e.run.T0.Add(30 * time.Minute)
 	e.answer(head, e.request(head, late), late.Add(11*time.Minute))
-	dir, record := crRecordAtW(t, e)
-	beforeW := record
-	beforeW.WarmEnd, beforeW.WarmObservers, beforeW.Processes = time.Time{}, nil, nil
-	beforeW.KVObserver, beforeW.NotificationObserver = crObserverRecord{}, crObserverRecord{}
-	path := filepath.Join(dir, "run.json")
-	if err := crWriteJSON(path, beforeW); err != nil {
+	e.until = e.run.WarmEnd.Add(-time.Second)
+	dir := e.sealed(t)
+	e.appendRecord(t, dir, e.recordRows(), e.run.WarmEnd, e.run.WarmEnd)
+	sealer, err := newCrSealer(dir, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	lease := filepath.Join(dir, "lease.jsonl")
-	if err := os.Rename(lease, lease+".held"); err != nil {
+	w, err := sealer.seal(crSealKindWarm, e.run.WarmEnd, e.catchUp(e.warmObservers, e.run.WarmEnd), "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := crFreezeWarm(dir, &record, crWarmView(record, record.WarmEnd), func() error { return crWriteJSON(path, &record) }); err == nil {
-		t.Fatal("the cut finished without lease.jsonl; it must fail midway")
+	if err := os.MkdirAll(filepath.Join(dir, crWarmDir, crFileLease), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := crSealWarm(dir, w); err == nil {
+		t.Fatal("the cut finished over a directory where it writes warm/lease.jsonl; it must fail midway")
 	}
 	if _, err := os.Stat(filepath.Join(dir, crWarmArchive)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a cut that failed left %s (%v)", crWarmArchive, err)
-	}
-	if err := os.Rename(lease+".held", lease); err != nil {
-		t.Fatal(err)
 	}
 	j, err := crJudgeRun(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	crRequireVerdict(t, j, "FIXED_FAIL")
+	crRequireVerdict(t, j, "FIXED_FAIL", "no O seal", "the warm phase is judged from the seals up to seal 1 (warm")
 	if entry := crEntryOf(t, j.Warm, crKeyVerify, head); !entry.Stands || !entry.Final {
 		t.Errorf("warm entry %+v; a failure that stands at W stays final when the Job is killed during the cut", entry)
 	}
@@ -192,7 +165,7 @@ func TestCIRequestedAJobKilledDuringTheCutKeepsAWarmFailureThatStands(t *testing
 func TestCIRequestedASaveNeverRewritesTheRecordInPlace(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "run.json")
-	before := crRunRecord{Version: crEvidenceVersion, Mode: "fixed", Errors: []string{"the record before the save"}}
+	before := crRunRecord{Version: crEvidenceVersion, Mode: "fixed", Errors: []crFaultRecord{{At: time.Now().UTC(), Error: "the record before the save"}}}
 	if err := crWriteJSON(path, before); err != nil {
 		t.Fatal(err)
 	}
@@ -206,11 +179,22 @@ func TestCIRequestedASaveNeverRewritesTheRecordInPlace(t *testing.T) {
 	}
 	raw, err := io.ReadAll(opened)
 	var kept crRunRecord
-	if err != nil || json.Unmarshal(raw, &kept) != nil || kept.Completed || !slices.Equal(kept.Errors, before.Errors) {
+	if err != nil || json.Unmarshal(raw, &kept) != nil || kept.Completed || len(kept.Errors) != 1 || kept.Errors[0].Error != before.Errors[0].Error {
 		t.Fatalf("the file run.json was before the save now reads %q (%v); a save cut short before its rename must leave that complete record", raw, err)
 	}
 	var saved crRunRecord
 	if err := readJSONFile(path, &saved); err != nil || !saved.Completed {
 		t.Fatalf("run.json after the save: %+v (%v); want the saved record", saved, err)
+	}
+}
+
+func TestCIRequestedAVersion1RecordsErrorsAreBareStrings(t *testing.T) {
+	t.Parallel()
+	var run crRunRecord
+	if err := json.Unmarshal([]byte(`{"version":1,"errors":["context canceled"],"kv_observer":{"errors":["2026-12-06T12:00:00Z consume: gone"]}}`), &run); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(crFaultTexts(run.Errors), []string{"context canceled"}) || len(run.KVObserver.Errors) != 1 || !strings.HasSuffix(run.KVObserver.Errors[0].Error, "consume: gone") {
+		t.Errorf("a version 1 record reads as errors %+v and observer errors %+v", run.Errors, run.KVObserver.Errors)
 	}
 }

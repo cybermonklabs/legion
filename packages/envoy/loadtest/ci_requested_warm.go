@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -17,7 +18,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -46,14 +46,13 @@ type crWarmCensus struct {
 }
 
 type crManifestFile struct {
-	File           string    `json:"file"`
-	Source         string    `json:"source,omitempty"`
-	Cutoff         time.Time `json:"cutoff"`
-	ObserverTarget uint64    `json:"observer_target_seq,omitempty"`
-	Lines          int       `json:"lines"`
-	SourceLines    int       `json:"source_lines,omitempty"`
-	Size           int64     `json:"size"`
-	SHA256         string    `json:"sha256"`
+	File           string          `json:"file"`
+	Cutoff         time.Time       `json:"cutoff"`
+	ObserverTarget uint64          `json:"observer_target_seq,omitempty"`
+	Lines          int             `json:"lines"`
+	Size           int64           `json:"size"`
+	SHA256         string          `json:"sha256"`
+	Sealed         *crSealedSource `json:"sealed,omitempty"`
 }
 
 type crCensusFile struct {
@@ -66,35 +65,9 @@ type crCensusFile struct {
 }
 
 func crWarmView(run crRunRecord, w time.Time) crRunRecord {
-	v := run
-	v.View, v.WarmEnd, v.ObservationEnd, v.Ended, v.Errors = crWarmDir, w, w, w, nil
-	v.Completed = !run.T0.IsZero() && !w.Before(run.MeasuredEnd.Add(run.Timing.Drain))
-	v.Processes = nil
-	for _, p := range run.Processes {
-		if p.Started.After(w) {
-			continue
-		}
-		if p.Exited.After(w) {
-			p.Exited, p.Exit, p.Unexpected = time.Time{}, "", false
-		}
-		v.Processes = append(v.Processes, p)
-	}
-	if v.Kill.Takeover.T.After(w) {
-		v.Kill.Takeover = crLeaseSample{}
-	}
-	v.WarmCensus, v.Retained, v.ColdPreparationStart = crWarmCensus{}, time.Time{}, time.Time{}
-	v.Cold, v.Replacement, v.NoDispatch, v.ColdTrafficEnd = crColdRecord{}, crReplacementRecord{}, crInterval{}, time.Time{}
-	v.Identities.ColdPreparation, v.Identities.Cold = [2]int{}, [2]int{}
-	v.WarmObservers, v.ColdObservers = slices.Clone(run.WarmObservers), nil
-	for _, s := range crObserversAt(&run, w, run.WarmObservers) {
-		o := &v.NotificationObserver
-		if s.Stream == crKVStream {
-			o = &v.KVObserver
-		}
-		o.EndSeq, o.LastSeq, o.CaughtUp = s.cut(), min(o.LastSeq, s.cut()), s.CaughtUp
-		o.Gaps, o.Errors = s.Gaps, s.Errors
-	}
-	return v
+	run.View, run.WarmEnd, run.ObservationEnd, run.Ended = crWarmDir, w, w, w
+	run.Completed = !run.T0.IsZero() && !w.Before(run.MeasuredEnd.Add(run.Timing.Drain))
+	return run
 }
 
 type crCut struct {
@@ -122,7 +95,7 @@ func (c crCut) head(h crHeadEvent) bool      { return c.by(h.T) }
 func (c crCut) arrival(a crArrival) bool     { return c.by(a.Finished) }
 func (c crCut) webhook(d crWebhookLine) bool { return c.by(d.Done) }
 func (c crCut) lease(l crLeaseSample) bool   { return c.by(l.T) }
-func (c crCut) log(l crLogLine) bool         { return c.by(l.T) }
+func (c crCut) record(r crRecordRow) bool    { return r.Gap != nil || c.by(r.T) }
 
 type crKeepLine func(line []byte) (bool, error)
 
@@ -153,59 +126,6 @@ func crReadLine(r *bufio.Reader) ([]byte, error) {
 	return long, err
 }
 
-func crCompleteLines(path string, each func(line []byte) error) (int, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	r := bufio.NewReaderSize(f, 64<<10)
-	n := 0
-	for {
-		line, err := crReadLine(r)
-		if errors.Is(err, io.EOF) {
-			return n, nil
-		}
-		if err != nil {
-			return n, err
-		}
-		n++
-		if err := each(line); err != nil {
-			return n, err
-		}
-	}
-}
-
-func crCutFile(src, dst string, keep crKeepLine) (crManifestFile, error) {
-	var m crManifestFile
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return m, err
-	}
-	h := sha256.New()
-	w := bufio.NewWriterSize(io.MultiWriter(out, h), 64<<10)
-	m.SourceLines, err = crCompleteLines(src, func(line []byte) error {
-		ok, err := keep(line)
-		if err != nil {
-			return fmt.Errorf("%s: %w", src, err)
-		}
-		if ok {
-			m.Lines++
-			m.Size += int64(len(line))
-			_, err = w.Write(line)
-		}
-		return err
-	})
-	if err == nil {
-		err = w.Flush()
-	}
-	if closeErr := out.Close(); err == nil {
-		err = closeErr
-	}
-	m.SHA256 = hex.EncodeToString(h.Sum(nil))
-	return m, err
-}
-
 func crWriteManifested(dir, name string, w time.Time, v any, indent bool) (crManifestFile, error) {
 	var raw []byte
 	var err error
@@ -219,14 +139,14 @@ func crWriteManifested(dir, name string, w time.Time, v any, indent bool) (crMan
 	}
 	raw = append(raw, '\n')
 	m := crManifestFile{File: name, Cutoff: w, Lines: bytes.Count(raw, []byte("\n")), Size: int64(len(raw)), SHA256: sha256Hex(raw)}
-	return m, crWriteAtomic(filepath.Join(dir, name), raw)
+	return m, writeFileAtomic(filepath.Join(dir, name), raw, 0o600)
 }
 
-func (c crCut) logLines(path, process string, into *[]crLogLine) crKeepLine {
+func (c crCut) logLines(file, process string, into *[]crLogLine) crKeepLine {
 	var at time.Time
 	return func(line []byte) (bool, error) {
 		raw := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
-		l, timed, relevant, err := crLogLineOf(path, process, raw)
+		l, timed, relevant, err := crLogLineOf(file, process, raw)
 		if timed {
 			at = l.T
 		}
@@ -240,62 +160,94 @@ func (c crCut) logLines(path, process string, into *[]crLogLine) crKeepLine {
 	}
 }
 
-func crSealWarm(out string, view crRunRecord) (crWarmCensus, error) {
+type crCutCopy struct {
+	f     *os.File
+	w     *bufio.Writer
+	sha   hash.Hash
+	lines int
+	size  int64
+	err   error
+}
+
+func (c *crCutCopy) add(line []byte) {
+	c.sha.Write(line)
+	c.lines++
+	c.size += int64(len(line))
+	if c.err == nil {
+		_, c.err = c.w.Write(line)
+	}
+}
+
+func (c *crCutCopy) close() error {
+	err := c.err
+	if err == nil {
+		err = c.w.Flush()
+	}
+	if closeErr := c.f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+func crSealWarm(out string, s crSeal) (crWarmCensus, error) {
 	census := crWarmCensus{Dir: crWarmDir, Archive: crWarmArchive}
 	dir := filepath.Join(out, crWarmDir)
 	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o700); err != nil {
 		return census, err
 	}
-	w := view.WarmEnd
-	c := crCutOf(w, crObserversAt(&view, w, view.WarmObservers))
-	ev := &crEvidenceSet{run: view}
-	type cut struct {
-		name string
-		keep crKeepLine
-	}
-	cuts := []cut{
-		{"arrivals.jsonl", crKeepInto(&ev.arrivals, c.arrival)},
-		{"github-heads.jsonl", crKeepInto(&ev.history, c.head)},
-		{"github-requests.jsonl", crKeepInto(&ev.calls, c.call)},
-		{"kv.jsonl", crKeepInto(&ev.kv, c.kv)},
-		{"lease.jsonl", crKeepInto(&ev.leases, c.lease)},
-		{"notifications.jsonl", crKeepInto(&ev.notes, c.note)},
-		{"preparation.jsonl", crKeepInto(&ev.prepared, c.arrival)},
-		{"webhooks.jsonl", crKeepInto(&ev.deliveries, c.webhook)},
-	}
-	logs := make([][]crLogLine, 3)
-	for i, process := range []string{"listener", crDispatchA, crDispatchB} {
-		name := filepath.Join("logs", process+".log")
-		cuts = append(cuts, cut{name, c.logLines(filepath.Join(dir, name), process, &logs[i])})
-	}
-	manifest := make([]crManifestFile, len(cuts))
-	errs := make([]error, len(cuts))
-	var wg sync.WaitGroup
-	for i, cut := range cuts {
-		wg.Go(func() {
-			manifest[i], errs[i] = crCutFile(filepath.Join(out, cut.name), filepath.Join(dir, cut.name), cut.keep)
-		})
-	}
-	wg.Wait()
-	for i, cut := range cuts {
-		if errs[i] != nil {
-			return census, errs[i]
+	copies := map[string]*crCutCopy{}
+	closeCopies := func() error {
+		var err error
+		for _, c := range copies {
+			if closeErr := c.close(); err == nil {
+				err = closeErr
+			}
 		}
-		manifest[i].File, manifest[i].Source, manifest[i].Cutoff = cut.name, cut.name, w
-		switch cut.name {
-		case "kv.jsonl":
-			manifest[i].ObserverTarget = c.KV
-		case "notifications.jsonl":
-			manifest[i].ObserverTarget = c.Notes
-		}
+		return err
 	}
-	ev.listener, ev.dispatch = logs[0], append(logs[1], logs[2]...)
-	slices.SortStableFunc(ev.dispatch, func(a, b crLogLine) int { return a.T.Compare(b.T) })
-	run, err := crWriteManifested(dir, "run.json", w, view, true)
+	for _, src := range crSources {
+		if src.cold {
+			continue
+		}
+		f, err := os.OpenFile(filepath.Join(dir, src.file), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			_ = closeCopies()
+			return census, err
+		}
+		copies[src.file] = &crCutCopy{f: f, w: bufio.NewWriterSize(f, 64<<10), sha: sha256.New()}
+	}
+	ev := crReadSealed(out, &s, func(src crSource) func(line []byte) {
+		if c := copies[src.file]; c != nil {
+			return c.add
+		}
+		return nil
+	})
+	if err := closeCopies(); err != nil {
+		return census, err
+	}
+	c := crCutOf(s.At, s.Observers)
+	var manifest []crManifestFile
+	for _, src := range crSources {
+		cut := copies[src.file]
+		if cut == nil {
+			continue
+		}
+		sealed := s.source(src.file)
+		m := crManifestFile{File: src.file, Cutoff: s.At, Lines: cut.lines, Size: cut.size, SHA256: hex.EncodeToString(cut.sha.Sum(nil)), Sealed: &sealed}
+		switch src.file {
+		case crFileKV:
+			m.ObserverTarget = c.KV
+		case crFileNotifications:
+			m.ObserverTarget = c.Notes
+		}
+		manifest = append(manifest, m)
+	}
+	ev.run = crWarmView(ev.run, s.At)
+	run, err := crWriteManifested(dir, "run.json", s.At, ev.run, true)
 	if err != nil {
 		return census, err
 	}
-	phase, err := crSavePhase(dir, crJudgeWarm(ev), w)
+	phase, err := crSavePhase(dir, crWarmJudgment(ev), s.At)
 	if err != nil {
 		return census, err
 	}
@@ -303,27 +255,15 @@ func crSealWarm(out string, view crRunRecord) (crWarmCensus, error) {
 	if err := crWriteJSON(filepath.Join(dir, "manifest.json"), manifest); err != nil {
 		return census, err
 	}
-	archive, err := crPackWarm(dir, w)
+	archive, err := crPackWarm(dir, s.At)
 	if err != nil {
 		return census, err
 	}
-	if err := crWriteAtomic(filepath.Join(out, crWarmArchive), archive); err != nil {
+	if err := writeFileAtomic(filepath.Join(out, crWarmArchive), archive, 0o600); err != nil {
 		return census, err
 	}
 	census.SHA256 = sha256Hex(archive)
-	return census, crWriteAtomic(filepath.Join(out, crWarmDigest), []byte(census.SHA256+"  "+crWarmArchive+"\n"))
-}
-
-func crFreezeWarm(out string, record *crRunRecord, view crRunRecord, save func() error) error {
-	if err := save(); err != nil {
-		return err
-	}
-	census, err := crSealWarm(out, view)
-	if err != nil {
-		return fmt.Errorf("seal the warm census: %w", err)
-	}
-	record.WarmCensus = census
-	return save()
+	return census, writeFileAtomic(filepath.Join(out, crWarmDigest), []byte(census.SHA256+"  "+crWarmArchive+"\n"), 0o600)
 }
 
 func crSavePhase(dir string, j *crJudgment, w time.Time) ([]crManifestFile, error) {

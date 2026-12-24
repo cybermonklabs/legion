@@ -48,8 +48,8 @@ func (e *crEvidence) lateColdExit(t *testing.T) {
 }
 
 func (e *crEvidence) missWarmCatchUp(stream string) {
-	for i := range e.run.WarmObservers {
-		o := &e.run.WarmObservers[i]
+	for i := range e.warmObservers {
+		o := &e.warmObservers[i]
 		if o.Stream == stream {
 			o.CaughtUp, o.Missed, o.CaughtUpAt = false, true, time.Time{}
 		}
@@ -315,7 +315,7 @@ func TestCIRequestedAnObserverErrorAfterWStaysOutOfTheWarmView(t *testing.T) {
 	const n = 1_000_045
 	e := crValidEvidence("fixed")
 	e.request(n, e.run.WarmEnd.Add(-3*time.Minute))
-	e.run.NotificationObserver.Errors = []string{crTimeText(e.run.WarmEnd.Add(time.Second)) + " consume: planted after W"}
+	e.run.NotificationObserver.Errors = []crFaultRecord{{At: e.run.WarmEnd.Add(time.Second), Error: "consume: planted after W"}}
 	j := e.judge(t)
 	crRequireVerdict(t, j, "FIXED_FAIL", "cold phase INVALID: observer notifications recorded gaps=0")
 	crRequirePhase(t, j.Warm, "FAIL")
@@ -324,36 +324,48 @@ func TestCIRequestedAnObserverErrorAfterWStaysOutOfTheWarmView(t *testing.T) {
 	}
 }
 
-func TestCIRequestedTheColdVerdictJudgesUnexpectedExitsUpToO(t *testing.T) {
+func TestCIRequestedTheColdVerdictJudgesUnexpectedExitsAndFaultsUpToO(t *testing.T) {
 	t.Parallel()
 	const n = crColdArrivalBase + 20
+	exit := func(at time.Duration) func(t *testing.T, e *crEvidence) {
+		return func(t *testing.T, e *crEvidence) {
+			replacement := e.process(t, crDispatchC)
+			replacement.Exited, replacement.Exit, replacement.Unexpected = e.run.ObservationEnd.Add(at), "exit status 2", true
+		}
+	}
+	fault := func(at time.Duration) func(t *testing.T, e *crEvidence) {
+		return func(_ *testing.T, e *crEvidence) {
+			e.run.Errors = append(e.run.Errors, crFaultRecord{At: e.run.ObservationEnd.Add(at), Error: "lease poller: 40 reads in a row failed"})
+		}
+	}
 	for _, row := range []struct {
 		name    string
-		exit    time.Duration
+		plant   func(t *testing.T, e *crEvidence)
 		verdict string
-		valid   bool
+		reason  string
 	}{
-		{"an exit just after O stays out of the cold verdict", time.Second, "FIXED_FAIL", true},
-		{"an exit before O makes the arm INVALID", -time.Minute, "INVALID", false},
+		{"an exit just after O stays out of the cold verdict", exit(time.Second), "FIXED_FAIL", ""},
+		{"an exit before O makes the arm INVALID", exit(-time.Minute), "INVALID", "cold phase INVALID: early child exit: " + crDispatchC},
+		{"a fault detected just after O stays out of the arm", fault(time.Second), "FIXED_FAIL", ""},
+		{"a fault detected at O makes the arm INVALID", fault(0), "INVALID", "lease poller: 40 reads in a row failed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			e := crValidEvidence("fixed")
-			o := e.run.ObservationEnd
-			e.request(n, o.Add(-2*time.Minute))
-			replacement := e.process(t, crDispatchC)
-			replacement.Exited, replacement.Exit, replacement.Unexpected = o.Add(row.exit), "exit status 2", true
+			e.request(n, e.run.ObservationEnd.Add(-2*time.Minute))
+			row.plant(t, e)
 			j := e.judge(t)
-			if row.valid {
+			valid := row.reason == ""
+			if valid {
 				crRequireVerdict(t, j, row.verdict)
 				if len(j.Invalid) != 0 || len(j.Warm.Invalid) != 0 || len(j.Cold.Invalid) != 0 {
-					t.Errorf("arm reasons %q, warm reasons %q, cold reasons %q; an exit after O is no evidence of the appended phase, so the arm stays valid", j.Invalid, j.Warm.Invalid, j.Cold.Invalid)
+					t.Errorf("arm reasons %q, warm reasons %q, cold reasons %q; an exit or fault after O is no evidence of the appended phase, so the arm stays valid", j.Invalid, j.Warm.Invalid, j.Cold.Invalid)
 				}
 			} else {
-				crRequireVerdict(t, j, row.verdict, "cold phase INVALID: early child exit: "+crDispatchC)
+				crRequireVerdict(t, j, row.verdict, row.reason)
 			}
-			if entry := crEntryOf(t, j.Cold, crKeyVerify, n); entry.Outcome != "open_at_end" || entry.Final != row.valid || entry.Stands {
-				t.Errorf("appended entry %+v; an open_at_end at O is final only in a valid arm (valid %t)", entry, row.valid)
+			if entry := crEntryOf(t, j.Cold, crKeyVerify, n); entry.Outcome != "open_at_end" || entry.Final != valid || entry.Stands {
+				t.Errorf("appended entry %+v; an open_at_end at O is final only in a valid arm (valid %t)", entry, valid)
 			}
 		})
 	}
@@ -365,8 +377,8 @@ func TestCIRequestedAFailedKVTargetReadCutsAtTheObserversWrittenPosition(t *test
 	e := crSmallEvidence("fixed")
 	e.request(old, e.run.T0.Add(100*time.Minute))
 	e.request(open, e.run.WarmEnd.Add(-3*time.Minute))
-	for i := range e.run.WarmObservers {
-		if o := &e.run.WarmObservers[i]; o.Stream == crKVStream {
+	for i := range e.warmObservers {
+		if o := &e.warmObservers[i]; o.Stream == crKVStream {
 			o.Error, o.Missed, o.CaughtUp, o.CaughtUpAt = "read the target: planted", true, false, time.Time{}
 		}
 	}
@@ -389,15 +401,15 @@ func TestCIRequestedACatchUpPastItsThirtySecondsIsMissed(t *testing.T) {
 		reason  string
 	}{
 		{"a target first reached just past W + 30 s", func(e *crEvidence) {
-			e.run.WarmObservers[0].CaughtUpAt = e.run.WarmEnd.Add(crCatchUpBound + time.Nanosecond)
+			e.warmObservers[0].CaughtUpAt = e.run.WarmEnd.Add(crCatchUpBound + time.Nanosecond)
 		}, "INVALID", "warm phase INVALID: observer " + crKVStream + " did not write every message"},
 		{"a target reached at W + 30 s", func(e *crEvidence) {
-			e.run.WarmObservers[0].CaughtUpAt = e.run.WarmEnd.Add(crCatchUpBound)
+			e.warmObservers[0].CaughtUpAt = e.run.WarmEnd.Add(crCatchUpBound)
 		}, "FIXED_PASS", ""},
 		{"a target first reached just past O + 30 s", func(e *crEvidence) {
-			e.run.ColdObservers[1].CaughtUpAt = e.run.ObservationEnd.Add(crCatchUpBound + time.Nanosecond)
+			e.coldObservers[1].CaughtUpAt = e.run.ObservationEnd.Add(crCatchUpBound + time.Nanosecond)
 		}, "INVALID", "cold phase INVALID: observer notifications did not write every message"},
-		{"an arm that reached O with no catch-up recorded there", func(e *crEvidence) { e.run.ColdObservers = nil },
+		{"an arm that reached O with no catch-up recorded there", func(e *crEvidence) { e.coldObservers = nil },
 			"INVALID", "cold phase INVALID: no cold catch-up was recorded at O"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -431,8 +443,8 @@ func TestCIRequestedAWarmFailureAtWStaysFinalThroughALaterHarnessFault(t *testin
 		{"an observer gap after W", func(t *testing.T, e *crEvidence) { e.coldGap() }, "gaps=1", true},
 		{"a Job end before O", func(t *testing.T, e *crEvidence) {
 			end := e.run.Cold.SignalAt.Add(3 * time.Minute)
-			e.run.Completed, e.run.ObservationEnd, e.run.Ended = false, time.Time{}, end
-			e.run.Errors = append(e.run.Errors, "context canceled")
+			e.endBefore(end)
+			e.run.Errors = append(e.run.Errors, crFaultRecord{At: end, Error: "context canceled"})
 			e.passes = slices.DeleteFunc(e.passes, func(p crReconcilePass) bool { return p.T.After(end) })
 			e.process(t, crDispatchC).Exited = end
 		}, "the appended phase was truncated", true},
@@ -569,16 +581,14 @@ func TestCIRequestedAJobThatEndsAfterFReadsTheFrozenWarmVerdict(t *testing.T) {
 			}
 			e := evidence("fixed")
 			row.plant(e)
+			e.endBefore(e.run.Retained.Add(5 * time.Minute))
 			dir := e.sealed(t)
 			view, err := crJudgeRun(filepath.Join(dir, crWarmDir))
 			if err != nil {
 				t.Fatal(err)
 			}
 			frozen := view.Warm
-			kept := t.TempDir()
-			if err := os.CopyFS(filepath.Join(kept, crWarmDir), os.DirFS(filepath.Join(dir, crWarmDir))); err != nil {
-				t.Fatal(err)
-			}
+			kept := crPartialUpload(t, dir)
 			for _, name := range []string{crWarmArchive, crWarmDigest} {
 				raw, err := os.ReadFile(filepath.Join(dir, name))
 				if err != nil {
@@ -588,18 +598,11 @@ func TestCIRequestedAJobThatEndsAfterFReadsTheFrozenWarmVerdict(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			run := e.run
-			run.Completed, run.ObservationEnd, run.Ended = false, time.Time{}, run.Retained.Add(5*time.Minute)
-			run.Cold, run.Replacement, run.NoDispatch, run.ColdTrafficEnd, run.Identities.Cold = crColdRecord{}, crReplacementRecord{}, crInterval{}, time.Time{}, [2]int{}
-			run.Processes = slices.DeleteFunc(slices.Clone(run.Processes), func(p crProcessRecord) bool { return p.Name == crDispatchC })
-			if err := crWriteJSON(filepath.Join(kept, "run.json"), run); err != nil {
-				t.Fatal(err)
-			}
 			j, err := crJudgeRun(kept)
 			if err != nil {
 				t.Fatal(err)
 			}
-			crRequireVerdict(t, j, row.verdict, "the appended evidence is missing")
+			crRequireVerdict(t, j, row.verdict, "no O seal")
 			crRequirePhase(t, j.Warm, row.warm)
 			crRequirePhase(t, j.Cold, "INVALID")
 			if !bytes.Equal(crMarshal(t, j.Warm), crMarshal(t, frozen)) {
@@ -617,33 +620,69 @@ func TestCIRequestedTheWarmVerdictIsReadFromTheRetainedArchive(t *testing.T) {
 		e.answer(1_000_032, e.request(1_000_032, late), late.Add(11*time.Minute))
 		return e
 	}
-	t.Run("the manifest names each file's cutoff, observer target, size and digest", func(t *testing.T) {
+	t.Run("the manifest names each file's cutoff, observer target, size, digest and the W seal's prefix it was cut from", func(t *testing.T) {
 		t.Parallel()
 		e := failing()
 		dir := e.sealed(t)
+		w, _ := crSealOf(t, dir, crSealKindWarm)
+		retain, _ := crSealOf(t, dir, crSealKindRetain)
 		var manifest []crManifestFile
 		if err := readJSONFile(filepath.Join(dir, crWarmDir, "manifest.json"), &manifest); err != nil {
 			t.Fatal(err)
 		}
+		sealed := 0
 		for _, m := range manifest {
 			raw, err := os.ReadFile(filepath.Join(dir, crWarmDir, m.File))
 			if err != nil || int64(len(raw)) != m.Size || sha256Hex(raw) != m.SHA256 || !m.Cutoff.Equal(e.run.WarmEnd) {
 				t.Errorf("manifest entry %+v does not describe warm/%s (%d bytes, read error %v)", m, m.File, len(raw), err)
 			}
-			if m.File == "kv.jsonl" && m.ObserverTarget != e.run.WarmObservers[0].TargetSeq {
-				t.Errorf("kv.jsonl names observer target %d, want the KV target %d fixed at W", m.ObserverTarget, e.run.WarmObservers[0].TargetSeq)
+			if m.File == crFileKV && m.ObserverTarget != w.Observers[0].TargetSeq {
+				t.Errorf("kv.jsonl names observer target %d, want the KV target %d fixed at W", m.ObserverTarget, w.Observers[0].TargetSeq)
+			}
+			if m.Sealed != nil {
+				sealed++
+				if *m.Sealed != w.source(m.File) {
+					t.Errorf("warm/%s names the prefix %+v, not the W seal's %+v", m.File, *m.Sealed, w.source(m.File))
+				}
 			}
 		}
-		if len(manifest) < 14 {
-			t.Errorf("the manifest names %d files, want every cut evidence file, run.json, summary.json and census.json", len(manifest))
+		before := 0
+		for _, src := range crSources {
+			if !src.cold {
+				before++
+			}
+		}
+		if len(manifest) < 14 || sealed != before {
+			t.Errorf("the manifest names %d files, %d of them cut from the W seal; want every cut evidence file, run.json, summary.json and census.json, and the %d sources before W", len(manifest), sealed, before)
 		}
 		archive, err := os.ReadFile(filepath.Join(dir, crWarmArchive))
 		if err != nil {
 			t.Fatal(err)
 		}
 		digest, err := os.ReadFile(filepath.Join(dir, crWarmDigest))
-		if err != nil || sha256Hex(archive) != e.run.WarmCensus.SHA256 || string(digest) != e.run.WarmCensus.SHA256+"  "+crWarmArchive+"\n" {
-			t.Errorf("archive sha256 %s, recorded %s, digest file %q (%v)", sha256Hex(archive), e.run.WarmCensus.SHA256, digest, err)
+		if err != nil || sha256Hex(archive) != retain.Archive || string(digest) != retain.Archive+"  "+crWarmArchive+"\n" || retain.Number != w.Number+1 {
+			t.Errorf("archive sha256 %s, seal %d before the copy records %s, digest file %q (%v); want that seal right after the W seal %d", sha256Hex(archive), retain.Number, retain.Archive, digest, err, w.Number)
+		}
+	})
+	t.Run("an archive cut from other bytes than the W seal holds makes the warm phase INVALID", func(t *testing.T) {
+		t.Parallel()
+		e := failing()
+		dir := e.sealed(t)
+		crAppendLine(t, filepath.Join(dir, crFileLease), string(crMarshal(t, crLeaseSample{T: e.run.WarmEnd.Add(-time.Second), Holder: crDispatchB, Holders: 1})))
+		sealer, err := newCrSealer(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sealer.seal(crSealKindWarm, e.run.WarmEnd, e.catchUp(e.warmObservers, e.run.WarmEnd), ""); err != nil {
+			t.Fatal(err)
+		}
+		j, err := crJudgeRun(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		crRequireVerdict(t, j, "FIXED_FAIL", "warm phase FAIL: the retained warm census was not cut from the prefix of "+crFileLease)
+		if len(j.Warm.Invalid) == 0 || j.Warm.FinalFailures != 1 || j.Warm.StandingFailures != 1 {
+			t.Errorf("warm phase %s with reasons %q and %d final, %d standing failures; want it INVALID, keeping its failure that stands", j.Warm.Verdict, j.Warm.Invalid, j.Warm.FinalFailures, j.Warm.StandingFailures)
 		}
 	})
 	t.Run("a changed warm summary on the pod's disk changes nothing", func(t *testing.T) {
@@ -1126,15 +1165,8 @@ func TestCIRequestedOriginalSamplesComeFromTheirProcessesRecordedLifetimes(t *te
 			unheld(e, crDispatchB, kill, kill.Add(10*time.Minute))
 			e.passes = append(e.passes, positive(crDispatchA, kill.Add(9*time.Minute), 8*time.Minute))
 		}, "retry-state sample missing: the post-kill reconcile pass"},
-		{"a last pre-cold pass of the survivor that started before the survivor", func(e *crEvidence) {
+		{"a last pre-cold pass outside the survivor's lifetime, with an older positive pass before it", func(e *crEvidence) {
 			k := e.run.Cold.SignalAt
-			last := -1
-			for i, p := range e.passes {
-				if p.Process == crDispatchB && p.T.Before(k) {
-					last = i
-				}
-			}
-			e.passes[last].HeadsHeld = 0
 			e.passes = append(e.passes, positive(crDispatchB, k.Add(-time.Second), k.Add(-time.Second).Sub(e.run.T0)))
 		}, "retry-state sample missing: the survivor's last completed reconcile pass before the cold signal"},
 	} {
@@ -1470,98 +1502,6 @@ func TestCIRequestedACopyThatFailsOrHangsStopsTheRunBeforeTheAppendedPhase(t *te
 	}
 }
 
-func TestCIRequestedUndecodableAppendedEvidenceLeavesTheWarmVerdictToTheArchive(t *testing.T) {
-	t.Parallel()
-	for _, file := range []string{"kv.jsonl", "cold-arrivals.jsonl"} {
-		t.Run("a truncated last line in "+file, func(t *testing.T) {
-			t.Parallel()
-			e := crSmallEvidence("fixed")
-			late := e.run.T0.Add(30 * time.Minute)
-			e.answer(1_000_048, e.request(1_000_048, late), late.Add(11*time.Minute))
-			dir := e.sealed(t)
-			crAppendCutLine(t, filepath.Join(dir, file))
-			j, err := crJudgeRun(dir)
-			if err != nil {
-				t.Fatalf("judge: %v; a Job killed mid-write still gets the warm verdict of its archive", err)
-			}
-			crRequireVerdict(t, j, "FIXED_FAIL", "cold phase INVALID: the appended evidence cannot be decoded")
-			crRequirePhase(t, j.Warm, "FAIL")
-			crRequirePhase(t, j.Cold, "INVALID")
-		})
-	}
-}
-
-func TestCIRequestedADamagedAppendedFileKeepsEachColdFailureWhoseOwnEvidenceIsIntact(t *testing.T) {
-	t.Parallel()
-	const n = crColdArrivalBase + 21
-	for _, row := range []struct {
-		file          string
-		judged        bool
-		verdict, cold string
-	}{
-		{"cold-arrivals.jsonl", true, "FIXED_FAIL", "FAIL"},
-		{"kv.jsonl", false, "INVALID", "INVALID"},
-	} {
-		t.Run("a truncated last line in "+row.file, func(t *testing.T) {
-			t.Parallel()
-			e := crSmallEvidence("fixed")
-			at := e.run.Cold.SignalAt.Add(3 * time.Minute)
-			e.answer(n, e.request(n, at), at.Add(11*time.Minute))
-			dir := e.sealed(t)
-			crAppendCutLine(t, filepath.Join(dir, row.file))
-			j, err := crJudgeRun(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			crRequireVerdict(t, j, row.verdict, "cold phase "+row.cold+": the appended evidence cannot be decoded")
-			entry := crEntryOf(t, j.Cold, crKeyVerify, n)
-			switch {
-			case row.judged && (!entry.Stands || !entry.Final):
-				t.Errorf("appended entry %+v; a failure whose own evidence is intact stands beside a damaged %s", entry, row.file)
-			case !row.judged && (entry.Final || len(entry.Excluded) == 0):
-				t.Errorf("appended entry %+v; a failure read from a damaged %s is not judged", entry, row.file)
-			}
-		})
-	}
-}
-
-func TestCIRequestedDamageBeyondTheColdCutLeavesTheColdCensusWhole(t *testing.T) {
-	t.Parallel()
-	const n = crColdArrivalBase + 23
-	for _, row := range []struct {
-		file  string
-		plant func(e *crEvidence)
-	}{
-		{"kv.jsonl", func(e *crEvidence) { e.record(n, e.run.ObservationEnd.Add(time.Minute)) }},
-		{"github-requests.jsonl", func(e *crEvidence) {
-			at := e.run.ObservationEnd.Add(time.Minute)
-			e.calls = append(e.calls, crGitHubRequest{T: at, Done: at.Add(700 * time.Millisecond), Method: "GET", Route: crRouteCheckRuns, Status: 200,
-				Auth: "token", SHA: crHeadSHA(n), Number: n, Page: 1, PerPage: 100, Objects: 1, Total: 1})
-		}},
-	} {
-		t.Run("a complete row past O's cut, then a truncated last line in "+row.file, func(t *testing.T) {
-			t.Parallel()
-			e := crSmallEvidence("fixed")
-			at := e.run.Cold.SignalAt.Add(3 * time.Minute)
-			e.answer(n, e.request(n, at), at.Add(11*time.Minute))
-			row.plant(e)
-			dir := e.sealed(t)
-			crAppendCutLine(t, filepath.Join(dir, row.file))
-			j, err := crJudgeRun(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			crRequireVerdict(t, j, "FIXED_FAIL")
-			if slices.ContainsFunc(j.Reasons, func(r string) bool { return strings.Contains(r, "the appended evidence cannot be decoded") }) {
-				t.Errorf("reasons %q; a line damaged after the file's complete rows reach past O's cut is no appended evidence, so it makes nothing INVALID", j.Reasons)
-			}
-			if entry := crEntryOf(t, j.Cold, crKeyVerify, n); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
-				t.Errorf("appended entry %+v; damage beyond O's cut leaves the failure judged, standing and final", entry)
-			}
-		})
-	}
-}
-
 func crAppendCutLine(t *testing.T, path string) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
@@ -1602,7 +1542,13 @@ func TestCIRequestedAnArchiveThatIsNotTheRecordedOneDecidesNothing(t *testing.T)
 
 func TestCIRequestedTheColdTrafficStartsAtTheColdSignal(t *testing.T) {
 	t.Parallel()
-	supervisor, err := newCrSupervisor(t.TempDir())
+	dir := t.TempDir()
+	rows, err := crCreateJSONL(filepath.Join(dir, crFileRecord))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rows.close() })
+	supervisor, err := newCrSupervisor(dir, rows)
 	if err != nil {
 		t.Fatal(err)
 	}

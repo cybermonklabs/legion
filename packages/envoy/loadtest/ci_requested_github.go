@@ -372,29 +372,32 @@ func (f *crFake) injectFailures(from, until time.Time) {
 	f.mu.Unlock()
 }
 
-func (f *crFake) register(h *crHead, at time.Time) {
-	f.mu.Lock()
-	f.heads[h.SHA] = h
-	runs, suites := h.unfinished()
-	event := crHeadEvent{
-		T: at, Event: "registered", Kind: string(h.Kind), Number: h.Number, SHA: h.SHA,
-		Runs: len(h.Runs), Suites: len(h.Suites), Statuses: len(h.Statuses), UnfinishedRuns: runs, UnfinishedSuites: suites,
-	}
-	f.mu.Unlock()
-	f.history.write(event)
+func (f *crFake) register(h *crHead) {
+	f.history.write(func(at time.Time) any {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.heads[h.SHA] = h
+		runs, suites := h.unfinished()
+		return crHeadEvent{
+			T: at, Event: "registered", Kind: string(h.Kind), Number: h.Number, SHA: h.SHA,
+			Runs: len(h.Runs), Suites: len(h.Suites), Statuses: len(h.Statuses), UnfinishedRuns: runs, UnfinishedSuites: suites,
+		}
+	})
 }
 
-func (f *crFake) complete(sha string, at time.Time) error {
+func (f *crFake) complete(sha string) error {
 	f.mu.Lock()
 	h, ok := f.heads[sha]
+	f.mu.Unlock()
 	if !ok {
-		f.mu.Unlock()
 		return fmt.Errorf("the fake holds no head %s", sha)
 	}
-	runs, suites := h.complete(at)
-	event := crHeadEvent{T: at, Event: "completed", Kind: string(h.Kind), Number: h.Number, SHA: sha, CompletedRuns: runs, CompletedSuites: suites}
-	f.mu.Unlock()
-	f.history.write(event)
+	f.history.write(func(at time.Time) any {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		runs, suites := h.complete(at)
+		return crHeadEvent{T: at, Event: "completed", Kind: string(h.Kind), Number: h.Number, SHA: sha, CompletedRuns: runs, CompletedSuites: suites}
+	})
 	return nil
 }
 
@@ -466,10 +469,12 @@ func (f *crFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if a.status != http.StatusNotModified && len(a.body) > 0 {
 		_, _ = w.Write(a.body)
 	}
-	f.requests.write(crGitHubRequest{
-		T: start, Done: time.Now(), Method: r.Method, Route: a.route, Path: r.URL.RequestURI(), Status: a.status,
-		DelayMs: float64(delay) / float64(time.Millisecond), NotModified: a.notModified, Injected: a.injected, Auth: a.auth,
-		SHA: a.sha, Number: a.number, Page: a.page, PerPage: a.perPage, Objects: a.objects, Total: a.total, Note: a.note,
+	f.requests.write(func(at time.Time) any {
+		return crGitHubRequest{
+			T: start, Done: at, Method: r.Method, Route: a.route, Path: r.URL.RequestURI(), Status: a.status,
+			DelayMs: float64(delay) / float64(time.Millisecond), NotModified: a.notModified, Injected: a.injected, Auth: a.auth,
+			SHA: a.sha, Number: a.number, Page: a.page, PerPage: a.perPage, Objects: a.objects, Total: a.total, Note: a.note,
+		}
 	})
 }
 

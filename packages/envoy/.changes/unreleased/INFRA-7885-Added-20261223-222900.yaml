@@ -7,6 +7,9 @@ body: |-
   drain and copies it out of the pod, then kills the surviving Dispatch, starts one fresh
   replacement and drives a 30-minute cold workload and a second drain. The judge keeps the frozen
   warm verdict, judges the appended census separately, and passes a run only when both phases pass.
+  The run seals every boundary when it happens (each minute, W, O and every exit), and the judge
+  reads only what a seal holds; `loadgen ci-requested-seal` seals a run whose loadgen exited without
+  one.
 time: 2026-12-23T22:29:00Z
 custom:
     Issue: INFRA-7885

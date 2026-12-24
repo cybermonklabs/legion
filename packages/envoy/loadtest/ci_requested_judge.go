@@ -1,15 +1,11 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -297,57 +293,6 @@ func crLogLineOf(path, process, raw string) (l crLogLine, timed, relevant bool, 
 	}
 	l.T = t.UTC()
 	return l, terr == nil, relevant, nil
-}
-
-func crReadLogs(path, process string) ([]crLogLine, time.Time, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	defer f.Close()
-	var out []crLogLine
-	var last time.Time
-	s := bufio.NewScanner(f)
-	s.Buffer(make([]byte, 64<<10), 16<<20)
-	for s.Scan() {
-		l, timed, relevant, err := crLogLineOf(path, process, s.Text())
-		if err != nil {
-			return out, last, err
-		}
-		if timed {
-			last = l.T
-		}
-		if relevant {
-			out = append(out, l)
-		}
-	}
-	return out, last, s.Err()
-}
-
-func crReadJSONL[T any](path string) ([]T, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var out []T
-	r := bufio.NewReaderSize(f, 64<<10)
-	for {
-		line, err := crReadLine(r)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return out, fmt.Errorf("%s: truncated or malformed evidence after %d values: %w", path, len(out), err)
-		}
-		if len(bytes.TrimSpace(line)) != 0 {
-			var row T
-			if err := json.Unmarshal(line, &row); err != nil {
-				return out, fmt.Errorf("%s: truncated or malformed evidence after %d values: %w", path, len(out), err)
-			}
-			out = append(out, row)
-		}
-		if err != nil {
-			return out, nil
-		}
-	}
 }
 
 func crStampAnswers(request, verified uint64, expectedStream, verifiedStream int64, episode, claim uint64) bool {
@@ -897,10 +842,12 @@ func crBuildReads(kv []crKVEntry, identity int64, logs []crLogLine, history []cr
 
 func crJudgeRun(dir string) (*crJudgment, error) {
 	var run crRunRecord
-	if err := readJSONFile(filepath.Join(dir, "run.json"), &run); err != nil {
-		return nil, err
-	}
+	err := readJSONFile(filepath.Join(dir, "run.json"), &run)
 	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return crJudgeArm(dir), nil
+	case err != nil:
+		return nil, err
 	case run.View == crWarmDir:
 		phase, err := crJudgeWarmView(dir)
 		if err != nil {
@@ -920,7 +867,7 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 	case run.Probe:
 		return crJudgeV1(dir, run)
 	}
-	return crJudgeArm(dir, run)
+	return crJudgeArm(dir), nil
 }
 
 const crWarmViewVerdict = "WARM_VIEW_NOT_AN_ARM"
@@ -936,14 +883,11 @@ func crRefuseVersion1(j1 *crJudgment) *crJudgment {
 }
 
 func crJudgeV1(dir string, run crRunRecord) (*crJudgment, error) {
-	ev, missing, damaged := crLoadEvidence(dir, run, false, []string{crDispatchA, crDispatchB})
-	if len(damaged) > 0 {
-		return nil, damaged[0].err
+	ev, err := crReadWhole(dir, run)
+	if err != nil {
+		return nil, err
 	}
-	if len(missing) != 0 {
-		return nil, &fs.PathError{Op: "open", Path: filepath.Join(dir, missing[0]), Err: fs.ErrNotExist}
-	}
-	invalid := slices.Clone(run.Errors)
+	invalid := crFaultTexts(run.Errors)
 	if !run.Completed {
 		invalid = append(invalid, "run did not complete (startup failure, cancellation or truncation)")
 	}
@@ -1242,7 +1186,7 @@ func crSaveJudgment(dir string, j *crJudgment) error {
 	for _, reason := range j.Reasons {
 		fmt.Fprintln(&text, reason)
 	}
-	return crWriteAtomic(filepath.Join(dir, "summary.txt"), []byte(text.String()))
+	return writeFileAtomic(filepath.Join(dir, "summary.txt"), []byte(text.String()), 0o600)
 }
 
 func runCIRequestedJudge(args []string) error {

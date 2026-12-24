@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -44,7 +42,7 @@ func TestTheKVObserverRecordsARevisionThatANewerWriteReplacesAtOnce(t *testing.T
 		t.Fatalf("kv.jsonl: %v", err)
 	}
 	t.Cleanup(func() { _ = out.close() })
-	kv, err := startCrKVObserver(ctx, conn, js, out)
+	kv, err := startCrKVObserver(ctx, conn, js, out, nil)
 	if err != nil {
 		t.Fatalf("attach the KV observer: %v", err)
 	}
@@ -144,10 +142,7 @@ func TestTheKVObserverRecordsARevisionThatANewerWriteReplacesAtOnce(t *testing.T
 	if err := out.close(); err != nil {
 		t.Fatalf("kv.jsonl: %v", err)
 	}
-	lines, err := crReadJSONL[crKVEntry](path)
-	if err != nil {
-		t.Fatalf("read kv.jsonl: %v", err)
-	}
+	lines := crRowsIn[crKVEntry](t, path)
 	if uint64(len(lines)) != last {
 		t.Fatalf("kv.jsonl holds %d lines, want %d", len(lines), last)
 	}
@@ -184,48 +179,4 @@ func observedRecord(t *testing.T, n int, webhook bool) []byte {
 		t.Errorf("record of head %d: %v", n, err)
 	}
 	return b
-}
-
-func TestCIRequestedAnOutputThatFailsAfterOLeavesTheRunErrorsUnchanged(t *testing.T) {
-	t.Parallel()
-	writeFails := func(t *testing.T, out *crJSONL, file *os.File) time.Time {
-		out.write(map[string]string{"row": "lost"})
-		at := out.fault().At
-		if at.IsZero() {
-			t.Fatal("the failed write recorded no time")
-		}
-		return at
-	}
-	for _, row := range []struct {
-		name          string
-		end           func(t *testing.T, out *crJSONL, file *os.File) time.Time
-		errors, after int
-	}{
-		{"a write that fails after O", func(t *testing.T, out *crJSONL, file *os.File) time.Time {
-			return writeFails(t, out, file).Add(-time.Nanosecond)
-		}, 1, 1},
-		{"a write that fails at O", writeFails, 2, 0},
-		{"a close that fails after O with no failed write before it", func(t *testing.T, out *crJSONL, file *os.File) time.Time {
-			if err := file.Close(); err != nil {
-				t.Fatal(err)
-			}
-			return time.Now().UTC()
-		}, 1, 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			file, err := os.Create(filepath.Join(t.TempDir(), "cold-arrivals.jsonl"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			release := make(chan struct{})
-			close(release)
-			out := &crJSONL{path: file.Name(), f: file, w: bufio.NewWriter(crFailingRow{w: file, row: []byte("lost"), release: release})}
-			record := crRunRecord{ObservationEnd: row.end(t, out, file), Errors: []string{"a fault before O"}}
-			crCloseLogs(&record, []*crJSONL{out})
-			if len(record.Errors) != row.errors || record.Errors[0] != "a fault before O" || len(record.ErrorsAfterEnd) != row.after {
-				t.Errorf("O %s, output failure %+v: errors %q, after O %q; want %d errors, the first unchanged, and %d after O", record.ObservationEnd, out.fault(), record.Errors, record.ErrorsAfterEnd, row.errors, row.after)
-			}
-		})
-	}
 }

@@ -55,9 +55,10 @@ type crSupervisor struct {
 	failed   chan crFault
 	out      string
 	env      []string
+	rows     *crJSONL
 }
 
-func newCrSupervisor(out string) (*crSupervisor, error) {
+func newCrSupervisor(out string, rows *crJSONL) (*crSupervisor, error) {
 	home := filepath.Join(out, "runtime", "home")
 	tmp := filepath.Join(out, "runtime", "tmp")
 	for _, dir := range []string{home, tmp, filepath.Join(out, "logs"), filepath.Join(out, "runtime", "webdist")} {
@@ -66,7 +67,7 @@ func newCrSupervisor(out string) (*crSupervisor, error) {
 		}
 	}
 	return &crSupervisor{
-		out: out, failed: make(chan crFault, 1),
+		out: out, failed: make(chan crFault, 1), rows: rows,
 		env: []string{
 			"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + tmp,
 			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
@@ -97,6 +98,8 @@ func (s *crSupervisor) start(name, binary string, env []string, expected bool, a
 		return nil, fmt.Errorf("start %s (see logs/%s.log): %w", name, name, err)
 	}
 	child.record.PID, child.record.Started = cmd.Process.Pid, time.Now().UTC()
+	started := child.record
+	s.rows.write(func(time.Time) any { return crRecordRow{T: started.Started, Process: &started} })
 	s.children = append(s.children, child)
 	fmt.Fprintf(os.Stderr, "ci-requested: started %s pid=%d\n", name, cmd.Process.Pid)
 	go func() {
@@ -112,7 +115,9 @@ func (s *crSupervisor) start(name, binary string, env []string, expected bool, a
 		}
 		unexpected := child.record.Unexpected
 		exit, exited := child.record.Exit, child.record.Exited
+		record := child.record
 		child.mu.Unlock()
+		s.rows.write(func(time.Time) any { return crRecordRow{T: exited, Process: &record} })
 		close(child.done)
 		if unexpected {
 			select {

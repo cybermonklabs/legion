@@ -87,18 +87,20 @@ func newBacklogPass(clock *clocktest.Fake) *backlogPass {
 	}
 }
 
-func (p *backlogPass) timers() (int, bool) {
+func (p *backlogPass) settled(armed int) (want int, settled, ended bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	running := len(p.answering)
 	if running == 0 {
-		return 0, false
+		return 0, false, armed == 0
 	}
-	timers := 2 * running
-	if p.clock.Now().Before(p.bound) {
-		timers++
+	want = 2 * running
+	open := p.clock.Now().Before(p.bound)
+	if open {
+		want++
 	}
-	return timers, true
+	full := running == verifyAnswerConcurrency || running+len(p.ended) == len(p.listed) || !open
+	return want, full && armed == want, false
 }
 
 type backlogWriter struct {
@@ -153,20 +155,25 @@ func (w *backlogWriter) DoneVerifying(ctx context.Context, head contracts.CIHead
 
 func driveBacklogPass(t *testing.T, paced *clocktest.Fake, pass *backlogPass, returned <-chan struct{}) {
 	t.Helper()
-	for {
-		ended := testwait.Until(t, "the verify pass's return, or every answer it runs waiting on the pace clock", func() (bool, bool) {
-			select {
-			case <-returned:
-				return true, true
-			default:
-			}
-			want, running := pass.timers()
-			return false, running && len(paced.Armed()) == want
+	bounded := testwait.Until(t, "the verify pass's bound armed on the pace clock, or the pass's return", func() (bool, bool) {
+		select {
+		case <-returned:
+			return false, true
+		default:
+		}
+		return true, slices.ContainsFunc(paced.Armed(), pass.bound.Equal)
+	})
+	for bounded {
+		var want int
+		var ended bool
+		paced.AwaitArmedWhere(t, "every answer of the verify pass waiting on the pace clock with no place left it can fill, or every answer ended", func(armed []time.Time) bool {
+			var settled bool
+			want, settled, ended = pass.settled(len(armed))
+			return settled || ended
 		})
 		if ended {
-			return
+			break
 		}
-		want, _ := pass.timers()
 		paced.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 			if len(armed) == 0 || len(armed) != want {
 				return now, false
@@ -174,6 +181,7 @@ func driveBacklogPass(t *testing.T, paced *clocktest.Fake, pass *backlogPass, re
 			return armed[0], true
 		})
 	}
+	testwait.Receive(t, "the end of the backlog's verify pass", returned)
 }
 
 func (h *harness) waitForBacklogRequest(pull fakePull) contracts.CIVerifyRequest {

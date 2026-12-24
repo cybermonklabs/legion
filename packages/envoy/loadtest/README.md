@@ -32,7 +32,7 @@ same step before and after its change, and compares the two rows.
 | `loopseed_export.go` | `loadgen loop-seed-export`: `loopseed.seed.json`, which `loadgen run -loop-seed` reads — per proposal its issue key, its part documents with the last marked, its spare quote rows, its review pages and index, a capped sample of its open and resolved thread ids, and its requirement-id count. It is also this package's reader of that file and the weighted draw a step lands a read or a write with. |
 | `proposals-64796913-byid.tsv` | The seed's source: one row per proposal of the spec loop, by requirement id, as the loop held them on 2026-10-26. Its verified totals are the seed's identity, and a file that disagrees with one of them is refused by that total's name rather than planned under this seed's name. |
 | `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource (The embedding gate and the stub embedder, below) |
-| `ci_requested*.go` | `loadgen ci-requested` and `ci-requested-judge`: a real listener, two real Dispatch processes started cold at measured T0 and one fresh replacement after the appended cold signal, NATS and disposable Postgres; listener-only and appended preparation, signed CI and pull-request webhooks, a GitHub HTTP fake with background cohorts and planned 502s, revision-aware request evidence, the reconcile's pass lines, the hour-one `ci-verify` holder kill, the frozen warm census retained outside the pod, and the cold kill of the surviving original (Requested CI heads, below) |
+| `ci_requested*.go` | `loadgen ci-requested` and `ci-requested-judge`: a real listener, two real Dispatch processes started cold at measured T0 and one fresh replacement after the appended cold signal, NATS and disposable Postgres; listener-only and appended preparation, signed CI and pull-request webhooks, a GitHub HTTP fake with background cohorts and planned 502s, revision-aware request evidence, the reconcile's pass lines, the hour-one `ci-verify` holder kill, the frozen warm census retained outside the pod, the cold kill of the surviving original, and the seals that commit each boundary and that the judge reads every source through (Requested CI heads, below) |
 | `run.go` | One step: its phases (the dashboard probe, the window, the dashboard streams, the event and request generators on one open-loop schedule, the probes) and `summary.json` |
 | `schedule.go` | The `-schedule` parser and the rate plan that the open-loop schedule follows |
 | `recovery.go` | The recovery after the schedule's last drop, in 10 s windows |
@@ -158,6 +158,14 @@ The fixed scenario is 230 minutes: 9 minutes of listener-only preparation, 120 o
 The warm census's finalization and retention, the setup, the builds and the final evidence writing add to it.
 Give every full proof Job at least 300 minutes, plus twice any configured `-drain` above 31 minutes, as its deadline (`activeDeadlineSeconds`), and set that deadline before the run starts.
 Set `backoffLimit: 0` beside it, so nothing retries the Job and no second run replaces a failure of the first.
+Run `loadgen ci-requested` under a wrapper that outlives it and publishes `out/` (Seals, the source table and the reader, below):
+
+- The wrapper waits on `loadgen`'s exit in its own thread, with a bounded drain of `loadgen`'s output pipe, so a surviving descendant cannot hold the publish.
+- Every 60 seconds it makes a partial upload: it copies all of `seals/` first, then each source cut to the newest copied seal's byte lengths. Partial uploads stop before the exit sealer runs, and a publish outranks every partial upload.
+- On SIGTERM the wrapper forwards the signal to `loadgen` first. `loadgen` catches up its observers as at W and O, writes a seal of kind `exit`, and exits; the wrapper then publishes `out/`. If `loadgen` has not exited within the wrapper's time bound, the wrapper SIGKILLs it, waits for its exit, and seals and publishes within the pod's grace period of 300 seconds (`terminationGracePeriodSeconds: 300`).
+- After any exit of `loadgen` whose newest seal is not of kind `exit` (a SIGKILL, a panic, or a SIGTERM whose seal was not written in time), the wrapper runs `loadgen ci-requested-seal -out <out> -at <time>` once, with `<time>` loadgen's exit as the wrapper saw it in RFC 3339, before it publishes. That sealer writes a seal of kind `final` that hashes each source from byte 0.
+- After a lost pod or container, the run's record is the newest partial upload: each failure that stands in its seals stays final, only evidence written after that upload is lost, and the run runs again.
+
 A phase cut short by the deadline is `INVALID`, not a shortened proof; a final warm failure and a head-run failure that stands stay final whatever follows them.
 
 ### Processes and prerequisites
@@ -379,10 +387,10 @@ The chronology is the same in both, and every service, the listener, the fake Gi
 2. At T0, both original Dispatch processes and the warm traffic at once, for 120 minutes (`measured_end`), new heads numbered from 1,000,000.
 3. At minute 60, the observed `ci-verify` holder's kill (below).
 4. The warm drain of `-drain` (31 minutes by default) to W (`warm_end`); the survivor is not killed at minute 120.
-5. At W, the catch-up of both observers, the warm view and its judgment, the archive and its retention, which returns at F (`retained`); a retention that fails or does not return within 10 minutes stops the run here.
+5. At W, the catch-up of both observers, the W seal, the warm view and its judgment, the archive, the seal of its digest and its retention, which returns at F (`retained`); a retention that fails or does not return within 10 minutes stops the run here.
 6. From F, the appended preparation: `-prepared-heads` new withheld heads (9), one at F and one each minute after it, numbered from 2,000,000, through the existing withheld-head fixture and its CI webhooks only, with no pull-request or push webhook and no seeded row (`cold-preparation.jsonl`).
 7. At F + 9 minutes (`cold.scheduled`), the cold signal K (below) and, from K, 30 minutes of cold traffic at the warm rate and shape, numbered from 3,000,000 (`cold-arrivals.jsonl`, `cold_traffic_end`).
-8. The cold drain of `-drain` to O (`observation_end`), the catch-up of both observers at O (`cold_observers`), and the end-of-run catch-up of both observers after the processes stop.
+8. The cold drain of `-drain` to O (`observation_end`), the catch-up of both observers at O and the O seal, and the end-of-run catch-up of both observers after the processes stop.
 
 `run.json` `identities` records the four disjoint number ranges: `warm_preparation`, `warm`, `cold_preparation` and `cold`, each `[first, last]`.
 Withheld heads receive real unfinished-run webhooks; GitHub later finishes their runs but no completion webhook is sent.
@@ -398,19 +406,18 @@ The surviving process's lease takeover is watched beside the run for ten minutes
 
 At W the harness reads each observed stream's last sequence once and keeps that target fixed: the KV stream's last revision, and for the notification observer the last sequence its filter selects, so an observer whose filter selects nothing after its last match before W still finishes.
 Each observer reads its target and catches up on its own, at the same time as the other, under a deadline of W + 30 s that the run's own cancellation does not shorten.
-Each then has to have written every selected message up to its target by W + 30 s; `warm_observers` records `stream`, `filter`, `target_seq`, `written_seq` (the last sequence it had written when its catch-up ended), `caught_up`, `caught_up_at`, `missed`, `error` for a target it could not read, `failed_seq` and `write_error` for the first row its output could not write, and the `gaps` among the sequences up to its cut and the `errors` it noted up to W.
-An observer's written position moves only when its output writes a row; after a failed write it writes nothing more.
-A miss, a target read that fails, a row up to the target that the output could not write and a target reached after W + 30 s are each evidence no later than W that makes the warm phase `INVALID`; a row after the target that the output could not write is not.
-An observer is cut at its target, or at its written position when that is lower, its target read failed or its output failed on a row up to its target; a failure whose ten minutes it wrote with no gap still stands, and the requests whose ten minutes reach past what it wrote are not judged.
-At O the harness takes the same snapshot of both observers (`cold_observers`), bounded by O + 30 s, and the appended census is cut at it.
-A completed arm whose record holds no `cold_observers` is `INVALID`.
-Right after the catch-up at W, before it cuts any file, the harness saves `run.json` with `warm_end`, `warm_observers`, both observer records and the process records.
-The harness then writes `warm/`: each evidence file cut to its records no later than W (KV revisions and notifications by sequence at most the observer's cut, the other files and the listener's and both original Dispatch logs by their record time; a record with no time is never inside a cut), a warm `run.json` whose `observation_end` is W, `summary.json` (the warm phase's judgment), `census.json` (every request, revision, episode, read and give-up of the warm census with its classification, answer time and verdict contribution) and `manifest.json` (each file's cutoff, observer cut, size and sha256).
-The judge runs on that directory alone, so no evidence after W reaches a warm episode, read, outcome or exclusion; the appended census is cut at O by the same rule, before any episode, read, fault or sample is built.
-It packs `warm/` into `warm-census.tar`, writes its sha256 to `warm-census.sha256` beside it and into `warm_census.sha256`, saves `run.json` with that digest, and only then runs `-retain-command` once as `/bin/sh -c "$cmd" sh <archive path> <copy name>`, where the copy name is `warm-census-<sha256>.tar` (`warm_census.retain.name`), so the copy outside the pod carries its digest in its name.
-So a Job killed during the copy leaves a `run.json` that names the archive's digest, and the judge still takes the frozen warm verdict from it.
-`run.json`, the files of `warm/` that the judgment writes (`run.json`, `summary.json`, `census.json`, `reproduction.json` and `manifest.json`), the archive, its digest, `latency-input.json` and each result file of the judge are written to a temporary file in the same directory and then renamed into place, so a Job killed during one of these saves leaves the previous complete file.
-The cut evidence files of `warm/` are written in place: a Job killed during the cut leaves `warm/` partly written, no archive and the `run.json` saved at W, so the judge finds no archive and judges the warm phase in memory at W from the run's evidence and that save, as below.
+Each then has to have written every selected message up to its target by W + 30 s; the W seal's `observers` record `stream`, `filter`, `target_seq`, `written_seq` (the last sequence it had written when its catch-up ended), `caught_up`, `caught_up_at`, `missed` and `error` for a target it could not read, and each gap and note an observer detects is a row of `record.jsonl` with its time: the W seal holds the gaps among the sequences up to its cut and the notes up to W.
+An observer's written position moves only when its output writes a row; after a failed write it writes nothing more, and the seal's entry for its file records that failure and its time.
+A miss, a target read that fails and a target reached after W + 30 s are each evidence no later than W that makes the warm phase `INVALID`.
+An observer is cut at its target, or at its written position when that is lower or its target read failed; a failure whose ten minutes it wrote with no gap still stands, and the requests whose ten minutes reach past what it wrote are not judged.
+At O the harness takes the same snapshot of both observers, bounded by O + 30 s, and writes it in the O seal; an O seal with no observers makes the cold phase `INVALID`.
+Right after the catch-up at W, before it cuts any file, the harness writes the W seal.
+The harness then writes `warm/` from the W seal with the one reader (Seals, the source table and the reader, below): each source's rows inside the W seal's bytes, cut at W (KV revisions and notifications by sequence at most the observer's cut, the other rows by their record time; a record with no time is never inside a cut), a warm `run.json` (the W seal's record, whose `observation_end` is W), `summary.json` (the warm phase's judgment), `census.json` (every request, revision, episode, read and give-up of the warm census with its classification, answer time and verdict contribution) and `manifest.json` (each file's cutoff, observer cut, size and sha256, and for each source the W seal's byte length, line count and sha256 of the prefix it was cut from).
+No evidence after W reaches a warm episode, read, outcome or exclusion; the appended census is read through the O seal by the same reader, before any episode, read, fault or sample is built.
+It packs `warm/` into `warm-census.tar`, writes its sha256 to `warm-census.sha256` beside it, writes a seal of kind `retain` that records that sha256 (`archive_sha256`), and only then runs `-retain-command` once as `/bin/sh -c "$cmd" sh <archive path> <copy name>`, where the copy name is `warm-census-<sha256>.tar` (`warm_census.retain.name`), so the copy outside the pod carries its digest in its name.
+So a Job killed during the copy leaves a seal that names the archive's digest, and the judge still takes the frozen warm verdict from the archive.
+Each seal, `run.json`, the files of `warm/` that the judgment writes (`run.json`, `summary.json`, `census.json`, `reproduction.json` and `manifest.json`), the archive, its digest, `latency-input.json` and each result file of the judge are written to a temporary file in the same directory and then renamed into place, so a Job killed during one of these saves leaves the previous complete file.
+The cut evidence files of `warm/` are written in place: a Job killed during the cut leaves `warm/` partly written, no archive and no seal of its digest, so the judge judges the warm phase from the seals up to W over the run's files, as below.
 `warm_census.retain` records the command, its start, end, exit and output lines; F is its return with exit 0 within 10 minutes.
 A copy that fails, or that the harness kills with its process group at 10 minutes, stops the run before the first appended preparation webhook and the cold signal: `run.json` `errors` says why, the arm is `INVALID`, and the warm judgment from the archive in the pod stands.
 
@@ -418,6 +425,65 @@ At K the harness samples the `ci-verify` holder (`cold.sample`), sends SIGKILL t
 `no_dispatch` records the interval from that exit to the replacement's start, and `replacement.ready` its first healthy answer; slow readiness never aborts the run.
 All cleanup signals and waits use only children this harness started.
 The local database, NATS store and generated signing material are removed after the children are reaped; evidence files remain.
+
+### Seals, the source table and the reader
+
+The harness commits each boundary of the run as a seal: one file, `seals/NNNN-<kind>.json`, written to a temporary file and renamed, and never rewritten.
+Seals are numbered in write order.
+The harness writes one at each tick of its one-minute ticker from the first minute after T0 to O, the warm phase included (`tick`), one at W after the warm catch-up (`warm`), one that records the warm census archive's sha256 before its copy starts (`retain`), one at O after the cold catch-up (`cold`), and one at its own end after a catch-up (`exit`): on SIGTERM, on a fault or an error, and at the normal end after O.
+After an exit of `loadgen` that left no `exit` seal, `loadgen ci-requested-seal -out <out> -at <RFC 3339 time>` writes one more seal of kind `final` at `at`, `loadgen`'s exit as its caller saw it: it hashes each source from byte 0 and cuts it to its last newline, and takes each observer's written sequence from the last row of its file stamped by `at`. It prints the seal's path, exits 1 when it writes no seal and 2 on a flag it does not know or an `-at` it cannot parse.
+Each seal holds:
+
+- its moment, `at`;
+- for each source, the byte length of the complete lines written when the seal is taken, their line count and the sha256 of that prefix (`sources`), and the time and error of its writer's failure, if any; a `warm`, `cold` or `exit` seal is taken after its catch-up, so its prefix can hold rows stamped after `at`, which the reader's cut at `at` drops;
+- each observer's target, written sequence and catch-up time (`observers`); a tick, `retain` or `final` seal is not caught up, so an observer's coverage in it ends at its written sequence.
+
+The run record is not in the seal.
+`loadgen` writes each run-record change, each child's start and exit, each fault and error, and each observer gap and note as a row of the run-record source `record.jsonl` when it detects it, each with that time.
+A seal holds the run record as it stood at `at` only as the sealed prefix of that source: the last snapshot row stamped by `at`, with the child records, faults and notes stamped by `at`, and the gaps among the sequences up to the observer's cut.
+A record with no end seal is judged from its seals alone, never from a `run.json` saved at another moment.
+
+Hashes are incremental.
+An in-process writer stamps each row's time and adds the row to its length, line count and running sha256 under its own output lock, the GitHub fake's `done` included, so every row stamped by `at` is inside the seal.
+A child's log is hashed on from the last sealed offset and cut back to its last newline, so each hash names a whole-line prefix.
+The W and O seals take each prefix, each child's exit and each fault after their catch-up, up to its 30-second bound, and keep those whose own time is no later than `at`: a line a child logged before `at` and flushed during the catch-up, or an exit before `at` detected during it, is inside its seal.
+A tick seal has no such grace; the next seal holds such a line.
+A seal's `at`, the harness's row stamps, child log times and NATS stored times are all read on the Job's host clock.
+
+The source table (`crSources` in `ci_requested_seal.go`) lists each source once, with its reader and the request kinds it decides; the cut, the reader, the damage rule and the link from a request to its sources all read it:
+
+| Source | Decides |
+| --- | --- |
+| `kv.jsonl`, `github-requests.jsonl` | verify requests, read requests and give-ups |
+| `github-heads.jsonl` | read requests |
+| `logs/listener.log` | verify requests and give-ups |
+| `logs/ci-requested-dispatch-a.log`, `logs/ci-requested-dispatch-b.log`, `logs/ci-requested-dispatch-c.log` | read requests |
+| `record.jsonl` | verify requests, read requests and give-ups |
+| `notifications.jsonl`, `arrivals.jsonl`, `webhooks.jsonl`, `preparation.jsonl`, `cold-preparation.jsonl`, `cold-arrivals.jsonl`, `lease.jsonl` | no request: validity only |
+
+Every other file of `out/` is on the fixed list of non-sources (`crNonSources`): `run.json`, `latency-input.json`, `seals/`, `warm/`, `warm-census.tar`, `warm-census.sha256`, `runtime/`, `logs/initdb.log`, `logs/postgres.log`, `logs/nats.log` and the judge's result files.
+
+The judge reads a source only through a seal: its rows are the complete lines inside the seal's bytes, with their sha256 checked, cut at the seal's `at` by the one cut rule.
+Bytes after a seal's prefix, such as a torn last line or a row written after the seal, decide nothing.
+A source the seal holds at length 0, or that did not exist yet (the cold files in an early seal), is not missing; a source is missing only when the seal holds bytes of it and the file is gone.
+A missing source, a prefix whose sha256 is not the seal's (the file changed after the seal) or a line inside the prefix that does not decode makes the phase `INVALID`.
+A source whose writer failed before the seal holds its rows up to that failure: the phase is `INVALID`, and no request of a kind it decides whose ten minutes reach the failure is judged.
+
+Each request is judged from the latest seal, at or before its phase's end seal, whose hashes match for every source that decides its kind.
+A warm request is never judged from a seal after W.
+When the end seal does not match for a kind, the requests of that kind are judged from the latest earlier seal that matches for it, and the phase is `INVALID`; a request that no matching seal holds is not judged.
+Each exclusion a later seal of the same phase records, where that seal matches for the exclusion's own source, is applied to such a request: a KV observer gap (where the run-record and KV sources match), a missed harness bound (where the run-record source matches) and a harness-made GitHub error (where the GitHub request source matches).
+A seal with no catch-up judges a request failed only when its ten-minute deadline is at least 30 seconds before that seal's `at`, since every kind is decided by a child's log, whose last lines may not be flushed yet.
+Dependency is per kind, an accepted limit: a source that does not match moves every request of its kinds to an earlier seal, even one whose outcome it could not change.
+
+The warm phase is judged from the retained archive when its sha256 is the one the `retain` seal records, else from the seals up to W over the run's files; when both exist, the archive's manifest must name the W seal's prefix of each source, else the warm phase is `INVALID`.
+The cold phase is judged from the seals up to the O seal.
+A record with no O seal is judged the same way from the seals it holds, picked by number, never by file time: the arm is `INVALID`, and each failure that stands in them stays final, beside each final failure of the frozen warm census.
+The arm's run record is the one in the latest seal, up to O, whose run-record source matches; a directory with no `run.json` is judged as an arm from its seals.
+A base arm with no O seal is `INVALID` and never counts as the negative control.
+
+One limit is accepted: evidence written after the newest upload of a pod that is lost is not recorded, and that run runs again.
+Seals outlive a SIGKILL of `loadgen` through the wrapper's exit seal and publish, and outlive a lost pod or container through the newest partial upload (Requested CI heads, above).
 
 ### Judgment, evidence and exit status
 
@@ -449,17 +515,13 @@ For each kind, the summaries post the longest time from a request's write to its
 They also post the verify requests past the bound, those answered late and those unanswered by how their episode ended, with the longest of their waits; the verify requests unanswered at their phase's end, at any age; and the read requests still undeleted when the listener wrote the head's next read request, a count that decides no outcome.
 
 The arm has two censuses, each judged with the original episode, read and end-of-run predicates.
-The warm census is every request the original judge counts up to W, the drain's included, and is judged in the pod from `warm/` alone, with end W.
-The arm's judge reads and checks `warm-census.tar` first, before it decodes any appended evidence, and takes the frozen warm judgment from it only when its sha256 is the one `run.json` records; it never reads the pod's copy of `warm/`.
-When the archive is missing, unreadable or not the recorded one, the warm phase is `INVALID`, nothing in the archive counts, and the judge judges the warm phase in memory from the run's evidence cut at W by the same rule, in which only the failures that stand are final.
-A Job killed before the catch-up at W leaves a `run.json` with no `warm_end` and no observer cut, so its warm phase is `INVALID` and judges nothing.
+The warm census is every request the original judge counts up to W, the drain's included, and is judged from the seals up to W, with end W.
+The arm's judge reads and checks `warm-census.tar` first, before it reads any appended evidence, and takes the frozen warm judgment from it only when its sha256 is the one the `retain` seal records; it never reads the pod's copy of `warm/`.
+When the archive is missing, unreadable or not the sealed one, nothing in the archive counts, the warm phase is `INVALID`, and the judge judges it from the seals up to W over the run's files with the same reader, in which only the failures that stand are final.
+A Job killed before W leaves no W seal: its warm phase is judged from the seals it holds, is `INVALID`, and keeps final each failure that stands in them.
 The appended census at O is every request written after W, a new request on a warm head included, a rewrite of a pending warm episode's own generation included from its write, and each give-up logged after W of an episode written before W; a pending warm episode keeps its frozen entry.
-Appended evidence that is missing or does not decode, such as a last line a killed Job cut short, makes the cold phase `INVALID`.
-A damaged line counts only within O's cut: once a file's complete rows already reach past it (for `kv.jsonl` and `notifications.jsonl` a sequence above the cold observer's cut, for every other file a record time after O), a damaged line after them breaks nothing and adds no reason.
-The judge keeps each file's complete rows before the damaged line and still judges each appended request whose own files are intact, so a cold failure that stands still stands.
-A request judged from a missing or damaged file is not judged: a verify request or give-up from `kv.jsonl`, `github-requests.jsonl` or the listener's log, a read request from `kv.jsonl`, `github-requests.jsonl`, `github-heads.jsonl` or a Dispatch log.
-The warm verdict still comes from the archive.
-A request is not judged, and the arm is `INVALID`, when its head received an injected or unplanned GitHub error from the fake, or when a KV observer gap (spanning the stored times of its neighbouring records), the KV observer's unwritten tail after a missed catch-up, or a missed harness bound (from 10 s after a signal until that exit is confirmed, from 5 s after the confirmed cold exit until the replacement starts) falls in its first ten minutes; a give-up of such a request is reported, never passing.
+It is judged from the seals up to O, each request from the latest one that matches for its kind (Seals, the source table and the reader, above); the warm verdict still comes from the archive.
+A request is not judged, and the arm is `INVALID`, when its head received an injected or unplanned GitHub error from the fake, when no seal it can be judged from holds a source of its kind whole, or when a KV observer gap (spanning the stored times of its neighbouring records), the KV observer's unwritten tail after a missed catch-up or in a seal with no catch-up, or a missed harness bound (from 10 s after a signal until that exit is confirmed, from 5 s after the confirmed cold exit until the replacement starts) falls in its first ten minutes; a give-up of such a request is reported, never passing.
 The fake names the head on each error it answers a head's listing with, a paging refusal included, so that head's requests are not judged.
 A warm request is judged only from evidence no later than W, and an appended one from evidence no later than O: a request answered or deleted just after O is `open_at_end` at O, and a settlement logged after O does not extend its episode.
 In a head run, a request not answered within its first ten minutes whose ten minutes the evidence holds and nothing excludes is a failure that stands: it is final for that head even when the arm is `INVALID`, and no rerun replaces it.
@@ -476,18 +538,17 @@ These samples, and the need for any completed pass at all, decide validity in a 
 In a baseline the surviving original process, the one the hour-one kill left, must also take `ci-verify` within ten minutes of the hour-one signal.
 A planned 502 counts apart, and only as a background-failing head's CI listing inside the injected-failure window, of a head the listener never asked about.
 Any other answer of 400 or more on a modelled route, a cohort head that becomes a listener request target, or an injected answer outside that plan makes the run `INVALID`.
-So do a missing process identity, a signal not sent, an exit not confirmed within 10 s, a replacement not started within 5 s of the cold exit or reusing an original's identity, a cold signal to any process but the surviving original, a retention failure, a warm-census archive whose sha256 is not the recorded one, a chronology other than the scenario's, and a phase truncated before its end.
+So do a missing process identity, a signal not sent, an exit not confirmed within 10 s, a replacement not started within 5 s of the cold exit or reusing an original's identity, a cold signal to any process but the surviving original, a retention failure, a warm-census archive whose sha256 is not the one its seal records, a chronology other than the scenario's, and a phase truncated before its end.
 A version 1 record, made before the appended phase, is `INVALID` for its absent cold event and replacement, and its version 1 verdict and reasons are reported beside that (`version_1_verdict`).
-`ci-requested-judge` also judges a directory that holds only `warm/`, `warm-census.tar` and a `run.json` saved after the archive was sealed and before O, as a Job killed during the copy or cut short after F leaves it: it reports the frozen warm verdict and an `INVALID` cold phase.
-Given a warm view itself, `-out <dir>/warm`, it reports `WARM_VIEW_NOT_AN_ARM` beside the warm phase's verdict, exits non-zero, and writes nothing into the view, whose `summary.json` stays the frozen one.
+`ci-requested-judge` also judges a directory that holds only `seals/` and the sources each seal holds, as the newest partial upload of a lost pod leaves it, with or without `run.json`, `warm/` and `warm-census.tar`.
+Given a warm view itself, `-out <dir>/warm`, it reports `WARM_VIEW_NOT_AN_ARM` beside the warm phase's verdict from the view's own `summary.json`, exits non-zero, and writes nothing into the view, whose `summary.json` stays the frozen one.
 
 The warm judgment also holds the chronology cold: the schema migrated and the rows seeded before T0, both original Dispatch processes started within ten seconds after T0, no other process of the tested Dispatch binary up to W, no Dispatch log line before T0, the observers attached before the first webhook, and every webhook before T0 a prepared head's, each ended before T0.
 It posts each prepared head's webhook times, its finish on GitHub and each read request the listener then wrote, with the window of the first.
 A warm Dispatch makes the run `INVALID`.
 
-Missing resources, absent request kinds, a wrong holder, an early child exit up to O (an exit after O is not judged in the cold phase), lost observer revisions, malformed/truncated evidence or a truncated interval prevent a full-scenario pass.
-A run fault after O, such as a child that exits during the catch-up at O, is recorded with its time in `run.json` `errors_after_observation_end` and decides nothing; a run fault up to O is in `errors`.
-An evidence file's failure counts by the time of its first failed write, or of its close when no write failed before it: a failure after O goes to `errors_after_observation_end`, one up to O to `errors`.
+Missing resources, absent request kinds, a wrong holder, an early child exit up to O (an exit after O is not judged in the cold phase), lost observer revisions, a source a seal does not hold whole or a truncated interval prevent a full-scenario pass.
+Each fault and error of the run is recorded with the time it was detected, and each child's exit with its time, as rows of `record.jsonl`; a seal holds those stamped by its `at`, so a fault after O, such as a child that exits during the catch-up at O, is in no seal the judge reads and decides nothing.
 The KV observer attaches to the actual CI stream before events and refuses gaps rather than reconstructing missing requests.
 The bucket uses JetStream's default history of 1, so a new write removes the preceding revision of that key.
 Consecutive writes to the same key can replace a revision before a stream consumer reads it.
@@ -498,7 +559,9 @@ No added unit test substitutes for this process run.
 
 | Result file | Contents |
 | --- | --- |
-| `run.json` | Inputs and sources, binary hashes and source identity, resource limits, ports, the schema's migration and the seed's time, the preparation's start, measured T0 and each original Dispatch process's first healthy answer, child PIDs, starts and exits, real elapsed time from T0, stream identity, the `timing`, the hour-one `kill` and takeover, `warm_end`, `warm_observers`, `warm_census`, `retained`, `cold_preparation_start`, `cold`, `replacement`, `no_dispatch`, `cold_traffic_end`, `observation_end`, `cold_observers`, `identities`, observer completeness, `errors`, and `errors_after_observation_end` for run faults after O |
+| `run.json` | Inputs and sources, binary hashes and source identity, resource limits, ports, the schema's migration and the seed's time, the preparation's start, measured T0 and each original Dispatch process's first healthy answer, child PIDs, starts and exits, real elapsed time from T0, stream identity, the `timing`, the hour-one `kill` and takeover, `warm_end`, `warm_census`, `retained`, `cold_preparation_start`, `cold`, `replacement`, `no_dispatch`, `cold_traffic_end`, `observation_end`, `identities`, observer completeness and `errors`, each with its time; the judge reads it only for its version, view and probe flag |
+| `record.jsonl` | The run-record source: each run-record snapshot, each child's start and exit, each fault and error, and each observer gap and note, one row each with the time it was detected |
+| `seals/` | The seals, `NNNN-<kind>.json`: each holds its moment, each source's sealed prefix and the observers at that moment (Seals, the source table and the reader, above) |
 | `latency-input.json` | Unchanged measured input copied into a full run |
 | `kv.jsonl` | Every CI KV operation, as the stream's RePublish sent it when the server stored it: stored timestamp, revision, kind, raw JSON value and decoded record observations |
 | `github-requests.jsonl`, `github-heads.jsonl` | Every HTTP request/answer timing and each fake head's registration/completion history |
@@ -522,7 +585,7 @@ Exit `0` means `FIXED_PASS` or `BASELINE_REPRODUCED`.
 Help also exits `0`.
 Exit `1` means non-reproduction, a failed criterion, invalid/missing evidence, a failed prerequisite, a probe (`PROBE_OK_NOT_A_SCENARIO_PASS` included), a preflight (`PREFLIGHT_OK_NOT_A_PROOF` included), a warm view, or another reported command error.
 Malformed or unknown flags exit `2`, following the loadtest CLI's `flag.ExitOnError` convention.
-On an error, preserve `run.json`, every result file that exists, and `logs/`; missing files are errors, never an empty passing result.
+On an error, preserve `seals/`, `run.json`, every result file that exists, and `logs/`; missing files are errors, never an empty passing result.
 
 ## Requirements
 

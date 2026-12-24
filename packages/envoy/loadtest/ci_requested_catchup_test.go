@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -73,7 +72,7 @@ func crObserveStream(t *testing.T, ctx context.Context, js jetstream.JetStream, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = out.close() })
-	o, err := startCrStreamObserver(ctx, js, stream, stream, filter, out,
+	o, err := startCrStreamObserver(ctx, js, stream, stream, filter, out, nil,
 		func(seq uint64, at time.Time, subject string, header nats.Header, b []byte) any {
 			return crDecodeNotification(seq, at, subject, header, b)
 		})
@@ -207,9 +206,9 @@ func TestAWarmCatchUpDuringWhichAWriteFailsIsUncoveredAtTheLastWrittenRow(t *tes
 		t.Fatal(err)
 	}
 	release := make(chan struct{})
-	out := &crJSONL{path: file.Name(), f: file, w: bufio.NewWriter(crFailingRow{w: file, row: []byte("notes.fixture.pr2.checks"), release: release})}
+	out := newCrJSONL(file.Name(), file, crFailingRow{w: file, row: []byte("notes.fixture.pr2.checks"), release: release})
 	t.Cleanup(func() { _ = out.close() })
-	o, err := startCrStreamObserver(ctx, js, crTestNotes, crTestNotes, "notes.fixture.*.checks", out,
+	o, err := startCrStreamObserver(ctx, js, crTestNotes, crTestNotes, "notes.fixture.*.checks", out, nil,
 		func(seq uint64, at time.Time, subject string, header nats.Header, b []byte) any {
 			return crDecodeNotification(seq, at, subject, header, b)
 		})
@@ -231,30 +230,10 @@ func TestAWarmCatchUpDuringWhichAWriteFailsIsUncoveredAtTheLastWrittenRow(t *tes
 	if got.TargetSeq != target || got.WrittenSeq != written || got.cut() != written {
 		t.Fatalf("catch-up %+v; want target %d cut at sequence %d, the last row the output wrote before it failed on sequence %d", got, target, written, failed)
 	}
-	if got.covered() || got.FailedSeq != failed || got.WriteError == "" {
-		t.Fatalf("catch-up %+v; want an uncovered observer whose record names the failed write of sequence %d", got, failed)
+	if got.covered() {
+		t.Fatalf("catch-up %+v; want an uncovered observer", got)
 	}
-}
-
-func TestAWarmCatchUpIsUncoveredByAFailedWriteOnlyUpToItsTarget(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, time.December, 6, 14, 31, 0, 0, time.UTC)
-	for _, row := range []struct {
-		name     string
-		observer crBoundaryObserver
-		covered  bool
-		cut      uint64
-	}{
-		{"a failed write after the target", crBoundaryObserver{TargetSeq: 5, WrittenSeq: 5, CaughtUp: true, CaughtUpAt: at.Add(time.Second), FailedSeq: 6, WriteError: "no space left on device"}, true, 5},
-		{"a failed write of the target", crBoundaryObserver{TargetSeq: 5, WrittenSeq: 4, Missed: true, FailedSeq: 5, WriteError: "no space left on device"}, false, 4},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			o := row.observer
-			o.Stream, o.Filter = crKVStream, crKVSubjectPrefix+">"
-			if o.covered() != row.covered || o.cut() != row.cut || (len(o.problems(at)) == 0) != row.covered {
-				t.Errorf("observer %+v: covered %t, cut %d, problems %q; want covered %t, cut %d", o, o.covered(), o.cut(), o.problems(at), row.covered, row.cut)
-			}
-		})
+	if sealed := out.sealed(crFileNotifications); sealed.Error == "" || sealed.Failed.IsZero() || sealed.Lines != 1 {
+		t.Fatalf("the output's seal entry %+v; want its failed write and time, and only the row written before it", sealed)
 	}
 }
