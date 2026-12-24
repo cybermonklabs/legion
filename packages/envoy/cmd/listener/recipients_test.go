@@ -410,7 +410,7 @@ func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...
 	t.Helper()
 	probe := &jetStreamAPIProbe{messages: make(chan *natsgo.Msg, 1<<16), prefix: jetStreamInboxPrefix(t, conn)}
 	done := t.Context().Done()
-	watcher := testnats.Connect(t, uri)
+	watcher := forced1541Watch(t, uri, probe.prefix)
 	t.Cleanup(watcher.Close)
 	for _, subject := range subjects {
 		subscription, err := watcher.Subscribe(subject, func(msg *natsgo.Msg) {
