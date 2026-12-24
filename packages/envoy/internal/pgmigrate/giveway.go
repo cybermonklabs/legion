@@ -25,21 +25,7 @@ const giveWayIndexName = `coalesce(
 						where l.pid = a.pid and l.database = a.datid and l.granted and l.locktype = 'relation'
 							and c.relkind = 'i'))`
 
-const giveWayColumn = `,
-		coalesce((
-			select json_agg(json_build_object('pid', g.pid, 'index', g.index_name)) filter (where pg_cancel_backend(g.pid))
-			from (
-				select a.pid, ` + giveWayIndexName + ` as index_name
-				from pg_stat_activity a
-				where w.locktype = 'relation'
-					and a.datid = (select oid from pg_database where datname = current_database())
-					and a.application_name = $2
-					and a.pid = any((select pg_blocking_pids(w.pid))::int[])
-				offset 0
-			) g
-		), '[]')`
-
-const giveWayOnQuery = `select coalesce((
+const giveWayCancelHead = `coalesce((
 		select json_agg(json_build_object('pid', g.pid, 'index', g.index_name)) filter (where pg_cancel_backend(g.pid))
 		from (
 			select a.pid, ` + giveWayIndexName + ` as index_name
@@ -47,11 +33,18 @@ const giveWayOnQuery = `select coalesce((
 			where a.datid = (select oid from pg_database where datname = current_database())
 				and a.application_name = $2::text
 				and a.pid <> pg_backend_pid()
-				and exists (select 1 from pg_locks h
-					where h.pid = a.pid and h.database = a.datid and h.locktype = 'relation' and h.relation = to_regclass($1::text))
+				and `
+
+const giveWayCancelTail = `
 			offset 0
 		) g
 	), '[]')`
+
+const giveWayColumn = `,
+	` + giveWayCancelHead + `w.locktype = 'relation' and a.pid = any((select pg_blocking_pids(w.pid))::int[])` + giveWayCancelTail
+
+const giveWayOnQuery = `select ` + giveWayCancelHead + `exists (select 1 from pg_locks h
+					where h.pid = a.pid and h.database = a.datid and h.locktype = 'relation' and h.relation = to_regclass($1::text))` + giveWayCancelTail
 
 const (
 	giveWayLockWaitQuery   = lockWaitColumns + giveWayColumn + lockWaitRows
