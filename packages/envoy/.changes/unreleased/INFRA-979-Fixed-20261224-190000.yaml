@@ -5,13 +5,16 @@ body: |-
   repositories that held one name. Migration `20261224210000_pull_request_heads_repository_id`
   adds `pull_request_heads.repository_id`: a head write stores the `pull_request` envelope's
   `repository_id` or the REST read's `base.repo.id` (the responses it already reads), and a
-  write that names none keeps the row's. Each move a head row decides (a head write, a dropped
-  spelling, the stored pass's move of a headed pull request) names the row's id; a move of a pull
-  request Dispatch holds no head row of, and one of a row written before the migration, names
-  none. A head write whose repository id differs from the row's, both known, is another
-  repository's pull request under the reused name: it replaces the row, under none of the old
-  pull request's guards (a merged row no longer refuses it), and records its credit as a new one
-  (from no issue) that names its own id. The server.started announcement lists
+  write that names none keeps the row's. Each move names the repository id of the write that
+  caused it (a head write's, else the head row's: a dropped spelling, the stored pass's move of a
+  headed pull request, a head write that names no id); a move of a pull request Dispatch holds no
+  head row of, and one of a row written before the migration, names none. Dispatch still keeps one
+  head row per owner/name and number under the same guards; a head write whose repository id
+  differs from the row's, both known, records a move from no issue naming its own id where the
+  guard applies it, even where the issue is unchanged. A repository deleted and re-created under
+  the same name, whose new pull request reaches the number of a merged old one, isn't attributed
+  until Dispatch's head state is keyed by repository id (follow-up INFRA-9951). The server.started
+  announcement lists
   `issue.pull_request_attribution_changed:repository_id` in `emits_fields`. Event store
   migration `20261224210000_pull_request_repository_ids` keeps
   `events.pull_request_deliveries` by repository, number and `repository_id`, gives

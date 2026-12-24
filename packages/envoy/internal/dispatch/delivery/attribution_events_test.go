@@ -321,18 +321,6 @@ func TestTwoRepositoriesOfOneNameAreTwoPullRequestsToTheWebhookIntake(t *testing
 	}
 	const later = "2026-11-28T13:30:00Z"
 
-	deliver(1921, 101, "closed", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.bystander, branch: "topic", merged: true})
-	deliver(1921, 202, "opened", firstSourcePull{title: "feat: other work", body: "Dispatch: " + issues.own, branch: "topic", updated: later})
-	if head := readRepositoryHead(t, ctx, pool, 1921); head.repositoryID == nil || *head.repositoryID != 202 || head.state != "open" || creditedTo(head.issue) != issues.own {
-		t.Errorf("after repository 202's open #1921 the head row is %s; want repository 202's, open, credited to %s", head, issues.own)
-	}
-	if got, want := movesOf(t, ctx, pool, issues.bystander, 1921), []creditedMove{{"", issues.bystander, 101}}; !slices.Equal(got, want) {
-		t.Errorf("%s's moves of #1921 = %+v, want %+v: repository 101's credit alone", issues.bystander, got, want)
-	}
-	if got, want := movesOf(t, ctx, pool, issues.own, 1921), []creditedMove{{"", issues.own, 202}}; !slices.Equal(got, want) {
-		t.Errorf("%s's moves of #1921 = %+v, want %+v: repository 202's pull request credited from no issue", issues.own, got, want)
-	}
-
 	deliver(1922, 101, "opened", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic"})
 	deliver(1922, 202, "opened", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", updated: later})
 	if head := readRepositoryHead(t, ctx, pool, 1922); head.repositoryID == nil || *head.repositoryID != 202 {
@@ -344,12 +332,12 @@ func TestTwoRepositoriesOfOneNameAreTwoPullRequestsToTheWebhookIntake(t *testing
 
 	deliver(1923, 0, "opened", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic"})
 	deliver(1923, 101, "synchronize", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", updated: later})
-	deliver(1923, 0, "edited", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", updated: "2026-11-28T14:00:00Z"})
-	if head := readRepositoryHead(t, ctx, pool, 1923); head.repositoryID == nil || *head.repositoryID != 101 || creditedTo(head.issue) != issues.own {
-		t.Errorf("after deliveries of #1923 with no id, then 101, then none, the head row is %s; want repository 101's, credited to %s", head, issues.own)
+	deliver(1923, 0, "edited", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.bystander, branch: "topic", updated: "2026-11-28T14:00:00Z"})
+	if head := readRepositoryHead(t, ctx, pool, 1923); head.repositoryID == nil || *head.repositoryID != 101 || creditedTo(head.issue) != issues.bystander {
+		t.Errorf("after deliveries of #1923 with no id, then 101, then none, the head row is %s; want repository 101's, credited to %s", head, issues.bystander)
 	}
-	if got, want := movesOf(t, ctx, pool, issues.own, 1923), []creditedMove{{"", issues.own, 0}}; !slices.Equal(got, want) {
-		t.Errorf("%s's moves of #1923 = %+v, want %+v: a delivery with no id is the same pull request as one with an id", issues.own, got, want)
+	if got, want := movesOf(t, ctx, pool, issues.own, 1923), []creditedMove{{"", issues.own, 0}, {issues.own, issues.bystander, 101}}; !slices.Equal(got, want) {
+		t.Errorf("%s's moves of #1923 = %+v, want %+v: a delivery with no id is the same pull request, and its move names the row's id", issues.own, got, want)
 	}
 }
 

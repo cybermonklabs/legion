@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -10,6 +11,13 @@ import (
 )
 
 const repositoryIDsMigration = "20261224210000_pull_request_repository_ids.up.sql"
+
+const repositoryCollisions = "SELECT repository, number, arraySort(groupUniqArray(repository_id)) AS repository_ids\n" +
+	"FROM events.pull_request_deliveries\n" +
+	"WHERE repository_id != 0\n" +
+	"GROUP BY repository, number\n" +
+	"HAVING length(repository_ids) >= 2\n" +
+	"ORDER BY repository, number"
 
 func TestAnIssuesPullRequestsKeepEveryCreditedPullRequest(t *testing.T) {
 	store := migratedStore(t)
@@ -86,11 +94,26 @@ func TestTwoRepositoriesOfOneNameAreTwoPullRequests(t *testing.T) {
 	f.issue("TL-8", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
 	f.pullRequest(5, "opened", d("10:05"), d("10:05"), repository(101, "R_first"), false)
 	credit("TL-7", d("10:06"), 5, 101)
-	f.pullRequest(5, "opened", d("11:05"), d("11:05"), repository(202, "R_second"), false)
-	credit("TL-8", d("11:06"), 5, 202)
 	f.pullRequest(9, "opened", d("10:15"), d("10:15"), nil, false)
 	credit("TL-7", d("10:16"), 9, 0)
 	f.send(store)
+	reference, err := os.ReadFile("REFERENCE.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(reference), "```sql\n"+repositoryCollisions+"\n```") {
+		t.Fatalf("REFERENCE.md gives no query of the pull requests one name and number hold under two repository ids as this test reads it:\n%s", repositoryCollisions)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, repositoryCollisions); got != "" {
+		t.Errorf("control: before a second repository's delivery of acme/widgets#5 the collisions are %q, want none", got)
+	}
+	f.publish = nil
+	f.pullRequest(5, "opened", d("11:05"), d("11:05"), repository(202, "R_second"), false)
+	credit("TL-8", d("11:06"), 5, 202)
+	f.send(store)
+	if got, want := store.Query(t, telemetrytest.DispatchReader, repositoryCollisions), "acme/widgets\t5\t[101,202]"; got != want {
+		t.Errorf("the pull requests one name and number hold under two repository ids:\n got %q\nwant %q", got, want)
+	}
 
 	const credits = "SELECT issue_key, repo, number, repository_id FROM events.pull_request_credits WHERE project = 'TL' ORDER BY number, repository_id"
 	if got, want := timelineRows(t, store, credits), "TL-7\tacme/widgets\t5\t101\nTL-8\tacme/widgets\t5\t202\nTL-7\tacme/widgets\t9\t0"; got != want {

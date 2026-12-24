@@ -320,13 +320,15 @@ func markHeadNotStored(err error) error {
 //
 // The row's repository_id is the write's RepositoryID where it names one, else the row's, under
 // the guard every other column is written under, and an attribution move this write appends names
-// the row's repository_id after the write (IssuePullRequestAttributionEventPayload). A spelling the
-// write drops gives its move the surviving row's id, else the dropped row's. A write whose
-// RepositoryID differs from the row's, both known, is another repository's pull request under a
-// name the row's repository held before (a rename, or a delete and a new repository): it drops
-// the row, its former heads with it, and writes its own under none of the dropped row's guards, and
-// its move leaves no issue, since the pull request it credits was credited to none before. A row
-// or a write with no id is the same pull request as before.
+// the repository id of the write that caused it: the write's RepositoryID, else the row's where the
+// write names none, and none where neither does (IssuePullRequestAttributionEventPayload). A
+// spelling the write drops gives its move the surviving row's id, else the dropped row's. The row is
+// one per owner/name and number, as before: a write whose RepositoryID differs from the row's, both
+// known, writes the same row under the same guards, and where the guard applies it, it appends a
+// move even where the issue is the row's, from no issue, naming the write's id, since it credits
+// another repository's pull request. A write the guard refuses, such as an open pull request of a
+// repository re-created under the name of one whose pull request of that number merged, appends
+// nothing (INFRA-9951 keys the head state by repository id).
 //
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
@@ -391,23 +393,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		moved = dropped
 	}
 	head.Repo = repo
-	left, rowRepositoryID, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	left, storedRepositoryID, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
-	reused := stored && head.RepositoryID != 0 && rowRepositoryID != 0 && rowRepositoryID != head.RepositoryID
-	if reused {
-		if _, err := tx.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number); err != nil {
-			return headWritten{}, markHeadNotStored(err)
-		}
-		left, stored = nil, false
-	}
+	otherRepository := stored && head.RepositoryID != 0 && storedRepositoryID != 0 && storedRepositoryID != head.RepositoryID
 	if !stored {
-		before := creditBefore{source: string(sourceNone)}
-		if !reused {
-			if before, err = attributionBefore(ctx, tx, head.Repo, head.Number); err != nil {
-				return headWritten{}, markHeadNotStored(err)
-			}
+		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
 		}
 		left = before.issue
 		if !head.AttributionComplete {
@@ -450,13 +444,17 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		recordMove := records && !sameText(left, head.IssueKey)
+		recordMove := records && (otherRepository || !sameText(left, head.IssueKey))
 		if recordMove {
 			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
+		from := left
+		if otherRepository {
+			from = nil
+		}
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, from, recordMove); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -592,9 +590,10 @@ var AttributionEventActor = model.Actor{Kind: "system", ID: "delivery-attributio
 // reached — either is null, never both — the attribution source that decided the new issue
 // (attributionSource, "none" where the pull request is now credited to nobody), and the actual
 // deciding input as non-empty reason text. RepositoryID is GitHub's id of the pull request's
-// repository, as its head row holds it (pull_request_heads.repository_id); it is left out where
-// Dispatch holds none: a row no head write naming an id has reached since migration
-// 20261224210000, and a move of a pull request Dispatch holds no head row of.
+// repository as the write that caused the move named it, else as its head row holds it
+// (pull_request_heads.repository_id); it is left out where neither names one: a row no head write
+// naming an id has reached since migration 20261224210000, and a move of a pull request Dispatch
+// holds no head row of.
 type IssuePullRequestAttributionEventPayload struct {
 	Repo         string  `json:"repo"`
 	RepositoryID int64   `json:"repository_id,omitempty"`
