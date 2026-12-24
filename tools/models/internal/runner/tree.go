@@ -17,6 +17,7 @@ import (
 
 type treeOptions struct {
 	lean, axioms bool
+	prebuilt     bool
 	test         *manifest.GoTest
 	extra        []string
 	patched      map[string]bool
@@ -96,12 +97,15 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 		}
 		paths = append(paths, filepath.Join(test.Module, "go.mod"), filepath.Join(test.Module, "go.sum"), filepath.Join(test.Module, test.Package, "testdata"))
 		paths = append(paths, s.inputs(model, "go-test-data")...)
-		packages, err := s.Packages(ctx, test)
-		if ctx.Err() != nil {
-			return "", context.Cause(ctx)
-		}
-		if err != nil {
-			return "", err
+		packages := map[string][]string{filepath.Join(test.Module, test.Package): nil}
+		if !opts.prebuilt {
+			packages, err = s.Packages(ctx, test)
+			if ctx.Err() != nil {
+				return "", context.Cause(ctx)
+			}
+			if err != nil {
+				return "", err
+			}
 		}
 		for dir, embeds := range packages {
 			if err := ctx.Err(); err != nil {

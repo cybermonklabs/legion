@@ -338,7 +338,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err != nil {
 		return err
 	}
-	goNames, fuzz, err := v.goTests(ctx, m, kind)
+	goNames, testBinaries, fuzz, err := v.goTests(ctx, m, kind)
 	if err != nil {
 		return err
 	}
@@ -346,7 +346,7 @@ func (v validator) model(ctx context.Context, m object) error {
 	if err != nil {
 		return err
 	}
-	faults, err := v.faults(ctx, m, props)
+	faults, err := v.faults(ctx, m, props, testBinaries)
 	if err != nil {
 		return err
 	}
@@ -463,83 +463,84 @@ func (v validator) config(m object, kind, dir string) (object, map[string]string
 	return c, defs, nil
 }
 
-func (v validator) goTests(ctx context.Context, m object, kind string) (set, int, error) {
-	names := make(set)
+func (v validator) goTests(ctx context.Context, m object, kind string) (set, set, int, error) {
+	names, binaries := make(set), make(set)
 	fuzz := 0
 	tests, err := v.optionalArray(m, "go_tests", "go_tests")
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	for i, item := range tests {
 		field := fmt.Sprintf("go_tests[%d]", i)
 		test, err := v.fields(item, field, "name module package run", "fuzz tags postgres parallel binary")
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		if err := v.unique(test.get("name"), names, field+".name", pattern{}); err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		module, err := v.path(test.get("module"), field+".module", "", "directory")
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		modFile := filepath.Join(module, "go.mod")
 		v.recordPath(modFile)
 		if !fileKind(modFile, "file") {
-			return nil, 0, v.error(field+".module", "directory has no go.mod")
+			return nil, nil, 0, v.error(field+".module", "directory has no go.mod")
 		}
 		uses := v.workUses
 		if uses == nil {
 			uses = func() ([]string, error) { return workUses(ctx, v.root) }
 		}
 		if err := linkedMember(v.root, test.text("module"), uses); err != nil {
-			return nil, 0, v.error(field+".module", err.Error())
+			return nil, nil, 0, v.error(field+".module", err.Error())
 		}
 		if _, err := v.path(test.get("package"), field+".package", module, "directory"); err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		if strings.HasPrefix(test.text("package"), "-") {
-			return nil, 0, v.error(field+".package", "expected a Go package path")
+			return nil, nil, 0, v.error(field+".package", "expected a Go package path")
 		}
 		if !nonempty(test.get("run")) {
-			return nil, 0, v.error(field+".run", "expected a non-empty string")
+			return nil, nil, 0, v.error(field+".run", "expected a non-empty string")
 		}
 		if test.has("postgres") && test.get("postgres") != true {
-			return nil, 0, v.error(field+".postgres", "expected true")
+			return nil, nil, 0, v.error(field+".postgres", "expected true")
 		}
 		if test.has("parallel") {
 			if _, err := strconv.Atoi(number(test, "parallel").String()); !positive(test.get("parallel")) || err != nil {
-				return nil, 0, v.error(field+".parallel", "expected a positive integer")
+				return nil, nil, 0, v.error(field+".parallel", "expected a positive integer")
 			}
 		}
 		if test.has("binary") {
 			if !identPattern.matches(test.get("binary")) {
-				return nil, 0, v.error(field+".binary", "expected an environment variable name")
+				return nil, nil, 0, v.error(field+".binary", "expected an environment variable name")
 			}
 			if test.has("fuzz") {
-				return nil, 0, v.error(field+".binary", "an entry with fuzz builds its test binary with go test -fuzz, so it cannot name a prebuilt one")
+				return nil, nil, 0, v.error(field+".binary", "an entry with fuzz builds its test binary with go test -fuzz, so it cannot name a prebuilt one")
 			}
+			binaries[test.text("binary")] = true
 		}
 		if test.has("fuzz") {
 			if kind != "lean" {
-				return nil, 0, v.error(field+".fuzz", "only Lean models can fuzz Go tests")
+				return nil, nil, 0, v.error(field+".fuzz", "only Lean models can fuzz Go tests")
 			}
 			if !fuzzPattern.matches(test.get("fuzz")) {
-				return nil, 0, v.error(field+".fuzz", "expected a Go fuzz target name")
+				return nil, nil, 0, v.error(field+".fuzz", "expected a Go fuzz target name")
 			}
 			fuzz++
 		}
 		tags, err := v.optionalArray(test, "tags", field+".tags")
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 		for j, tag := range tags {
 			if !tagPattern.matches(tag) {
-				return nil, 0, v.error(fmt.Sprintf("%s.tags[%d]", field, j), "expected a Go build tag")
+				return nil, nil, 0, v.error(fmt.Sprintf("%s.tags[%d]", field, j), "expected a Go build tag")
 			}
 		}
 	}
-	return names, fuzz, nil
+	return names, binaries, fuzz, nil
 }
 
 type property struct {
@@ -671,18 +672,12 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	return props, nil
 }
 
-func (v validator) faults(ctx context.Context, m object, props []property) ([]fault, error) {
+func (v validator) faults(ctx context.Context, m object, props []property, testBinaries set) ([]fault, error) {
 	items, err := v.array(m, "faults", "faults")
 	if err != nil {
 		return nil, err
 	}
-	eligible, names, binaries, testBinaries := make(set), make(set), make(set), make(set)
-	tests, _ := m.get("go_tests").([]any)
-	for _, item := range tests {
-		if test := item.(object); test.has("binary") {
-			testBinaries[test.text("binary")] = true
-		}
-	}
+	eligible, names, binaries := make(set), make(set), make(set)
 	for _, p := range props {
 		if p.kind != "violate" {
 			eligible[p.name] = true

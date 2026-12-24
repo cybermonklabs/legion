@@ -3,16 +3,18 @@ load("//packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl", "go_inner_
 
 # gazelle:map_kind go_test go_inner_test //packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl
 
+GO_FAULTS = [
+    "go-no-epoch-comparison",
+    "go-raise-at-fence-waits",
+    "go-raise-reads-before-gate",
+    "go-step-reads-before-gate",
+]
+
 go_inner_test(
     name = "fencemodel_test",
     srcs = ["replay_test.go"],
     fault_base = "//packages/envoy/internal/dispatch/legion",
-    faults = {
-        "go-no-epoch-comparison": "faults/go-no-epoch-comparison.patch",
-        "go-raise-at-fence-waits": "faults/go-raise-at-fence-waits.patch",
-        "go-raise-reads-before-gate": "faults/go-raise-reads-before-gate.patch",
-        "go-step-reads-before-gate": "faults/go-step-reads-before-gate.patch",
-    },
+    faults = {fault: "faults/%s.patch" % fault for fault in GO_FAULTS},
     deps = [
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",
@@ -37,10 +39,6 @@ tool_step_test(
     data = [
         ":all_files",
         ":fencemodel_test",
-        ":fencemodel_test_go-no-epoch-comparison",
-        ":fencemodel_test_go-raise-at-fence-waits",
-        ":fencemodel_test_go-raise-reads-before-gate",
-        ":fencemodel_test_go-step-reads-before-gate",
         "//:go_work",
         "//bazel/go:test2json",
         "//packages/envoy/internal/dispatch/api:handler_errors.go",
@@ -53,15 +51,14 @@ tool_step_test(
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
         "//tools/models/cmd/models",
-    ],
+    ] + [":fencemodel_test_" + fault for fault in GO_FAULTS],
     deadline = 60,
     env = {
-        "MODELS_DISPATCH_FENCE_GO_NO_EPOCH_COMPARISON": "$(rlocationpath :fencemodel_test_go-no-epoch-comparison)",
-        "MODELS_DISPATCH_FENCE_GO_RAISE_AT_FENCE_WAITS": "$(rlocationpath :fencemodel_test_go-raise-at-fence-waits)",
-        "MODELS_DISPATCH_FENCE_GO_RAISE_READS_BEFORE_GATE": "$(rlocationpath :fencemodel_test_go-raise-reads-before-gate)",
-        "MODELS_DISPATCH_FENCE_GO_STEP_READS_BEFORE_GATE": "$(rlocationpath :fencemodel_test_go-step-reads-before-gate)",
         "MODELS_DISPATCH_FENCE_REPLAY_TEST": "$(rlocationpath :fencemodel_test)",
         "MODELS_TEST2JSON": "$(rlocationpath //bazel/go:test2json)",
+    } | {
+        "MODELS_DISPATCH_FENCE_" + fault.upper().replace("-", "_"): "$(rlocationpath :fencemodel_test_%s)" % fault
+        for fault in GO_FAULTS
     },
     tags = [
         "cpu:4",

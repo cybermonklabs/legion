@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
@@ -161,13 +163,13 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 		return row, nil
 	}
 	var run prebuilt
-	if !fuzzStage && test.Binary != "" && s.env[test.Binary] != "" {
+	if !fuzzStage {
 		if run, err = s.prebuilt(test.Binary); err != nil {
 			row.Verdict = noResult(err.Error())
 			return row, nil
 		}
 	}
-	tree, err := s.tree(ctx, m, treeOptions{test: &test})
+	tree, err := s.tree(ctx, m, treeOptions{test: &test, prebuilt: run.binary != ""})
 	if err != nil {
 		if interrupted := interruptErr(ctx); interrupted != nil {
 			return report.Row{}, interrupted
@@ -187,6 +189,9 @@ const test2jsonVariable = "MODELS_TEST2JSON"
 type prebuilt struct{ binary, test2json string }
 
 func (s *session) prebuilt(variable string) (prebuilt, error) {
+	if variable == "" || s.env[variable] == "" {
+		return prebuilt{}, nil
+	}
 	binary, err := s.executable(variable)
 	if err != nil {
 		return prebuilt{}, err
@@ -369,31 +374,11 @@ func prebuiltImportPath(mod string, test manifest.GoTest) (string, error) {
 		}
 		return "", fmt.Errorf("cannot read %s for the prebuilt binary's import path: %w", name, err)
 	}
-	module := goModulePath(string(data))
+	module := modfile.ModulePath(data)
 	if module == "" {
 		return "", fmt.Errorf("%s has no module line to give the prebuilt binary's import path", name)
 	}
 	return path.Join(module, filepath.ToSlash(test.Package)), nil
-}
-
-func goModulePath(gomod string) string {
-	for line := range manifest.Lines(gomod) {
-		line, _, _ = strings.Cut(line, "//")
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module")
-		module := strings.TrimSpace(rest)
-		if !ok || module == "" || module == rest {
-			continue
-		}
-		if module[0] == '"' || module[0] == '`' {
-			unquoted, err := strconv.Unquote(module)
-			if err != nil {
-				return ""
-			}
-			return unquoted
-		}
-		return module
-	}
-	return ""
 }
 
 func (s *session) goEnv(m manifest.Model, tree, exe string, depth manifest.Depth) checker.Env {

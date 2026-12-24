@@ -118,13 +118,13 @@ The three share one module, which pins their dependency versions, and one image;
   Each claim carries a holder epoch that only a change of holder raises and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
 
-- A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before any effect.
-  Each transaction that the store's pool opens for a daemon write, and in which the write wrote, checks the fence again before it commits.
-  The key's own row, which then holds the write's 409, and work that the write starts on a context it does not derive from its request are not the write's change, and the guarantee does not cover them.
+- A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before any effect, the raise of the fence excepted.
+  Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.
+  The key's own row, which then holds the write's 409; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display and version trees of a document version, a read mark); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
   A raise to a higher epoch returns only after each transaction of that project that passed its check under an older epoch has committed or rolled back; when that wait is longer than 5 s, it answers `503 FENCE_BUSY` and changes nothing.
-  No store option that a daemon write's transaction takes (`WithBeforeCommit`, `WithoutBeforeCommit`, `WithBeforeRequestWriteCommit`, `WithoutRequestWriteCommit`) removes the check.
+  No option of the store package that adds or removes a commit step, taken by a daemon write's transaction, removes the check.
   The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.
-  No raise passes beside a live process of a server build without the fence, and a trigger of the database refuses such a build's registration while a fence is above 0.
+  No raise to a higher epoch passes while any registry row of a build without the fence stands, live or not yet pruned, and a trigger of the database refuses such a build's registration while a fence is above 0.
   A pruned process of an earlier build whose registry connection alone failed still commits unfenced writes until it stops.
 
 - A session's state comes from its last registration alone.

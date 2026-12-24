@@ -228,12 +228,9 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if row.Verdict.Status != verdict.Pass {
 		return faultError(row, unpatched)
 	}
-	var run prebuilt
-	if f.Binary != "" && s.env[f.Binary] != "" {
-		var err error
-		if run, err = s.prebuilt(f.Binary); err != nil {
-			return faultError(row, err.Error())
-		}
+	run, err := s.prebuilt(f.Binary)
+	if err != nil {
+		return faultError(row, err.Error())
 	}
 	patched, err := manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 	if err != nil {
@@ -251,7 +248,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	if !rebuild {
 		warm = ""
 	}
-	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched})
+	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched, prebuilt: run.binary != ""})
 	if err != nil {
 		return faultTreeError(ctx, row, err)
 	}

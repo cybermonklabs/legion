@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,7 @@ const (
 func prebuiltFixture(t *testing.T) (*session, manifest.Model, string) {
 	t.Helper()
 	s, m, _ := fixture(t)
+	refuseListing(t, s)
 	file(t, s.Root, "mod/go.mod", "module example.com\n\ngo 1.27.3\n")
 	m.GoTests[0].Binary = binaryVariable
 	dir := t.TempDir()
@@ -34,10 +36,20 @@ func prebuiltFixture(t *testing.T) (*session, manifest.Model, string) {
 
 func goList(c checker.Command) bool { return c.Args[0] == "go" && c.Args[1] == "list" }
 
+func refuseListing(t *testing.T, s *session) {
+	s.Packages = func(_ context.Context, test manifest.GoTest) (map[string][]string, error) {
+		t.Errorf("a prebuilt run asked the package lister for the packages %s compiles", test.Name)
+		return nil, errors.New("refused by the test")
+	}
+}
+
 func TestAPrebuiltBinaryReportsItsSelectedTests(t *testing.T) {
 	const child = "MODELS_PREBUILT_CHILD"
 	if mode := os.Getenv(child); mode != "" {
 		if _, err := os.ReadFile("testdata/case"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat("main_test.go"); err != nil {
 			t.Fatal(err)
 		}
 		if os.Getenv("XML_OUTPUT_FILE") != "" {
@@ -58,6 +70,7 @@ func TestAPrebuiltBinaryReportsItsSelectedTests(t *testing.T) {
 	for _, mode := range []string{"pass", "fail"} {
 		t.Run(mode, func(t *testing.T) {
 			s, m, _ := fixture(t)
+			refuseListing(t, s)
 			file(t, s.Root, "mod/go.mod", "module example.com\n\ngo 1.27.3\n")
 			m.GoTests[0].Binary = binaryVariable
 			m.GoTests[0].Run = "^TestAPrebuiltBinaryReports"
@@ -166,6 +179,11 @@ func TestAPrebuiltBinaryLeavesEachFaultBuildingItsPatchedTree(t *testing.T) {
 			m.Faults[0].Binary = tc.variable
 			s.env[faultVariable] = ""
 			var converted, built, listed []checker.Command
+			var listings int
+			s.Packages = func(context.Context, manifest.GoTest) (map[string][]string, error) {
+				listings++
+				return map[string][]string{"mod/checks": nil}, nil
+			}
 			var source string
 			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				switch {
@@ -196,6 +214,9 @@ func TestAPrebuiltBinaryLeavesEachFaultBuildingItsPatchedTree(t *testing.T) {
 			}
 			if len(listed) != 1 || listed[0].Dir != fault.Dir {
 				t.Fatalf("go list ran %v, want it only for the fault's go test in %s", listed, fault.Dir)
+			}
+			if listings != 1 {
+				t.Fatalf("the package lister ran %d times, want once, for the fault's go test", listings)
 			}
 			rows := s.results.Rows
 			if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" || rows[1].Verdict.Status != verdict.Pass {

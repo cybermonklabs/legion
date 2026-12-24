@@ -7,13 +7,10 @@ driver's run at that control, after every step before it ran. This test makes th
 compile in the build graph, so a merge group whose change touches the patch, its driver, the
 package or anything the package's compile reads runs it, and fails, naming the control.
 
-The patch applies to a copy of the package's sources and embedded files, each at its path from the
-repository root, with `patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its
-controls, and no reversal of a patch the package already holds. A patch that names a file the
-package does not hold, or that adds or removes a file, fails. The copy then compiles as the package
-does: the library's own GoInfo with the copied files in place of its own, against the archives of
-its dependencies that the graph already holds, so a run compiles the mutated package alone, not the
-binary the driver links.
+The patch applies to a copy of the package, and the copy compiles, by go_patch.bzl's
+patched_go_archive, with no fuzz, as each driver applies its controls: a patch that does not apply,
+that names a file the package does not hold, or that adds or removes a file, fails, and a run
+compiles the mutated package alone, not the binary the driver links.
 
 ts_control_test: one TypeScript control, its patch applied in a bun_script_test's copy of the tree
 and the mutant type-checked.
@@ -23,7 +20,8 @@ applies it, or a reason it has none. A test counts for the patch its apply step 
 control rule gives as ControlPatchInfo, not for a patch its runfiles merely hold.
 """
 
-load("@rules_go//go:def.bzl", "GoInfo", "go_context", "go_rule")
+load("@rules_go//go:def.bzl", "GoInfo", "go_rule")
+load("//bazel:go_patch.bzl", "PATCH_ATTRS", "patched_go_archive")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 
 ControlPatchInfo = provider(
@@ -31,82 +29,9 @@ ControlPatchInfo = provider(
     fields = {"patch": "The patch File."},
 )
 
-_APPLY = """\
-set -euo pipefail
-control=$1
-patch=$2
-out=$3
-shift 3
-work=$(mktemp -d "${TMPDIR:-/tmp}/control.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-mkdir "$work/tree"
-held=()
-sources=()
-for pair in "$@"; do
-  src=${pair%%=*}
-  rel=${pair#*=}
-  held+=("$rel")
-  if [ "$src" = "$rel" ]; then
-    sources+=("$rel")
-  else
-    mkdir -p "$work/tree/${rel%/*}"
-    cp "$src" "$work/tree/$rel"
-  fi
-done
-# The files of the source tree in one copy, which keeps each at its path from the repository root.
-if [ "${#sources[@]}" -gt 0 ]; then
-  cp --parents -t "$work/tree" "${sources[@]}"
-fi
-if ! answer=$(patch --batch --forward --fuzz=0 -p1 -d "$work/tree" < "$patch" 2>&1); then
-  printf 'control %s: %s does not apply to the package it mutates:\\n%s\\n' "$control" "$patch" "$answer" >&2
-  exit 1
-fi
-find "$work/tree" -type f \\( -name '*.orig' -o -name '*.rej' \\) -delete
-(cd "$work/tree" && find . -type f | sed 's|^\\./||' | LC_ALL=C sort) > "$work/after"
-printf '%s\\n' "${held[@]}" | LC_ALL=C sort > "$work/before"
-changed=$(LC_ALL=C comm -3 "$work/before" "$work/after")
-if [ -n "$changed" ]; then
-  printf 'control %s: %s adds or removes files, which this test does not compile:\\n%s\\n' "$control" "$patch" "$changed" >&2
-  exit 1
-fi
-mkdir -p "$out"
-cp -R "$work/tree/." "$out/"
-"""
-
 def _go_control_test_impl(ctx):
-    info = ctx.attr.library[GoInfo]
     control = ctx.file.patch.basename.removesuffix(".patch")
-    patched = {}
-    args = ctx.actions.args()
-    args.add(control)
-    args.add(ctx.file.patch)
-    files = info.srcs + info.embedsrcs
-    for f in files:
-        if f.short_path.startswith("../"):
-            fail("%s: %s is a file of another repository, which no control patch applies to" % (ctx.label, f.short_path))
-        patched[f] = ctx.actions.declare_file("%s/%s" % (ctx.label.name, f.short_path))
-
-    args.add(patched[files[0]].path.removesuffix(files[0].short_path))
-    args.add_all(["%s=%s" % (f.path, f.short_path) for f in files])
-    ctx.actions.run_shell(
-        command = _APPLY,
-        arguments = [args],
-        inputs = info.srcs + info.embedsrcs + [ctx.file.patch],
-        outputs = patched.values(),
-        env = {"PATH": "/usr/bin:/bin"},
-        mnemonic = "ControlPatch",
-        progress_message = "Applying control %s to a copy of %s" % (control, ctx.attr.library.label),
-    )
-    fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
-    fields.update(
-        label = ctx.label,
-        name = ctx.label.name,
-        srcs = [patched[f] for f in info.srcs],
-        embedsrcs = [patched[f] for f in info.embedsrcs],
-        cover = depset(),
-    )
-    go = go_context(ctx, importpath = info.importpath, importmap = info.importmap)
-    archive = go.archive(go, GoInfo(**fields))
+    _, archive = patched_go_archive(ctx, ctx.attr.library, ctx.file.patch, "control " + control)
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         script,
@@ -118,7 +43,7 @@ def _go_control_test_impl(ctx):
 
 _go_control_test = go_rule(
     _go_control_test_impl,
-    attrs = {
+    attrs = PATCH_ATTRS | {
         "library": attr.label(mandatory = True, providers = [GoInfo], doc = "The go_library the patch mutates."),
         "patch": attr.label(
             mandatory = True,
@@ -134,7 +59,6 @@ _go_control_test = go_rule(
             allow_files = True,
             doc = "More files the test holds: the repository's pins (//:bazel_pins), as every test does, so a new Bazel runs it again.",
         ),
-        "_go_context_data": attr.label(default = Label("@rules_go//:go_context_data")),
     },
     test = True,
     doc = "A control patch applied to a copy of the Go package it mutates, and the copy compiled.",

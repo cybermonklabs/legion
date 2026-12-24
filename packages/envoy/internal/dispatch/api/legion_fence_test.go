@@ -2206,3 +2206,74 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	}
 	requireNoRoomFailed("once the upload at FENCEA/3 was applied")
 }
+
+// TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock holds the daemon's publication of its
+// project's controller, which upserts the project_controllers row that the controller rule's recheck
+// (recheckAdmittedController) reads FOR SHARE after the fence's gate, behind a settings write the
+// rule admitted that holds the gate while a raise waits for it. Both take the project's owner lock
+// before the gate, so the publication waits there holding no row, and no wait closes a cycle
+// through project_controllers: the write answers 200, the raise 200 at 2, and the publication, whose
+// step reads 2, 409 STALE_EPOCH.
+func TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newFenceRig(t)
+	const project = fenceTestProject
+	daemonWrite := func(method, path string, epoch int64, body any) *http.Request {
+		request := rig.caller.presenting(t, method, path, fenceDaemonTokenOf(project), body)
+		request.Header.Set(contracts.LegionEpochHeader, project+"/"+strconv.FormatInt(epoch, 10))
+		return request
+	}
+	publication := func(epoch, revision int64) *http.Request {
+		return daemonWrite(http.MethodPut, controllerAPIPath(project), epoch, map[string]any{"session": fenceTestDaemon, "revision": revision})
+	}
+	requirePublished := func(what string, want int64) {
+		t.Helper()
+		var stored int64
+		if err := rig.database.Pool.QueryRow(ctx, `select publication_revision from project_controllers where project_key = $1`, project).Scan(&stored); err != nil {
+			t.Fatalf("%s: read %s's controller publication: %v", what, project, err)
+		}
+		if stored != want {
+			t.Fatalf("%s: %s's controller publication stands at revision %d, want %d", what, project, stored, want)
+		}
+	}
+	awaitAdvisoryWait := func(what string, pid uint32, namespace int32, key string, answered <-chan *httptest.ResponseRecorder) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("%s (backend %d) to wait for the lock", what, pid), func() (bool, bool) {
+			select {
+			case answer := <-answered:
+				t.Fatalf("%s answered %s and never waited for the lock (backend %d)", what, describeAnswer(answer), pid)
+			default:
+			}
+			var waits bool
+			if err := rig.database.Pool.QueryRow(ctx, `
+				select exists (select from pg_locks l
+					where l.pid = $1 and not l.granted and l.locktype = 'advisory' and l.objsubid = 2
+						and l.database = (select oid from pg_database where datname = current_database())
+						and l.classid = ($2::bigint & 4294967295)::oid and l.objid = (hashtext($3)::bigint & 4294967295)::oid)`,
+				int64(pid), int64(namespace), key).Scan(&waits); err != nil {
+				t.Fatal(err)
+			}
+			return waits, waits
+		})
+	}
+	requireFenceAnswer(t, "the raise to 1", rig.serve(rig.raiseBy(t, "v1", project, 1)), project, 1)
+	requireTaken(t, "the daemon's publication of itself as the controller at FENCEA/1", rig.serve(publication(1, 1)), http.StatusOK)
+
+	reached, release := rig.step.arm(t)
+	setting := rig.sent(daemonWrite(http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", 1, nil))
+	testwait.Receive(t, "the admitted setting's transaction to hold the gate", reached)
+	raiseServer, raisePID := rig.oneConnectionServer(t)
+	raise := sentThrough(raiseServer, rig.raiseBy(t, "v1", project, 2))
+	awaitFenceLockWait(t, rig.database, raisePID, legion.FenceGateNamespace, "the raise to 2 while the admitted setting holds the gate", raise)
+	publishServer, publishPID := rig.oneConnectionServer(t)
+	published := sentThrough(publishServer, publication(1, 2))
+	awaitAdvisoryWait("the publication at FENCEA/1 behind the admitted setting's owner lock", publishPID,
+		store.OwnerLockNamespace, store.ProjectOwner(project).LockKey(), published)
+	release()
+	requireTaken(t, "the admitted setting at FENCEA/1", testwait.Receive(t, "the admitted setting", setting), http.StatusOK)
+	requireFenceAnswer(t, "the raise to 2", testwait.Receive(t, "the raise to 2", raise), project, 2)
+	requireFenceRefusal(t, "the publication at FENCEA/1 after the raise to 2", testwait.Receive(t, "the publication at FENCEA/1", published),
+		http.StatusConflict, contracts.StaleEpochCode, "")
+	requirePublished("after the refused publication", 1)
+}

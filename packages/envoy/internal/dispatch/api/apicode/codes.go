@@ -752,12 +752,12 @@ var (
 	// Legion daemon reads to end a row on.
 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest)
 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
-	// The refusals of the Legion fence that the Legion daemon acts on: a daemon write whose epoch
-	// is below its project's fence, or that names none once the fence is above 0 (the first check,
-	// fenceDaemonWrites, and legion.TransactionStep), and one whose epoch is above it (the first
-	// check); a raise of the fence (legion.RaiseFence) whose wait for the fence's gate or its
-	// activation lock outlasted its bound, and one beside a server process of a build that does not
-	// check the fence.
+	// The refusals of the Legion fence that the contracts package names for a client to act on: a
+	// daemon write whose epoch is below its project's fence, or that names none once the fence is
+	// above 0 (the first check, fenceDaemonWrites, and legion.TransactionStep), and one whose epoch
+	// is above it (the first check); a raise of the fence (legion.RaiseFence) whose wait for the
+	// fence's gate or its activation lock outlasted its bound, and one beside a server process of a
+	// build that does not check the fence.
 	StaleEpoch      = both(contracts.StaleEpochCode, http.StatusConflict)
 	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict)
 	FenceBusy       = both(contracts.FenceBusyCode, http.StatusServiceUnavailable)
@@ -773,8 +773,7 @@ var (
 )
 
 // The Legion fence's refusals that name a fault of the caller's own build or credential, which no
-// client acts on, so the contracts package names none of them, beside the fence's refusals above
-// that the Legion daemon acts on.
+// client can act on, so the contracts package names none of them.
 var (
 	// EpochInput refuses a Legion daemon's write whose Legion-Epoch does not parse, is sent twice,
 	// or names another project than the daemon's own.

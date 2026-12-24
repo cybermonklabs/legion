@@ -14,7 +14,7 @@ The test runs in the test legs of `ci.yaml`, which select it from the graph like
 ## The tests
 
 - A Go control: `go_control_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl), `control_<driver>_<control>` beside the `go_library` the patch mutates.
-  It applies the patch to a copy of the package's sources and embedded files with `patch --batch --forward --fuzz=0 -p1`.
+  It applies the patch to a copy of the package's sources and embedded files with the pinned GNU patch, `patch --batch --forward --fuzz=0 -p1`, by the step it shares with the models' Go faults ([`bazel/go_patch.bzl`](../../../bazel/go_patch.bzl)).
   It takes no fuzz, as neither the drivers' `patch --fuzz=0` nor composed-workflows' `git apply` does, and `--forward`, which no driver passes, refuses a patch the package already holds rather than reversing it.
   A patch that names a file the package does not hold, or that adds or removes a file, fails.
   The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.

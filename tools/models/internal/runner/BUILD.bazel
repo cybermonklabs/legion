@@ -34,6 +34,7 @@ go_library(
         "//tools/models/internal/report",
         "//tools/models/internal/selection",
         "//tools/models/internal/verdict",
+        "@org_golang_x_mod//modfile",
     ],
 )
 

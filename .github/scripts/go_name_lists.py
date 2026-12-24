@@ -112,7 +112,8 @@ LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationp
 CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
 MODELS_LEG = "tests/models/matrix-leg.sh"
 MANIFEST = Path("tests/models/manifest.json")
-# The rule that builds a fault's copy of a Go library with the fault's patch applied.
+# The kind of bazel/go_patch.bzl's rule that builds a fault's copy of a Go library with the fault's
+# patch applied.
 PATCHED_LIBRARY = "go_patched_library"
 
 # A test of a Go file: `go help test`'s Test, Fuzz and Example functions, a name that goes on with
@@ -337,29 +338,34 @@ def label_of(word: str, package: str):
     return absolute(variable.group(1), package) if variable else None
 
 
-def models_leg_inners(args: list, package: str, held: list, data: list, env: dict, graph):
-    """For a model's leg (a step whose command in the checkout, the words after the launcher's first
-    --, is `bash tests/models/matrix-leg.sh run ...`, its last word the model's id), the problems of
-    the inners it holds, each of which must be a go_tests package of that model's manifest entry,
-    which the models command runs, and of the binaries it gives the entry's faults (fault_binaries);
-    None for any other wrapper, such as one whose command passes bash an option or runs another
-    program first, which runs no model.
+def models_leg(args: list, package: str, env: dict):
+    """The model a step runs as a model's leg: its command in the checkout, the words after the
+    launcher's first --, is `bash tests/models/matrix-leg.sh run ...`, and its last word is the
+    model's id. None for any other wrapper, such as one whose command passes bash an option or runs
+    another program first, which runs no model.
     The checkout runner may be named in args or wrapped (LEGION_WRAPPED_TEST); step_test
     shell-quotes each command word ('tests/models/matrix-leg.sh')."""
     words = [word.strip("'") for word in args]
     command = words[words.index("--") + 1:] if "--" in words else []
-    runs_leg = command[:3] == ["bash", MODELS_LEG, "run"]
-    if (not runs_leg
+    if (command[:3] != ["bash", MODELS_LEG, "run"]
             or (label_of(env.get("LEGION_WRAPPED_TEST", ""), package) != CHECKOUT_RUNNER
                 and CHECKOUT_RUNNER not in (label_of(word, package) for word in args))):
         return None
-    model = words[-1]
-    entries = [entry for entry in json.loads(MANIFEST.read_text()).get("models", []) if entry.get("id") == model]
+    return words[-1]
+
+
+def manifest_entries(model: str) -> list:
+    """The entries of the model manifest (MANIFEST) whose id is `model`."""
+    return [entry for entry in json.loads(MANIFEST.read_text()).get("models", []) if entry.get("id") == model]
+
+
+def unlisted_inners(model: str, entries: list, held: list) -> list:
+    """The problems of the inners a model's leg holds: each must be a go_tests package of the model's
+    manifest entries, which the models command runs, or it runs nowhere."""
     listed = {os.path.normpath(os.path.join(test["module"], test["package"]))
               for entry in entries for test in entry.get("go_tests", [])}
     return [f"its models leg runs {model}, whose manifest entry lists no go_tests package {inner[2:].partition(':')[0]}, "
-            "so the inner test it holds runs nowhere" for inner in held if inner[2:].partition(":")[0] not in listed
-            ] + fault_binaries(model, entries, package, data, env, graph)
+            "so the inner test it holds runs nowhere" for inner in held if inner[2:].partition(":")[0] not in listed]
 
 
 def fault_binaries(model: str, entries: list, package: str, data: list, env: dict, graph) -> list:
@@ -455,7 +461,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
     its args or LEGION_WRAPPED_TEST, but for a model's leg, which names it in neither: its models
-    command runs the inner's package itself, so it is no target here (models_leg_inners). A
+    command runs the inner's package itself, so it is no target here (models_leg). A
     service_test or timed_service_test holds the inner in data;
     its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
     has the deadline and service executable before those arguments. Internal service and runner
@@ -508,9 +514,10 @@ def go_tests(saved=None, *, graph=None) -> dict:
         wrapped = env.get("LEGION_WRAPPED_TEST", "")
         named = [at for at, word in enumerate(args) if label_of(word, package) in held]
         in_env = label_of(wrapped, package) in held
-        if (not named and not in_env
-                and (leg := models_leg_inners(args, package, held, data, env, graph)) is not None):
-            problems.extend(f"{label}: {problem}" for problem in leg)
+        if not named and not in_env and (model := models_leg(args, package, env)) is not None:
+            entries = manifest_entries(model)
+            problems.extend(f"{label}: {problem}" for problem in unlisted_inners(model, entries, held)
+                            + fault_binaries(model, entries, package, data, env, graph))
             continue
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
