@@ -63,6 +63,7 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 	dest := filepath.Join(tree, m.Dir, ".lake", "build", "cgo")
 	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
 		if err := linkableCgo(source, dest); err != nil {
+			os.RemoveAll(dest)
 			return fmt.Errorf("hand Lake's cgo output to the Go link: %w", err)
 		}
 	} else if err != nil {

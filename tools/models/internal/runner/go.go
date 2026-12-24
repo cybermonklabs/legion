@@ -45,6 +45,10 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 			continue
 		}
 		if !fuzz {
+			if prebuilt, err := s.declaredGoTest(m, test); err != nil || prebuilt != nil {
+				groups = append(groups, []int{i})
+				continue
+			}
 			key := [3]string{filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ",")}
 			group, ok := shared[key]
 			if !ok {

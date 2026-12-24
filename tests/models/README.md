@@ -202,7 +202,8 @@ For `postgres: true`, set `LEGION_TEST_PG_DSN` or `DISPATCH_TEST_DATABASE_URL` t
 If neither is set to a nonempty value, the check reports `NORESULT` without running Go.
 It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run, and `GOWORK` to the tree's own workspace. A test that reuses generated traces reads the cache variable; no test in this repository reads it yet.
 Ordinary Go tests of different packages run side by side, up to `--jobs`, and their rows come in manifest order.
-The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of the classify model, compiled side by side from a cold cache, used CI's four CPUs for more than its five minutes.
+The entries of one module, package and tag set run one after another in one scratch tree, so `go test` compiles their package once and each later entry finds it in Go's cache: four entries of one package, compiled side by side from a cold cache, can take CI's four CPUs past a five-minute limit.
+An entry whose test executable is declared (below) builds nothing, so it keeps a slot of its own.
 By default each check invokes `go test` in that tree.
 The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.

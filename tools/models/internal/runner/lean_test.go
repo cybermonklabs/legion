@@ -92,7 +92,13 @@ func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
 func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 	r, m, out, omitFaultLibrary := linkedLeanFixture(t)
 	t.Run("run", func(t *testing.T) {
-		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
+		two := m
+		two.GoTests = append(slices.Clone(m.GoTests), manifest.GoTest{Name: "again", Module: "lean", Package: ".", Run: "^TestComparison$", Tags: []string{"leanlink"}})
+		two.Properties = append(slices.Clone(m.Properties), manifest.Property{Name: "againAgrees", GoTest: "again"})
+		run(t, r, []selection.Model{two}, Options{Depth: "ci"}, 0)
+		if !strings.Contains(out.String(), "PASS airlock agrees go-tests") || !strings.Contains(out.String(), "PASS airlock againAgrees go-tests") {
+			t.Fatalf("two entries of one linked package in one tree: %s", out)
+		}
 		file(t, r.Root, "wire/answer.h", "#define ANSWER 43\n")
 		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
 		if !strings.Contains(out.String(), "FAIL airlock agrees go-tests") {
