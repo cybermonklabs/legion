@@ -22,8 +22,10 @@ import {
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
+import { setSessionSendStatus } from "./agents";
 import {
   createComment,
+  createHandoff,
   createIssue,
   createMessage,
   createProject,
@@ -31,6 +33,7 @@ import {
   getComment,
   getMessage,
   listComments,
+  patchIssue,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -154,6 +157,8 @@ const SIDE_BY_SIDE_FROM = 1024;
 const SCROLL_WIDTHS = [320, 390, 1024, 1440, 1920] as const;
 
 const COLD_LOAD_AT_MOST = 40;
+
+const defaultPhase: typeof phase = (browser, seed, body) => phase(browser, seed, body, "today");
 
 function rowWidths(): number[] {
   return test.info().project.name === "iphone" ? [PHONE_WIDTH] : [DESKTOP_WIDTH, PHONE_WIDTH];
@@ -555,7 +560,7 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
   browser,
 }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedThreads, async (page, seed) => {
+  await defaultPhase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const expected = await allPages(key);
     await loadThreads(page, key);
@@ -601,7 +606,7 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
 }) => {
   test.setTimeout(240_000);
   const seedWithResolvedQuestion = () => seedThreads({ resolved: true });
-  await phase(browser, seedWithResolvedQuestion, async (page, seed) => {
+  await defaultPhase(browser, seedWithResolvedQuestion, async (page, seed) => {
     const key = seed.key;
     const reads = await watchLoad(page);
     await loadThreads(page, key);
@@ -749,7 +754,7 @@ test("each row draws its kind, its first line, who is in it, its last activity a
   browser,
 }) => {
   test.setTimeout(420_000);
-  await phase(browser, seedWithSecond, async (page, seed) => {
+  await defaultPhase(browser, seedWithSecond, async (page, seed) => {
     const key = seed.key;
     for (const width of rowWidths()) {
       const at = `at ${width} px`;
@@ -1002,7 +1007,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
   browser,
 }) => {
   test.setTimeout(300_000);
-  await phase(browser, seedThreads, async (page, seed) => {
+  await defaultPhase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const { first, firstAgentReply } = seed.messages;
     const reads = watchApiRequests(page);
@@ -1175,7 +1180,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
   browser,
 }) => {
   test.setTimeout(180_000);
-  await phase(browser, seedThreads, async (page, seed) => {
+  await defaultPhase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const ask = seed.asks.open;
     const record = (await recordsById(key)).get(ask)?.record;
@@ -1224,7 +1229,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
   browser,
 }) => {
   test.setTimeout(300_000);
-  await phase(browser, seedWithParties, async (page, seed) => {
+  await defaultPhase(browser, seedWithParties, async (page, seed) => {
     const key = seed.key;
     const width = rowWidths()[0] ?? DESKTOP_WIDTH;
     await page.setViewportSize(viewportAt(width));
@@ -1399,7 +1404,7 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
   browser,
 }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedWithParties, async (page, seed) => {
+  await defaultPhase(browser, seedWithParties, async (page, seed) => {
     const key = seed.key;
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
@@ -1447,11 +1452,15 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
       expect(
         row.covered,
         `the box ${row.box} writing ${write} carries the picker where it writes a message, or none where it writes a comment's words, a comment or its edit`
-      ).toBe(write === "comment" || write === "comment-edit");
+      ).toBe(write === "comment" || write === "comment-edit" || write === "ask");
       await loadThreads(page, key);
       await expectRowsDrawn(page, "All");
       let scope: Locator;
-      if (write === "comment") {
+      if (row.box === "threads-root-post") {
+        const label = write === "ask" ? "New question" : "New comment";
+        await threadsView(page).getByRole("button", { exact: true, name: label }).click();
+        scope = threadsView(page).getByRole("region", { name: label });
+      } else if (write === "comment") {
         await openRow(page, key, seed.comments.remark);
         scope = openedRecord(page);
       } else if (write === "comment-edit") {
@@ -1817,7 +1826,7 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
   browser,
 }) => {
   test.setTimeout(240_000);
-  await phase(browser, seedThreads, async (page, seed) => {
+  await defaultPhase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const expected = await allPages(key);
     const secondPage = expected[1]?.rows ?? [];
@@ -2144,65 +2153,62 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   });
 });
 
-// SLOW(>=2s): the whole seed and one more issue opened on today's page, then two loads of
-test("with the setting off, today's page draws for /threads what main draws", async ({
+// SLOW(>=2s): seeds issue threads, then opens Threads by tab, chord and direct link at both widths.
+test("the default issue page replaces Conversation with Threads and preserves exact links @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   const seed = await seedThreads();
-  const earlier = await createIssue({ project: seed.project, title: "An issue opened before" });
+  const first = (await allPages(seed.key))[0]?.rows[0]?.id;
+  if (first === undefined) throw new Error("the seed holds no thread rows");
   const context = await asUser(browser, READER);
   try {
-    const first = await context.newPage();
-    await first.setViewportSize(viewportAt(DESKTOP_WIDTH));
-    const firstTraffic = watchApiRequests(first);
-    await first.goto(`/issues/${earlier.key}`);
-    await expectQueriesSettled(first, firstTraffic, () =>
-      expect(
-        first.getByTestId("margin-sheet"),
-        "the earlier issue's page draws no review column"
-      ).toBeVisible()
-    );
-    await first.close();
-    for (const path of [threadsPath(seed.key), threadsPath(seed.key, seed.messages.first)]) {
-      const page = await context.newPage();
-      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
-      const traffic = watchApiRequests(page);
-      const margin = page.getByTestId("margin-sheet");
-      const bar = page.getByRole("dialog", { name: "Search" });
-      const recent = bar.getByRole("group", { name: "Recent" });
-      await page.goto(path);
-      await expect(
-        page.getByRole("heading", { level: 1 }),
-        `today's page draws for ${path} other than main's page not found`
-      ).toHaveText("Page not found");
-      await expect(page.locator("[data-issue-page]"), `${path} draws the new page`).toHaveCount(0);
-      await expectQueriesSettled(page, traffic, () =>
-        expect(page.getByRole("heading", { level: 1 })).toHaveText("Page not found")
-      );
-      await expect(
-        margin,
-        "the shell draws the margin column beside the not-found page of a /threads address"
-      ).toHaveCount(0);
-      await page.keyboard.press("Control+k");
-      await expect(
-        recent.getByRole("option", { name: new RegExp(`^${earlier.key}(?:\\s|$)`) }),
-        `the bar over ${path} lists no earlier recent item`
-      ).toHaveCount(1);
-      await expect(
-        recent.getByRole("option", { name: new RegExp(`^${seed.key}(?:\\s|$)`) }),
-        `${path} adds ${seed.key} to Recents`
-      ).toHaveCount(0);
-      await expect(
-        bar.getByTestId("search-scope"),
-        `the search bar opened over ${path} acts on an issue`
-      ).toHaveCount(0);
-      await page.keyboard.press("Escape");
-      await expect(bar, "Escape leaves the search bar open").toHaveCount(0);
-      await page.close();
-    }
-
     const page = await context.newPage();
+    for (const width of rowWidths()) {
+      const waiting = await waitingPages(seed.key, seed.project);
+      await page.setViewportSize(viewportAt(width));
+      await page.goto(`/issues/${seed.key}/spec`);
+      const tabs = page.getByRole("tablist", { name: "Issue detail" });
+      const threads = tabs.getByRole("tab", { name: /^Threads(?: |$)/ });
+      await expect(threads).toHaveAccessibleName(`Threads ${waiting.rows.length}`);
+      await expect(tabs.getByRole("tab", { name: "Conversation", exact: true })).toHaveCount(0);
+      await expect(tabs.getByRole("tab").nth(5)).toHaveAccessibleName(
+        `Threads ${waiting.rows.length}`
+      );
+      await threads.click();
+      await expect(page).toHaveURL(endsWith(threadsPath(seed.key)));
+      await expectRowsDrawn(page, `default Threads at ${width} px`);
+      if (width === DESKTOP_WIDTH) await expect(page.getByTestId("margin-sheet")).toBeVisible();
+      await expectLayout(page, seed.key, width, first);
+
+      await page.goto(`/issues/${seed.key}/spec`);
+      await expect(tabs.getByRole("tab", { name: "Spec", selected: true })).toBeVisible();
+      await chordTT(page);
+      await expect(page).toHaveURL(endsWith(threadsPath(seed.key)));
+      await expect(threads).toHaveAttribute("aria-selected", "true");
+
+      await page.goto(threadsPath(seed.key, seed.messages.first));
+      await expect(recordEntry(page, seed.messages.first)).toBeVisible();
+      await expect(issuePage(page)).toHaveCount(0);
+      await page.goto(`/issues/${seed.key}/conversation`);
+      await expect(page).toHaveURL(endsWith(threadsPath(seed.key)));
+
+      for (const [kind, id] of [
+        ["ask", seed.asks.open],
+        ["comment", seed.asks.openReply],
+        ["comment", seed.comments.postReply],
+        ["comment", seed.comments.postQuote],
+        ["message", seed.messages.firstAgentReply],
+        ["message", seed.messages.daemonReply],
+      ] as const) {
+        await page.goto(buildIssuePath({ id, key: seed.key, kind }));
+        await expect(recordEntry(page, id)).toBeFocused();
+        await page.reload();
+        await expect(recordEntry(page, id)).toBeFocused();
+      }
+    }
+    if (test.info().project.name === "iphone") return;
+
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
     await page.goto(`/issues/${seed.key}/dashboard`);
     const panel = page.locator("#issue-dashboard-panel");
@@ -2230,6 +2236,116 @@ test("with the setting off, today's page draws for /threads what main draws", as
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): seeds an issue, opens handoff versions, writes posts and changes thread state.
+test("Threads preserves handoff versions, root posts and comment resolution", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await defaultPhase(browser, seedWithParties, async (page, seed) => {
+    const key = seed.key;
+    const older = await createHandoff(
+      key,
+      "implement",
+      { summary: "The first handoff's body." },
+      PLANNER
+    );
+    await createHandoff(key, "implement", { summary: "The second handoff's body." }, PLANNER);
+    await loadThreads(page, key);
+    const view = threadsView(page);
+    await view.getByText("Handoffs", { exact: true }).click();
+    await view.getByRole("link", { name: "implement handoff, version 1" }).click();
+    await expect(page).toHaveURL(
+      endsWith(buildIssuePath({ handoffId: older.id, key, kind: "handoff" }))
+    );
+    for (const restart of [false, true]) {
+      if (restart) await page.reload();
+      await expect(threadsMain(page).getByText("The first handoff's body.")).toBeVisible();
+      await expect(threadsMain(page).getByText("The second handoff's body.")).toHaveCount(0);
+    }
+    await loadThreads(page, key);
+    await view.getByRole("button", { exact: true, name: "New comment" }).click();
+    const commentBox = view.getByRole("region", { name: "New comment" });
+    const field = commentBox.getByRole("textbox", { exact: true, name: "Comment" });
+    await field.fill("A new root comment for @Planner");
+    await expect(
+      refPicker(page)
+        .getByText(/Planner/)
+        .first()
+    ).toBeVisible();
+    await page.keyboard.press("Enter");
+    const posted = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
+    await commentBox.getByRole("button", { name: "Send", exact: true }).click();
+    const response = await posted;
+    expect(response.status()).toBe(201);
+    expect(response.request().postDataJSON().reply_to).toBeUndefined();
+    expect(response.request().postDataJSON().body).toContain("[@planner](dispatch://role/planner)");
+
+    await view.getByRole("button", { exact: true, name: "New question" }).click();
+    const questionBox = view.getByRole("region", { name: "New question" });
+    await questionBox.getByRole("textbox", { exact: true, name: "Question" }).fill("Can we ship?");
+    const asked = answerTo(page, "POST", `/api/v1/issues/${key}/asks`);
+    await questionBox.locator('button[type="submit"]').click();
+    expect((await asked).status()).toBe(201);
+
+    await page.goto(threadsPath(key, seed.comments.remark));
+    await openedRecord(page).getByRole("button", { exact: true, name: "Resolve" }).click();
+    await expect
+      .poll(async () => (await getComment(seed.comments.remark)).comment.resolved)
+      .toBe(true);
+    await openedRecord(page).getByRole("button", { exact: true, name: "Reopen" }).click();
+    await expect
+      .poll(async () => (await getComment(seed.comments.remark)).comment.resolved)
+      .toBe(false);
+
+    const suggestion = await createComment(key, {
+      anchor: { artifact: "spec", quote: "merges them by last activity" },
+      body: "Use the timestamp instead.",
+      suggestion: { replace_with: "Compare timestamps." },
+    });
+    await page.goto(threadsPath(key, suggestion.id));
+    await openedRecord(page).getByRole("button", { name: "Reject suggestion" }).click();
+    await expect
+      .poll(async () => (await getComment(suggestion.id)).comment.suggestion?.accepted)
+      .toBe(false);
+
+    const accepted = await createComment(key, {
+      anchor: { artifact: "spec", quote: "counts what is new" },
+      body: "Explain the unread count.",
+      suggestion: { replace_with: "counts unread replies" },
+    });
+    await page.goto(threadsPath(key, accepted.id));
+    await openedRecord(page).getByRole("button", { name: "Accept suggestion" }).click();
+    await expect
+      .poll(async () => (await getComment(accepted.id)).comment.suggestion?.accepted)
+      .toBe(true);
+
+    await setSessionSendStatus(PLANNER.id, 404);
+    const target = `session:${PLANNER.id}`;
+    const delivery = await createComment(key, {
+      body: "A note whose delivery failed.",
+      delivery: "steer",
+      mentions: [{ target }],
+    });
+    await page.goto(threadsPath(key, delivery.id));
+    const attempts = openedRecord(page).getByRole("list", { name: "Mention deliveries" });
+    await expect(attempts).toContainText("failed");
+    const retried = answerTo(page, "POST", `/api/v1/comments/${delivery.id}/deliveries`);
+    await attempts.getByRole("button", { name: "Retry", exact: true }).click();
+    expect((await retried).request().postDataJSON()).toEqual({ delivery: "steer", target });
+
+    await patchIssue(key, { status: "done" });
+    await loadThreads(page, key);
+    await expect(view.getByRole("button", { exact: true, name: "New question" })).toHaveCount(0);
+    await view.getByRole("button", { exact: true, name: "New comment" }).click();
+    await commentBox
+      .getByRole("textbox", { exact: true, name: "Comment" })
+      .fill("A note after closing.");
+    const closedPost = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
+    await commentBox.getByRole("button", { name: "Send", exact: true }).click();
+    expect((await closedPost).status()).toBe(201);
+  });
 });
 
 // SLOW(>=2s): the whole seed, then three cold loads of /threads/<id>, each read until it settles.
@@ -2527,10 +2643,8 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     await expect(choice, "Settings kept the new issue page on").not.toBeChecked();
 
     await expect(issuePage(page), "the first tab still draws the new issue page").toHaveCount(0);
-    await expect(
-      page.getByRole("heading", { exact: true, level: 1, name: "Page not found" }),
-      "the first tab draws no not-found page at the Threads address"
-    ).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Threads", selected: true })).toBeVisible();
+    await expect(threadsList(page)).toBeVisible();
     await expectStillOnBody(
       page,
       offsets,

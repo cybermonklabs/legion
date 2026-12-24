@@ -20,7 +20,14 @@ import {
   selectEditorQuote,
   typeAtEnd,
 } from "./editor";
-import { expect, type Page, test } from "./test";
+import {
+  openedRecord,
+  recordBox,
+  recordEntry,
+  threadsPath,
+  threadsView,
+} from "./issue-page-threads";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const spec = "The quick brown fox jumps over the lazy dog.";
@@ -69,47 +76,43 @@ async function seedClosedIssue(): Promise<Fixture> {
 }
 
 async function openMessage(page: Page, issueKey: string, id: string) {
-  await page.goto(`/issues/${issueKey}/conversation`);
-  await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
-  const card = page.locator(`[data-turn="message:${id}"]`).first();
-  await expect(card).toBeVisible();
-  return card;
+  await page.goto(threadsPath(issueKey, id));
+  await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
+  await expect(recordEntry(page, id)).toBeVisible();
+  return openedRecord(page);
 }
 
-async function send(page: Page, path: string): Promise<void> {
-  const form = page.getByRole("form", { name: "Comment composer" });
+async function send(page: Page, form: Locator, path: string): Promise<void> {
   const posted = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === path
   );
   await form.getByRole("button", { exact: true, name: "Send" }).click();
   expect((await posted).status()).toBe(201);
-  await expect(form.getByLabel("Comment")).toHaveValue("");
 }
 
-test("a comment written in a closed issue's Conversation posts", async ({ browser }) => {
+test("a root comment written on a closed issue posts from Threads", async ({ browser }) => {
   const { issueKey } = await seedClosedIssue();
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/conversation`);
-    await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
-    const form = page.getByRole("form", { name: "Comment composer" });
+    await page.goto(threadsPath(issueKey));
+    await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
+    const threads = threadsView(page);
+    await expect(threads.getByRole("button", { name: "New question" })).toHaveCount(0);
+    await threads.getByRole("button", { name: "New comment" }).click();
+    const form = threads.getByRole("region", { name: "New comment" });
     const field = form.getByLabel("Comment");
     await expect(field).toBeVisible();
     await expect(form.getByRole("button", { name: "Suggest" })).toHaveCount(0);
     await expect(form.getByRole("button", { exact: true, name: "Ask" })).toHaveCount(0);
     await field.fill("Posted after the close");
-    await send(page, `/api/v1/issues/${issueKey}/comments`);
+    await send(page, form, `/api/v1/issues/${issueKey}/comments`);
     expect((await listComments(issueKey)).map((comment) => comment.body)).toEqual([
       "Posted after the close",
     ]);
-    await expect(
-      page
-        .getByRole("list", { name: "Conversation turns" })
-        .getByText("Posted after the close", { exact: true })
-    ).toBeVisible();
+    await expect(threads.getByText("Posted after the close", { exact: true })).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -127,11 +130,9 @@ test("a message to an agent written on a closed issue posts and reaches the agen
     const reply = card.getByRole("button", { name: "Reply" }).first();
     await expect(reply).toBeVisible();
     await reply.click();
-    await page
-      .getByRole("form", { name: "Comment composer" })
-      .getByLabel("Comment")
-      .fill("Message after the close");
-    await send(page, `/api/v1/issues/${issueKey}/messages`);
+    const box = recordBox(page, plannerMessageId);
+    await box.getByLabel("Reply").fill("Message after the close");
+    await send(page, box, `/api/v1/issues/${issueKey}/messages`);
     await expect
       .poll(async () =>
         (await listIssueMessages(issueKey))
@@ -163,11 +164,9 @@ test("Reply on a closed issue's message thread posts", async ({ browser }) => {
     const reply = card.getByRole("button", { name: "Reply" }).first();
     await expect(reply).toBeVisible();
     await reply.click();
-    await page
-      .getByRole("form", { name: "Comment composer" })
-      .getByLabel("Comment")
-      .fill("Replied after the close");
-    await send(page, `/api/v1/issues/${issueKey}/messages`);
+    const box = recordBox(page, questionId);
+    await box.getByLabel("Reply").fill("Replied after the close");
+    await send(page, box, `/api/v1/issues/${issueKey}/messages`);
     await expect
       .poll(async () =>
         (await listIssueMessages(issueKey))

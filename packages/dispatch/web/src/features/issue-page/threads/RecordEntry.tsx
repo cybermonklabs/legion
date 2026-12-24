@@ -7,8 +7,11 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
+import { CopyRefButton } from "../../refs/CopyRefButton";
+import { PostBody } from "../../refs/PostBody";
 import { postDeletion } from "../../refs/post-marks";
 import { Timestamp } from "../../refs/Timestamp";
+import { WHOLE_TEXT } from "../../refs/task-comments";
 import { textSourceOf } from "../../refs/text-references";
 import type { DwellRef } from "../../shell/useDwell";
 import { QuotableText } from "../../threads/SelectedWordsBar";
@@ -39,6 +42,8 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
 
 export function RecordEntry({
   author,
+  defaultPage = false,
+  delivery,
   depth,
   edit,
   focusRef,
@@ -50,6 +55,8 @@ export function RecordEntry({
   post,
 }: {
   readonly author: string;
+  readonly defaultPage?: boolean;
+  readonly delivery?: ReactNode;
   readonly depth: number;
   readonly edit?: ReactNode;
   readonly focusRef?: Ref<HTMLLIElement>;
@@ -65,6 +72,7 @@ export function RecordEntry({
     <li
       className={`min-w-0 space-y-1 ${ENTRY_INDENT} ${focusRef === undefined ? "" : `rounded-md ${focusVisibleRing}`}`}
       data-depth={depth}
+      aria-current={focusRef === undefined ? undefined : "true"}
       data-thread-entry={post.id}
       ref={focusRef}
       style={depthStyle(depth)}
@@ -75,6 +83,9 @@ export function RecordEntry({
           {author}
         </span>
         <Timestamp at={post.created_at} />
+        {defaultPage && post.issue_key !== null ? (
+          <CopyRefButton route={{ id: post.id, key: post.issue_key, kind }} />
+        ) : null}
       </p>
       {deleted !== null ? (
         <DeletedLine deleted={deleted} />
@@ -82,16 +93,29 @@ export function RecordEntry({
         (edit ?? (
           <QuotableText onQuote={onQuote}>
             <div className={`text-sm ${pageInkText}`}>
-              <RowText
-                markdown={post.body}
-                source={textSourceOf(kind, post.id, post.issue_key)}
-                tabStops
-                tree={post.body_tree}
-              />
+              {defaultPage ? (
+                <PostBody
+                  deleted={null}
+                  markdown={post.body}
+                  source={textSourceOf(kind, post.id, post.issue_key)}
+                  surface={kind === "message" ? "conversation-reply" : "margin-comment-body"}
+                  taskComments={WHOLE_TEXT}
+                  tree={post.body_tree}
+                  wholeText
+                />
+              ) : (
+                <RowText
+                  markdown={post.body}
+                  source={textSourceOf(kind, post.id, post.issue_key)}
+                  tabStops
+                  tree={post.body_tree}
+                />
+              )}
             </div>
           </QuotableText>
         ))
       )}
+      {delivery}
       {deleted !== null || edit !== undefined ? null : (
         <p className="flex gap-2 text-xs">
           <button

@@ -76,7 +76,7 @@ const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 const suggestionActionButton =
   "min-h-11 rounded-lg border px-3 py-2 text-xs font-semibold disabled:cursor-not-allowed xl:min-h-8 xl:py-1";
 
-function SuggestionDiff({
+export function SuggestionDiff({
   clamp,
   firstText = false,
   quote,

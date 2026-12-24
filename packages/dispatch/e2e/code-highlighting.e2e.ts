@@ -14,14 +14,10 @@ import {
 import { codeSamples as samples } from "./code-samples";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { tabTo } from "./focus";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
-import {
-  conversationTurn,
-  expandedComment,
-  referenceSession,
-  SESSION_ID,
-} from "./reference-surfaces";
+import { referenceSession, SESSION_ID } from "./reference-surfaces";
 import { searchable } from "./search";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { endSelectionHold, holdSelectionReads, keepDocumentView, readCarets } from "./unread-caret";
@@ -104,20 +100,18 @@ async function openConversationBody(
   surface: "comment" | "message",
   body: string
 ): Promise<Locator> {
-  if (surface === "comment") {
-    const comment = await createComment(issueKey, { body });
-    await page.goto(`/issues/${issueKey}/conversation`);
-    return expandedComment(page, comment.id);
-  }
-  const message = await createMessage(issueKey, { body });
-  await page.goto(`/issues/${issueKey}/conversation`);
-  return conversationTurn(page, "message", message.id);
+  const post =
+    surface === "comment"
+      ? await createComment(issueKey, { body })
+      : await createMessage(issueKey, { body });
+  await page.goto(threadsPath(issueKey, post.id));
+  return recordEntry(page, post.id);
 }
 
 async function openAsk(page: Page, issueKey: string, question: string): Promise<Locator> {
   const ask = await seedAskWithQuestion(issueKey, { question });
   await page.goto(`/issues/${issueKey}/asks/${ask.id}`);
-  return page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+  return recordEntry(page, ask.id);
 }
 
 for (const surface of ["document", "version", "comment", "ask", "message", "agent"] as const) {
@@ -557,7 +551,7 @@ test("every known block is coloured when the highlighter's first load is slow", 
       question: `Which?\n\n\`\`\`python\n${samples[5][1]}\n\`\`\`\n\n\`\`\`c\n${samples[1][1]}\n\`\`\``,
     });
     await page.goto(`/issues/${issue.key}/asks/${ask.id}`);
-    const scope = page.getByTestId("main-content").getByTestId(`ask-${ask.id}`);
+    const scope = recordEntry(page, ask.id);
     await expect(scope).toContainText("def answer");
     await expect.poll(() => held).toBe(true);
     for (const [language, text] of [samples[5], samples[1]]) {

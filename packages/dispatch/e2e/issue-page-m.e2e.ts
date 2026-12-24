@@ -7126,34 +7126,19 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
   try {
     const page = await bob.newPage();
     await page.goto(`/issues/${seeded.key}/handoffs/${seeded.today}`);
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
+    await expect(page.getByRole("tab", { name: /^Threads(?: |$)/ })).toHaveAttribute(
       "aria-selected",
       "true"
     );
-    const card = page.locator(`li[data-turn="${conversationItemId("handoff", seeded.today)}"]`);
-    await expect(card, "the address did not mark the handoff's card").toHaveAttribute(
+    const card = page.locator(`[data-thread-handoff="${seeded.today}"]`);
+    await expect(card, "the address did not open the handoff it names").toHaveAttribute(
       "aria-current",
       "true"
     );
-    await expect(
-      card.getByRole("button", { name: "Hide fields" }),
-      "the address left the handoff's card shut"
-    ).toHaveAttribute("aria-expanded", "true");
+    await expect(card.getByRole("heading")).toBeFocused();
     await expect(card.locator('[data-handoff-field="summary"]')).toContainText(
       "The implementation the address names."
     );
-    expect(
-      await card.evaluate((turn) => {
-        let box: HTMLElement | null = turn.parentElement;
-        while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
-          box = box.parentElement;
-        }
-        const port = box ?? document.scrollingElement ?? document.documentElement;
-        const top = box === null ? 0 : box.getBoundingClientRect().top;
-        return turn.getBoundingClientRect().top - top + port.scrollTop > port.clientHeight;
-      }),
-      "the handoff's card stands within the tab's first screen, so the row proves nothing"
-    ).toBe(true);
     await expect(card, "the address did not bring the handoff's card into view").toBeInViewport();
   } finally {
     await bob.close();

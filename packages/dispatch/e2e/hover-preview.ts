@@ -5,7 +5,11 @@ const agent = {
   as: "agent" as const,
 };
 
-export async function seedReference(): Promise<{ source: string; target: string }> {
+export async function seedReference(): Promise<{
+  commentId: string;
+  source: string;
+  target: string;
+}> {
   await createProject({ key: "CORE", name: "Core" });
   const target = await createIssue({
     project: "CORE",
@@ -14,6 +18,10 @@ export async function seedReference(): Promise<{ source: string; target: string 
   });
   await patchIssue(target.key, { labels: ["ui"], priority: 1, status: "todo" });
   const source = await createIssue({ project: "CORE", title: "Hover source" });
-  await createComment(source.key, { body: `See dispatch://${target.key} for context.` }, agent);
-  return { source: source.key, target: target.key };
+  const comment = await createComment(
+    source.key,
+    { body: `See dispatch://${target.key} for context.` },
+    agent
+  );
+  return { commentId: comment.id, source: source.key, target: target.key };
 }

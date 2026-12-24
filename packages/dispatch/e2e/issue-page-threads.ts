@@ -43,7 +43,7 @@ import {
   resolveAsk,
   userHeaders,
 } from "./api";
-import { issuePage, presetChooser, presetMenu, presetRow } from "./issue-page";
+import { presetChooser, presetMenu, presetRow } from "./issue-page";
 
 export const THREADS = "Threads";
 
@@ -144,7 +144,13 @@ export function threadsCount(page: Page): Locator {
 }
 
 export function threadsView(page: Page): Locator {
-  return issuePage(page).getByRole("region", { exact: true, name: THREADS });
+  return page.getByRole("region", { exact: true, name: THREADS });
+}
+
+export async function openNewComment(page: Page): Promise<Locator> {
+  const threads = threadsView(page);
+  await threads.getByRole("button", { exact: true, name: "New comment" }).click();
+  return threads.getByRole("region", { name: "New comment" }).getByRole("form");
 }
 
 export function threadsList(page: Page): Locator {
@@ -295,6 +301,7 @@ export interface ThreadsSeed {
     readonly agents: string;
     readonly agentsReply: string;
     readonly daemon: string;
+    readonly daemonReply: string;
     readonly quoting: string;
     readonly quotingReply: string;
   };
@@ -590,7 +597,7 @@ export async function seedThreads(
   ] as const;
 
   const daemonRoot = await createMessage(key, { body: "Planning started." }, as(daemon));
-  await createMessage(key, { body: "Thank you.", in_reply_to: daemonRoot.id });
+  const daemonReply = await createMessage(key, { body: "Thank you.", in_reply_to: daemonRoot.id });
   await createMessage(
     key,
     { body: "The plan is on its way.", in_reply_to: daemonRoot.id },
@@ -664,6 +671,7 @@ export async function seedThreads(
       agents: agents.id,
       agentsReply: agentsReply.id,
       daemon: daemonRoot.id,
+      daemonReply: daemonReply.id,
       first: first.id,
       firstAgentReply: firstAgentReply.id,
       firstLate,
@@ -1270,7 +1278,6 @@ export async function expectThreadsDrawn(page: Page, where: string): Promise<voi
 
 export async function loadThreads(page: Page, key: string, id?: string): Promise<void> {
   await page.goto(threadsPath(key, id));
-  await expect(issuePage(page), `${threadsPath(key, id)} drew no [data-issue-page]`).toHaveCount(1);
   await expectThreadsDrawn(page, threadsPath(key, id));
 }
 

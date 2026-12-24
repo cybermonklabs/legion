@@ -29,7 +29,6 @@ import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import {
-  commentField,
   expectPickerArrowWalk,
   highlightedRow,
   pickerRows,
@@ -325,23 +324,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
     },
     extraSessions: [BROADCAST_RECIPIENT],
   },
-  "conversation-composer": {
-    drive: async (page, world) => {
-      await page.goto(`/issues/${world.host}/conversation`);
-      const field = commentField(page);
-      await walkBox(field, world);
-      await expectRow(field, "conversation-composer", "comment", () =>
-        composerSend(page, "Comment").click()
-      );
-      await expect(field).toHaveValue("");
-      await page
-        .locator(`[data-turn="message:${world.message}"]`)
-        .getByRole("button", { name: "Reply" })
-        .first()
-        .click();
-      await expectRow(field, "conversation-composer", "message-reply");
-    },
-  },
   "create-issue-spec": {
     drive: async (page, world) => {
       await page.goto("/projects/CORE");
@@ -553,23 +535,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       );
     },
   },
-  "phone-thread-composer": {
-    drive: async (page, world) => {
-      await page.setViewportSize({ height: 844, width: 390 });
-      await page.goto(`/issues/${world.host}/conversation`);
-      const card = page.locator(`[data-turn="comment:${world.comment}"]`);
-      await card.getByRole("button", { name: "Expand thread" }).click();
-      const thread = page.getByRole("dialog", { name: "Thread" });
-      await expect(thread).toBeVisible();
-      await thread.getByRole("button", { exact: true, name: "Reply" }).click();
-      const field = thread.getByRole("textbox", { exact: true, name: "Comment" });
-      await expect(field).toBeVisible();
-      await walkBox(field, world);
-      await expectRow(field, "phone-thread-composer", "comment", () =>
-        composerSend(page, "Comment", thread).click()
-      );
-    },
-  },
   "priority-description": {
     drive: async (page, world) => {
       const priority = await createPriority({ owner: "alice", title: "Keep one build" });
@@ -643,6 +608,24 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(field).toBeVisible();
       await walkBox(field, world);
       await expectRow(field, "threads-comment-edit", "comment-edit");
+    },
+  },
+  "threads-root-post": {
+    drive: async (page, world) => {
+      await page.goto(threadsPath(world.host));
+      await page.getByRole("button", { exact: true, name: "New comment" }).click();
+      const comment = page.getByRole("region", { name: "New comment" });
+      const field = comment.getByRole("textbox", { exact: true, name: "Comment" });
+      await walkBox(field, world);
+      await expectRow(field, "threads-root-post", "comment", () =>
+        composerSend(page, "Comment", comment).click()
+      );
+      await page.getByRole("button", { exact: true, name: "New question" }).click();
+      const question = page.getByRole("region", { name: "New question" }).getByRole("textbox", {
+        exact: true,
+        name: "Question",
+      });
+      await expectRow(question, "threads-root-post", "ask");
     },
   },
   "threads-reply": {

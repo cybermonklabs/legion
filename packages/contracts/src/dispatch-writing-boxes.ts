@@ -6,6 +6,7 @@ export type DispatchWritingBox =
   | "threads-comment-edit"
   | "threads-message"
   | "threads-new-thread"
+  | "threads-root-post"
   | "inbox-thread-reply"
   | "margin-composer"
   | "margin-comment-edit"
@@ -70,26 +71,29 @@ const SETTINGS_REASON =
 export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
   {
     box: "conversation-composer",
-    covered: true,
+    covered: false,
     delivers: true,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "Comment",
+    reason: "The default issue page no longer mounts the legacy Conversation composer.",
     write: "comment",
   },
   {
     box: "conversation-composer",
-    covered: true,
+    covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "Comment",
+    reason: "The default issue page no longer mounts the legacy Conversation composer.",
     write: "message-reply",
   },
   {
     box: "phone-thread-composer",
-    covered: true,
+    covered: false,
     delivers: true,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "Comment",
+    reason: "The default issue page opens the shared Threads reply box on phones.",
     write: "comment",
   },
   {
@@ -135,6 +139,22 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reason:
       "No reader reaches it yet: only an Edit opens the box's edit line - part M's in the facts, or part T's on the row of the reader's own comment - and the row is covered, with a driver step through that Edit, once the first of them is under the box.",
     write: "comment-edit",
+  },
+  {
+    box: "threads-root-post",
+    covered: true,
+    delivers: true,
+    files: ["packages/dispatch/web/src/features/issue-page/threads/RootPostBox.tsx"],
+    reach: "Comment",
+    write: "comment",
+  },
+  {
+    box: "threads-root-post",
+    covered: true,
+    delivers: false,
+    files: ["packages/dispatch/web/src/features/issue-page/threads/RootPostBox.tsx"],
+    reach: "Question",
+    write: "ask",
   },
   {
     box: "threads-reply",

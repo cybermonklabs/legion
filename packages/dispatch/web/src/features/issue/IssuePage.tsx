@@ -6,7 +6,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
@@ -18,32 +17,35 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
+import { issueCoverageQuery } from "../../api/queries";
+import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { issueProject } from "../../lib/issue-key";
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
-import type { IssueDocumentAddress } from "../conversation/ConversationCards";
-import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
-import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
+import {
+  ContinuedRedirect,
+  FollowingReaderActsProvider,
+  useFollowingReaderActs,
+} from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
 import {
+  buildIssuePath,
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
-  unknownToShell,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
@@ -52,6 +54,7 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { useWaitingCount } from "../threads/waiting-rows";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
@@ -68,14 +71,24 @@ import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+const ThreadsView = React.lazy(() =>
+  import("../issue-page/IssueOutlinePage").then((module) => ({ default: module.ThreadsView }))
+);
 
 export function IssuePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  if (unknownToShell(pathname)) return <NotFoundPage />;
+  if (route.kind === "conversation") {
+    return (
+      <Navigate
+        replace
+        to={{ pathname: buildIssuePath({ key: route.key, kind: "threads" }), search, hash }}
+      />
+    );
+  }
   return (
     <FollowingReaderActsProvider>
       <IssueDetail key={route.key} route={route} />
@@ -151,7 +164,7 @@ const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
   { keys: "t k", label: "Verification tab", tab: "verification" },
   { keys: "t p", label: "Plan tab", tab: "plan" },
   { keys: "t e", label: "Steps tab", tab: "steps" },
-  { keys: "t c", label: "Conversation tab", tab: "conversation" },
+  { keys: "t t", label: "Threads tab", tab: "threads" },
   { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
   { keys: "t v", label: "Activity tab", tab: "activity" },
@@ -246,20 +259,6 @@ function SpecDocument({
   );
 }
 
-function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
-  return (issue.artifacts ?? []).map(
-    ({ id, issue_key, kind, primary, project, session_id, slug }) => ({
-      id,
-      issue_key,
-      kind,
-      primary,
-      project,
-      session_id,
-      slug,
-    })
-  );
-}
-
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
     artifactFailure,
@@ -269,8 +268,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     artifactRoute,
     askId,
     commentId,
-    conversationFocusItemId,
-    conversationHandoffId,
     drawn,
     isPrimaryArtifactRoute,
     highlightTerm,
@@ -278,6 +275,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
+  const waitingCount = useWaitingCount(route.key, issueProject(route.key));
+  const addressActs = useFollowingReaderActs();
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
@@ -328,10 +327,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     if (next === undefined) {
       setArtifactShowDiff(false);
     }
-  }, []);
-
-  const forgetConversationScroll = useCallback(() => {
-    delete panelScroll.current.conversation;
   }, []);
 
   const priorityWrite = useIssuePriority(
@@ -422,30 +417,25 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     }
   }, [activeTab, theBoxThatScrollsIt]);
 
-  const [activatedTabs, setActivatedTabs] = useState<Record<IssueTab, boolean>>(() => ({
-    activity: activeTab === "activity",
-    artifacts: activeTab === "artifacts",
-    children: activeTab === "children",
-    collaborators: activeTab === "collaborators",
-    conversation: activeTab === "conversation",
-    dashboard: activeTab === "dashboard",
-    decisions: activeTab === "decisions",
-    plan: activeTab === "plan",
-    spec: activeTab === "spec",
-    steps: activeTab === "steps",
-    verification: activeTab === "verification",
-  }));
-  if (!activatedTabs[activeTab]) {
+  const [activatedTabs, setActivatedTabs] = useState<Record<Exclude<IssueTab, "threads">, boolean>>(
+    () => ({
+      activity: activeTab === "activity",
+      artifacts: activeTab === "artifacts",
+      children: activeTab === "children",
+      collaborators: activeTab === "collaborators",
+      dashboard: activeTab === "dashboard",
+      decisions: activeTab === "decisions",
+      plan: activeTab === "plan",
+      spec: activeTab === "spec",
+      steps: activeTab === "steps",
+      verification: activeTab === "verification",
+    })
+  );
+  if (activeTab !== "threads" && !activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
-  const documentAddresses = useQuery({
-    ...issueQuery(route.key),
-    select: documentAddressesOf,
-  }).data;
-  const issueArtifacts = useMemo(
-    () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
-    [documentAddresses]
-  );
+  const [threadsRoute, setThreadsRoute] = useState<IssueRoute>();
+  if (activeTab === "threads" && threadsRoute !== route) setThreadsRoute(route);
 
   useDocumentTitle(
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
@@ -539,6 +529,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             />
           ) : undefined
         }
+        waitingCount={waitingCount ?? 0}
       />
       <div
         aria-hidden={activeTab !== "dashboard"}
@@ -611,23 +602,23 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         ) : null}
       </div>
       <div
-        aria-hidden={activeTab !== "conversation"}
-        aria-labelledby="issue-conversation-tab"
-        hidden={activeTab !== "conversation"}
-        id="issue-conversation-panel"
+        aria-hidden={activeTab !== "threads"}
+        aria-labelledby="issue-threads-tab"
+        hidden={activeTab !== "threads"}
+        id="issue-threads-panel"
         role="tabpanel"
       >
-        {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
-            visible={activeTab === "conversation"}
-          />
+        {threadsRoute !== undefined ? (
+          <React.Suspense fallback={null}>
+            <ThreadsView
+              addressActs={addressActs}
+              defaultPage
+              addressedEntry={isItemRoute(threadsRoute) ? threadsRoute.id : undefined}
+              issue={issue.data}
+              route={threadsRoute}
+              visible={activeTab === "threads"}
+            />
+          </React.Suspense>
         ) : null}
       </div>
       <div

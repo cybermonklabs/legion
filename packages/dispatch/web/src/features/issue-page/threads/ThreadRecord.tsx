@@ -16,6 +16,7 @@ import { placeInView } from "../../doc/readers-place";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
+import { documentItemPath } from "../../refs/routes";
 import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
@@ -24,6 +25,8 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
+import { RecordCommentActions } from "./RecordCommentActions";
+import { CommentRecordDelivery, MessageRecordDelivery } from "./RecordDelivery";
 import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
@@ -84,6 +87,7 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 export function OpenedRecord({
   addressActs,
+  defaultPage = false,
   focus,
   issue,
   record,
@@ -91,6 +95,7 @@ export function OpenedRecord({
 }: {
   readonly addressActs?: RefObject<AbortController | undefined>;
   readonly focus?: string;
+  readonly defaultPage?: boolean;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
   readonly thread: readonly ThreadRecord[];
@@ -104,7 +109,7 @@ export function OpenedRecord({
     if (addressActs?.current?.signal.aborted === true) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
-  }, [addressActs]);
+  }, [addressActs, focus]);
   const closed = issue.closed_at !== null;
   const newest = record.writes.reduce(
     (latest, write) => (compareTimestamps(write.at, latest.at) > 0 ? write : latest),
@@ -142,6 +147,12 @@ export function OpenedRecord({
   const askOpen = record.kind === "ask" && record.root.state === "open";
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
+  const anchor = defaultPage && record.kind === "comment" ? record.root.anchor : undefined;
+  const document = issue.artifacts?.find((artifact) => artifact.id === anchor?.artifact_id);
+  const documentLink =
+    document?.kind === "doc" && record.kind === "comment"
+      ? documentItemPath(document, { id: record.root.id, kind: "comment" })
+      : undefined;
   const footKey = useMemo<MutationKey>(
     () =>
       record.kind === "message"
@@ -208,6 +219,26 @@ export function OpenedRecord({
     const drawn = (
       <RecordEntry
         author={nameOf(post.author, names)}
+        defaultPage={defaultPage}
+        delivery={
+          !defaultPage || (post.deliveries ?? []).length === 0 ? undefined : "in_reply_to" in
+            post ? (
+            <MessageRecordDelivery
+              answeredBy={
+                record.kind === "message"
+                  ? record.replies.find(
+                      (reply) => reply.in_reply_to === post.id && reply.author.kind === "session"
+                    )?.author
+                  : undefined
+              }
+              issueKey={issue.key}
+              post={post}
+              target={messageTarget?.target ?? null}
+            />
+          ) : (
+            <CommentRecordDelivery issueKey={issue.key} post={post} threadId={record.thread} />
+          )
+        }
         depth={depth}
         {...(editing
           ? {
@@ -276,7 +307,11 @@ export function OpenedRecord({
       }}
       ref={article}
     >
-      <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
+      <h2
+        className={`text-[15px] font-semibold ${pageInkText}`}
+        {...{ elementtiming: "issue-panel-content" }}
+        {...pageChrome}
+      >
         <KindWords text={threadRow(record, names)} />
       </h2>
       {record.onText && record.quote !== undefined ? (
@@ -298,13 +333,25 @@ export function OpenedRecord({
             to={link}
             {...pageChrome}
           >
-            {THREADS_WORDS.open_in_conversation}
+            {defaultPage ? THREADS_WORDS.open_quoted_post : THREADS_WORDS.open_in_conversation}
           </Link>
         </p>
       )}
+      {documentLink === undefined ? null : (
+        <Link className={`text-sm ${ROW_LINK}`} to={documentLink} {...pageChrome}>
+          {THREADS_WORDS.open_in_document}
+        </Link>
+      )}
       <ol className="min-w-0 space-y-3">
         {record.kind === "ask" ? (
-          <li className="min-w-0 space-y-1" data-depth={0} data-thread-entry={record.root.id}>
+          <li
+            className="min-w-0 space-y-1"
+            aria-current={focus === record.root.id ? "true" : undefined}
+            data-depth={0}
+            data-thread-entry={record.root.id}
+            ref={focus === record.root.id ? focused : undefined}
+            tabIndex={focus === record.root.id ? -1 : undefined}
+          >
             <DashboardAskBody
               ask={record.root}
               palette="page"
@@ -346,6 +393,14 @@ export function OpenedRecord({
         ) : null}
         {entries}
       </ol>
+      {defaultPage && record.kind === "comment" && record.id === record.thread ? (
+        <RecordCommentActions
+          closed={closed}
+          issueKey={issue.key}
+          key={record.id}
+          root={record.root}
+        />
+      ) : null}
       {foot === null ? null : <div data-thread-box="foot">{foot}</div>}
     </article>
   );

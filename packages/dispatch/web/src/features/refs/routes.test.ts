@@ -521,11 +521,9 @@ test("issue routes select Spec and artifact routes select Artifacts unless prima
     )
   ).toBe("spec");
   expect(issueTabForRoute({ key: "CORE-1", kind: "issue" }, undefined)).toBe("spec");
-  expect(issueTabForRoute({ id: "ask-1", key: "CORE-1", kind: "ask" }, undefined)).toBe(
-    "conversation"
-  );
+  expect(issueTabForRoute({ id: "ask-1", key: "CORE-1", kind: "ask" }, undefined)).toBe("threads");
   expect(issueTabForRoute({ key: "CORE-1", kind: "spec" }, undefined)).toBe("spec");
-  expect(issueTabForRoute({ key: "CORE-1", kind: "conversation" }, undefined)).toBe("conversation");
+  expect(issueTabForRoute({ key: "CORE-1", kind: "conversation" }, undefined)).toBe("threads");
   expect(issueTabForRoute({ key: "CORE-1", kind: "children" }, undefined)).toBe("children");
   expect(issueTabForRoute({ key: "CORE-1", kind: "artifacts" }, undefined)).toBe("artifacts");
   expect(issueTabForRoute({ key: "CORE-1", kind: "activity" }, undefined)).toBe("activity");
@@ -558,7 +556,7 @@ test("ask routes round-trip through the dispatch:// reference and the browser pa
   expect(buildDispatchReference(route)).toBe("dispatch://CORE-1/ask/ask-1");
   expect(parseIssuePath("/issues/CORE-1/asks/ask-1")).toEqual(route);
   expect(buildIssuePath(route)).toBe(browserPath("issues/CORE-1/asks/ask-1"));
-  expect(issueTabForRoute(route, undefined)).toBe("conversation");
+  expect(issueTabForRoute(route, undefined)).toBe("threads");
 });
 
 test("a document is referenced as the spec, an issue artifact, or a project document; a version pins the artifact form", () => {
@@ -742,7 +740,7 @@ test("a handoff address is read and written back", () => {
   expect(parseIssuePath(`/issues/CORE-1/handoffs/${encodeURIComponent(HANDOFF_ID)}`)).toEqual(
     route
   );
-  expect(issueTabForRoute(route, undefined)).toBe("conversation");
+  expect(issueTabForRoute(route, undefined)).toBe("threads");
   expect(buildDispatchReference(route)).toBe("dispatch://CORE-1");
   expect(shortForm(route)).toBe("CORE-1 handoff");
 });

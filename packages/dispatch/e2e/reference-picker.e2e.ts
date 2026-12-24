@@ -27,6 +27,7 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
+import { threadsPath, threadsView } from "./issue-page-threads";
 import { modKey } from "./keyboard-palette";
 import {
   commentField,
@@ -56,9 +57,19 @@ import {
 } from "./reference-surfaces";
 import { spendPageClock } from "./round-trips";
 import { searchable, searchPath } from "./search";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser, signIn } from "./users";
 import { NO_MATCH } from "./writing-boxes";
+
+async function openIssueComment(page: Page, issueKey: string): Promise<Locator> {
+  await page.goto(threadsPath(issueKey));
+  return openLoadedIssueComment(page);
+}
+
+async function openLoadedIssueComment(page: Page): Promise<Locator> {
+  await threadsView(page).getByRole("button", { exact: true, name: "New comment" }).click();
+  return commentField(page);
+}
 
 function keyForms(key: string): string[] {
   return [key.toLowerCase().replace("-", ""), key, key.toLowerCase(), key.replace("-", " ")];
@@ -97,8 +108,7 @@ test("the three triggers select their own kinds and keyword search answers first
       }
     });
     await page.clock.install();
-    await page.goto(`/issues/${world.host.key}/conversation`);
-    const field = commentField(page);
+    const field = await openIssueComment(page, world.host.key);
 
     const parties = await openRefPicker(field, "@");
     for (const label of [PERSON_LOGIN, SESSION_TITLE, ROLE_TOKEN]) {
@@ -197,8 +207,7 @@ test("the picker shows keyword hits before meaning and ignores an abandoned answ
         await route.fulfill({ json: searchResponse([first, second]) });
       }
     });
-    await page.goto(`/issues/${host.key}/conversation`);
-    const field = commentField(page);
+    const field = await openIssueComment(page, host.key);
     const olderRequest = page.waitForRequest((request) => isMeaning(request.url(), "navigation"));
     const keywordAnswer = page.waitForResponse((response) =>
       isKeywords(response.url(), "navigation")
@@ -256,16 +265,12 @@ test("empty pickers use only the signed-in reader's recent items", async ({ brow
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const field = commentField(page);
-    const target = `/issues/${world.target.key}/conversation`;
-    const host = `/issues/${world.host.key}/conversation`;
     for (let visit = 0; visit < 2; visit++) {
-      await page.goto(target);
-      await expect(field).toBeVisible();
+      await expect(await openIssueComment(page, world.target.key)).toBeVisible();
     }
     await page.goto(`/projects/CORE/documents/${artifact.slug}`);
     await expect(documentEditor(page)).toContainText("Prepare the release.");
-    await page.goto(host);
+    const field = await openIssueComment(page, world.host.key);
 
     const issue = `Issues: ${world.target.key} ${world.target.title}`;
     const opened = `Issues: ${world.host.key} ${world.host.title}`;
@@ -277,7 +282,7 @@ test("empty pickers use only the signed-in reader's recent items", async ({ brow
 
     await signIn(alice, "bob");
     await page.reload();
-    const otherReader = await openRefPicker(field, "[[");
+    const otherReader = await openRefPicker(await openLoadedIssueComment(page), "[[");
     await expect.poll(() => pickerRows(otherReader)).toEqual([opened]);
   } finally {
     await alice.close();
@@ -294,8 +299,7 @@ test("the arrows move, Enter and Tab take the row, and the pick lands at the car
 
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${world.host.key}/conversation`);
-    const field = commentField(page);
+    const field = await openIssueComment(page, world.host.key);
 
     await field.fill(" then deploy");
     await field.press("Home");
@@ -365,8 +369,7 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
       await route.continue().catch(() => undefined);
     });
     await page.clock.install();
-    await page.goto(`/issues/${world.host.key}/conversation`);
-    const field = commentField(page);
+    const field = await openIssueComment(page, world.host.key);
     const list = refPicker(page);
 
     const answered = await openRefPicker(field, "#cache");
@@ -470,8 +473,7 @@ test("a space keeps @ open while the agent list is out, lists the role once it a
       await listed.promise;
       await route.continue().catch(() => undefined);
     });
-    await page.goto(`/issues/${world.host.key}/conversation`);
-    const field = commentField(page);
+    const field = await openIssueComment(page, world.host.key);
     const list = refPicker(page);
     await field.pressSequentially(typed);
     await expect(field).toHaveValue(typed);
@@ -483,8 +485,7 @@ test("a space keeps @ open while the agent list is out, lists the role once it a
     await refusedPage.route(isAgentList, (route) =>
       route.fulfill({ json: { code: "INTERNAL", error: "The agent list is down." }, status: 500 })
     );
-    await refusedPage.goto(`/issues/${world.host.key}/conversation`);
-    const refusedField = commentField(refusedPage);
+    const refusedField = await openIssueComment(refusedPage, world.host.key);
     const refusedList = refPicker(refusedPage);
     await refusedField.pressSequentially(typed);
     await expect(refusedField).toHaveValue(typed);
@@ -562,8 +563,7 @@ test("the rows are one list: equal names first, a search hit before a local row,
         await route.continue().catch(() => undefined);
       }
     });
-    await page.goto(`/issues/${world.host.key}/conversation`);
-    const field = commentField(page);
+    const field = await openIssueComment(page, world.host.key);
 
     const list = await openRefPicker(field, "[[relay_switch");
     const keywordRows = [
@@ -696,8 +696,7 @@ test("the keyboard keeps each option inside the scrollable picker", async ({ bro
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${world.host.key}/conversation`);
-    const field = commentField(page);
+    const field = await openIssueComment(page, world.host.key);
     await openRefPicker(field, "@release coordinator");
     await expectPickerArrowWalk(field, 30);
   } finally {
@@ -779,6 +778,8 @@ test("each box the writing list leaves without a picker opens none at any door",
     const uncovered = DISPATCH_WRITING_BOXES.filter(
       (row) =>
         !covered.has(row.box) &&
+        row.box !== "conversation-composer" &&
+        row.box !== "phone-thread-composer" &&
         !row.files.some((file) => file.includes("/features/issue-page/threads/"))
     ).map((row) => row.box);
     expect([...reached].sort()).toEqual([...new Set(uncovered)].sort());
@@ -904,8 +905,7 @@ test("a delivering comment picker omits non-routable sessions that the document 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${world.host.key}/conversation`);
-    const list = await openRefPicker(commentField(page), "@Route");
+    const list = await openRefPicker(await openIssueComment(page, world.host.key), "@Route");
     await expect(list.getByRole("option", { name: /^Route reachable\b/u })).toBeVisible();
     await expect(list.getByRole("option", { name: /^Route (dotted|colon)\b/u })).toHaveCount(0);
 

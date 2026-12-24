@@ -14,6 +14,7 @@ import {
   latestVersion,
 } from "./api";
 import { blockId } from "./editor";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
 
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
@@ -23,7 +24,6 @@ test.beforeEach(async () => {
 });
 
 async function openCard(page: Page, link: Locator): Promise<Locator> {
-  await page.keyboard.press("Escape");
   await page.mouse.move(0, 0);
   await page.keyboard.press("Tab");
   await link.focus();
@@ -118,7 +118,9 @@ test("a pinned link keeps the text of the version it pins, says how the block st
   )?.slug;
   expect(slug).toBeDefined();
   const block = `dispatch://${issue.key}/spec#b-${paragraph}`;
-  await createComment(issue.key, { body: `Now ${block} and then ${block}@v${pinned}.` });
+  const citing = await createComment(issue.key, {
+    body: `Now ${block} and then ${block}@v${pinned}.`,
+  });
 
   await editArtifact(specId, {
     ops: [{ find: "Friday", op: "replace", with: "Monday" }],
@@ -126,13 +128,13 @@ test("a pinned link keeps the text of the version it pins, says how the block st
   });
   await expect.poll(() => latestVersion(specId), PROBE).toBe(pinned + 1);
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const turns = page.getByRole("list", { name: "Conversation turns" });
-  await expect(turns.getByRole("link", { name: "P ships on Monday." })).toHaveAttribute(
+  await page.goto(threadsPath(issue.key, citing.id));
+  const entry = recordEntry(page, citing.id);
+  await expect(entry.getByRole("link", { name: "P ships on Monday." })).toHaveAttribute(
     "href",
     `/issues/${issue.key}/spec#b-${paragraph}`
   );
-  const old = turns.getByRole("link", { name: "P ships on Friday." });
+  const old = entry.getByRole("link", { name: "P ships on Friday." });
   await expect(old).toBeVisible();
   const card = await openCard(page, old);
   await expect(card).toContainText(`Version ${pinned}`);
@@ -148,10 +150,8 @@ test("a pinned link keeps the text of the version it pins, says how the block st
     summary: "Drop the day",
   });
   await expect.poll(() => latestVersion(specId), PROBE).toBe(pinned + 2);
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const removed = page
-    .getByRole("list", { name: "Conversation turns" })
-    .getByRole("link", { name: "P ships on Friday." });
+  await page.goto(threadsPath(issue.key, citing.id));
+  const removed = entry.getByRole("link", { name: "P ships on Friday." });
   await expect(removed).toBeVisible();
   const removedCard = await openCard(page, removed);
   await expect(removedCard).toContainText(`Removed in version ${pinned + 2}`);
@@ -178,7 +178,7 @@ test("a block reference a person made keeps resolving after an upload that leave
   if (spec === undefined) {
     throw new Error(`${issue.key} has no primary document`);
   }
-  await createComment(issue.key, {
+  const citing = await createComment(issue.key, {
     body: `We cap it per dispatch://${issue.key}/spec#b-${citedId}.`,
   });
   const before = await latestVersion(specId);
@@ -200,10 +200,8 @@ test("a block reference a person made keeps resolving after an upload that leave
   });
   await expect.poll(() => latestVersion(specId), PROBE).toBe(before + 1);
 
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const link = page
-    .getByRole("list", { name: "Conversation turns" })
-    .getByRole("link", { name: cited });
+  await page.goto(threadsPath(issue.key, citing.id));
+  const link = recordEntry(page, citing.id).getByRole("link", { name: cited });
   await expect(link).toHaveAttribute("href", `/issues/${issue.key}/spec#b-${citedId}`);
   expect(await blockId(specId, cited)).toBe(citedId);
 
@@ -217,7 +215,7 @@ test("a link to a block of a comment shows the block's new text once its author 
 }) => {
   const issue = await createIssue({ project: "CORE", title: "Comment block text" });
   const cited = await createComment(issue.key, { body: "Alpha first.\n\nBeta as first written." });
-  await createComment(issue.key, {
+  const citing = await createComment(issue.key, {
     body: `The detail is in dispatch://${issue.key}/comment/${cited.id}#b-b2 today.`,
   });
 
@@ -226,11 +224,11 @@ test("a link to a block of a comment shows the block's new text once its author 
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
   await page.clock.install();
-  await page.goto(`/issues/${issue.key}/conversation`);
+  await page.goto(threadsPath(issue.key, citing.id));
   await stream;
-  const turns = page.getByRole("list", { name: "Conversation turns" });
+  const entry = recordEntry(page, citing.id);
   const citation = `${issue.key} · block of a comment by alice`;
-  const link = turns.getByRole("link", { name: citation });
+  const link = entry.getByRole("link", { name: citation });
   await expect(link).toHaveAttribute("href", `/issues/${issue.key}/comments/${cited.id}#b-b2`);
   const card = await openCard(page, link);
   await expect(card).toContainText("Comment · alice");
@@ -240,11 +238,11 @@ test("a link to a block of a comment shows the block's new text once its author 
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(card).toContainText("Beta as reworded.", { timeout: 5_000 });
   await expect(card).not.toContainText("as first written");
-  await expect(turns.getByRole("link", { name: citation })).toHaveAttribute(
+  await expect(entry.getByRole("link", { name: citation })).toHaveAttribute(
     "href",
     `/issues/${issue.key}/comments/${cited.id}#b-b2`
   );
-  await expect(turns).not.toContainText("as first written");
+  await expect(entry).not.toContainText("as first written");
 });
 
 test("a link to a block of a comment stops showing the block's text once its author deletes it, with no reload", async ({
@@ -252,7 +250,7 @@ test("a link to a block of a comment stops showing the block's text once its aut
 }) => {
   const issue = await createIssue({ project: "CORE", title: "Deleted comment block" });
   const cited = await createComment(issue.key, { body: "Alpha first.\n\nBeta soon deleted." });
-  await createComment(issue.key, {
+  const citing = await createComment(issue.key, {
     body: `The detail was in dispatch://${issue.key}/comment/${cited.id}#b-b2 today.`,
   });
 
@@ -261,19 +259,19 @@ test("a link to a block of a comment stops showing the block's text once its aut
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
   await page.clock.install();
-  await page.goto(`/issues/${issue.key}/conversation`);
+  await page.goto(threadsPath(issue.key, citing.id));
   await stream;
-  const turns = page.getByRole("list", { name: "Conversation turns" });
+  const entry = recordEntry(page, citing.id);
   const citation = `${issue.key} · block of a comment by alice`;
-  const link = turns.getByRole("link", { name: citation });
+  const link = entry.getByRole("link", { name: citation });
   const card = await openCard(page, link);
   await expect(card).toContainText("Beta soon deleted.");
 
   await editComment(cited.id, { body: "Alpha first." });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(card).not.toContainText("Beta soon deleted.", { timeout: 5_000 });
-  await expect(turns.getByRole("link", { name: citation })).toHaveCount(0);
-  await expect(turns).toContainText(`dispatch://${issue.key}/comment/${cited.id}#b-b2`);
+  await expect(entry.getByRole("link", { name: citation })).toHaveCount(0);
+  await expect(entry).toContainText(`dispatch://${issue.key}/comment/${cited.id}#b-b2`);
 });
 
 // SLOW(>=2s): the second load is the claim - a freshly loaded page reads the same link the same
@@ -288,7 +286,7 @@ test("a link to a block of a spec stops showing the block's text once a document
   const specId = issue.primary_artifact_id;
   const paragraph = await blockId(specId, "Gamma soon deleted.");
   const before = await latestVersion(specId);
-  await createComment(issue.key, {
+  const citing = await createComment(issue.key, {
     body: `The detail was in dispatch://${issue.key}/spec#b-${paragraph} today.`,
   });
 
@@ -297,10 +295,10 @@ test("a link to a block of a spec stops showing the block's text once a document
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
   await page.clock.install();
-  await page.goto(`/issues/${issue.key}/conversation`);
+  await page.goto(threadsPath(issue.key, citing.id));
   await stream;
-  const turns = page.getByRole("list", { name: "Conversation turns" });
-  const link = turns.getByRole("link", { name: "Gamma soon deleted." });
+  const entry = recordEntry(page, citing.id);
+  const link = entry.getByRole("link", { name: "Gamma soon deleted." });
   await expect(link).toHaveAttribute("href", `/issues/${issue.key}/spec#b-${paragraph}`);
   const card = await openCard(page, link);
   await expect(card).toContainText("Gamma soon deleted.");
@@ -313,17 +311,13 @@ test("a link to a block of a spec stops showing the block's text once a document
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(card).not.toContainText("Gamma soon deleted.", { timeout: 5_000 });
   await expect(card).toHaveText(`${issue.key} spec block`);
-  await expect(turns.getByRole("link", { name: "Gamma soon deleted." })).toHaveCount(0);
+  await expect(entry.getByRole("link", { name: "Gamma soon deleted." })).toHaveCount(0);
   const written = `dispatch://${issue.key}/spec#b-${paragraph}`;
-  const turn = turns.locator(":scope > li").filter({ hasText: "The detail was in" });
-  await expect(turn).toContainText(`The detail was in ${written} today.`);
-  await expect(turns.getByRole("link", { exact: true, name: written })).toHaveCount(0);
+  await expect(entry).toContainText(`The detail was in ${written} today.`);
+  await expect(entry.getByRole("link", { exact: true, name: written })).toHaveCount(0);
 
   await page.reload();
-  const fresh = page.getByRole("list", { name: "Conversation turns" });
-  await expect(fresh.locator(":scope > li").filter({ hasText: "The detail was in" })).toContainText(
-    `The detail was in ${written} today.`
-  );
-  await expect(fresh.getByRole("link", { exact: true, name: written })).toHaveCount(0);
-  await expect(fresh.getByRole("link", { name: "Gamma soon deleted." })).toHaveCount(0);
+  await expect(entry).toContainText(`The detail was in ${written} today.`);
+  await expect(entry.getByRole("link", { exact: true, name: written })).toHaveCount(0);
+  await expect(entry.getByRole("link", { name: "Gamma soon deleted." })).toHaveCount(0);
 });

@@ -61,7 +61,7 @@ test("the Threads route's own reference is the issue", () => {
   );
 });
 
-test("each address of today's page opens the tab it opened before the Threads route", () => {
+test("legacy discussion addresses select Threads without changing other tabs", () => {
   const tabs: readonly (readonly [string, IssueTab])[] = [
     ["/issues/ACME-1", "spec"],
     ["/issues/ACME-1/spec", "spec"],
@@ -72,13 +72,14 @@ test("each address of today's page opens the tab it opened before the Threads ro
     ["/issues/ACME-1/children", "children"],
     ["/issues/ACME-1/artifacts", "artifacts"],
     ["/issues/ACME-1/collaborators", "collaborators"],
-    ["/issues/ACME-1/conversation", "conversation"],
+    ["/issues/ACME-1/conversation", "threads"],
     ["/issues/ACME-1/decisions", "decisions"],
     ["/issues/ACME-1/dashboard", "dashboard"],
     ["/issues/ACME-1/artifacts/notes-md", "artifacts"],
-    ["/issues/ACME-1/asks/ask-1", "conversation"],
-    ["/issues/ACME-1/comments/comment-1", "conversation"],
-    ["/issues/ACME-1/messages/message-1", "conversation"],
+    ["/issues/ACME-1/asks/ask-1", "threads"],
+    ["/issues/ACME-1/comments/comment-1", "threads"],
+    ["/issues/ACME-1/messages/message-1", "threads"],
+    ["/issues/ACME-1/handoffs/handoff-1", "threads"],
   ];
   for (const [path, tab] of tabs) {
     const route: IssueRoute | undefined = parseIssuePath(path);
