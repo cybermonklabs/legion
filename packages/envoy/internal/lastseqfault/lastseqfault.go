@@ -260,8 +260,8 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 			return
 		default:
 		}
-		// In an AfterLanding case a writer that reads first can find the first record and write
-		// nothing: that answer is the trial's outcome. Before the landing it must write.
+		// In an AfterLanding case a writer that reads first can find the first record and
+		// write nothing: that answer is the trial's outcome. Before the landing it must write.
 		hold.Disarm()
 		if c.Shape == BeforeLanding {
 			t.Fatalf("the second writer answered before its write reached the seam, so it wrote nothing to race: %s", answerText(second))
@@ -436,9 +436,6 @@ func (r *Rig) order(started, acked int, second string) (Shape, string) {
 	return observedOrder(events[0].N, events[0].Subject, acked)
 }
 
-// requireFaultedCheck fails t unless the released write's last-sequence check met run's fault: a
-// failed load, on member 0 for a fault planted on member 0 alone. Only the stream's leader of the
-// moment checks a conditional write, so a check elsewhere means the lead moved off the fault.
 func (r *Rig) requireFaultedCheck(t *testing.T, run Trial, check testnats.Event) {
 	t.Helper()
 	if run.Fault == Transient && run.Variant == FaultedRead {
