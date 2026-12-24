@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 # gazelle:exclude testdata
 
@@ -6,6 +8,7 @@ go_library(
     name = "topology",
     srcs = [
         "intake.go",
+        "stored_record_bytes.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
@@ -28,6 +31,15 @@ go_test(
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "topology_natslive_test",
+    size = "small",
+    of = "topology_test",
+    deadline = 60,
+    tag = "natslive",
 )
 
 exports_files(
