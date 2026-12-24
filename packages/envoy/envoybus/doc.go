@@ -1,9 +1,10 @@
-// Package envoybus provides Envoy's public bus operations for document rooms.
+// Package envoybus provides Envoy's public bus operations: the document rooms below (Rooms), and
+// the writer of the private-projects bucket (PrivateProjects).
 //
 // Rooms seals every message under the caller's keys. The first key seals, and
 // any key can open, so callers can rotate keys without stopping room traffic.
 // Dispatch's room keys come from HKDF over DISPATCH_SIGNING_KEY, as its
-// refresh-token key does (internal/dispatch/store/refresh_token_seal.go).
+// refresh-token key does (internal/dispatch/store/peoplestore/refresh_token_seal.go).
 //
 // A delivery that does not open, is more than 60 seconds off the receiver's
 // clock, or does not match the subscription's pattern or request's reply

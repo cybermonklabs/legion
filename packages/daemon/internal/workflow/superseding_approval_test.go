@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A person's approval stands while the gate's row holds the approval's document and its approved
-// version is the approval's (SupersedingApproval's own rule for an approval): through a new
-// version that closes the gate, which keeps that approval as the one below the latest, and no
-// longer once the person approves a later version, which replaces it, or requests changes, which
-// clears it. An approval of a version the gate never approved names no approval at all, and
-// neither does one of a document the step no longer records. Where it no longer stands the answer
-// names the approval the gate holds in its place, and none where the gate holds none.
 func TestAnApprovalStandsWhileTheGateStillRecordsItsVersionApproved(t *testing.T) {
 	t.Parallel()
 	gate := record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact", LatestVersion: 4}
@@ -26,8 +19,7 @@ func TestAnApprovalStandsWhileTheGateStillRecordsItsVersionApproved(t *testing.T
 		artifact string
 		to       int
 		stands   bool
-		// by is the version the answer names in the approval's place, 0 for none.
-		by int
+		by       int
 	}{
 		{name: "the approval of the version the gate holds approved", gate: approved, to: 4, stands: true},
 		{name: "a new version closed the gate since", gate: closed, to: 4, stands: true},
@@ -58,12 +50,6 @@ func TestAnApprovalStandsWhileTheGateStillRecordsItsVersionApproved(t *testing.T
 	}
 }
 
-// SupersedingApproval asks the gate it is handed only when that gate is of the step the review is of
-// (Decision.Step). A person's changes request on the criteria (Verification) document, answered by
-// an approval of a later version, is superseded by that approval where the gate is the criteria
-// step's. The same approval on a gate of another step is no word of the person's on the document
-// reviewed: the review stands, as it does where the issue holds no gate of its step at all. A step
-// and a gate naming none are the spec step's, as the record reads them (record.DesignStep.OrSpec).
 func TestADecisionIsAskedOnlyOfTheGateOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	approved := 3
@@ -95,13 +81,6 @@ func TestADecisionIsAskedOnlyOfTheGateOfItsOwnStep(t *testing.T) {
 	}
 }
 
-// A person's changes request on a root's Verification document is asked of its criteria gate
-// wherever a person approves that step: a deployment that gates criteria, and one that gates spec
-// and not criteria, where the root registered the document as criteria and one approval opens both
-// (record.TakesStep). The approval of a later version answers the request in both, so neither a
-// kept decision nor a queued notice tells the architect a request the person has since approved.
-// Where no person approves criteria (a deployment that gates neither spec nor criteria), the gate's
-// approval is its registration's, and the request stands.
 func TestAChangesRequestOnTheVerificationDocumentIsAskedWhereAPersonApprovesIt(t *testing.T) {
 	t.Parallel()
 	approved := 3

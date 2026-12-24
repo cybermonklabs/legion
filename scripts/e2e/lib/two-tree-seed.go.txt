@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func main() {
@@ -52,20 +51,20 @@ func seed() error {
 		return err
 	}
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: input.Project}, nil)
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	engine := newEngine(records, input.Project)
+	if err := store.Transact(factContext(ctx), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue := record.Issue{Key: input.Issue, Repo: input.Repository, DefaultBranch: "main", GitHubRepo: input.Repository,
 			Tree: input.Issue, Project: input.Project, Title: input.Title, Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: input.Rank, LastDispatchSeq: input.LastSeq}
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := putNativeIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
 		if err := engine.StartArchitect(ctx, tx, issue); err != nil {
 			return err
 		}
 		issue.Phase = phase.Implementing
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := putNativeIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
 		defaults := config.Project{}.RunsByDefault()
@@ -85,7 +84,7 @@ func seed() error {
 		if err := seedNativePlan(ctx, tx, records, issue, steps, implementer); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: input.Unrelated, Repo: input.Repository, DefaultBranch: "main", GitHubRepo: input.Repository,
+		if err := putNativeIssue(ctx, tx, records, record.Issue{Key: input.Unrelated, Repo: input.Repository, DefaultBranch: "main", GitHubRepo: input.Repository,
 			Tree: input.Unrelated, Project: input.Project, Title: "Unrelated task", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "z", LastDispatchSeq: input.UnrelatedSeq}); err != nil {
 			return err

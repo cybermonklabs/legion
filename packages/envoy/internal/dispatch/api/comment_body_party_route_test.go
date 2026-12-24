@@ -6,14 +6,6 @@ import (
 	"testing"
 )
 
-// R4 keeps two refusals for the parties a body names: the cap of ten and a target form the
-// server does not take, "each answered with the code and the reason the array is answered with
-// today". An agent address of the wider body grammar (text.IsSessionID takes `.`) names a
-// session no route reaches (model.ParseRoute reads `session:[A-Za-z0-9_-]+`), so a body that
-// names one is refused as the array's `session:a.b` is: 400 MENTION_INPUT, the array's reason,
-// and no comment stored, with or without a delivery mode. The same address in a code span names
-// nobody, so that body is stored as written and delivers to nobody. c-stored-text-named-v2 runs
-// this row by name.
 func TestCommentBodyTargetOfNoRouteFormIsRefused(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)

@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// RecordedStagingPull uses only a head read since the last recorded change.
-// Unknown/unread rows preserve their version, but need a fresh bot read.
 func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int) (mergebot.StagingPullFact, error) {
 	fact := mergebot.StagingPullFact{Number: number}
 	var state string
@@ -30,8 +28,6 @@ func (s *Store) RecordedStagingPull(ctx context.Context, repo string, number int
 	return fact, nil
 }
 
-// RetireStagingHalf fences the observation, including a missing head row, with
-// the same publication locks as delivery. No network call occurs in this transaction.
 func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []mergebot.StagingPullFact) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -71,11 +67,15 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	if ordinal == 0 || slices.Contains(consumed, ordinal) {
 		return false, nil
 	}
-	if !mergebot.StagingHalfObsolete(mergebot.StagingHalfMembers(membersOf(stored), half), facts) {
+	members := mergebot.StagingHalfMembers(membersOf(stored), half)
+	if !mergebot.StagingHalfObsolete(members, facts) {
 		return false, nil
 	}
 	tag, err := tx.Exec(ctx, `update merge_bot_stagings set consumed_halves=array_append(consumed_halves,$3) where repo=$1 and id=$2 and not $3=any(consumed_halves)`, repo, id, ordinal)
 	if err != nil || tag.RowsAffected() != 1 {
+		return false, err
+	}
+	if err := insertHalfDropsTx(ctx, tx, repo, id, half, mergebot.RetiredStagingHalfDrops(members, facts)); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {

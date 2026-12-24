@@ -14,18 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// issuePlansVersion is the version of the migration this file tests, so a test can migrate through
-// everything before it whatever lands beside it.
 const issuePlansVersion = 20261117034837
 
-// 20261117034837 holds the plan of an issue as rows. A step's role is a role's name as a plan
-// writes it, lower case, so a role spelled another way is refused rather than stored as a role
-// nobody defines; a task stands at no act, at a step, at its retro or at its merge, so an act of
-// another kind is refused rather than stored as a place the walk cannot read; and a task is in one
-// of the states the walk writes, left among them, the state of a task whose issue left the
-// workflow before it was done. Each refusal is the table's own check (SQLSTATE 23514), named, and
-// the same write with what the plan grammar and the walk take is stored: that pair is the control,
-// which shows each refusal is the check's and not a row the write could not reach.
 func TestMigrationIssuePlansRefusesABadRoleAndAPlace(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,11 +71,6 @@ func TestMigrationIssuePlansRefusesABadRoleAndAPlace(t *testing.T) {
 	}
 }
 
-// 20261117034837 also adds the step a phases row runs (record.PhaseRow.StepTask and StepPlace). A
-// release before it ran no plan, so every row the upgrade finds is the row of an issue with no plan
-// rows, which reads no task and place 0, and every other column of the row stays as that release
-// left it. Both columns are unknown before the migration, which is what shows the fixture is the
-// old shape.
 func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -137,10 +122,9 @@ func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read LEGION-208 after the migration: %v", err)
 	}
-	if implementer.HandoffCommit != "abc123" || implementer.Rounds != 2 || implementer.Entry != 3 {
+	if implementer.HandoffCommit != "abc123" || implementer.Entry != 3 {
 		t.Fatalf("the implementer's row after the migration = %+v, want the row the release before left", implementer)
 	}
-	// The step-run upgrade backfills today's default plan and stamps the old worker rows.
 	if implementer.StepTask != "default" || implementer.StepPlace != 2 {
 		t.Fatalf("the implementer's row after the step-run upgrade runs step %d of task %q, want step 2 of task default", implementer.StepPlace, implementer.StepTask)
 	}

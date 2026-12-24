@@ -77,11 +77,11 @@
   ],
   "settlement": {
     "check_runs": [
-      { "name": "build", "id": 201, "conclusion": "success" },
-      { "name": "docs", "id": 320, "conclusion": "neutral" },
-      { "name": "format", "id": 330, "conclusion": "skipped" },
-      { "name": "go-tests", "id": 300, "conclusion": "skipped" },
-      { "name": "lint", "id": 310, "conclusion": "skipped" }
+      { "name": "build", "id": 201, "conclusion": "success", "app_id": 15368 },
+      { "name": "docs", "id": 320, "conclusion": "neutral", "app_id": 15368 },
+      { "name": "format", "id": 330, "conclusion": "skipped", "app_id": 15368 },
+      { "name": "go-tests", "id": 300, "conclusion": "skipped", "app_id": 15368 },
+      { "name": "lint", "id": 310, "conclusion": "skipped", "app_id": 15368 }
     ],
     "failed": [],
     "cancelled": [],

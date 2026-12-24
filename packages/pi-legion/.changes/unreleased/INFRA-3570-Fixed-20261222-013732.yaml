@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The merger's handoff can report the pull request, head and merge commit from GitHub without
+  reading the workspace head.
+time: 2026-12-22T01:37:32Z
+custom:
+  Issue: INFRA-3570

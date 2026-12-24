@@ -160,7 +160,7 @@ So the pod's negative control is the former workspace, and the tmux subtest runs
 ### The unsupported route
 
 The stage `pod-unsupported-route` shows once what a resume does into a kept pod that cannot show its Oh My Pi takes the option.
-A runtime whose contract is one below the `task-branch-adoption` entry, and at or above the `reviewer-own-clone` floor, makes a second issue pod, `REVIEW-2`, on a worker stream of its own, so that pod's template records a maker below the known-support threshold.
+A runtime whose contract is one below the `task-branch-adoption` entry, with a floor no higher than its own contract as every earlier release's was, makes a second issue pod, `REVIEW-2`, on a worker stream of its own, so that pod's template records a maker below the known-support threshold and below the daemon's floor, which only a supervisor's sweep reads and the driver runs none of.
 This stage uses the issue's own branch and no merged heads, so being below the task-branch and workspace-merged-heads entries holds no launch.
 The driver then restarts the daemon as a later release on another worker image would.
 That runtime and its stream end, so the pod's launchers and shims dial again, and a runtime with the daemon's own contracts listens at the same address, configured on the same image under another reference.

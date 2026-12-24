@@ -13,12 +13,11 @@ const cases: readonly (readonly [DefineCase, string])[] = [
   ["e", "the insert sleeps for 200 seconds or until Dispatch ends it"],
   ["f", "the database refuses every insert"],
   ["h", "a second press after 35 seconds joins the held Define"],
-  ["i", "the model answers after 20 seconds and the database refuses every insert"],
+  ["i", "the database delays and then refuses every insert"],
 ];
 
 for (const [letter, fault] of cases) {
   // SLOW(>=2s): a real stack's seed and trigger, and in (e) and (h) the server's own bound on a
-  // Define (30 s, DISPATCH_TEST_DEFINE_BOUND in e2e/run-server.sh), which no page clock moves.
   test(`Define ends (${letter}): ${fault}`, async ({ browser }, testInfo) => {
     test.setTimeout(DEFINE_ROW_TIMEOUT_MS);
     await checkDefineEnds(browser, testInfo, letter);

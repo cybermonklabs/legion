@@ -2,13 +2,14 @@
  *  events over the live socket; the edit, its event, the read's rewrite and the refused answer
  *  are the server's. */
 
-import { setLiveSessions } from "./agents";
+import { setLiveSessions, setSessionState } from "./agents";
 import { editAsk, getArtifactText, getIssueEvents, replyToMessageDelivery } from "./api";
 import {
   askNow,
   asTester,
   badgeOf,
   callsOf,
+  editsOf,
   FIRST_LINE,
   fixtureQuestion,
   framesTo,
@@ -23,6 +24,7 @@ import {
   REWRITE_PROMPT,
   REWRITTEN,
   RUN_LINK,
+  rewriteCalls,
   rewriteEditOf,
   rewriteRule,
   rewriteText,
@@ -33,43 +35,18 @@ import {
   TESTER,
   tester,
 } from "./ask-card";
-import { modelRequests, setModelRules } from "./fake-model-helpers";
+import type { FakeModelRule } from "./fake-model";
+import { setModelRules } from "./fake-model-helpers";
 import { inboxPane, inboxRow } from "./inbox-pane";
+import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * Rewrite (check 372934ca): Rewrite on each of its six surfaces. The Rewrite route answers at
- * once and the card shows the
- * badge Rewriting… while the rewrite runs, then the new wording in place under the badge
- * Rewritten and no other text about the rewrite; the badge and `w` show the original wording in
- * place under the badge Original, and again the rewrite; a decision block shows the original
- * question and options in its card while the document keeps the rewrite; a rewrite that fails or
- * is not applied shows Rewrite failed with its reason as the badge's tooltip alone, and the badge
- * or `r` tries again; the stored ask.edited says who asked, why and whether the asking agent's
- * answer was read; the ask's read carries the rewrite's state, whose it is and the original in
- * each state; and an answer to the old wording is refused while the card says that the question
- * changed.
- *
- * The stand-in model (`e2e/fake-model.ts`) writes every rewrite, scripted per row. The tester's
- * session is in the fake Envoy only in the row that reads its side question: anywhere else the
- * listener knows no such session, so a rewrite reads Dispatch's record alone and waits for
- * nobody.
- *
- * At the commit before the change this file fails: `r` does nothing and the card has no Rewrite.
- */
-
-/** Words that would say something of the rewrite besides its badge: who asked, what it read,
- *  why. The card says none of them. */
 const REWRITE_TALK = /rewrote|rewritten at|at your request|record alone|agent's answer|Escape/i;
 
-/** The first option's description as the record holds it, and as the surface rows' rewrite
- *  words it: a rewrite may change an option's description, never its label. */
 const ORIGINAL_DESCRIPTION = OPTIONS[0]?.description ?? "";
 const REWRITTEN_DESCRIPTION = "Audit the ledger before it moves.";
 
-/** The rewrite of the surface rows: the question rewritten, and the first option's
- *  description. */
 function describedRewrite(askId: string): Promise<string> {
   return keptRewrite(
     askId,
@@ -78,8 +55,6 @@ function describedRewrite(askId: string): Promise<string> {
   );
 }
 
-/** Presses `r` on the card in hand and waits for the route's answer, which comes while the
- *  stand-in still holds the rewrite. */
 async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void> {
   await hand.grab();
   const answered = page.waitForResponse(
@@ -94,10 +69,6 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
   expect(answer).toMatchObject({ rewrite: { state: "rewriting" } });
 }
 
-/** Rewrite on one surface: Rewrite offered with its key, `r` answered at
- *  once with the badge Rewriting…, the new wording in place under Rewritten, the original - its
- *  question and its options - one key and one press away, the read carrying the rewrite and its
- *  original in each state, and the quiet event holding who asked and why. */
 async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
@@ -106,11 +77,9 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await setModelRules([rewriteRule(await describedRewrite(seeded.askId), { delayMs: 1_500 })]);
   const hand = await openSurface(page, surface, seeded);
   await expect(hand.question).toContainText(QUESTION);
-  // The options as the surface draws them: the card's own, in a decision block too.
   const options = hand.card.locator("fieldset");
   await expect(options).toContainText(ORIGINAL_DESCRIPTION);
 
-  // The menu offers Rewrite, under its key, and no badge stands before a rewrite.
   await hand.grab();
   await hand.card.locator("[data-ask-menu-button]").click();
   const item = page.locator('[data-ask-menu] [data-ask-menu-item="rewrite"]');
@@ -124,7 +93,6 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await pressRewrite(page, hand, seeded.askId);
   const badge = badgeOf(hand.frame);
   await expect(badge).toHaveText("Rewriting…");
-  // The read carries the run while it runs: the person's, with the wording it read.
   expect((await askNow(seeded.askId)).rewrite).toMatchObject({
     by: "person",
     original: { body: original },
@@ -136,15 +104,12 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await expect(options).toContainText(REWRITTEN_DESCRIPTION);
   await expect(hand.frame).not.toContainText(REWRITE_TALK);
 
-  // `w` shows the original in place, under Original, and again the rewrite; so does the badge.
   await hand.grab();
   await page.keyboard.press("w");
   await expect(badge).toHaveText("Original");
   await expect(options).toContainText(ORIGINAL_DESCRIPTION);
   await expect(options).not.toContainText(REWRITTEN_DESCRIPTION);
   if (surface === "decision block") {
-    // The block's card holds the agent's question and options; the document's own text stays
-    // the rewrite.
     await expect(hand.frame).toHaveAttribute("data-ask-original", "");
     await expect(hand.card.locator("[data-ask-question]")).toContainText(QUESTION);
     await expect(hand.question).toBeHidden();
@@ -165,7 +130,6 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await badge.click();
   await expect(badge).toHaveText("Rewritten");
 
-  // The read carries the rewrite, the person's, with the wording it replaced.
   const rewrite = (await askNow(seeded.askId)).rewrite;
   expect(rewrite).toMatchObject({
     by: "person",
@@ -175,9 +139,6 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   expect(rewrite?.original.options?.map((option) => option.label)).toEqual(
     OPTIONS.map((option) => option.label)
   );
-  // The stored ask.edited is Dispatch's own and quiet, names alice as who asked and her Rewrite
-  // as why, which a person's Rewrite gives no words for, and says the asking agent's answer was
-  // not read: no session took a side question.
   const edited = rewriteEditOf(await getIssueEvents(seeded.issueKey), seeded.askId);
   expect(edited?.actor.kind).toBe("system");
   expect(edited?.notify).toBe(false);
@@ -193,7 +154,6 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
 
 for (const surface of SURFACES) {
   // SLOW(>=2s): a seed, a page, and a rewrite the stand-in holds for 1.5 s so the badge and the
-  // read can be read while it runs.
   test(`Rewrite on the ${surface} rewrites the question in place under its badge, the original a key away`, async ({
     browser,
   }) => {
@@ -233,7 +193,6 @@ test("a decision block's rewrite is a new version that keeps its option line hol
     for (const kept of [FIRST_LINE, REF_LINE, PICTURE_LINE, RUN_LINK]) {
       expect(after.markdown).toContain(kept);
     }
-    // Each option keeps the id it had.
     expect(((await askNow(seeded.askId)).options ?? []).map((option) => option.id ?? "")).toEqual(
       optionIds
     );
@@ -242,8 +201,6 @@ test("a decision block's rewrite is a new version that keeps its option line hol
   }
 });
 
-/** One break of what a rewrite keeps: how the stand-in breaks the question, and the reason the
- *  badge's tooltip then gives. */
 interface Break {
   readonly name: string;
   readonly reason: string;
@@ -317,15 +274,12 @@ const BREAKS: readonly Break[] = [
 ];
 
 // SLOW(>=2s): eight rewrites the stand-in breaks, each read back on its own card, then two tries
-// again.
 test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and says why in its badge's tooltip alone", async ({
   browser,
 }) => {
   await seedProject();
   const seeds = [];
   for (const broken of BREAKS) {
-    // Each break on an issue of its own, its marker in the question, so the stand-in tells the
-    // rewrites apart by the record each request reads.
     const question = `${QUESTION} (${broken.name} case)`;
     const seeded = await seedSurface("reading pane", {
       question,
@@ -355,7 +309,6 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
       await expect(hand.question, broken.name).toContainText(question);
       const now = await askNow(seeded.askId);
       expect(now.question, broken.name).toBe(fixtureQuestion(question));
-      // The read carries the failed run, the person's, with the wording it read and its reason.
       expect(now.rewrite, broken.name).toMatchObject({
         by: "person",
         original: { body: fixtureQuestion(question) },
@@ -364,7 +317,6 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
       expect(now.rewrite?.reason, broken.name).toContain(broken.reason);
     }
 
-    // The badge tries again, and so does `r`; a rewrite that is applied keeps each option's id.
     const [first, second] = seeds;
     const ids = (first.ask.options ?? []).map((option) => option.id ?? "");
     await setModelRules([
@@ -451,8 +403,6 @@ test("an answer sent against the old wording is refused, and the card says that 
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
-    // The answer leaves while the card still shows the old wording, and reaches Dispatch only
-    // once the rewrite is in place: a slow network, which is how an answer meets a rewrite.
     await page.route(`**/api/v1/asks/${seeded.askId}/answer`, async (route) => {
       await expect
         .poll(async () => (await askNow(seeded.askId)).rewrite?.state, { timeout: 20_000 })
@@ -473,42 +423,326 @@ test("an answer sent against the old wording is refused, and the card says that 
   }
 });
 
-// SLOW(>=2s): the side question goes through the fake Envoy, and the tester answers it.
-test("a rewrite asks the live asking session one side question and reads its answer", async ({
+const SIDE_ANSWER = "The flip audit is the nightly check of the ledger's mirror.";
+const REFINED = "Run the nightly mirror check first, or move the ledger first and check after?";
+
+async function refiningRules(askId: string): Promise<FakeModelRule[]> {
+  return [
+    rewriteRule(await keptRewrite(askId, (question) => question.replace(QUESTION, REFINED)), {
+      contains: SIDE_ANSWER,
+    }),
+    rewriteRule(await keptRewrite(askId)),
+  ];
+}
+
+async function sideQuestions(): Promise<string[]> {
+  return (await framesTo(TESTER.session_id))
+    .filter((frame) => frame.actor.kind === "system")
+    .map((frame) => frame.id);
+}
+
+async function originalIsAKeyAway(page: Page, hand: Hand, rewritten: string): Promise<void> {
+  const badge = badgeOf(hand.frame);
+  await hand.grab();
+  await page.keyboard.press("w");
+  await expect(badge).toHaveText("Original");
+  await expect(hand.question).toContainText(QUESTION);
+  await expect(hand.question).not.toContainText(rewritten);
+  await hand.grab();
+  await page.keyboard.press("w");
+  await expect(badge).toHaveText("Rewritten");
+  await expect(hand.question).toContainText(rewritten);
+}
+
+// SLOW(>=2s): the side question goes through the fake Envoy, and the tester answers it only once
+test("rewrite shows the record's rewrite before the agent answers, then the refined one", async ({
   browser,
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
+  const agentsWording = (await askNow(seeded.askId)).question;
   await setLiveSessions([TESTER]);
-  const answer = "The flip audit is the nightly check of the ledger's mirror.";
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId))]);
+  await setModelRules(await refiningRules(seeded.askId));
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
     await pressRewrite(page, hand, seeded.askId);
-    let question = "";
-    await expect
-      .poll(async () => {
-        const asked = (await framesTo(TESTER.session_id)).filter(
-          (frame) => frame.actor.kind === "system"
-        );
-        question = asked[0]?.id ?? "";
-        return asked.length;
-      })
-      .toBe(1);
-    await replyToMessageDelivery(question, { attempt: 1, body: answer }, tester);
-    await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
-    const rewrites = (await modelRequests()).filter((request) =>
-      request.text.includes(REWRITE_PROMPT)
-    );
-    expect(rewrites).toHaveLength(1);
-    expect(rewrites[0]?.text).toContain(answer);
-    const edited = rewriteEditOf(await getIssueEvents(seeded.issueKey), seeded.askId);
-    expect(edited?.payload.rewrite?.agent_answer).toBe(true);
-    // The side question names no issue: the Inbox lists no row of its own for it.
+    const badge = badgeOf(hand.frame);
+    await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
+    await expect(hand.question).toContainText(REWRITTEN);
+    await expect.poll(sideQuestions).toHaveLength(1);
+    const [question] = await sideQuestions();
+    const [first] = await rewriteCalls();
+    expect(await rewriteCalls()).toHaveLength(1);
+    expect(first?.text).not.toContain(SIDE_ANSWER);
+    await originalIsAKeyAway(page, hand, REWRITTEN);
+
+    await replyToMessageDelivery(question ?? "", { attempt: 1, body: SIDE_ANSWER }, tester);
+    await expect(hand.question).toContainText(REFINED, { timeout: 20_000 });
+    await expect(badge).toHaveText("Rewritten");
+    await expect(hand.frame).not.toContainText(REWRITE_TALK);
+    await originalIsAKeyAway(page, hand, REFINED);
+    const calls = await rewriteCalls();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.text).toContain(SIDE_ANSWER);
+    const edits = editsOf(await getIssueEvents(seeded.issueKey), seeded.askId);
+    expect(edits.map((edit) => edit.payload.rewrite?.agent_answer)).toEqual([false, true]);
+    expect(edits[0]?.payload.rewrite?.original).toBeUndefined();
+    expect(edits[1]?.payload.rewrite?.original?.body).toBe(agentsWording);
+    expect(edits[1]?.notify).toBe(false);
+    expect((await askNow(seeded.askId)).rewrite).toMatchObject({
+      original: { body: agentsWording },
+      state: "rewritten",
+    });
     await expect(inboxPane(page)).toBeVisible();
-    await expect(inboxRow(page, question)).toHaveCount(0);
+    await expect(inboxRow(page, question ?? "")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the first answer is held in the network until the refine the tester's answer brings
+test("an answer typed to the first rewrite is refused once the refine lands, and the person answers the refined wording", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  await setLiveSessions([TESTER]);
+  await setModelRules(await refiningRules(seeded.askId));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const sent: unknown[] = [];
+    const firstSent = Promise.withResolvers<void>();
+    await page.route(`**/api/v1/asks/${seeded.askId}/answer`, async (route) => {
+      sent.push(route.request().postDataJSON());
+      if (sent.length === 1) {
+        firstSent.resolve();
+        await expect
+          .poll(async () => (await askNow(seeded.askId)).question, { timeout: 20_000 })
+          .toContain(REFINED);
+      }
+      await route.continue();
+    });
+    const answerResponse = () =>
+      page.waitForResponse(
+        (response) => new URL(response.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+      );
+    const hand = await openSurface(page, "reading pane", seeded);
+    await pressRewrite(page, hand, seeded.askId);
+    await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+    await expect(hand.question).toContainText(REWRITTEN);
+    const firstRewrite = await askNow(seeded.askId);
+    await expect.poll(sideQuestions).toHaveLength(1);
+    const [question] = await sideQuestions();
+    const refused = answerResponse();
+    await hand.card.locator("[data-ask-option]").first().check();
+    await hand.card.locator("[data-ask-action]").click();
+    await firstSent.promise;
+    expect(sent[0]).toMatchObject({ expected_edited_at: firstRewrite.edited_at });
+    await replyToMessageDelivery(question ?? "", { attempt: 1, body: SIDE_ANSWER }, tester);
+    const first = await refused;
+    const refusal = await first.text();
+    expect(first.status(), refusal).toBe(409);
+    expect(refusal).toContain("ASK_EDITED");
+    const refined = await askNow(seeded.askId);
+    expect(refined.state).toBe("open");
+    expect(refined.answer ?? null).toBeNull();
+    expect(refined.question).toContain(REFINED);
+    await expect(hand.card).toContainText("This question changed while you were answering");
+    await expect(hand.question).toContainText(REFINED);
+
+    const taken = answerResponse();
+    await hand.card.locator("[data-ask-option]").first().check();
+    await hand.card.locator("[data-ask-action]").click();
+    const second = await taken;
+    expect(second.status(), await second.text()).toBe(200);
+    expect(sent[1]).toMatchObject({ expected_edited_at: refined.edited_at });
+    const after = await askNow(seeded.askId);
+    expect(after.state).toBe("answered");
+    expect(after.edited_at).toBe(refined.edited_at);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the stand-in holds the rewrite for 1.5 s.
+test("rewrite asks no unresponsive session and finishes at the model's speed", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  await setLiveSessions([TESTER]);
+  await setSessionState(TESTER.session_id, "unresponsive");
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 1_500 })]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    await pressRewrite(page, hand, seeded.askId);
+    await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+    const shownAt = Date.now();
+    await expect(hand.question).toContainText(REWRITTEN);
+    const calls = await rewriteCalls();
+    expect(calls).toHaveLength(1);
+    expect(shownAt - (calls[0]?.answeredAt ?? 0)).toBeLessThan(5_000);
+    expect(await sideQuestions()).toEqual([]);
+    expect(
+      rewriteEditOf(await getIssueEvents(seeded.issueKey), seeded.askId)?.payload.rewrite
+    ).toMatchObject({ agent_answer: false });
+  } finally {
+    await alice.close();
+  }
+});
+
+const PIECE_MS = 400;
+function drawnFirstLine(drawn: string): string {
+  return drawn.split("\n")[0] ?? "";
+}
+function questionText(hand: Hand): Promise<string> {
+  return settledValue("the card's question", () => hand.question.innerText());
+}
+
+async function firstDraft(
+  hand: Hand,
+  askId: string,
+  before: string
+): Promise<{ drawn: string; question: string; state: string }> {
+  let seen = { drawn: before, question: "", state: "" };
+  await expect
+    .poll(
+      async () => {
+        const drawn = await hand.question.innerText();
+        if (drawn === "" || drawn === before) return false;
+        const ask = await askNow(askId);
+        seen = { drawn, question: ask.question, state: ask.rewrite?.state ?? "none" };
+        return true;
+      },
+      { timeout: 20_000 }
+    )
+    .toBe(true);
+  return seen;
+}
+
+// SLOW(>=2s): the stand-in writes the rewrite in pieces 400 ms apart, which the card draws as
+test("rewrite shows the model's words as it writes them, and the record keeps the agent's until it applies", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const original = (await askNow(seeded.askId)).question;
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS })]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    const before = await questionText(hand);
+    await pressRewrite(page, hand, seeded.askId);
+    const first = await firstDraft(hand, seeded.askId, before);
+    expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
+    expect(first.question).toBe(original);
+    expect(FIRST_LINE).toContain(drawnFirstLine(first.drawn));
+    expect(drawnFirstLine(first.drawn)).not.toBe("");
+    await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+    await expect(hand.question).toContainText(REWRITTEN);
+    expect((await askNow(seeded.askId)).question).toContain(REWRITTEN);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the stand-in writes a rewrite in pieces, which Dispatch then refuses for the line
+test("streamed rewrite that is refused goes back to the agent's wording", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const ask = await askNow(seeded.askId);
+  const original = ask.question;
+  await setModelRules([
+    rewriteRule(
+      rewriteText(
+        original.replace(`\n${REF_LINE}`, "").replace(QUESTION, REWRITTEN),
+        ask.options ?? []
+      ),
+      { chunkMs: PIECE_MS }
+    ),
+  ]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    const before = await questionText(hand);
+    await pressRewrite(page, hand, seeded.askId);
+    const first = await firstDraft(hand, seeded.askId, before);
+    expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
+    expect(FIRST_LINE).toContain(drawnFirstLine(first.drawn));
+    expect(drawnFirstLine(first.drawn)).not.toBe("");
+    await expect(badgeOf(hand.frame)).toHaveText("Rewrite failed", { timeout: 20_000 });
+    expect(await questionText(hand)).toBe(before);
+    expect((await askNow(seeded.askId)).question).toBe(original);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the stand-in writes the rewrite in pieces while the page's stream is answered 404.
+test("rewrite draft that loses its stream shows the final rewrite from the ask's read", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS })]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    let refused = 0;
+    await page.route(`**/api/v1/asks/*/rewrites/stream`, (route) => {
+      refused += 1;
+      return route.fulfill({
+        body: JSON.stringify({ code: "NOT_FOUND", error: "no route" }),
+        contentType: "application/json",
+        status: 404,
+      });
+    });
+    const hand = await openSurface(page, "reading pane", seeded);
+    const before = await questionText(hand);
+    await pressRewrite(page, hand, seeded.askId);
+    await expect(badgeOf(hand.frame)).toHaveText("Rewriting…");
+    expect(await questionText(hand)).toBe(before);
+    await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+    await expect(hand.question).toContainText(REWRITTEN);
+    expect(refused).toBeGreaterThan(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a decision block's rewrite, written in pieces, with the document read beside it.
+test("a decision block shows the draft in its card and keeps the document's text", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const before = await getArtifactText(seeded.artifactId);
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS })]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "decision block", seeded);
+    const inCard = hand.card.locator("[data-ask-question]");
+    await pressRewrite(page, hand, seeded.askId);
+    await expect(inCard).toContainText(FIRST_LINE, { timeout: 20_000 });
+    await expect(hand.frame).toHaveAttribute("data-ask-original", "");
+    await expect(hand.question).toBeHidden();
+    expect((await getArtifactText(seeded.artifactId)).markdown).toContain(QUESTION);
+
+    await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
+    await expect(hand.frame).not.toHaveAttribute("data-ask-original", "");
+    await expect(hand.question).toContainText(REWRITTEN);
+    await expect
+      .poll(async () => (await getArtifactText(seeded.artifactId)).version ?? 0)
+      .toBeGreaterThan(before.version ?? 0);
+    expect((await getArtifactText(seeded.artifactId)).markdown).toContain(REWRITTEN);
   } finally {
     await alice.close();
   }

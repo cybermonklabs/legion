@@ -30,18 +30,14 @@ func (s memoryTypeStore) stores() *testStores { return s.st }
 type memoryRig struct {
 	path string
 
-	mu             sync.Mutex
-	writers        []*memory.Writer
-	refuseReads    error
-	refuseDescribe error
-	// tagWrites counts the tag writes that changed the file; loseTagAt and refuseTagAt are the
-	// one whose answer is lost and the one refused (loseTagWriteAnswer, refuseTagWrite), 0 for none.
+	mu                                sync.Mutex
+	writers                           []*memory.Writer
+	refuseReads                       error
+	refuseDescribe                    error
 	tagWrites, loseTagAt, refuseTagAt int
 	afterWrite                        func()
 }
 
-// armTagWrite sets the hook of the tag write after the tagWrites so far on w: the writer's hooks
-// are one-shot, so each is set just before the write it is for. The caller holds r.mu.
 func (r *memoryRig) armTagWrite(w *memory.Writer) {
 	switch r.tagWrites + 1 {
 	case r.loseTagAt:
@@ -206,8 +202,6 @@ func (s memoryTypeStore) calls() int { return s.rig.calls("") }
 
 func (s memoryTypeStore) tagWrites() int { return s.rig.calls("tags") }
 
-// refuseTagReads makes every tag read of each writer opened from now on answer memory.ErrDenied,
-// whose words name no permission.
 func (s memoryTypeStore) refuseTagReads() {
 	s.rig.mu.Lock()
 	defer s.rig.mu.Unlock()
@@ -262,9 +256,6 @@ func (r *memoryRig) calls(call string) int {
 	return total
 }
 
-// memoryServedBy answers a reread as the broker would from the memory secrets file at path, which
-// it follows: absent for a secret it does not hold or one scheduled for deletion, no-current-value
-// for one with no value, and otherwise what its tags answer (servedAs).
 func memoryServedBy(path string) func(name string) Reread {
 	return func(name string) Reread {
 		store, err := memory.Open(path)

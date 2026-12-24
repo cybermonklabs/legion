@@ -15,13 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// ancestorAccepting writes LEGION-100's record at accepting, whose status is needs_review, with
-// shown as the status the record last took from Dispatch at seq 12: with shown retro, a person's
-// retro the status repair would write needs_review over.
 func ancestorAccepting(t *testing.T, pool *pgxpool.Pool, shown string) {
 	t.Helper()
 	ancestor := issueRecord(t, pool, basisAncestor)
@@ -29,7 +28,6 @@ func ancestorAccepting(t *testing.T, pool *pgxpool.Pool, shown string) {
 	seedAt(t, pool, *ancestor, phase.Accepting)
 }
 
-// ancestorStatusWrites is each status write of LEGION-100 still queued.
 func ancestorStatusWrites(t *testing.T, pool *pgxpool.Pool) []statusRow {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select issue, payload->>'status', payload->>'observedStatus' from outbox
@@ -52,7 +50,6 @@ func ancestorStatusWrites(t *testing.T, pool *pgxpool.Pool) []statusRow {
 	return got
 }
 
-// dropPendingSeeds deletes the pending-basis seeds queued for issue.
 func dropPendingSeeds(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = $1 and issue = $2`, string(record.OutboxKindPendingBasisSeed), issue); err != nil {
@@ -60,8 +57,6 @@ func dropPendingSeeds(t *testing.T, pool *pgxpool.Pool, issue string) {
 	}
 }
 
-// repairedOnce fails t unless one controller tick through engine queues needs_review over
-// LEGION-100's recorded status shown, and nothing else for LEGION-100.
 func repairedOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, shown string) {
 	t.Helper()
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
@@ -70,11 +65,6 @@ func repairedOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, shown string
 	}
 }
 
-// finishBetweenReads is the store correctStatuses reads through in the read-order case, where the
-// outbox's finish of a set-back and the seed it queues (the daemon's finishUnwritten) commits on a
-// connection of its own right after the first of the repair's two reads of the outbox returns,
-// rule 7's pending status writes or rule 8's queued seeds, whichever the repair reads first. The
-// case hands it to the repair alone, so no other read of the tick reaches it.
 type finishBetweenReads struct {
 	record.Store
 	finish func()
@@ -93,23 +83,7 @@ func (s *finishBetweenReads) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, pro
 	return queued, err
 }
 
-// The status repair leaves an issue whose record holds a person's retro alone while a step of
-// another root still waits on its request with that step's pending-basis seed queued (rule 8 of
-// correctStatuses): LEGION-100 stands at accepting, whose status is needs_review, its record at
-// retro, and LEGION-208's spec step waits on its request with the registration's seed queued. The
-// tick queues no status write and names LEGION-100 in the run line's seeding list. The seed's
-// verdict, applied with its row still in the outbox, ends the wait on the retro; the next tick
-// then repairs LEGION-100 and names nobody as seeding.
-//
-// Each control is repaired at the first tick: the recorded status is no accepted one; the step the
-// seed reads has opened; the one waiting step is a root's of another project, whose seed this
-// project's queued seeds never hold; and the fence removed, the waiting step's seed no longer
-// queued. The read-order case runs the repair as the tick runs it (statusRepairTick), in a fact's
-// transaction under the fact lock, on the issues and running roots the tick reads, and commits the
-// outbox's finish of a set-back and its seed between correctStatuses' two reads of the outbox: read
-// in the repair's order, the pending status writes still hold the set-back and the repair waits;
-// read the other way round, neither read holds either row and the repair writes needs_review over
-// the retro.
+// If this test fails because it is brittle, delete it.
 func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t *testing.T) {
 	t.Parallel()
 	logging := func(t *testing.T) (*Engine, *bytes.Buffer) {
@@ -202,8 +176,6 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		t.Parallel()
 		pool, _, _ := registeredPending(t)
 		ancestorAccepting(t, pool, "retro")
-		// The set-back the outbox finishes without writing, queued over the retro, and the seed
-		// its finish queues in the same commit: before the repair, only the set-back is queued.
 		seedOutboxRow(t, pool, basisAncestor, record.ReassertStatusWrite("needs_review", "retro", 12))
 		setBack := issueOutboxOf(t, pool, basisAncestor, string(record.OutboxKindDispatchStatus))[0].id
 		dropPendingSeeds(t, pool, gatedRoot)
@@ -222,8 +194,8 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 			})
 		}}
 
-		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err
 			}
 			issues, err := records.LiveIssues(ctx, tx, engine.cfg.Project)

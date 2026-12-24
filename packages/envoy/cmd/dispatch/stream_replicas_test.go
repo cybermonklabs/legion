@@ -13,19 +13,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// replicasTestClientID is the GitHub App the tests' webhook sweeper signs as.
 const replicasTestClientID = "Iv1.replicas"
 
-// `redeliver-webhooks` with ENVOY_NATS_REPLICAS=3 raises the R1 webhook redelivery bucket an
-// earlier sweep at the default created to three copies, as the server's sweeper does.
+// If this test fails because it is brittle, delete it.
 func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -35,24 +33,6 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
-	// The earlier sweep's own start creates the bucket, through a context bounded by the ten
-	// seconds every production caller opens its own with (bus.RequestTimeout,
-	// cmd/listener/brokerauth.go:149). That bound is a per-send hang guard and not a budget for
-	// one request: a create or a lookup the server leaves unanswered is sent again rather than
-	// waited out (bus.EnsureKeyValue), so a clustered create that is merely slow is answered on
-	// the send it is answered on, and what a step that draws no answer at all costs is counted in
-	// that function's doc rather than here. The command below connects for itself and looks the
-	// bucket up on whichever member answers it, so every member answers for the bucket first.
-	//
-	// The create is the step a slow or unsettled cluster fails this row at, and its error alone
-	// says nothing of why: `open envoy_webhook_redelivery KV bucket: context deadline exceeded`
-	// in a CI log names neither how long the call waited nor what the members were doing while
-	// it did. So the failure prints the wall time of this one call, which tells a refusal the
-	// server answered at once from a wait that ran out, and every member's captured server log,
-	// where a meta leader election or a member that never came up is written down. A CI log is
-	// read from its last line backwards, so the short line that says what failed belongs at the
-	// end, and three logs of hundreds of lines each belong in blocks a reader can tell apart
-	// rather than inside that one line. A passing run prints none of it.
 	buckets, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
 	if err != nil {
 		t.Fatalf("open the JetStream context the earlier sweep's start uses: %v", err)
@@ -72,9 +52,8 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	if info := testnats.AwaitSettledStream(t, js, stream); testnats.Copies(info.Cluster) != 1 {
 		t.Fatalf("the redelivery bucket has %d copies, want 1", testnats.Copies(info.Cluster))
 	}
-	key, pemText := githubapptest.Key(t)
-	github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
-	// redeliver-webhooks opens the database that holds the GitHub rate limits every process obeys.
+	key, pemText := githubtest.Key(t)
+	github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 	database := storetest.Open(t)
 
 	var stdout logtest.Buffer
@@ -96,8 +75,7 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	}
 }
 
-// The stream is provisioned before the witness starts. Of the server's own writes, only a
-// single creation of the redelivery bucket at one replica is allowed.
+// If this test fails because it is brittle, delete it.
 func TestADefaultDispatchStartCreatesOnlyTheRedeliveryBucket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

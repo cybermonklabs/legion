@@ -16,11 +16,11 @@ go_library(
 
 go_test(
     name = "oauthrefusal_test",
+    size = "small",  # keep
     srcs = [
         "oauthrefusal_test.go",
         "record_test.go",
     ],
-    tags = ["native-envoy-go"],
     deps = [
         ":oauthrefusal",
         "@org_golang_x_oauth2//:oauth2",

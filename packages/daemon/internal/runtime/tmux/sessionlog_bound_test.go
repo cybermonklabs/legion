@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 )
 
-// paneChoseMark is in every path these rows' pane user's helper answers, so a row picks out the
-// records that name one.
 const paneChoseMark = "pane-chose-"
 
-// recordsNaming is every record of logs, a JSON handler's output, that holds text, decoded.
 func recordsNaming(t *testing.T, logs, text string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -31,10 +28,8 @@ func recordsNaming(t *testing.T, logs, text string) []map[string]any {
 	return records
 }
 
-// A launch logs a bounded part of what the pane user's helper answers it: each path the helper
-// chose cut to paneuser.LineKept, the record naming the bytes cut, and, of what its search
-// skipped, the first paneuser.EntriesLogged entries and a count of the rest.
 func TestALaunchLogsABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	long := strings.Repeat("x", paneuser.LineKept)
 
@@ -102,24 +97,16 @@ func TestALaunchLogsABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
 	})
 }
 
-// A launch's failure that quotes what the pane user's helper answered carries at most
-// paneuser.LineKept bytes of it and names the bytes cut, since supervise logs a launch's failure
-// whole and keeps it as the claim's last start failure: the search's failure to look, the
-// directories the search says it looked in, which a session found nowhere names, the carry's
-// error, and the kind of a line out of the carry's order. Each is a megabyte, as a pane may write
-// it.
 func TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	wrote := paneChoseMark + strings.Repeat("Q", 1<<20)
 	searched := "/home/legion-pane/" + wrote
 	for _, row := range []struct {
-		name string
-		host *paneUserSessions
-		// carried is whether the launch resumes a session recorded before the deployment named a
-		// pane user, which it carries first, rather than one it knows by its id alone.
+		name    string
+		host    *paneUserSessions
 		carried bool
-		// quoted is how long the text the failure quotes is.
-		quoted int
+		quoted  int
 	}{
 		{"the search's failure to look", &paneUserSessions{find: func(paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
 			return paneuser.FindSessionAnswer{Error: wrote}

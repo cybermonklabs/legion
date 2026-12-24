@@ -3,6 +3,7 @@ title: Dispatch libraries
 parent: dispatch-server
 depends_on: [clock, weborigin]
 paths:
+  - packages/envoy/internal/dispatch/blockwire
   - packages/envoy/internal/dispatch/itemblocks
   - packages/envoy/internal/dispatch/rank
   - packages/envoy/internal/dispatch/bytelru
@@ -10,6 +11,7 @@ paths:
   - packages/envoy/internal/dispatch/memorybudget
   - packages/envoy/internal/dispatch/retry
   - packages/envoy/internal/dispatch/modelpace
+  - packages/envoy/internal/dispatch/modelrun
   - packages/envoy/internal/dispatch/prompttags
   - packages/envoy/internal/dispatch/writingcheck/plainwords
   - packages/envoy/dispatchwire

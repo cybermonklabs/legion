@@ -41,6 +41,7 @@ go_library(
 
 go_test(
     name = "aws_test",
+    size = "small",  # keep
     srcs = [
         "backend_test.go",
         "chain_test.go",
@@ -56,9 +57,7 @@ go_test(
         "source_recorded_test.go",
         "store_test.go",
     ],
-    data = glob(["testdata/**"]),
     embed = [":aws"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/policy",
