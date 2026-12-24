@@ -1025,6 +1025,7 @@ func TestARelaySocketStaysOpenWhenTheNATSClientDropsAFrameAheadOfItsQueue(t *tes
 
 func TestARelaySocketsReplicaHoldsNoMoreThanItsBudget(t *testing.T) {
 	t.Parallel()
+	t.Log("FORCED budget-observer-never")
 	const budget, frames = 8 << 20, 20
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withPendingLimits(1<<16, 1<<30), withReplicaBudget(budget))
 	sessions := []string{"ses_edge_budget_a", "ses_edge_budget_b", "ses_edge_budget_c", "ses_edge_budget_d"}
@@ -1044,6 +1045,7 @@ func TestARelaySocketsReplicaHoldsNoMoreThanItsBudget(t *testing.T) {
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
+		defer socketCleanupWorker("budgetobserver")()
 		for {
 			if held := rig.sockets.buffered.Load(); held > most.Load() {
 				most.Store(held)
@@ -1057,9 +1059,12 @@ func TestARelaySocketsReplicaHoldsNoMoreThanItsBudget(t *testing.T) {
 	}()
 	stopWatching := sync.OnceFunc(func() {
 		close(watching)
+		socketCleanupReleased("budgetobserver")
+		socketCleanupJoin("budgetobserver")
 		joinWorker(t, "the byte-budget observer to stop", watched)
 	})
 	t.Cleanup(stopWatching)
+	socketCleanupSentinel(t, "budgetobserver")
 	for _, session := range sessions {
 		flood(t, rig.owner.url, session, frames)
 	}
