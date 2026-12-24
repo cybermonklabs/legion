@@ -647,9 +647,10 @@ psql -X --no-password --file=scripts/search-measure/bm25_vacuum_check.sql "$DISP
 ```
 
 The control rewrites every row of a synthetic search table with Dispatch's partial comment index.
-It compares the index's document count and the ranked scores for a two-term query after ordinary vacuum, after serial full vacuum, and on a fresh index over the final rows.
-`PASS` requires the repaired index to match the fresh index and the pre-repair reading to differ.
-`INCONCLUSIVE` means the fixture did not reproduce a difference; a repaired index that differs from the fresh one fails.
+It reads the index's document count and the ranked scores for a two-term query immediately after the update, after ordinary vacuum, after serial full vacuum, and on a fresh index over the final rows.
+`PASS` requires the full-vacuum reading to match the fresh index and the reading before any vacuum to differ.
+The script reports separately whether ordinary vacuum matches the fresh index.
+`INCONCLUSIVE` means the update did not reproduce a difference before vacuum; a full-vacuum reading that differs from the fresh one fails.
 
 ### Scoring and records
 

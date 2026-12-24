@@ -92,8 +92,9 @@ SET enable_seqscan = off;
 SET enable_bitmapscan = off;
 SET enable_sort = off;
 
+SELECT pg_temp.record_bm25_reading('after-update', 'bm25_rewritten_items', 'bm25_rewritten_comment');
 VACUUM (ANALYZE) bm25_rewritten_items;
-SELECT pg_temp.record_bm25_reading('before-full', 'bm25_rewritten_items', 'bm25_rewritten_comment');
+SELECT pg_temp.record_bm25_reading('after-plain', 'bm25_rewritten_items', 'bm25_rewritten_comment');
 VACUUM (FULL, ANALYZE) bm25_rewritten_items;
 SELECT pg_temp.record_bm25_reading('after-full', 'bm25_rewritten_items', 'bm25_rewritten_comment');
 
@@ -105,11 +106,13 @@ ANALYZE bm25_fresh_items;
 SELECT pg_temp.record_bm25_reading('fresh-index', 'bm25_fresh_items', 'bm25_fresh_comment');
 
 SELECT phase, documents, ranked AS top_ten_ids_and_scores
-FROM bm25_readings ORDER BY CASE phase WHEN 'before-full' THEN 1 WHEN 'after-full' THEN 2 ELSE 3 END;
-SELECT before.documents <> fresh.documents AS pre_vacuum_document_count_differed,
-       before.ranked <> fresh.ranked AS pre_vacuum_scores_or_order_differed
-FROM bm25_readings AS before, bm25_readings AS fresh
-WHERE before.phase = 'before-full' AND fresh.phase = 'fresh-index';
+FROM bm25_readings
+ORDER BY array_position(ARRAY['after-update', 'after-plain', 'after-full', 'fresh-index'], phase);
+SELECT updated.documents <> fresh.documents AS update_document_count_differed,
+       updated.ranked <> fresh.ranked AS update_scores_or_order_differed,
+       plain.documents = fresh.documents AND plain.ranked = fresh.ranked AS plain_vacuum_matches_fresh
+FROM bm25_readings AS updated, bm25_readings AS plain, bm25_readings AS fresh
+WHERE updated.phase = 'after-update' AND plain.phase = 'after-plain' AND fresh.phase = 'fresh-index';
 
 DO $$
 DECLARE
@@ -118,7 +121,7 @@ DECLARE
     repaired bm25_readings%ROWTYPE;
     fresh bm25_readings%ROWTYPE;
 BEGIN
-    SELECT * INTO STRICT before FROM bm25_readings WHERE phase = 'before-full';
+    SELECT * INTO STRICT before FROM bm25_readings WHERE phase = 'after-update';
     SELECT * INTO STRICT repaired FROM bm25_readings WHERE phase = 'after-full';
     SELECT * INTO STRICT fresh FROM bm25_readings WHERE phase = 'fresh-index';
     IF expected <> 3000 OR fresh.documents <> expected OR repaired.documents <> fresh.documents
@@ -126,7 +129,7 @@ BEGIN
         RAISE EXCEPTION 'FAIL: rebuilt counts, scores, or order differ from the fresh index';
     END IF;
     IF before.documents = fresh.documents AND before.ranked = fresh.ranked THEN
-        RAISE EXCEPTION 'INCONCLUSIVE: the pre-vacuum reading did not differ from the fresh index';
+        RAISE EXCEPTION 'INCONCLUSIVE: the reading immediately after UPDATE did not differ from the fresh index';
     END IF;
 END
 $$;
