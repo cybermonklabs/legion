@@ -462,6 +462,20 @@ private theorem parentSetupKeepsDrain (s : RuleRunner.State) (f : TimedFleet.Sta
     cases setup <;> cases kind <;> exact ⟨rfl, rfl⟩
   · rfl
 
+theorem parentRecordedOrdinaryRows (merge : OpaqueMerge.State) :
+    (parentRecorded merge).native.drain.rows 0 = (lateReverseTapeState merge 19).native.drain.rows 0 := by
+  let rows (d : NativeDrain.State) := d.rows 0
+  calc
+    _ = rows (parentQueued merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.commit overdue))
+    _ = rows (childDue merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.enqueue overdue))
+    _ = rows (childEligible merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .tick)
+    _ = rows (withDest merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.mark childKey))
+    _ = rows (withChild merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.create 2))
+    _ = rows (currentRoot merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.create 1))
+    _ = _ := rfl
+
+#print axioms parentRecordedOrdinaryRows
+
 private theorem bootedParentOldRows (merge : OpaqueMerge.State) :
     (bootedFirstExecutableParent merge).native.drain.rows 0 = (lateReverseTapeState merge 19).native.drain.rows 0 := by
   let rows (d : NativeDrain.State) := d.rows 0
@@ -470,13 +484,7 @@ private theorem bootedParentOldRows (merge : OpaqueMerge.State) :
     _ = rows (bootedFence merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .move)
     _ = rows (bootedAway merge).native.drain := rfl
     _ = rows (parentRecorded merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .move)
-    _ = rows (parentQueued merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.commit overdue))
-    _ = rows (childDue merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.enqueue overdue))
-    _ = rows (childEligible merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ .tick)
-    _ = rows (withDest merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.mark childKey))
-    _ = rows (withChild merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.create 2))
-    _ = rows (currentRoot merge).native.drain := congrArg rows (parentSetupKeepsDrain _ _ (.create 1))
-    _ = _ := rfl
+    _ = _ := parentRecordedOrdinaryRows merge
 
 def completeParentOldEffect (s : RuleRunner.State) (address : NativeDrain.Addr) : RuleRunner.State :=
   {s with native := {s.native with drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose address .completed)}}
