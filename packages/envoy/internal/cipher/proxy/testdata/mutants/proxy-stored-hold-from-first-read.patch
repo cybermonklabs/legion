@@ -1,21 +1,19 @@
-# proxy-stored-hold-from-first-read: a read of a grant's values leaves the time its hold runs from
-# at the first read, so once ten minutes have passed every call reads the grant again.
+# proxy-stored-hold-from-first-read: a refreshed generation keeps the first read's timestamp, so
+# every request after the first ten minutes rereads the grant.
 # must fail: TestAStoredValueIsReadAgainWithinTenMinutes
 # Applied with patch -p1 from a copy.
 
-diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
---- a/packages/envoy/internal/cipher/proxy/bound.go
-+++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -147,7 +147,11 @@
- 	if g.drops != drops {
+diff --git a/packages/envoy/internal/cipher/proxy/value_cache.go b/packages/envoy/internal/cipher/proxy/value_cache.go
+--- a/packages/envoy/internal/cipher/proxy/value_cache.go
++++ b/packages/envoy/internal/cipher/proxy/value_cache.go
+@@ -257,7 +257,10 @@
+ 	if g.gone || g.drops != drops {
  		return
  	}
--	g.values, g.version, g.keptAt, g.readAt = values, version, drops, readAt
-+	// MUTANT: the hold runs from the first read alone.
-+	if g.readAt.IsZero() {
-+		g.readAt = readAt
++	if g.acquired {
++		readAt = g.readAt
 +	}
-+	g.values, g.version, g.keptAt = values, version, drops
- }
- 
- // forget drops what the last read answered once the read that was to replace it failed. That
+ 	g.values, g.version, g.keptAt, g.readAt, g.minted = values, version, drops, readAt, minted
+ 	g.acquired = true
+ 	c.countLocked(g, true)
+ 	c.entries.Set(c.count)

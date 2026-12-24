@@ -1,0 +1,5 @@
+kind: Fixed
+body: A bucket read or JetStream request whose connection dropped before its watch was read now answers the loss at the drop, rather than waiting out its own bound, when nats.go's report of the drop had not yet ended the connection's life, and when it was the first such call on its connection.
+time: 2026-12-15T22:55:06Z
+custom:
+    Issue: pr9755

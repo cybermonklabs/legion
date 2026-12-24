@@ -131,8 +131,7 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateEvents)
 
 // commentStateEvents is the read of the state events of the comment whose id the expression id
-// gives (postEvents), for the anchors of a comment at a cut (anchorsAroundTheCut) and for the two
-// tests of CommentCreatedAndUnchanged.
+// gives (postEvents), for the anchors of a comment at a cut (anchorsAroundTheCut).
 func commentStateEvents(id string) string { return postEvents(id, commentStateList) }
 
 // anchorsAroundTheCut is the two lateral reads of an item's anchor that the statements of an
@@ -251,45 +250,6 @@ func commentsShadow(cut string) string {
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
-// CommentCreatedAndUnchanged is the select of one row of two booleans, the tests at the cut cut (a
-// timestamptz literal) of the events of the comment whose present row the alias comment names. A
-// reader that takes a comment's present row at the cut joins it laterally beside that row (api's
-// searchAsOfMeaningBody), where the comments shadow reads the comment's events for each comment
-// it holds:
-//
-//   - created: an event that creates the comment (commentCreatedTypes) began at or before the
-//     cut, the shadow's own test of a comment at the cut (commentsShadow's created). It is false
-//     for a comment with no such event.
-//   - unchanged: nothing the shadow reads from the comment's events changed after the cut: every
-//     state event of the comment (commentStateTypes) began at or before the cut, and one of them
-//     creates it, which the shadow requires of a comment at the cut. It is false for a comment
-//     with no state event, which the shadow holds at no cut. Where it holds, created holds too.
-//
-// Those are all the inputs the shadow reads of one comment beside its row. With no state event
-// after the cut, the newest state event at the cut (p) is the comment's newest of all, so each
-// column the shadow takes from a payload is that event's; no edit or delete is after the cut (f,
-// commentRewriteTypes being state types), so the body at the cut is the row's (postBodyAtCut) and
-// neither post_body_history, the history's start in schema_migrations nor the count of earlier
-// edits is read; and every other column is the row's own. That newest payload is not the whole
-// present row: two writes change a comment's anchor with no event
-// (CommentAnchorsOrphanedNotGivenStatement, CommentAnchorBlocksNotGivenStatement). So a reader
-// that takes a column of the present row in place of the shadow's where unchanged holds says why
-// that column is the newest payload's (api's searchAsOfMeaningCommentEditedAt).
-//
-// It reads the comment's state events through commentStateEvents, one probe of
-// events_comment_state by the comment's id, which answers both booleans, where the shadow reads
-// that index three times, and once more for the body that an edit after the cut replaced. It tests
-// each event's time outside that read (ownEvents says why), inside the aggregate, with bool_or and
-// bool_and, never as max(created_at) against the cut: PostgreSQL answers a max alone from
-// events_created_at, read from the newest event of the whole log down until one of the post's. An
-// aggregate with no group by answers one row, of no event as of many, so a lateral join of it
-// keeps each comment, and the reader tests created.
-func CommentCreatedAndUnchanged(comment, cut string) string {
-	return `select coalesce(bool_or(r.type in ` + commentCreatedList + ` and r.created_at <= ` + cut + `), false) as created,
-                         coalesce(bool_and(r.created_at <= ` + cut + `) and bool_or(r.type in ` + commentCreatedList + `), false) as unchanged
-                    from (` + commentStateEvents(comment+".id") + `) r`
-}
-
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
 // message.answered for a reply) began at or before the cut. A message's created_at is the
 // creating transaction's now(), read before its insert (api/messages.go, message_delivery.go) or
@@ -344,10 +304,11 @@ func messagesShadow(cut string) string {
 // the creating event of the reply that answered it at the cut (state sent, as the callback
 // writes it, api/comment_delivery.go), and the columns its send wrote with that state
 // (envelope_id, resolve_error) are the row's, which nothing writes again once the attempt is
-// settled. An attempt no event at the cut dates holds a state the records cannot give (reason E):
-// its state is the empty string and every column a send writes is its default (delivery the
-// empty string; session_id, envelope_id, error, resolve_error and reply_id null; duplicate
-// false). claimed_at is a sender's lease, which no record dates; it is null.
+// settled, as is requested_by, which the Retry that opened or resumed it wrote. An attempt no
+// event at the cut dates holds a state the records cannot give (reason E): its state is the empty
+// string and every column a send or a Retry writes is its default (delivery the empty string;
+// session_id, envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
+// claimed_at is a sender's lease, which no record dates; it is null.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -365,7 +326,8 @@ func commentDeliveriesShadow(cut string) string {
 			when r.id is not null then (r.payload->>'reply_id')::uuid end as reply_id,
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
-		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate
+		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
+		case when r.id is not null or y.id is not null then d.requested_by end as requested_by
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

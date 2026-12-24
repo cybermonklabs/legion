@@ -1,38 +1,18 @@
-/**
- * The component the router draws for each RouteId of route-data.ts (`ROUTE_COMPONENTS`): an eager
- * entry's page is a static import, and a lazy entry's is a `lazy` component over its loader in
- * `ROUTE_LOADERS`, the one dynamic import of that page. Vite splits a chunk at a dynamic import
- * whose specifier is a string literal, so each loader writes its module's path out: an import
- * built from the entry's `module` would make Vite glob the directory and change the chunks. One
- * map over `ROUTE_LOADERS` makes every lazy component, so two lazy routes can be swapped only in
- * `ROUTE_LOADERS`, where row T6 of route-table.test.ts catches it.
- */
 import { type ComponentType, type FunctionComponent, lazy } from "react";
+import { matchRoutes } from "react-router-dom";
 
 import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { InboxPage } from "./inbox-page";
-import type { ROUTES, RouteEntry, RouteId } from "./route-data";
+import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 
 type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
 
-/**
- * A route's component; the router passes each its own entry as `route`. A page that reads the
- * entry takes `{ route }`, as RouteRedirect does. Any other page is a function component that
- * requires no prop and ignores it: tsc refuses `{ route }` to one whose props are all optional
- * and none of them `route`, as NotFoundPage's are (TS2559), so the second member holds it.
- */
 type RouteComponent = ComponentType<{ route: RouteEntry }> | FunctionComponent;
 
-/**
- * Each lazy entry's loader: the dynamic import of its `module`, resolving to its export
- * `component`, so Rollup still tree-shakes the module's other exports. tsc refuses a lazy id with
- * no loader and a loader for any other key.
- */
 export const ROUTE_LOADERS = {
-  answers: () => import("./features/answers/AnswersPage").then((module) => module.AnswersPage),
   "unsent-edits": () =>
     import("./features/kept-edits/KeptEditsPage").then((module) => module.KeptEditsPage),
   agents: () => import("./features/agents/AgentsPage").then((module) => module.AgentsPage),
@@ -53,24 +33,74 @@ export const ROUTE_LOADERS = {
     import("./features/document/DocumentPage").then((module) => module.DocumentPage),
   settings: () => import("./features/settings/SettingsPage").then((module) => module.SettingsPage),
   delivery: () => import("./features/delivery/DeliveryPage").then((module) => module.DeliveryPage),
-  pipeline: () => import("./features/delivery/PipelinePage").then((module) => module.PipelinePage),
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
 
-const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
-  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, RouteComponent] => [
+interface PreloadableRoute {
+  readonly component: RouteComponent;
+  readonly preload: () => Promise<RouteComponent>;
+}
+
+export function preloadableLazy(load: () => Promise<RouteComponent>): PreloadableRoute {
+  let loading: Promise<RouteComponent> | undefined;
+  let loaded: RouteComponent | undefined;
+  const preload = (): Promise<RouteComponent> => {
+    if (loading === undefined) {
+      loading = load();
+      loading.then(
+        (page) => {
+          loaded = page;
+        },
+        () => undefined
+      );
+    }
+    return loading;
+  };
+  const component = lazy(() => {
+    const page = loaded;
+    if (page === undefined) return preload().then((module) => ({ default: module }));
+    const answered = {
+      // biome-ignore lint/suspicious/noThenProperty: a thenable is what `lazy` reads, and one that answers inside `then` is what lets it draw the loaded page in the same render.
+      then: (onLoaded: (module: { default: RouteComponent }) => void) =>
+        onLoaded({ default: page }),
+    };
+    return answered as unknown as Promise<{ default: RouteComponent }>;
+  });
+  return { component, preload };
+}
+
+const LAZY_ROUTES = Object.fromEntries(
+  (Object.keys(ROUTE_LOADERS) as LazyRouteId[]).map((id): [LazyRouteId, PreloadableRoute] => [
     id,
-    lazy(() => ROUTE_LOADERS[id]().then((component) => ({ default: component }))),
+    preloadableLazy(() => ROUTE_LOADERS[id]()),
   ])
+) as { [K in LazyRouteId]: PreloadableRoute };
+
+const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
+  (Object.keys(LAZY_ROUTES) as LazyRouteId[]).map((id) => [id, LAZY_ROUTES[id].component])
 ) as { [K in LazyRouteId]: RouteComponent };
 
-/**
- * The component the router draws for each entry of ROUTES; tsc refuses an id with no component.
- * Each path of one entry draws this one component, so a change between two of its paths keeps
- * the page mounted.
- */
+function isLazyRoute(id: string): id is LazyRouteId {
+  return Object.hasOwn(LAZY_ROUTES, id);
+}
+
+const ROUTE_PATHS = ROUTES.flatMap((entry) =>
+  entry.paths.map((path) => ({ id: entry.id, markdown: "markdown" in entry, path }))
+);
+
+export function routeAt(pathname: string): { id: string; markdown: boolean } | undefined {
+  return matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route;
+}
+
+export function preloadRoute(
+  route: { id: string } | undefined
+): Promise<RouteComponent> | undefined {
+  return route !== undefined && isLazyRoute(route.id) ? LAZY_ROUTES[route.id].preload() : undefined;
+}
+
 export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {
   inbox: InboxPage,
+  answers: RouteRedirect,
   replies: RouteRedirect,
   "agent-live": LiveViewRoute,
   "machine-login": MachineLoginRoute,

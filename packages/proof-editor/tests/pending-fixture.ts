@@ -1,11 +1,3 @@
-/**
- * What the pending-edit store's suites build their documents, frames and stores with: this
- * package's (`pending-edits.test.ts`, `pending-sync.test.ts`) and Dispatch's web suites of the
- * transport, which read it through `@legion/proof-editor/testing`. A file that opens a store
- * through it runs over an IndexedDB of its runner's (`./fake-indexeddb.ts` here, the web app's
- * test setup there).
- */
-
 import * as Y from "yjs";
 
 import {
@@ -18,8 +10,6 @@ import {
 import { type PendingState, type PendingSync, startPendingSync } from "../src/pending-sync";
 import { putOldFormRow, storedRowsOf } from "./pending-raw";
 
-// The frames a Hocuspocus peer exchanges: the document name, a message tag, then the message.
-// Built by hand here so the expected bytes never come from the code under test.
 function varUint(value: number): number[] {
   const bytes: number[] = [];
   let rest = value;
@@ -45,8 +35,9 @@ export const syncStep1Frame = (stateVector: Uint8Array, name: string) =>
 export const syncStatusFrame = (applied: boolean, name = NAME) => frame(name, [8, applied ? 1 : 0]);
 export const authenticatedFrame = (scope: string, name: string) =>
   frame(name, [2, 2], varBytes(new TextEncoder().encode(scope)));
-/** An awareness frame naming no client, as a room no other peer is in sends it. */
 export const awarenessFrame = (name: string) => frame(name, [1], varBytes(Uint8Array.of(0)));
+export const statelessFrame = (payload: string, name: string) =>
+  frame(name, [5], varBytes(new TextEncoder().encode(payload)));
 
 let next = 0;
 export function artifactId(): string {
@@ -56,7 +47,6 @@ export function artifactId(): string {
 
 const openStores: PendingEdits[] = [];
 
-/** Closes every store `storeFor` opened; a test file runs it after each test. */
 export function closeStores(): void {
   for (const store of openStores.splice(0)) {
     store.close();
@@ -77,20 +67,32 @@ export async function storeFor(
   return store;
 }
 
-/** The key of every row a document's rows hold, in either form and whatever its state, as stored,
- *  in key order: read below the store, so a row the store keeps but never restores counts too. */
 export async function rowsOf(artifact: string): Promise<PendingKey[]> {
   return (await storedRowsOf(artifact)).map(
     (row) => [row.artifactId, row.clientId, row.seq] as PendingKey
   );
 }
 
-/** Stands in for the provider: updates it applies from the server carry it as their origin. */
+export async function storedRow(
+  artifact: string,
+  clientId: number,
+  update: Uint8Array
+): Promise<PendingKey> {
+  const row = (await storeFor(artifact, clientId)).record(update);
+  await row.written;
+  return newFormKey(artifact, clientId, row.seq);
+}
+
+export function sortedKeys(keys: readonly (PendingKey | undefined)[]): (PendingKey | undefined)[] {
+  return [...keys].sort(
+    (left, right) => (left?.[1] ?? 0) - (right?.[1] ?? 0) || (left?.[2] ?? 0) - (right?.[2] ?? 0)
+  );
+}
+
 export const SERVER = { server: true };
 
 const startedSyncs: PendingSync[] = [];
 
-/** Destroys every sync `scripted` started; a test file runs it after each test. */
 export function destroySyncs(): void {
   for (const sync of startedSyncs.splice(0)) {
     sync.destroy();
@@ -100,16 +102,12 @@ export function destroySyncs(): void {
 export interface Scripted {
   artifact: string;
   doc: Y.Doc;
+  sent: Uint8Array[];
   states: PendingState[];
   sync: PendingSync;
-  /** Types `text` at the end of the document's paragraph, as a local edit, and returns its update. */
   type(text: string): Uint8Array;
 }
 
-/**
- * A `startPendingSync` over a fresh document and its store. `wrapStore` stands in for the store
- * with one that changes how it behaves, given the real store of the document's client.
- */
 export async function scripted(
   artifact = artifactId(),
   seed?: Uint8Array,
@@ -120,17 +118,21 @@ export async function scripted(
     Y.applyUpdate(doc, seed, SERVER);
   }
   const store = wrapStore(await storeFor(artifact, doc.clientID));
+  const sent: Uint8Array[] = [];
   const states: PendingState[] = [];
   const sync = startPendingSync({
+    artifactId: artifact,
     doc,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
     store: Promise.resolve(store),
   });
   startedSyncs.push(sync);
   return {
     artifact,
     doc,
+    sent,
     states,
     sync,
     type(text) {
@@ -149,7 +151,6 @@ export async function scripted(
   };
 }
 
-/** The updates a browser that applied `server` emits for each of `changes`, made in turn. */
 function changesOf(
   server: Y.Doc,
   changes: readonly ((browser: Y.Doc) => void)[]
@@ -173,12 +174,6 @@ function changesOf(
   return { clientId: browser.clientID, updates };
 }
 
-/**
- * A browser of an earlier page load: it applied `server`, made each of `changes` in turn, and kept
- * each as a row of its own, as the edits of one page load are kept. The rows name `deleteCount`,
- * the count of the document's deletes that page load's connection carried, and none when it is
- * undefined, and what `writer` records.
- */
 export async function savedChangesAt(
   deleteCount: number | undefined,
   artifact: string,
@@ -188,7 +183,6 @@ export async function savedChangesAt(
   return savedChangesBy(deleteCount, undefined, artifact, server, ...changes);
 }
 
-/** `savedChangesAt` for a page load that recorded what `writer` names on each row. */
 export async function savedChangesBy(
   deleteCount: number | undefined,
   writer: RowWriter | undefined,
@@ -207,7 +201,6 @@ export async function savedChangesBy(
   return saved;
 }
 
-/** `savedChangesAt` for a page load whose connection carried no count. */
 export function savedChanges(
   artifact: string,
   server: Y.Doc,
@@ -216,10 +209,6 @@ export function savedChanges(
   return savedChangesAt(undefined, artifact, server, ...changes);
 }
 
-/**
- * A browser of an earlier page load: it applied `server`, typed `text`, and kept the edit, at the
- * count `deleteCount` of the document's deletes its connection carried, none when it is undefined.
- */
 export async function savedEdit(
   artifact: string,
   server: Y.Doc,
@@ -235,11 +224,6 @@ export async function savedEdit(
   return saved.update;
 }
 
-/**
- * A tab of legion-envoy-v36.7.0 that applied `server`, made each of `changes` in turn, and kept
- * each as a row of its own in that build's form: keyed by the document's id, with no count, no
- * login and no name (`./pending-raw.ts`).
- */
 export async function savedOldFormChanges(
   artifact: string,
   server: Y.Doc,
@@ -255,7 +239,6 @@ export async function savedOldFormChanges(
   return saved;
 }
 
-/** A server document holding one heading whose `id` is empty, as the server writes a heading. */
 export function serverWithHeading(clientId: number): Y.Doc {
   const server = new Y.Doc();
   server.clientID = clientId;
@@ -266,7 +249,6 @@ export function serverWithHeading(clientId: number): Y.Doc {
   return server;
 }
 
-/** Stamps the heading's id from its text, as the editor's heading-id plugin does on every load. */
 export function stampHeadingId(doc: Y.Doc): void {
   const heading = doc.getXmlFragment("prosemirror").get(0);
   if (!(heading instanceof Y.XmlElement)) {
@@ -275,14 +257,12 @@ export function stampHeadingId(doc: Y.Doc): void {
   heading.setAttribute("id", "plan");
 }
 
-/** Types a paragraph after the heading, as a person does in a writable document. */
 export function typeParagraph(doc: Y.Doc): void {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [new Y.XmlText("Typed.")]);
   doc.getXmlFragment("prosemirror").insert(1, [paragraph]);
 }
 
-/** The text of the document's first paragraph, where these tests type. */
 export function paragraphText(doc: Y.Doc): Y.XmlText {
   const paragraph = doc.getXmlFragment("prosemirror").get(0);
   const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
@@ -292,7 +272,6 @@ export function paragraphText(doc: Y.Doc): Y.XmlText {
   return text;
 }
 
-/** Types `text` at the end of the first paragraph, opening one in an empty document. */
 export function typeInto(doc: Y.Doc, text: string): void {
   const fragment = doc.getXmlFragment("prosemirror");
   if (fragment.length === 0) {
@@ -305,10 +284,46 @@ export function typeInto(doc: Y.Doc, text: string): void {
   typed.insert(typed.length, text);
 }
 
-/** A server document holding one paragraph of `text`. */
 export function serverWith(text: string, clientId: number): Y.Doc {
   const server = new Y.Doc();
   server.clientID = clientId;
   typeInto(server, text);
   return server;
+}
+
+export function browserDoc(clientId: number, base: Y.Doc): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(base), SERVER);
+  return doc;
+}
+
+export function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
+  let update: Uint8Array | undefined;
+  const capture = (emitted: Uint8Array) => {
+    update = emitted;
+  };
+  doc.on("update", capture);
+  doc.transact(() => change(doc));
+  doc.off("update", capture);
+  if (update === undefined) {
+    throw new Error("a local change emits an update");
+  }
+  return update;
+}
+
+export function appendParagraph(doc: Y.Doc, text: string): void {
+  const fragment = doc.getXmlFragment("prosemirror");
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  fragment.insert(fragment.length, [paragraph]);
+}
+
+export function carries(update: Uint8Array, client: number, clock = 0): boolean {
+  return Y.decodeUpdate(update).structs.some(
+    (struct) =>
+      !(struct instanceof Y.Skip) &&
+      struct.id.client === client &&
+      struct.id.clock + struct.length > clock
+  );
 }

@@ -30,7 +30,6 @@ It asks the driver's `gh` which account it acts as, through GraphQL's `viewer` w
 an App installation token answers `viewer` with the App's bot login, where REST's `GET /user` refuses one (403, "Resource not accessible by integration").
 Unless the answer is `sjawhar-agent[bot]` it fails the check in one line:
 the account it found ("no account" when `gh` gave none, and why when it gave no answer within the probe's 60 s), the requirement (the operator's own Oh My Pi session, not a Legion pane, or a Legion issue pod with `LEGION_E2E_PROOF_HUMAN_SECRET` naming the proof human's broker proxy profile, with no personal `GH_TOKEN` in its environment), and whatever `gh` wrote to stderr, where the shim names an inherited `GH_TOKEN`.
-`lib/proof-human.test.ts` drives the check against a fake `gh` (`bun test scripts/e2e/lib`, which CI runs).
 
 `read_app_logins` proves the run's two role Apps against GitHub and reads the bot login of each, as GitHub names it today, and every check that names an App compares with it:
 no script carries an App's name or id, so an App renamed on GitHub changes what the run reads and no line of it, and a name another App takes over later is never mistaken for Legion's.
@@ -41,8 +40,7 @@ a GitHub that never answered, an answer that is not 2xx (GitHub's 401 for a toke
 A stage proof calls it once in `prerequisites`, after `require_app_inputs` and `write_github_apps` and before its first write anywhere and any check that needs a login.
 `role_app ROLE` then prints the login of the App it gives a role by its name alone (the implement App's for the implementer and the merger, the review App's for every other name, the controller's included), as REST and git name it;
 it fails, saying so, when `read_app_logins` has not run.
-A role of the deployment, which acts as the App its `github_app` names, and a role of an issue's plan, which acts as the App of its type, are names it does not read.
-`lib/app-logins.test.ts` runs the helper against a stand-in GitHub, and `lib/github-apps.test.ts` runs the input checks over the same stand-in.
+A role of an issue's plan, which acts as the App of its type, is a name it does not read.
 
 Every wait for an issue to reach one phase is `wait_for_phase ISSUE PHASE [SECONDS]`:
 `phase_seconds` (600 s, the proof's budget for an agent's turn), unless the phase's worker runs a whole loop and the caller passes its own bound:
@@ -50,14 +48,14 @@ planning, whose planner runs its gap analyst and its plan-review rounds, which h
 `wait_for_architect ISSUE` and so `architect_registers_gate` require that architect to be live.
 
 The handoff checks read the daemon's phase record (the `phases` table joined to `issues`, and the same row as `legion state --json` shows it under `.workers[ROLE]`), not the ids of the facts it processed, so they hold whatever format a handoff event id takes.
-A role's completion of a file-backed phase (planning, implementing, testing, reviewing) names the Dispatch handoff record it wrote with `dispatch handoff-write` (`handoffRecord`:
-its id and version) and the head that record's body names under `head` (`handoff_commit`:
-the head the work it reports was done against, which for the implementer in implementing the `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`, and for retro and the merger the commit the workspace stands on).
+A role's completion of a file-backed phase (planning, implementing, testing, reviewing) carries its handoff report, which the daemon writes as the Dispatch handoff record as itself (`legion-daemon:<project>`, on its broker token), naming the session the role's claim registered as the record's `step_session` (`handoffRecord`:
+its id and version), and the head that report names under `head` (`handoff_commit`:
+the head the work it reports was done against, which for the implementer in implementing the `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`).
+The merger's report names the pull request head GitHub merged, not the workspace head.
 The daemon empties both when a transition starts that role on a new phase (`clearHandoff`, `packages/daemon/internal/workflow/effects_handoffs.go`).
-On an issue with no plan rows, the implementer's `rounds` counts the review rounds that requested changes.
-An issue with plan rows counts them on its task (`plan_tasks.rounds`).
+A round is the count of the move back `reviewing-implementing` (`review_round`): on the implementer's phases row for an issue with no plan rows, and on its task (`plan_tasks.backward_moves`) for one with plan rows.
 Read right after the transition a completion caused, a role's handoff is that phase's own:
 `assert_round_handoff ISSUE ROUND` (testing reached on the implementer's completion of that round;
 in the default steps, implementing moves to testing only on it), `assert_handoff_record ISSUE ROLE PHASE ROUND` (Dispatch's `GET /api/v1/handoffs/<id>` holds the record as the issue's handoff of the role's word
-— `plan`, `implement`, `test`, `review` — at the version named, written by the session the role's claim registered;
+— `plan`, `implement`, `test`, `review` — at the version named, written by the session `legion-daemon:$project`, the daemon of the run's project, with `step_session` the session the role's claim registered;
 for the implementer, its commit is authored and committed by its own App, read with `workspace_jj`).

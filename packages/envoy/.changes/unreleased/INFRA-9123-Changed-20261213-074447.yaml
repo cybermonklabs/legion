@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A search at a past time (`as_of`) finds comments and documents by their words alone. Their
+  keyword legs are unchanged, and their meaning arms no longer run at a cut, so their hits carry no
+  own-window meaning score and no `block_id`. A search at a cut whose `kind` names only comments,
+  documents or both runs its keyword statement alone: it takes no meaning slot, makes no embedding
+  call and answers with no `degraded` marker, even where no embedder is configured. Issues, asks
+  and messages at a past time still match by their words and by meaning. A search of the present
+  is unchanged. `embeddings_cosine` stays built and maintained, since an earlier build serving
+  beside this one during a roll still runs the past-time comment and document meaning arms. The
+  descriptions of `GET /api/v1/search`, `GET /api/v1/search/results` and
+  `GET /api/v2/search-results` say so, and no request or response shape changed.
+time: 2026-12-13T07:44:47Z
+custom:
+    Issue: INFRA-9123

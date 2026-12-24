@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# The program of a with_tools_test (bazel/tools/defs.bzl): resolve tool_attributes' runfiles, then
-# replace this process with the wrapped test, LEGION_WRAPPED_TEST, run with this target's args.
 set -euo pipefail
 
 runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
@@ -18,7 +16,6 @@ if [ -n "${LEGION_TOOL_PATH:-}" ]; then
   for tool in "${tools[@]}"; do
     file=$(resolve "$tool")
     first+="${file%/*}:"
-    # A host GOROOT from --test_env must not redirect the declared SDK's go.
     if [ "${file##*/}" = go ]; then
       real=$(readlink -f "$file")
       export GOROOT=${real%/bin/go}
@@ -36,11 +33,6 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
 done
 
 if [ -n "${LEGION_GO_PROXY:-}" ]; then
-  # The go tool's one module source, the declared tree of bazel/go/module_proxy.bzl, whose bytes
-  # are the ones go.sum pins (so no checksum database is asked), and caches of this test's own:
-  # a host GOMODCACHE, GOCACHE, GOPATH, GOPROXY, GOFLAGS, GOWORK or go env file, and a go.mod that
-  # asks for another toolchain, reach nothing. GOWORK is reset to finding the go.work above the
-  # working directory, which a test may still name itself.
   tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
   export GOPROXY="file://$LEGION_GO_PROXY" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
@@ -49,21 +41,11 @@ if [ -n "${LEGION_GO_PROXY:-}" ]; then
 fi
 
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
-  # The source_tree tool: the files this target declares, copied out of the runfiles' main tree as
-  # real files (links dereferenced, as bazel/sh/harness.sh copies a harness's tree), the tree a go
-  # command builds, lists or vets in place of the live checkout. testcheckout.Find and
-  # bazel/sh/checkout.sh read LEGION_TEST_CHECKOUT; a copy of the test binary the test starts
-  # inherits it. A file the target does not declare is not in the tree.
   tree=${TEST_TMPDIR:?the source tree is copied under bazel test, which sets TEST_TMPDIR}/checkout
   mkdir -p "$tree"
   cp -RL "$runfiles/_main/." "$tree/"
   export LEGION_TEST_CHECKOUT=$tree
   if [ "$LEGION_SOURCE_TREE" = git ]; then
-    # The source_tree_git tool: the same tree as a git repository of one commit, made with a fixed
-    # author, committer and date, so its id is a function of the declared files alone. A test that
-    # stamps a build with `git rev-parse HEAD` of the checkout, or reads its status, reads this
-    # commit; the history a test of other commits needs is not in it. node_modules, which
-    # bun_checkout publishes below, is excluded.
     (
       cd "$tree"
       export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=source-tree \
@@ -80,10 +62,6 @@ if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
 fi
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
-  # The checkout this test reads: the source tree above where the target names source_tree, else
-  # the one its runfiles link to (.bazelversion among them). The same publisher a workflow step
-  # runs as `bazel run //bazel/tools:publish_bun_checkout` publishes missing members and verifies
-  # an existing install before the test runs.
   if [ -n "${LEGION_TEST_CHECKOUT:-}" ]; then
     root=$LEGION_TEST_CHECKOUT
   else
@@ -94,7 +72,26 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi
 
-# exec keeps this process's environment (XML_OUTPUT_FILE, the test.log on standard output and
-# --test_env's variables) and its working directory, so the wrapped test runs as Bazel would run it.
+if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
+  if [ -n "${LEGION_TEST_DOCKER_HOST:-}" ]; then
+    export DOCKER_HOST=$LEGION_TEST_DOCKER_HOST
+    procs="/sys/fs/cgroup${LEGION_TEST_NET_CGROUP:?the setup of the test Docker names the closed cgroup in LEGION_TEST_NET_CGROUP}/cgroup.procs"
+    if ! echo $$ > "$procs"; then
+      echo "with-tools.sh: this test could not join $procs, so its network is not closed" >&2
+      exit 2
+    fi
+  elif [ "${CI:-}" = true ]; then
+    echo "with-tools.sh: a requires-docker test in CI runs on the test Docker setup-bazel starts, and this job names none (LEGION_TEST_DOCKER_HOST)" >&2
+    exit 2
+  fi
+  export RUNFILES_DIR=$runfiles
+  for image in $LEGION_TEST_IMAGES; do
+    "$(resolve "$image")" >&2
+  done
+fi
+
 wrapped=$(resolve "${LEGION_WRAPPED_TEST:?with_tools_test names the wrapped test in LEGION_WRAPPED_TEST}")
+if [ -n "${LEGION_RACE_MEMORY:-}" ]; then
+  exec python3 -I -S -B "$(resolve "$LEGION_RACE_MEMORY")" "$wrapped" "$@"
+fi
 exec "$wrapped" "$@"

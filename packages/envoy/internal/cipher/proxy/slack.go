@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/slack.go
-// The check a private project's grant of a project-channels secret spends its value under
-// (dispatch://INFRA-3862, #t-d-12). The broker marks such a name Limited, with the channels every
-// private project the credential names allows (requests.AirlockSecret), and serveBound runs
-// slackPostAllowed on each request a Limited name would carry, after the swap and before anything
-// goes upstream. It is Go code of this package's own, beside the Lean-modelled proxyrules.Decide
-// and proxyrules.Rewrite rather than in them, so the model and its fuzz and mutation tests are
-// unchanged.
 package proxy
 
 import (
@@ -131,7 +123,6 @@ func jsonPostChannel(body []byte) (string, string) {
 		if err != nil {
 			return "", "the JSON body cannot be read"
 		}
-		// An object's key is always a string token; a body that is no JSON fails above.
 		key, _ := token.(string)
 		switch {
 		case !slackPostKeys[key]:

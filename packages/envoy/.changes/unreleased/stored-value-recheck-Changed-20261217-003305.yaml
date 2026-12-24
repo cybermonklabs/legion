@@ -7,7 +7,7 @@ body: |-
   refuse, as when its person left a Google group the secret's `requesters` tag names, went on
   carrying the value while its connection still read as live. Now the first call ten minutes
   after the read of such a grant is refused, a call the proxy carries is ended at its watcher's
-  next check (at most 15 seconds and one read later), and the pod drops the value. A read that
+  next check (one 13-second watch interval and one read later), and the pod drops the value. A read that
   fails leaves the grant holding no values, so the next request reads it again.
 
   An AWS call the proxy signs that carries no payload-hash header, and a Limited Slack post, are

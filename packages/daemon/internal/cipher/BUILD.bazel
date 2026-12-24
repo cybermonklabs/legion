@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "client.go",
         "jws.go",
+        "pane.go",
         "registration.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/cipher",
@@ -28,19 +29,14 @@ go_test(
         "contract_test.go",
         "jws_test.go",
         "login_retry_test.go",
+        "pane_test.go",
         "registration_pacing_test.go",
         "registration_test.go",
     ],
-    # keySetOutage reads the broker's answers through an unreadable key set by relative path
-    # (keySetAnswersFile).
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
-    deadline = 900,  # keep
     embed = [":cipher"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
-        "requires-network",
         "x86_64",
     ],  # keep
     deps = [

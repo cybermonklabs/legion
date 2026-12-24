@@ -6,7 +6,8 @@ body: |-
   read of a key whose context names no deadline on a bucket handle of such a client
   (`CreateWithin`, `UpdateWithin`, `PutWithin`, `DeleteWithin`, `GetWithin`) waits until that
   give-up, where it ended at nats.go's own five seconds on the wall clock, which a loaded machine
-  can pass. Under `go test -timeout 0` the client keeps nats.go's five seconds. The option is not
+  can pass. Under `go test -timeout 0` the client keeps the request wait the bus gives such a
+  handle otherwise. The option is not
   `bus.WithRequestWait`, which test builds of the listener set, and no deployed client sets it, so
   it changes no deployed client's waits. A handle opened with a wait of its own
   (`bus.OpenKeyValueWaiting`, the known-session store's serve wait) waits that wait instead.
