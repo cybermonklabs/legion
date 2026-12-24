@@ -228,37 +228,35 @@ function howFarIntoView(
   }
 }
 
-function boxesThatScroll(element: HTMLElement): (HTMLElement | null)[] {
+function boxesThatScroll(element: HTMLElement, nearestBox: boolean): (HTMLElement | null)[] {
   const boxes: (HTMLElement | null)[] = [];
   if (window.getComputedStyle(element).position === "fixed") {
     return boxes;
   }
   for (let box = element.parentElement; box !== null; box = box.parentElement) {
+    if (nearestBox && (box === document.body || box === document.documentElement)) break;
     const style = window.getComputedStyle(box);
-    if (
-      style.overflowY !== "visible" &&
-      style.overflowY !== "clip" &&
-      box.scrollHeight > box.clientHeight
-    ) {
-      boxes.push(box);
+    if (style.overflowY && style.overflowY !== "visible" && style.overflowY !== "clip") {
+      if (box.scrollHeight > box.clientHeight) boxes.push(box);
+      if (nearestBox) return boxes;
     }
     if (style.position === "fixed") {
       return boxes;
     }
   }
-  boxes.push(null);
+  if (!nearestBox) boxes.push(null);
   return boxes;
 }
 
 export function placeInView(
   element: HTMLElement,
-  options?: { readonly block?: ScrollLogicalPosition }
+  options?: { readonly block?: ScrollLogicalPosition; readonly nearestBox?: boolean }
 ): void {
   if (element.getClientRects().length === 0) {
     return;
   }
   const block = options?.block ?? "start";
-  for (const scroller of boxesThatScroll(element)) {
+  for (const scroller of boxesThatScroll(element, options?.nearestBox ?? false)) {
     moveTheBox(scroller, howFarIntoView(element, scroller, block));
   }
 }

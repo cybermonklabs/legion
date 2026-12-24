@@ -21,6 +21,7 @@ import {
   closeAssigneeFilter,
   inboxSearchBox,
   openAssigneeFilter,
+  openFilterFields,
   pickAssignee,
   searchInbox,
 } from "./inbox-filter";
@@ -366,8 +367,11 @@ test.describe("inbox search", () => {
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxSearchBox(page)).toHaveValue("lease");
 
-    const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
-    await expect(clear).toHaveText("Asks from Morning auditor×");
+    const panel = await openFilterFields(page);
+    const clear = panel.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
+    await expect(
+      panel.getByRole("link", { name: "Open live conversation with Morning auditor" })
+    ).toBeVisible();
     await clear.click();
 
     await expect(
@@ -507,7 +511,9 @@ test.describe("inbox search without a reading column", () => {
       await expect(rows(page)).toHaveCount(1);
       await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
       await expect(
-        inboxRow(page, scene.retryAskId).getByText("How many attempts before the lease")
+        inboxRow(page, scene.retryAskId)
+          .locator('[data-row-part="preview"]')
+          .getByText("How many attempts before the lease is dropped?", { exact: true })
       ).toBeVisible();
       expect(new URL(page.url()).searchParams.get("q")).toBe("ledger lease");
 

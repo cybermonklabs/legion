@@ -317,7 +317,8 @@ function rowsAround(element: Element): Element[] {
   return rows;
 }
 
-const MARK = 'input[type="checkbox"]';
+const MARK =
+  'input[type="checkbox"]:not([aria-hidden="true"]), [data-row-part="selection"] button[role="checkbox"]';
 
 function isRowMark(element: Element): boolean {
   return element.matches(MARK) && element.closest(ROW_SELECTOR) !== null;
@@ -885,7 +886,8 @@ export function armPickFrom(trigger: Element): void {
 export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   const armOnMark = (event: Event) => {
     const { target } = event;
-    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+    const mark = target instanceof Element ? target.closest(MARK) : null;
+    if (mark !== null && isRowMark(mark) && accepts(mark)) armHandOff(mark);
   };
   document.addEventListener("click", armOnMark, true);
   document.addEventListener("change", armOnMark, true);

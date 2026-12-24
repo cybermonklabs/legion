@@ -1,5 +1,14 @@
 @import "tailwindcss";
 @import "@legion/design/theme.css";
+@source "../../../design/src/compositions/CompactRow.tsx";
+@source "../../../design/src/compositions/Row.tsx";
+@source "../../../design/src/forms";
+@source "../../../design/src/ui/Checkbox.tsx";
+@source "../../../design/src/ui/list-row.ts";
+@source "../../../design/src/ui/Popover.tsx";
+@source "../../../design/src/ui/Menu.tsx";
+@source "../../../design/src/ui/Combobox.tsx";
+@source "../../../design/src/ui/layers.ts";
 @plugin "@tailwindcss/typography";
 
 @custom-variant narrow-or-short {
@@ -588,6 +597,11 @@ html[data-issue-page-drawn] {
     min-height: 44px;
   }
 
+  [data-row-part="selection"] > [data-checkbox] > button[role="checkbox"] {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
   [data-filter-row] :is(button, a, input, select):not([role="menu"] *):not([role="dialog"] *) {
     min-width: 24px;
     min-height: 24px;
@@ -690,7 +704,7 @@ html[data-issue-page-drawn] {
 
   [data-inbox-phone-bar] {
     position: relative;
-    z-index: 1;
+    z-index: 20;
   }
 }
 

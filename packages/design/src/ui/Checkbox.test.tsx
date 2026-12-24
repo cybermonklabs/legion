@@ -11,6 +11,20 @@ test("a checkbox is named by its label and draws the state it is given", () => {
   expect(box.getAttribute("aria-checked")).toBe("true");
 });
 
+test("pressing a checkbox or its associated label reports one change", () => {
+  const changes: boolean[] = [];
+  render(<Checkbox label="Notify" onCheckedChange={(checked) => changes.push(checked)} />);
+  const box = screen.getByRole("checkbox", { name: "Notify" });
+
+  fireEvent.click(box);
+  expect(changes).toEqual([true]);
+  expect(box.getAttribute("aria-checked")).toBe("true");
+
+  fireEvent.click(screen.getByText("Notify"));
+  expect(changes).toEqual([true, false]);
+  expect(box.getAttribute("aria-checked")).toBe("false");
+});
+
 test("Ctrl+Enter and Cmd+Enter on a checkbox reach the page around it; Enter alone does not", () => {
   const keys: [string, boolean][] = [];
   render(

@@ -48,8 +48,10 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
     nodes.map((node) => {
       const box = (element: Element | null) => element?.getBoundingClientRect() ?? null;
       const icon = node.querySelector("[data-inbox-kind]");
-      const title = node.querySelector("a[data-inbox-owner], span.grow");
-      const key = [...node.querySelectorAll("a > span")].find((span) =>
+      const titleSlot = node.querySelector('[data-row-part="title"]');
+      const title = titleSlot?.querySelector("[data-row-clip-words]") ?? null;
+      const keySlot = node.querySelector('[data-row-part="key"]');
+      const key = [...(keySlot?.querySelectorAll("span") ?? [])].find((span) =>
         /^[A-Z][A-Z0-9]*-\d+$/.test((span.textContent ?? "").trim())
       );
       return {
@@ -61,12 +63,21 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
             : {
                 box: key.getBoundingClientRect(),
                 clientWidth: key.clientWidth,
+                slot: box(keySlot),
                 scrollWidth: key.scrollWidth,
                 text: (key.textContent ?? "").trim(),
               },
         kind: icon?.getAttribute("data-inbox-kind") ?? null,
         priority: box(node.querySelector("[data-inbox-priority]")),
-        title: box(title),
+        title:
+          title === null
+            ? null
+            : {
+                box: title.getBoundingClientRect(),
+                clientWidth: title.clientWidth,
+                scrollWidth: title.scrollWidth,
+                slot: box(titleSlot),
+              },
         urgency: box(node.querySelector("[data-inbox-urgency]")),
       };
     })
@@ -79,13 +90,16 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
     expect(row.kind, row.id).toBe(seeded?.type);
     expect(row.icon, row.id).not.toBeNull();
     lefts.add(Math.round(row.icon?.left ?? -1));
-    expect((row.icon?.left ?? 0) < (row.title?.left ?? 0), row.id).toBe(true);
+    const title = row.title;
+    if (title === null || title.slot === null) throw new Error(`${row.id}: no title leaf`);
+    expect(title.box.width, `${row.id}: title has room to draw`).toBeGreaterThan(0);
+    expect((row.icon?.left ?? 0) < title.box.left, row.id).toBe(true);
     expect(row.priority === null, `${row.id} priority`).toBe(seeded?.priority === "none");
     expect(row.urgency === null, `${row.id} urgency`).toBe(seeded?.urgency === "none");
     const boxes = [
       ["priority", row.priority],
       ["urgency", row.urgency],
-      ["title", row.title],
+      ["title", title.box],
       ["key", row.key?.box ?? null],
     ] as const;
     for (const [leftName, left] of boxes) {
@@ -99,12 +113,29 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
         expect(overlaps, `${row.id}: ${leftName} over ${rightName}`).toBe(false);
       }
     }
+    expect(title.box.left, `${row.id}: title starts inside its slot`).toBeGreaterThanOrEqual(
+      title.slot.left - 1
+    );
+    expect(title.box.right, `${row.id}: title ends inside its slot`).toBeLessThanOrEqual(
+      title.slot.right + 1
+    );
+    expect(title.scrollWidth, `${row.id}: the short title fits`).toBeLessThanOrEqual(
+      title.clientWidth + 1
+    );
     if (seeded?.issueKey === undefined) {
       expect(row.key, row.id).toBeNull();
     } else {
-      expect(row.key?.text, row.id).toBe(seeded.issueKey);
-      expect(row.key?.scrollWidth ?? 0, row.id).toBeLessThanOrEqual(
-        (row.key?.clientWidth ?? 0) + 1
+      const key = row.key;
+      if (key === null || key.slot === null) throw new Error(`${row.id}: no issue key leaf`);
+      expect(key.text, row.id).toBe(seeded.issueKey);
+      expect(key.box.left, `${row.id}: key starts inside its slot`).toBeGreaterThanOrEqual(
+        key.slot.left - 1
+      );
+      expect(key.box.right, `${row.id}: key ends inside its slot`).toBeLessThanOrEqual(
+        key.slot.right + 1
+      );
+      expect(key.scrollWidth, `${row.id}: the issue key fits`).toBeLessThanOrEqual(
+        key.clientWidth + 1
       );
     }
   }

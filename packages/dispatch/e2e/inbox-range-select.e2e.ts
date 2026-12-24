@@ -91,7 +91,11 @@ function mark(page: Page, id: string): Locator {
 function markedIds(within: Page | Locator): Promise<string[]> {
   return rows(within).evaluateAll((nodes) =>
     nodes
-      .filter((node) => node.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
+      .filter((node) =>
+        node.querySelector(
+          'input[type="checkbox"]:not([aria-hidden="true"]):checked, button[role="checkbox"][aria-checked="true"]'
+        )
+      )
       .map((node) => node.getAttribute("data-inbox-row") ?? "")
   );
 }
@@ -149,7 +153,9 @@ function firstMarkInSight(page: Page): Promise<string | undefined> {
   return inboxList(page).evaluate((list) => {
     const seen = list.getBoundingClientRect();
     return [...list.querySelectorAll<HTMLElement>("[data-inbox-row]")].find((node) => {
-      const box = node.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+      const box = node
+        .querySelector('input[type="checkbox"]:not([aria-hidden="true"]), button[role="checkbox"]')
+        ?.getBoundingClientRect();
       return box !== undefined && box.top >= seen.top && box.bottom <= seen.bottom;
     })?.dataset.inboxRow;
   });
@@ -251,7 +257,7 @@ async function focusWords(page: Page, order: readonly string[] = []): Promise<st
       return { inRow, kind: "body" };
     }
     if (active.hasAttribute("data-inbox-row")) return { inRow, kind: "row" };
-    if (inRow !== null && active instanceof HTMLInputElement && active.type === "checkbox") {
+    if (inRow !== null && active.matches('input[type="checkbox"], [role="checkbox"]')) {
       return { inRow, kind: "checkbox" };
     }
     if (active.hasAttribute("data-inbox-empty")) return { inRow, kind: "empty" };
@@ -546,7 +552,11 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expectCount(page, 3);
     expect(await markedIds(page)).toEqual(filtered.slice(1, 4));
     await expect(alerts, "no alert after changing the range with the anchor hidden").toHaveCount(0);
-    await page.getByRole("button", { name: "Clear filters" }).click();
+    await openFilterPanel(page);
+    const clearingPanel = page.getByRole("dialog", { name: "Filter" });
+    await clearingPanel.getByRole("button", { name: "Clear filters" }).click();
+    await page.keyboard.press("Escape");
+    await expect(clearingPanel).toHaveCount(0);
     await expect(rows(page)).toHaveCount(drawn.length);
     await clear();
 
@@ -1274,7 +1284,7 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
   await createProject({ key: "CORE", name: "Core" });
   const mirror = await createIssue({ project: "CORE", title: "Mirror retries" });
   await patchIssue(mirror.key, { priority: 2 });
-  const count = 16;
+  let count = 16;
   await seedBulkReplyThreads({ count, issueKey: mirror.key, prefix: "Mirror" });
 
   const alice = await asUser(browser, "alice");
@@ -1284,6 +1294,27 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     await page.setViewportSize(phone);
     await page.goto("/");
     await expect(rows(page)).toHaveCount(count);
+    const [firstTop, secondTop] = await rows(page).evaluateAll((nodes) =>
+      nodes.slice(0, 2).map((node) => node.getBoundingClientRect().top)
+    );
+    const pitch = (secondTop ?? 0) - (firstTop ?? 0);
+    expect(pitch, "the rows stand one under another").toBeGreaterThan(0);
+    const landingAt = Math.max(
+      11,
+      Math.ceil((phone.height + CUT_PX + EDGE_SLACK_PX - (firstTop ?? 0)) / pitch) + 2
+    );
+    const wanted = landingAt + Math.ceil(phone.height / pitch) + 2;
+    if (wanted > count) {
+      await seedBulkReplyThreads({
+        count: wanted - count,
+        issueKey: mirror.key,
+        olderThan: 2 * count + 2,
+        prefix: "Mirror later",
+      });
+      count = wanted;
+      await page.reload();
+      await expect(rows(page)).toHaveCount(count);
+    }
     const drawn = await drawnIds(inboxList(page));
     expect(
       await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingBottom),
@@ -1291,8 +1322,8 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toBe(`${FOOT_PADDING_PX}px`);
 
     const above = drawn[0] ?? "";
-    const last = drawn[10] ?? "";
-    const landing = drawn[11] ?? "";
+    const last = drawn[landingAt - 1] ?? "";
+    const landing = drawn[landingAt] ?? "";
     await mark(page, above).click();
     await page.mouse.move(0, 0);
     await expectCount(page, 1);

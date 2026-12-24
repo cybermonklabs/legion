@@ -1,8 +1,11 @@
 import {
+  type ComponentType,
   type FocusEvent,
   type KeyboardEvent,
+  lazy,
   type ReactNode,
   type RefObject,
+  Suspense,
   useId,
   useLayoutEffect,
   useRef,
@@ -10,30 +13,181 @@ import {
 } from "react";
 
 import { focusOnDocument } from "../features/shell/roving";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { observeStrip } from "../hooks/observe-strip";
 import { useLeavingWatch } from "../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent, card } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { BarAction, type BarActionProps } from "./BarAction";
-import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";
+import {
+  type BarTone,
+  badged,
+  barButton,
+  FUNNEL_GLYPH,
+  INFO_GLYPH,
+  SLIDERS_GLYPH,
+} from "./bar-look";
 import { Chip } from "./Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "./ColumnsMenu";
+import type { ControlPopupProps } from "./ControlPopup";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
 import { useNarrowBar } from "./narrow-bar";
-import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
+import { PANEL_FRAME, PanelTrigger, type PanelTriggerProps } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
 
 const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
 
-export type FilterTriggerProps = Omit<ViewPanelProps, "label">;
+export type FilterTriggerProps = Omit<ViewPanelProps, "label"> & {
+  readonly renderPanel?: ComponentType<ViewPanelProps>;
+};
 
 const FILTER_WORD = "Filter";
+
+interface ControlPopoverProps
+  extends Pick<
+    PanelTriggerProps,
+    | "actionName"
+    | "align"
+    | "appearance"
+    | "control"
+    | "count"
+    | "label"
+    | "onOpenChange"
+    | "open"
+    | "openOnArrow"
+    | "panelClassName"
+    | "panelLabel"
+    | "role"
+    | "size"
+  > {
+  readonly children: ControlPopupProps["children"];
+}
+
+const LazyControlPopup = lazy(() =>
+  import("./ControlPopup").then(({ ControlPopup }) => ({ default: ControlPopup }))
+);
+
+export function ControlPopover({
+  actionName,
+  align = "left",
+  appearance,
+  children,
+  control = CONTROL.panelTrigger,
+  count,
+  label,
+  onOpenChange,
+  open,
+  openOnArrow,
+  panelClassName,
+  panelLabel,
+  role,
+  size = "comfortable",
+}: ControlPopoverProps): ReactNode {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const popupId = useId();
+  const [popupReady, setPopupReady] = useState(false);
+  useLayoutEffect(() => {
+    const button = anchor.current;
+    if (!open || button === null) return;
+    const doc = button.ownerDocument;
+    const win = doc.defaultView;
+    const dismissWhileLoading = (event: Event) => {
+      if (popup.current === null && event.target instanceof Node && !button.contains(event.target))
+        onOpenChange(false);
+    };
+    const escapeOnTrigger = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || inputMethodKey(event)) return;
+      if (!(event.target instanceof Node) || !button.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onOpenChange(false);
+    };
+    win?.addEventListener("keydown", escapeOnTrigger, true);
+    if (!popupReady) {
+      doc.addEventListener("pointerdown", dismissWhileLoading, true);
+      doc.addEventListener("focusin", dismissWhileLoading, true);
+    }
+    return () => {
+      win?.removeEventListener("keydown", escapeOnTrigger, true);
+      doc.removeEventListener("pointerdown", dismissWhileLoading, true);
+      doc.removeEventListener("focusin", dismissWhileLoading, true);
+      queueMicrotask(() => {
+        if (!button.isConnected) onOpenChange(false);
+      });
+    };
+  }, [onOpenChange, open, popupReady]);
+  const look = appearance?.kind === "bar" ? appearance.look : undefined;
+  const countShown = count !== undefined && count > 0;
+  const tone: BarTone = look?.filled ? "filled" : countShown ? "tint" : "quiet";
+  const name = panelLabel ?? (typeof label === "string" ? label : undefined);
+  const triggerName = countShown && name !== undefined ? `${name} · ${count}` : name;
+  const glyph = look?.icon;
+  const className =
+    appearance?.kind === "class"
+      ? appearance.className
+      : barButton(size, tone, glyph !== undefined);
+  return (
+    <>
+      <button
+        aria-controls={open && popupReady ? popupId : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={triggerName}
+        className={className}
+        data-control={control}
+        data-dd-action-name={actionName}
+        data-design-focus=""
+        onClick={(event) => {
+          if (!open) event.currentTarget.focus({ preventScroll: true });
+          onOpenChange(!open);
+        }}
+        onKeyDown={(event) => {
+          if (inputMethodKey(event)) return;
+          if (!openOnArrow || open || (event.key !== "ArrowDown" && event.key !== "ArrowUp"))
+            return;
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenChange(true);
+        }}
+        ref={anchor}
+        role={role}
+        type="button"
+      >
+        {glyph === undefined ? (
+          <>
+            {label}
+            {countShown ? ` · ${count}` : null}
+          </>
+        ) : (
+          badged(glyph, count)
+        )}
+      </button>
+      {open ? (
+        <Suspense fallback={null}>
+          <LazyControlPopup
+            align={align}
+            anchor={anchor}
+            className={panelClassName}
+            id={popupId}
+            label={name}
+            onOpenChange={onOpenChange}
+            onReadyChange={setPopupReady}
+            popup={popup}
+          >
+            {children}
+          </LazyControlPopup>
+        </Suspense>
+      ) : null}
+    </>
+  );
+}
 
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
 
@@ -387,7 +541,6 @@ export function ControlRow<TData = unknown>({
       }`}
       ref={boxRef}
     >
-      {}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the strip, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the strip needs no role of its own. */}
       <div
         className="flex min-w-0 flex-nowrap items-center gap-2 [&>*]:shrink-0"
@@ -422,7 +575,6 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOpen(false)}
           role="dialog"
         >
-          {}
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the panel, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the list needs no role of its own. */}
           <div
             className="contents"
@@ -464,13 +616,14 @@ export function ControlRow<TData = unknown>({
 
   let triggerSlot: ReactNode = null;
   if (trigger !== undefined) {
-    const tinted = trigger.count !== undefined && trigger.count > 0;
+    const { renderPanel: Trigger = PanelTrigger, ...panel } = trigger;
+    const tinted = panel.count !== undefined && panel.count > 0;
     const clearShown = clear !== undefined && !narrowBar;
-    const fields = trigger.children;
+    const fields = panel.children;
     triggerSlot = (
       <div className="flex shrink-0 items-stretch" data-row-slot="">
-        <PanelTrigger
-          {...trigger}
+        <Trigger
+          {...panel}
           appearance={{
             kind: "bar",
             look: { icon: narrowControls ? FUNNEL_GLYPH : undefined, joined: clearShown },
@@ -486,7 +639,7 @@ export function ControlRow<TData = unknown>({
               {fields(close)}
             </>
           )}
-        </PanelTrigger>
+        </Trigger>
         {clearShown ? (
           <button
             aria-label="Clear filters"
@@ -626,7 +779,6 @@ export function ControlRow<TData = unknown>({
           role="dialog"
         >
           {phone.lead}
-          {}
           <div className="flex flex-col items-start gap-2" ref={lineRef}>
             {switchSlot}
             {triggerSlot}

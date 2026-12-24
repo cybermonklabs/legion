@@ -14,7 +14,7 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { chooseDisplay } from "./filters";
+import { displayChoice, openDisplayMenu } from "./filters";
 import { openFilterFields, showPhoneOptions } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
@@ -334,7 +334,22 @@ export async function openField(page: Page, field: string): Promise<Locator> {
   return options;
 }
 
-export async function chooseView(page: Page, section: string, value: string): Promise<void> {
-  await showPhoneOptions(page);
-  await chooseDisplay(page, section, value);
+export async function chooseView(
+  page: Page,
+  section: string,
+  value: string,
+  drawer?: Locator
+): Promise<void> {
+  if (drawer === undefined) await showPhoneOptions(page);
+  const menu = await openDisplayMenu(page, "View", drawer ?? page);
+  const field = menu.getByRole("button", { exact: true, name: section });
+  await field.click();
+  const choice = displayChoice(menu, section, value);
+  await expect(choice).toBeVisible();
+  const name = await choice.getAttribute("aria-label");
+  if (!name) throw new Error(`Inbox View: ${section} option ${value} has no name`);
+  await choice.click();
+  await expect(choice).toBeHidden();
+  await expect(field).toHaveAttribute("aria-description", name);
+  await expect(menu).toBeVisible();
 }
