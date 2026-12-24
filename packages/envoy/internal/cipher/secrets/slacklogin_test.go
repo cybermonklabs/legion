@@ -471,6 +471,7 @@ func TestSlackLoginStoreFailureOnOneBrokerKeepsOneChain(t *testing.T) {
 }
 
 func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
+	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -485,6 +486,7 @@ func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
 		cancel()
 		return readContext{Context: ended, read: &waitRead}, cancel
 	}
+	calls := f.slackCalls()
 	result := testwait.Receive(t, "the mint to answer while another broker's refresh is in flight", startSlackMint(t, f.minter, f.req))
 	expectSlackError(t, result.value, result.err, ErrMintUpstream)
 	if !strings.Contains(result.err.Error(), "in flight on another broker") {
@@ -492,6 +494,9 @@ func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
 	}
 	if !waitRead.Load() {
 		t.Fatal("the mint answered without reading the ended context its arm gave the wait for the other broker's refresh")
+	}
+	if made := f.slackCalls() - calls; made != 0 {
+		t.Fatalf("the mint called Slack %d times while another broker's refresh was in flight; want none", made)
 	}
 	f.expectForms("xoxe-1-test")
 }
