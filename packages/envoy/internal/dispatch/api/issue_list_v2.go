@@ -369,16 +369,25 @@ const issueBoardFiltersV2Parameters = 6
 
 const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1 + issueBoardFiltersV2Parameters
 
-func issueFoldedV2(column string) string {
-	return `(case when octet_length(` + column + `) = char_length(` + column + `)
-		    then lower(` + column + ` collate "C") collate "default"
-		    else lower(` + column + ` collate "und-x-icu") collate "default" end)`
+func issueQArmV2(q, viewer string, walk bool) string {
+	needle := `(select lower(` + q + ` collate "und-x-icu"))`
+	matched := `case when strpos(q_fold.key_folded, ` + needle + `) > 0 or strpos(q_fold.title_folded, ` + needle + `) > 0
+		      then (cardinality($1::text[]) = 0 or q_fold.project_key = any($1::text[])) and ` + access.ProjectClause("q_fold.project_key", viewer) + `
+		      else false end`
+	if walk {
+		return `(` + q + `::text = '' or i.key in (
+		    select q_fold.key from issue_folds q_fold
+		    where ` + matched + `
+		  ))`
+	}
+	return `(` + q + `::text = '' or exists (
+		    select 1 from issue_folds q_fold
+		    where q_fold.key = i.key and ` + matched + `
+		  ))`
 }
 
 var issueBoardFilterArmsV2 = `
-		  and ($20::text = ''
-		    or strpos(` + issueFoldedV2("i.key") + `, (select lower($20 collate "und-x-icu"))) > 0
-		    or strpos(` + issueFoldedV2("i.title") + `, (select lower($20 collate "und-x-icu"))) > 0)
+		  and ` + issueQArmV2("$20", "$19", false) + `
 		  and (not $21::boolean or (i.closed_at is null and exists (
 		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
 		  )))
@@ -536,22 +545,27 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 	if k.filters.ProjectScan {
 		project = issuePlainOneProjectFilterV2
 	}
-	board, limit := "", 4
+	scope := project + `
+	  and ` + issueListStatusFilter + `
+	  and ` + access.ProjectClause("i.project_key", "$3")
+	with, board, limit := "", "", 4
 	if k.board {
-		board, limit = issueBoardIndexArmsV2, 8
+		with, board, limit = issueBoardHiddenParentsV2(scope), issueBoardIndexArmsV2, 9
 	}
 	read := func(columns string) string {
-		return `select ` + columns + `
+		return with + `select ` + columns + `
 	from issues i
-	where ` + project + `
-	  and ` + issueListStatusFilter + `
-	  and ` + access.ProjectClause("i.project_key", "$3") + board
+	where ` + scope + board
 	}
 	if k.count {
 		return read(`count(*)`) + `
 `
 	}
-	return read(`i.key`) + `
+	columns := `i.key`
+	if k.counted {
+		columns = `i.key, count(*) over ()`
+	}
+	return read(columns) + `
 	order by ` + k.order.terms() + fmt.Sprintf(`
 	limit $%d offset $%d
 `, limit, limit+1)
@@ -564,14 +578,35 @@ func issueBoardRootsArmV2(roots, viewer string) string {
 		  )))`
 }
 
-// issueBoardIndexArmsV2 answers roots=, claim= and unread=true as issueBoardFilterArmsV2 does,
-// reading from the issue's own row only columns issues_list_order holds. claim= and unread=true
-// leave out a set read beside the walk: the claimed issues the filter refuses, through
-// issues_claimed, and the issues the reader's marks say are read. An issue with no mark is unread
-// as the plain text has it only while its last_seq is above 0, which every create's
-// issue.created event leaves it (TestACreatedIssueHoldsItsCreatedEvent).
+func issueBoardHiddenParentsV2(scope string) string {
+	return `with board_hidden_parents as materialized (
+		select board_parent.key
+		from (
+		  select distinct i.parent_key
+		  from issues i
+		  where $4::boolean and not (` + access.EveryProjectClause("$3") + `) and i.parent_key is not null
+		    and ` + scope + `
+		) candidate
+		cross join lateral (
+		  select board_parent.key
+		  from issues board_parent
+		  where board_parent.key = candidate.parent_key and not ` + access.ProjectClause("board_parent.project_key", "$3") + `
+		  offset 0
+		) board_parent
+	)
+	`
+}
+
+// issueBoardIndexArmsV2 answers roots=, claim=, unread=true and q= as issueBoardFilterArmsV2 does,
+// reading from the issue's own row only columns issues_list_order holds. roots=, claim= and
+// unread=true leave out a set read beside the walk: the parents the reader may not read, each
+// distinct parent of the walk's candidates read once by its key (board_hidden_parents); the
+// claimed issues the filter refuses, through issues_claimed; and the issues the reader's marks say
+// are read. An issue with no mark is unread as the plain text has it only while its last_seq is
+// above 0, which every create's issue.created event leaves it
+// (TestACreatedIssueHoldsItsCreatedEvent).
 var issueBoardIndexArmsV2 = `
-	  and ` + issueBoardRootsArmV2("$4", "$3") + `
+	  and (not $4::boolean or i.parent_key is null or i.parent_key in (select board_hidden_parents.key from board_hidden_parents))
 	  and ($5::text[] is null or i.key not in (
 	    select claimed.key from issues claimed
 	    where claimed.claimed_by is not null
@@ -582,7 +617,8 @@ var issueBoardIndexArmsV2 = `
 	    select read_mark.issue_key from user_issue_state read_mark
 	    where read_mark.login = $7
 	      and read_mark.last_read_seq >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
-	  ))`
+	  ))
+	  and ` + issueQArmV2("$8", "$3", true)
 
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
@@ -591,7 +627,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		for _, key := range []v2IssueListTextKey{
 			{}, {count: true}, {routes: true},
 			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
-			{index: true}, {index: true, count: true}, {index: true, board: true}, {index: true, board: true, count: true},
+			{index: true}, {index: true, count: true}, {index: true, board: true}, {index: true, board: true, count: true}, {index: true, board: true, counted: true},
 			{stored: true}, {stored: true, count: true}, {stored: true, counted: true},
 			{stored: true, drops: true}, {stored: true, drops: true, count: true}, {stored: true, drops: true, counted: true},
 			{counted: true},

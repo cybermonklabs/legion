@@ -547,13 +547,13 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 
 // On AccessTree's corpus, as its owner: a first page shorter than its limit answers as its total
 // the number of its items and sends no count, for a q page and for the plain page of a project; a
-// whole page of q, and a later page of q, read their keys in one statement with no window count (a
-// _keys text, not a _counted_keys one) and count in another (a _count text), and each total is
-// the short first page's.
+// whole page of q, and a later page of q, read their keys and their window count in one walk of
+// the list-order index (the _index_board_counted_keys text) and send no count text, and each total
+// is the short first page's.
 //
-// At the base, a short first page sends a count beside its keys, and a q page reads its keys with
-// a window count: this test fails naming what each page sent.
-func TestAShortFirstV2PageCountsItsItemsAndAQPageCountsApart(t *testing.T) {
+// At the base, a short first page sends a count beside its keys: this test fails naming what each
+// page sent.
+func TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk(t *testing.T) {
 	t.Parallel()
 	database, corpus := openSeededCorpus(t, issuelistseed.AccessTree)
 	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
@@ -589,8 +589,8 @@ func TestAShortFirstV2PageCountsItsItemsAndAQPageCountsApart(t *testing.T) {
 				keys = append(keys, name)
 			}
 		}
-		if len(keys) != 1 || strings.Contains(keys[0], "_counted") || counts(sent) != 1 {
-			t.Errorf("%s sent %v, want one _keys text with no window count and one _count text", later, sent)
+		if len(keys) != 1 || !strings.HasSuffix(keys[0], "_index_board_counted_keys") || counts(sent) != 0 {
+			t.Errorf("%s sent %v, want one _index_board_counted_keys text and no _count text", later, sent)
 		}
 		if page.Total == nil || first.Total == nil || *page.Total != *first.Total {
 			t.Errorf("%s answered total %v, want %v, the short first page's", later, page.Total, first.Total)
@@ -732,7 +732,7 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // One page of each form of c-v2-tenfold's mix, the filtered ones (ancestor=, key=, ref=,
 // changed_after=) among them, on both routes (ref= across every project alone, as only that route
 // takes it), on Production's corpus as person-0, who may read every project; and one page of the
-// changed_after=, priority=, advances= and advances= own= forms on both routes on AccessTree's
+// changed_after=, priority=, advances=, advances= own= and roots= forms on both routes on AccessTree's
 // corpus, with the fills of priority_members and issue_resolved recorded not done and recorded
 // done, as each of three readers who may read PA and not PB, the private project, whose chains the
 // walks cut at PB and whose cut roots the stored texts read (v2ReaderCuts): a personal token of
@@ -757,7 +757,10 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // parent chains of the issues a request tests, and down from a cut reader's cut roots, and the
 // advances relations of those issues, read a row only under priority= and advances=, whose answer
 // an issue above decides, and the open asks of those issues (board_ask) only under open_asks=, whose
-// answer they decide. Each bound is what the corpus holds for the page (v2PageScope). Each form
+// answer they decide; and roots=, whose answer for a reader who may not read every project rests on
+// whether that reader may read each candidate's parent, reads beside its candidates only their
+// parents, each probed by its key, and no more probes than the candidates have distinct parents
+// (R7). Each bound is what the corpus holds for the page (v2PageScope). Each form
 // is read once more at its first page past the end, which holds no issue (for changed_after=, after
 // the corpus's newest event), where none of its statements reads an item's summary, components,
 // children or chain.
@@ -822,7 +825,7 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 			}
 			var forms []v2PageForm
 			for _, form := range slices.Concat(v2PageForms(c), v2PageFilteredForms(c)) {
-				if form.chains || form.filtered.ChangedAfter {
+				if form.chains || form.filtered.ChangedAfter || form.name == "roots" {
 					forms = append(forms, form)
 				}
 			}
@@ -967,6 +970,7 @@ type v2PageScope struct {
 	children  float64
 	blockers  float64
 	chains    float64
+	parents   float64
 }
 
 func newV2PageScope(t *testing.T, database *store.Store, issues map[string]storedIssueMeta, page []string) v2PageScope {
@@ -1002,7 +1006,13 @@ func newV2PageScope(t *testing.T, database *store.Store, issues map[string]store
 		}
 		return counts
 	}
-	scope := v2PageScope{page: page, relations: map[string]float64{}, chains: float64(len(walks))}
+	parents := map[string]bool{}
+	for _, issue := range issues {
+		if issue.Parent != nil {
+			parents[*issue.Parent] = true
+		}
+	}
+	scope := v2PageScope{page: page, relations: map[string]float64{}, chains: float64(len(walks)), parents: float64(len(parents))}
 	for _, relation := range v2PageRelations {
 		keys := page
 		if relation.chained {
@@ -1026,7 +1036,7 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 	t.Helper()
 	type tally struct{ read, rounding float64 }
 	relations, chains := map[string]tally{}, map[string]tally{}
-	var children, tested, asked, items, blockers tally
+	var children, tested, asked, items, blockers, parents tally
 	failed, readsForItems := false, false
 	page := float64(len(s.page))
 	lookups := func(node explaintest.Node, keys float64) {
@@ -1074,7 +1084,20 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 			lookups(node, s.blockers)
 		case term == "" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")):
 			add(&items)
+		case form.name == "roots" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")):
+		case form.name == "roots" && node.Loops > 0:
+			parents.read += node.Loops
+			probe := node.Index == "issues_pkey" && strings.Contains(node.IndexCond, "parent_key") ||
+				node.Type == "Bitmap Heap Scan" && strings.Contains(node.RecheckCond, "parent_key")
+			if !probe {
+				t.Errorf("%s (%s plan): %s reads issues that are no candidate's parent probed by its key", target, plan.kind, node)
+				failed = true
+			}
 		}
+	}
+	if parents.read > s.parents {
+		t.Errorf("%s (%s plan): probes %.0f parents, where the candidates have at most %.0f distinct parents", target, plan.kind, parents.read, s.parents)
+		failed = true
 	}
 	if root := plan.nodes[0]; readsForItems && root.Rows*root.Loops > page {
 		t.Errorf("%s (%s plan): answers %.0f rows and reads for the page's items, where the page holds %.0f", target, plan.kind, root.Rows*root.Loops, page)

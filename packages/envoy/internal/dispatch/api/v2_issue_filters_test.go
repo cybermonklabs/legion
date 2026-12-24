@@ -72,6 +72,7 @@ func decodeV2IssueListPage(t *testing.T, resp *httptest.ResponseRecorder) v2Issu
 
 type storedIssueMeta struct {
 	Key         string
+	Title       string
 	Project     string
 	Parent      *string
 	Status      string
@@ -82,15 +83,17 @@ type storedIssueMeta struct {
 	Route       *string
 	ClosedAt    *time.Time
 	LastEventID *int64
+	Claimed     bool
 }
 
 func loadStoredIssues(t *testing.T, database *store.Store) map[string]storedIssueMeta {
 	t.Helper()
 	ctx := t.Context()
 	rows, err := database.Pool.Query(ctx, `
-		select i.key, i.project_key, i.parent_key, i.status, i.priority, i.rank, i.created_at,
+		select i.key, i.title, i.project_key, i.parent_key, i.status, i.priority, i.rank, i.created_at,
 		       i.labels, i.route, i.closed_at,
-		       (select max(e.id) from events e where e.issue_key = i.key) as max_event_id
+		       (select max(e.id) from events e where e.issue_key = i.key) as max_event_id,
+		       i.claimed_by is not null
 		from issues i
 	`)
 	if err != nil {
@@ -100,8 +103,8 @@ func loadStoredIssues(t *testing.T, database *store.Store) map[string]storedIssu
 	out := map[string]storedIssueMeta{}
 	for rows.Next() {
 		var m storedIssueMeta
-		if err := rows.Scan(&m.Key, &m.Project, &m.Parent, &m.Status, &m.Priority, &m.Rank,
-			&m.CreatedAt, &m.Labels, &m.Route, &m.ClosedAt, &m.LastEventID); err != nil {
+		if err := rows.Scan(&m.Key, &m.Title, &m.Project, &m.Parent, &m.Status, &m.Priority, &m.Rank,
+			&m.CreatedAt, &m.Labels, &m.Route, &m.ClosedAt, &m.LastEventID, &m.Claimed); err != nil {
 			t.Fatalf("scan stored issue: %v", err)
 		}
 		out[m.Key] = m
@@ -2003,9 +2006,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			{[]string{"_keys", "_count"}, "parent=" + corpus.Root, false, false, isRootChild},
 			{[]string{"_counted_keys"}, "open=true", false, false, func(_ accessCred, m storedIssueMeta) bool { return m.ClosedAt == nil }},
 			{[]string{"_index_keys", "_index_count"}, "", false, false, func(accessCred, storedIssueMeta) bool { return true }},
-			{[]string{"_index_board_keys", "_index_board_count"}, "roots=true", false, false, func(c accessCred, m storedIssueMeta) bool {
+			{[]string{"_index_board_counted_keys"}, "roots=true", false, false, func(c accessCred, m storedIssueMeta) bool {
 				return m.Parent == nil || issues[*m.Parent].Project == corpus.PrivateProject && !c.seesPB
 			}},
+			{[]string{"_index_board_counted_keys"}, "q=-1", false, false, func(_ accessCred, m storedIssueMeta) bool {
+				return strings.Contains(strings.ToLower(m.Key), "-1") || strings.Contains(strings.ToLower(m.Title), "-1")
+			}},
+			{[]string{"_index_board_keys", "_index_board_count"}, "claim=unclaimed", false, false, func(_ accessCred, m storedIssueMeta) bool { return !m.Claimed }},
 			{[]string{"_routed_routes"}, "route_status=live", false, false, func(_ accessCred, m storedIssueMeta) bool { return isLiveRoute(m) }},
 			{[]string{"_pinned_keys", "_pinned_count"}, "pinned=true", true, false, isPinned},
 			{[]string{"_pinned_routes"}, "pinned=true&route_status=live", true, false, func(c accessCred, m storedIssueMeta) bool {
