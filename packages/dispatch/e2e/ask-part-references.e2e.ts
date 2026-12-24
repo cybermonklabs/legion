@@ -51,10 +51,9 @@ test("a reference to an ask's option in a comment is a link that opens the ask a
   const part = option?.id ?? "";
   const optionText = "Tuesday — Ship once the review lands.";
   const reference = `dispatch://${issue.key}/ask/${ask.id}#b-${part}`;
-  await createComment(issue.key, { body: `We take ${reference}.` }, agent);
-
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const turns = page.getByRole("list", { name: "Conversation turns" });
+  const source = await createComment(issue.key, { body: `We take ${reference}.` }, agent);
+  await page.goto(`/issues/${issue.key}/comments/${source.id}`);
+  const turns = page.locator(`[data-thread-entry="${source.id}"]`);
   const link = turns.getByRole("link", { name: `${issue.key} · question by ${AGENT_TITLE}` });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("data-dispatch-ref", reference);
@@ -71,7 +70,7 @@ test("a reference to an ask's option in a comment is a link that opens the ask a
 
   await link.click();
   await expect(page).toHaveURL(`/issues/${issue.key}/asks/${ask.id}#b-${encodeURIComponent(part)}`);
-  const turn = page.locator(`li[data-turn="ask:${ask.id}"][aria-current="true"]`);
+  const turn = page.locator(`[data-thread-entry="${ask.id}"][aria-current="true"]`);
   await expect(turn).toBeVisible();
   await expect(turn).toBeInViewport();
   await expect(turn).toContainText("Tuesday");

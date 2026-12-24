@@ -346,6 +346,7 @@ export function OpenedRecord({
         {record.kind === "ask" ? (
           <li
             className="min-w-0 space-y-1"
+            aria-current={focus === record.root.id ? "true" : undefined}
             data-depth={0}
             data-thread-entry={record.root.id}
             ref={focus === record.root.id ? focused : undefined}

@@ -54,7 +54,7 @@ export function useThreadLookup(
   issueKey: string,
   id: string | undefined,
   held: boolean | undefined,
-  byEntry = false
+  entryKind?: "ask" | "comment" | "message"
 ): ThreadLookup {
   const named = id !== undefined && RECORD_ID.test(id) ? id.toLowerCase() : undefined;
   const asked = named !== undefined && held === false;
@@ -66,14 +66,27 @@ export function useThreadLookup(
   const askRead = askQuery(named);
   const commentRead = commentQuery(named);
   const messageRead = messageThreadQuery(issueKey, named);
-  const ask = useQuery({ ...askRead, ...lookup });
-  const comment = useQuery({ ...commentRead, ...lookup });
-  const message = useQuery({ ...messageRead, ...lookup });
-  const reply = comment.data?.comment;
+  const ask = useQuery({
+    ...askRead,
+    ...lookup,
+    enabled: entryKind === undefined || entryKind === "ask" ? lookup.enabled : false,
+  });
+  const comment = useQuery({
+    ...commentRead,
+    ...lookup,
+    enabled: entryKind === undefined || entryKind === "comment" ? lookup.enabled : false,
+  });
+  const message = useQuery({
+    ...messageRead,
+    ...lookup,
+    enabled: entryKind === undefined || entryKind === "message" ? lookup.enabled : false,
+  });
+  const reply =
+    entryKind === undefined || entryKind === "comment" ? comment.data?.comment : undefined;
   const followsReply =
     reply !== undefined &&
     reply.issue_key === issueKey &&
-    (byEntry || quoteOf(reply) !== undefined);
+    (entryKind === "comment" || quoteOf(reply) !== undefined);
   const head =
     followsReply && reply.reply_to !== null && reply.ask_id === null ? reply.reply_to : undefined;
   const replyAsk =
@@ -91,13 +104,21 @@ export function useThreadLookup(
     enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
   });
   const answers: readonly Answer[] = [
-    answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key),
-    answerOf(
-      comment,
-      commentRead.queryKey,
-      reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
-    ),
-    answerOf(message, messageRead.queryKey, message.data?.message.issue_key),
+    ...(entryKind === undefined || entryKind === "ask"
+      ? [answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key)]
+      : []),
+    ...(entryKind === undefined || entryKind === "comment"
+      ? [
+          answerOf(
+            comment,
+            commentRead.queryKey,
+            reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
+          ),
+        ]
+      : []),
+    ...(entryKind === undefined || entryKind === "message"
+      ? [answerOf(message, messageRead.queryKey, message.data?.message.issue_key)]
+      : []),
     ...(head === undefined
       ? []
       : [answerOf(thread, threadRead.queryKey, thread.data?.comment.issue_key)]),
@@ -125,7 +146,9 @@ export function useThreadLookup(
     if (answer.source === undefined || answer.issue !== issueKey) continue;
     const records = threadRecords(answer.source);
     const record = records.find(
-      (one) => one.id === named || (byEntry && one.replies.some((entry) => entry.id === named))
+      (one) =>
+        one.id === named ||
+        (entryKind !== undefined && one.replies.some((entry) => entry.id === named))
     );
     if (record !== undefined) return { kind: "found", record, thread: records };
   }

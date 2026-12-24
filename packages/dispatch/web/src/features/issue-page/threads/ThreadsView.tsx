@@ -76,7 +76,10 @@ export function ThreadsView({
     issue.key,
     record,
     held !== undefined ? true : lists.settled && !lists.reading ? false : undefined,
-    addressedEntry !== undefined
+    addressedEntry !== undefined &&
+      (route.kind === "ask" || route.kind === "comment" || route.kind === "message")
+      ? route.kind
+      : undefined
   );
   const found = held ?? (lookup.kind === "found" ? lookup.record : undefined);
   const lastDrawn = useRef<DrawnRecord | undefined>(undefined);

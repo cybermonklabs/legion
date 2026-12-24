@@ -2280,7 +2280,7 @@ test("Threads preserves handoff versions, root posts and comment resolution", as
     const response = await posted;
     expect(response.status()).toBe(201);
     expect(response.request().postDataJSON().reply_to).toBeUndefined();
-    expect(response.request().postDataJSON().body).toContain(LIVE_PLANNER.session_id);
+    expect(response.request().postDataJSON().body).toContain("[@planner](dispatch://role/planner)");
 
     await view.getByRole("button", { exact: true, name: "New question" }).click();
     const questionBox = view.getByRole("region", { name: "New question" });

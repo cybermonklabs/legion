@@ -31,7 +31,7 @@ test.describe("a bare web address is a link in a document written through the AP
       spec: entry.markdown,
       title: "Address links",
     });
-    await createComment(issue.key, { body: entry.markdown });
+    const comment = await createComment(issue.key, { body: entry.markdown });
 
     const context = await asUser(browser, "alice");
     try {
@@ -53,8 +53,8 @@ test.describe("a bare web address is a link in a document written through the AP
         }
       };
 
-      await page.goto(`/issues/${issue.key}/conversation`);
-      await expectRows(page.getByRole("list", { name: "Conversation turns" }));
+      await page.goto(`/issues/${issue.key}/comments/${comment.id}`);
+      await expectRows(page.locator(`[data-thread-entry="${comment.id}"]`));
 
       await openSpec(page, issue.key, rows[0].text);
       await expectRows(documentEditor(page));
