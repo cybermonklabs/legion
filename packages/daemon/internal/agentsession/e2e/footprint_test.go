@@ -40,7 +40,7 @@ const (
 // history. The two topologies use the same three checkpointed fixtures. Each
 // fixture and each measured turn has its own share of the rig's time.
 func TestDriverMemoryA10(t *testing.T) {
-	fixtureShare := map[int]float64{20: 0.06, 50: 0.1, 200: 0.3}
+	fixtureShare := map[int]float64{20: 0.1, 50: 0.15, 200: 0.35}
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
 		r.startAll()
@@ -100,12 +100,12 @@ func idleReleaseMemory(t *testing.T, m mode) {
 	driver := r.proc(r.driverRole())
 	// Warm both paths at the normal concurrency before the burst of 950 tool turns.
 	r.idleSessions(42, "e2e-resume: answer at once.", 0.08)
-	r.idleSessions(8, idlePreloadPrompt, 0.04)
+	r.idleSessions(8, idlePreloadPrompt, 0.05)
 	s := r.measure("the driver idle at 50 sessions", 0.06)
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver)
 	s.end()
-	r.idleSessions(950, idlePreloadPrompt, 0.55)
+	r.idleSessions(950, idlePreloadPrompt, 0.6)
 	s = r.measure("the driver idle at 1,000 sessions", 0.06)
 	r.requireSessionCount(t, 1000)
 	at1000 := r.idleMemory(driver)
@@ -197,7 +197,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	sizes := [...]int{20, 50, 200}
 	var histories [len(sizes)][turns]uuid.UUID
 	// The shares of the rig's time each history's fixture and its copies take.
-	fixtureShares, cloneShares := [len(sizes)]float64{0.04, 0.06, 0.22}, [len(sizes)]float64{0.02, 0.02, 0.05}
+	fixtureShares, cloneShares := [len(sizes)]float64{0.06, 0.08, 0.22}, [len(sizes)]float64{0.03, 0.03, 0.05}
 	for i, size := range sizes {
 		histories[i][0], _ = r.fixture(size, fixtureShares[i], "--compressible-prefix")
 		r.cloneHistory(histories[i][0], histories[i][1:], int64(size)<<20, cloneShares[i])
@@ -205,7 +205,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	r.startAll()
 	driver := r.proc(r.driverRole())
 	client := r.dial()
-	measured := r.measure("resumes and held turns on each history", 0.45)
+	measured := r.measure("resumes and held turns on each history", 0.43)
 	defer measured.end()
 	var baseline [turns]int64
 	var initialPerTurn int64
@@ -339,7 +339,7 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
 	s.end()
 	t.Logf("%s: measured the 50-session population; preloading the next 950 idle sessions", r.mode)
-	r.idleSessions(950, idlePreloadPrompt, 0.45)
+	r.idleSessions(950, idlePreloadPrompt, 0.5)
 	s = r.measure("the driver at 1,000 sessions, idle and with eight turns held", 0.2)
 	defer s.end()
 	r.requireSessionCount(t, 1000)
@@ -496,7 +496,7 @@ func busyReleaseMemory(t *testing.T, m mode) {
 	at50 := r.idleMemory(driver)
 	h := r.holdModelTurns(t, c, held, 1)
 	s.end()
-	r.idleSessions(busyChurn, idlePreloadPrompt, 0.45)
+	r.idleSessions(busyChurn, idlePreloadPrompt, 0.5)
 	s = r.measure("the driver after a release while busy", 0.15)
 	r.requireSessionCount(t, 50+busyChurn)
 	busy := r.busyMemory(driver)
@@ -618,9 +618,9 @@ func stepOverheadDeep(t *testing.T, m mode) {
 	// commit. Compress only the history the checkpoint already covered. --copy
 	// stores the history before its last turn with COPY in one transaction, as
 	// the rows the log's own writes store (historyfixture/sink_test.go).
-	long, _ := r.fixture(200, 0.35, "--compressible-prefix", "--copy")
+	long, _ := r.fixture(200, 0.3, "--compressible-prefix", "--copy")
 	r.startAll()
-	s := r.measure("50 steps on the 200 MiB history and 50 on a new session", 0.5)
+	s := r.measure("50 steps on the 200 MiB history and 50 on a new session", 0.6)
 	r.measureDeepSteps(r.dial(), long)
 	s.end()
 }

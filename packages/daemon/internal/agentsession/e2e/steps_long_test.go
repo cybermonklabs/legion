@@ -48,14 +48,14 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 	if start == 0 {
 		r.startAll()
 		c := r.dial()
-		s := r.measure(fmt.Sprintf("steps 1 through %d", stop), 0.85)
+		s := r.measure(fmt.Sprintf("steps 1 through %d", stop), 0.9)
 		stats = r.steps(c, r.session(c), prompt, rule, stop+1)
 		s.end()
 	} else {
 		depth := start
-		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth, 0.15)
+		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth, 0.1)
 		r.startAll()
-		s := r.measure(fmt.Sprintf("steps %d through %d", start+1, stop), 0.7)
+		s := r.measure(fmt.Sprintf("steps %d through %d", start+1, stop), 0.8)
 		// Verify the model saw the preceding exchanges, not just a counter
 		// restored in the driver. The mock chooses the command suffix from
 		// the count of assistant messages in the actual request.

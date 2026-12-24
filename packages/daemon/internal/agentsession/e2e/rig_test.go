@@ -333,7 +333,7 @@ func (r *rig) begin(name string, setup bool, share float64) *span {
 	r.planned += share
 	planned := r.planned
 	r.mu.Unlock()
-	if planned > spansPlan {
+	if planned > spansPlan+1e-9 {
 		t.Fatalf("%s takes %.0f%% of the rig's %s, and the test's spans then plan %.0f%% of it, over %.0f%%",
 			name, share*100, r.budget.Round(time.Millisecond), planned*100, spansPlan*100)
 	}
