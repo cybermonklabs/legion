@@ -8,7 +8,8 @@ Agents normally authenticate with a personal `dsp_` token minted in Settings, se
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
 
 With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, Dispatch also accepts a Kubernetes pod's projected service-account token as a bearer credential.
-`DISPATCH_OIDC_ISSUER` names one issuer, or one named issuer for each Kubernetes cluster Dispatch trusts; the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives its form.
+`DISPATCH_OIDC_ISSUER` names one issuer, or one named issuer for each Kubernetes cluster Dispatch trusts;
+the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) gives its form.
 At boot the server starts fetching each issuer's discovery document in the background.
 It retries discovery with backoff and rate-limits failure logs.
 Once discovery succeeds, Dispatch verifies a JWT-shaped bearer against the keys of the issuer its `iss` names, the configured audience and the token's expiry.
@@ -17,15 +18,24 @@ Startup rejects either setting without the other and names the missing variable.
 With neither setting, the server does not enable this credential.
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
-A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class;
+it is never retried as a personal token.
 `DISPATCH_PROJECT_REPOSITORY_READERS` grants the repository read, `DISPATCH_ACCESS_ACCOUNTS` grants the project membership and person access reads, and `DISPATCH_PRIVACY_STORES` grants the privacy-state and acknowledgement routes.
 `DISPATCH_SESSION_MOVE_CONSUMERS` grants the session-move consume and assign routes.
-When any of those settings lists an entry, a verified service token can only call routes granted by its own entries. Dispatch refuses it on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
-When none lists an entry, a token from one unnamed issuer keeps its existing access to other routes, but no service token can call a privacy-store route. A named issuer's token requires an entry because two trusted clusters can each run a service account with the same subject.
-Beside named issuers, a repository or access-account entry is `<subject>=<issuer name>`. A privacy-store entry is `<store>/<subject>=<issuer name>`, or `<store>/<subject>` beside one unnamed issuer. The access log names a caller from a named issuer as `<issuer name>/<subject>`.
+When any of those settings lists an entry, a verified service token can only call routes granted by its own entries.
+Dispatch refuses it on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
+When none lists an entry, a token from one unnamed issuer keeps its existing access to other routes, but no service token can call a privacy-store route.
+A named issuer's token requires an entry because two trusted clusters can each run a service account with the same subject.
+Beside named issuers, a repository or access-account entry is `<subject>=<issuer name>`.
+A privacy-store entry is `<store>/<subject>=<issuer name>`, or `<store>/<subject>` beside one unnamed issuer.
+The access log names a caller from a named issuer as `<issuer name>/<subject>`.
 
-The privacy-state read, `GET /api/{v1,v2}/projects/{key}/privacy-state`, returns `{project, state, revision}` from PostgreSQL. The state is `public`, `preparing`, or `private`. A project with no preparation starts at revision zero.
-A store uses `PUT /api/{v1,v2}/projects/{key}/privacy-state/acks/{store}` to acknowledge an open revision. It sends `revision` and `held`, with `held` set to `held` if the store has closed reads or `none` if it holds no project data. A store can acknowledge only for itself, and an absent or stale revision returns `409 PRIVACY_REVISION_STALE`.
+The privacy-state read, `GET /api/{v1,v2}/projects/{key}/privacy-state`, returns `{project, state, revision}` from PostgreSQL.
+The state is `public`, `preparing`, or `private`.
+A project with no preparation starts at revision zero.
+A store uses `PUT /api/{v1,v2}/projects/{key}/privacy-state/acks/{store}` to acknowledge an open revision.
+It sends `revision` and `held`, with `held` set to `held` if the store has closed reads or `none` if it holds no project data.
+A store can acknowledge only for itself, and an absent or stale revision returns `409 PRIVACY_REVISION_STALE`.
 Neither route starts a preparation or changes project visibility.
 
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch accepts a secrets-broker access token, the only credential that proves its own session.
@@ -543,14 +553,14 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
-A kept comment list or event feed is keyed by the projects its caller sees. A limited member's
-event feed includes a person in `thread_logins` only if that person is visible on a readable item
-in the event's project now. This also applies to older pages: adding or removing the naming
-evidence can change the people listed on a stored event. Limited feeds are not cached. Mentions
-count only when the write recorded their source; a routing subscription alone does not count.
+A kept comment list or event feed is keyed by the projects its caller sees.
+A limited member's event feed includes a person in `thread_logins` only if that person is visible on a readable item in the event's project now.
+This also applies to older pages: adding or removing the naming evidence can change the people listed on a stored event.
+Limited feeds are not cached.
+Mentions count only when the write recorded their source; a routing subscription alone does not count.
 
-Dispatch omits the routing list from agent-topic envelopes. It keeps the stored list for
-browser updates and authorized event-log reads.
+Dispatch omits the routing list from agent-topic envelopes.
+It keeps the stored list for browser updates and authorized event-log reads.
 
 ## Session scope
 
