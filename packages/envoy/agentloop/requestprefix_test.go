@@ -211,6 +211,71 @@ func TestATextGivenAsPiecesSendsTheBytesOfTheTextWhole(t *testing.T) {
 	}
 }
 
+// A text given as pieces that the splice does not take out is written out whole, on both Anthropic
+// protocols, and the request is the one the text given whole sends with no prefix: in the newest
+// message of a request the prefix leaves to the SDK, as one holding more cache marks than the
+// adapter keeps, where DoStream writes the token out (wholeTexts); and in a user message of the
+// history, which a prefix encodes, where only the newest message's pieces go by reference. The
+// token never reaches the provider.
+func TestATextGivenAsPiecesIsWrittenOutWholeWhereNotSpliced(t *testing.T) {
+	t.Parallel()
+	pieces := Block{Kind: TextBlock, Pieces: summaryPieces()}
+	whole := Block{Kind: TextBlock, Text: pieces.wholeText()}
+	text := func(b Block) Message { return Message{Role: User, Blocks: []Block{b}} }
+	answer := Message{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: "an answer"}}}
+	cases := []struct {
+		name           string
+		history, input func(Block) []Message
+		marks          func([]provider.Message)
+	}{
+		{
+			name: "a request the prefix leaves to the SDK",
+			history: func(Block) []Message {
+				return []Message{text(Block{Kind: TextBlock, Text: "a question"}), answer, text(Block{Kind: TextBlock, Text: "another"}), answer}
+			},
+			input: func(b Block) []Message { return []Message{text(b)} },
+			// A mark on every message: more than the adapter keeps, so prepare declines the request.
+			marks: func(m []provider.Message) {
+				for i := range m {
+					markCache(m, i)
+				}
+			},
+		},
+		{
+			name:    "a history message",
+			history: func(b Block) []Message { return []Message{text(b), answer} },
+			input:   func(Block) []Message { return []Message{text(Block{Kind: TextBlock, Text: "the newest question"})} },
+		},
+	}
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
+		for _, c := range cases {
+			t.Run(string(kind)+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
+				s := newStandInAnsweringEvery(t, summaryAnswer(t, kind))
+				var cache RequestPrefix
+				for _, call := range []struct {
+					block  Block
+					prefix *RequestPrefix
+				}{{whole, nil}, {pieces, &cache}} {
+					req := summaryCall(t, s, kind)
+					req.History, req.Input, req.Prefix, req.extraMarks = c.history(call.block), c.input(call.block), call.prefix, c.marks
+					if r, err := Call(t.Context(), req); err != nil || r.Fault != "" {
+						t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
+					}
+				}
+				got := s.requests()
+				if len(got) != 2 {
+					t.Fatalf("recorded %d requests, want 2", len(got))
+				}
+				sameRequest(t, got[1].body, got[0].body)
+				if bytes.Contains(got[1].body, []byte("agentloop-pieces-")) {
+					t.Fatal("the request holds a token in place of a text given as pieces")
+				}
+			})
+		}
+	}
+}
+
 // Every resend of a text given as pieces sends the bytes the text given whole sends: the
 // transport's retry after the provider answered 500; a second Call with the same request and
 // prefix, as modelcall makes it on the next route; the same request with no prefix, as
