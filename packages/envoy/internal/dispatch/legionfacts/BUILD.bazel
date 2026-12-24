@@ -19,7 +19,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legionfacts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -112,9 +112,9 @@ go_test(
     services = ["postgres"],
     shards = 2,  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/events",
