@@ -133,6 +133,7 @@ export const outlinerControlsPlugin = $prose(
         wrapper.className = "proof-outline-controls";
         wrapper.contentEditable = "false";
         wrapper.hidden = true;
+        // biome-ignore lint/plugin/native-control: @legion/design has no control for a ProseMirror DOM handle
         const control = document.createElement("button");
         control.type = "button";
         wrapper.append(control);
