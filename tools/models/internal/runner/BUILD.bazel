@@ -40,30 +40,42 @@ go_library(
 )
 
 # keep
-MODEL_RUN_TESTS = [
-    "TestCIPartsProofObligations",
-    "TestCIPartsRunOnlyTheirOwnChecks",
-    "TestCISamplePartRequiresCompletedShareAndAssignedWitness",
-    "TestInductiveFaultBacked",
-    "TestInductiveFaultGate",
-    "TestInductiveFaultRows",
-    "TestInductiveNeedsJava",
-    "TestInductiveServerPerCheck",
-    "TestJobStageExhaustiveRunsFaultSearches",
-    "TestTLCConfigHasView",
-    "TestTestFaultIsCaughtOnlyWhenItsPatchBreaksANamedTest",
-    "TestWitnessRunChecksInductiveHolds",
-]
+MODEL_RUN_PARTS = {
+    "parts": [
+        "TestCIPartsProofObligations",
+        "TestCIPartsRunOnlyTheirOwnChecks",
+        "TestCISamplePartRequiresCompletedShareAndAssignedWitness",
+    ],
+    "faults": [
+        "TestInductiveFaultBacked",
+        "TestInductiveFaultGate",
+        "TestInductiveFaultRows",
+    ],
+    "checks": [
+        "TestInductiveNeedsJava",
+        "TestInductiveServerPerCheck",
+        "TestTLCConfigHasView",
+    ],
+    "search": [
+        "TestJobStageExhaustiveRunsFaultSearches",
+        "TestTestFaultIsCaughtOnlyWhenItsPatchBreaksANamedTest",
+        "TestWitnessRunChecksInductiveHolds",
+    ],
+}
 
 # keep
-MODEL_FIT_TESTS = [
-    "TestFitDurationAnomalies",
-    "TestFitMatchesRunnerOnAFakeClock",
-    "TestHeavyTLCStopsTranspilerBeforeChecking",
-    "TestLeanFitMatchesRunnerOnAFakeClock",
-    "TestOrdinaryTLCFitMatchesRunner",
-    "TestWaitingJavaDoesNotBlockNonJavaChecks",
-]
+MODEL_FIT_PARTS = {
+    "catalog": ["TestFitDurationAnomalies", "TestFitMatchesRunnerOnAFakeClock"],
+    "git": ["TestOrdinaryTLCFitMatchesRunner"],
+    "fixtures": [
+        "TestHeavyTLCStopsTranspilerBeforeChecking",
+        "TestLeanFitMatchesRunnerOnAFakeClock",
+        "TestWaitingJavaDoesNotBlockNonJavaChecks",
+    ],
+}
+
+MODEL_RUN_TESTS = [test for part in MODEL_RUN_PARTS.values() for test in part]  # keep
+MODEL_FIT_TESTS = [test for part in MODEL_FIT_PARTS.values() for test in part]  # keep
 
 go_test(
     name = "runner_test",
@@ -121,30 +133,36 @@ go_test(
     ],
 )
 
-# The parts share the compiled fixtures but run separately from the medium suite.
+# Share the compiled fixtures without adding any case to the medium suite.
 # keep
-go_test_part(
-    name = "runner_model_run_test",
-    size = "small",
-    timeout = "short",
-    of = "runner_test",
-    args = ["-test.run", anchored(MODEL_RUN_TESTS)],
-    deadline = 60,
-    shared = True,
-)
+[
+    go_test_part(
+        name = "runner_model_run_" + part + "_test",
+        size = "small",
+        timeout = "short",
+        of = "runner_test",
+        args = ["-test.run", anchored(tests)],
+        deadline = 59,
+        shared = True,
+    )
+    for part, tests in MODEL_RUN_PARTS.items()
+]
 
-# Only the fit cases read the checked-in manifest.
+# Only the catalog fit cases read the checked-in manifest.
 # keep
-go_test_part(
-    name = "runner_model_fit_test",
-    size = "small",
-    timeout = "short",
-    of = "runner_test",
-    args = ["-test.run", anchored(MODEL_FIT_TESTS)],
-    data = ["//tests/models:manifest.json"],
-    deadline = 60,
-    shared = True,
-)
+[
+    go_test_part(
+        name = "runner_model_fit_" + part + "_test",
+        size = "small",
+        timeout = "short",
+        of = "runner_test",
+        args = ["-test.run", anchored(tests)],
+        data = ["//tests/models:manifest.json"] if part == "catalog" else [],
+        deadline = 59,
+        shared = True,
+    )
+    for part, tests in MODEL_FIT_PARTS.items()
+]
 
 # keep
 go_srcs(

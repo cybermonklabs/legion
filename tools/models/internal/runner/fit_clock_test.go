@@ -31,6 +31,8 @@ type fitMeter struct {
 	slots, peakSlots  int
 	heapGiB, peakHeap float64
 	shorten           func(int, bool, time.Duration) time.Duration
+	syntheticGit      bool
+	appliedWithGit    int
 }
 
 func (fm *fitMeter) add(slots int, gib float64) {
@@ -73,7 +75,7 @@ func xmxGiB(t *testing.T, args []string) float64 {
 const fitRunNumber = 7
 
 // fitTree provides only the sources and side effects the runner itself reads.
-// Checker processes are fake; copying trees and applying patches are real.
+// Checker processes are fake. The ordinary TLC witness applies its patches with real Git.
 func fitTree(t *testing.T, root string, m manifest.Model) []fitFamily {
 	t.Helper()
 	var patchTarget, before, after string
@@ -266,7 +268,12 @@ func fitSelect(t *testing.T, root string, m manifest.Model, leg string, jobs int
 	return models[0]
 }
 
-func fitRun(t *testing.T, root string, model selection.Model, families []fitFamily, jobs int, sample ...func(int, bool, time.Duration) time.Duration) (time.Duration, *fitMeter) {
+type fitRunOptions struct {
+	syntheticGit bool
+	shorten      func(int, bool, time.Duration) time.Duration
+}
+
+func fitRun(t *testing.T, root string, model selection.Model, families []fitFamily, jobs int, options ...fitRunOptions) (time.Duration, *fitMeter) {
 	t.Helper()
 	s := &session{Runner: Runner{Root: root, Stdout: io.Discard, Stderr: io.Discard}, work: t.TempDir(),
 		options: Options{Depth: "deep", Jobs: jobs, RunNumber: fitRunNumber}, env: checker.Environment(), java: true, apalache: "0.62.4"}
@@ -275,8 +282,9 @@ func fitRun(t *testing.T, root string, model selection.Model, families []fitFami
 	s.env["LEGION_TEST_PG_DSN"] = "fake"
 	servers := withFakeServers(t, s)
 	meter := &fitMeter{}
-	if len(sample) != 0 {
-		meter.shorten = sample[0]
+	if len(options) != 0 {
+		meter.shorten = options[0].shorten
+		meter.syntheticGit = options[0].syntheticGit
 	}
 	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
 		srv, err := servers.start(ctx, c, port)
@@ -564,10 +572,15 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 		}
 		var out checker.Output
 		if c.Args[0] == "git" {
-			if meter.shorten == nil {
-				out = checker.Capture(ctx, c)
-			} else {
+			if meter.syntheticGit {
 				out = fitSyntheticPatch(t, c)
+			} else {
+				out = checker.Capture(ctx, c)
+				if out.Code == 0 && !slices.Contains(c.Args, "--summary") {
+					meter.mu.Lock()
+					meter.appliedWithGit++
+					meter.mu.Unlock()
+				}
 			}
 		} else {
 			out = respond(c)
@@ -577,8 +590,8 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 	}
 }
 
-// fitSyntheticPatch replays the single-line patch constructed by fitTree without starting
-// thousands of Git processes in the duration experiment. The full-cap test uses real Git.
+// fitSyntheticPatch replays the single-line fixture patch that fitTree declares.
+// Arithmetic comparisons still charge the Git command's full fake-clock bound.
 func fitSyntheticPatch(t *testing.T, c checker.Command) checker.Output {
 	t.Helper()
 	if slices.Contains(c.Args, "--summary") {
@@ -624,6 +637,9 @@ func TestOrdinaryTLCFitMatchesRunner(t *testing.T) {
 	root := t.TempDir()
 	families := fitTree(t, root, m)
 	end, meter := fitRun(t, root, fitSelect(t, root, m, "", jobs), families, jobs)
+	if meter.appliedWithGit == 0 {
+		t.Fatal("the ordinary TLC witness applied no patch with real Git")
+	}
 	fit := manifest.FitAt(m, "deep", "", manifest.HostedRunner, jobs)
 	if end.Minutes() > fit.WorstMinutes || meter.peakHeap != fit.HeapGiB || meter.peakSlots != jobs {
 		t.Fatalf("ordinary TLC: runner %s, %.2f GiB and %d slots; fit %g minutes and %.2f GiB",
@@ -641,7 +657,7 @@ func TestHeavyTLCStopsTranspilerBeforeChecking(t *testing.T) {
 	fit := manifest.FitAt(m, "deep", "", manifest.HostedRunner, 2)
 	root := t.TempDir()
 	families := fitTree(t, root, m)
-	_, meter := fitRun(t, root, fitSelect(t, root, m, "", 2), families, 2)
+	_, meter := fitRun(t, root, fitSelect(t, root, m, "", 2), families, 2, fitRunOptions{syntheticGit: true})
 	if fit.HeapGiB != 12.25 || meter.peakHeap != 12.25 || meter.heapGiB != 0 {
 		t.Fatalf("isolated TLC: fit peak %.2f GiB, runner peak %.2f GiB, remaining %.2f GiB", fit.HeapGiB, meter.peakHeap, meter.heapGiB)
 	}
@@ -688,6 +704,7 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 		if !ok {
 			continue
 		}
+		foundRoleEpoch = foundRoleEpoch || model.ID == "role-epoch"
 		t.Run(model.ID, func(t *testing.T) {
 			root := t.TempDir()
 			families := fitTree(t, root, model)
@@ -704,7 +721,6 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 				jobCounts := []int{4}
 				switch model.ID {
 				case "role-epoch":
-					foundRoleEpoch = true
 					jobCounts = append(jobCounts, 2)
 				case "agentsession":
 					jobCounts = append(jobCounts, 3, 1)
@@ -713,7 +729,7 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 					t.Run(fmt.Sprintf("%s/jobs=%d", name, jobs), func(t *testing.T) {
 						at := manifest.FitAt(model, "deep", leg.Name, manifest.HostedRunner, jobs)
 						selected := fitSelect(t, root, model, leg.Name, jobs)
-						end, meter := fitRun(t, root, selected, families, jobs)
+						end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
 						t.Logf("catalog_fit model=%s leg=%s jobs=%d at_minutes=%g at_fits=%t fit_jobs=%d fits=%t end_ns=%d commands=%d peak_slots=%d peak_heap_gib=%g at_heap_gib=%g",
 							model.ID, name, jobs, at.WorstMinutes, at.Fits, best.Jobs, best.Fits, end.Nanoseconds(), meter.commands, meter.peakSlots, meter.peakHeap, at.HeapGiB)
 						if meter.commands == 0 || end <= 0 {
@@ -781,7 +797,7 @@ func TestFitDurationAnomalies(t *testing.T) {
 					jobs := manifest.HostedRunner.CPUs
 					selected := fitSelect(t, root, model, leg.Name, jobs)
 					full := manifest.FitAt(model, "deep", leg.Name, manifest.HostedRunner, jobs)
-					_, baseline := fitRun(t, root, selected, families, jobs)
+					_, baseline := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true})
 					if baseline.commands == 0 {
 						t.Fatal("the full-cap control ran no commands")
 					}
@@ -816,7 +832,7 @@ func TestFitDurationAnomalies(t *testing.T) {
 							}
 							return max(1, time.Duration(float64(bound)*(0.1+0.9*r.Float64())))
 						}
-						end, meter := fitRun(t, root, selected, families, jobs, shorten)
+						end, meter := fitRun(t, root, selected, families, jobs, fitRunOptions{syntheticGit: true, shorten: shorten})
 						if end > longest {
 							longest, worstSample = end, i
 						}
