@@ -607,7 +607,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	ctx := t.Context()
 	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
 		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
-		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
+		EndsOn: []waitWirePredicate{{Type: "work.obligation_opened"}}}
 	foreign := req
 	foreign.SessionID = "unrelated-session"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", foreign, nil),
@@ -620,11 +620,11 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", far, nil), http.StatusBadRequest, "WAIT_TOO_FAR")
 	for _, tc := range []struct {
 		name, id string
-		endsOn   []record.WaitPredicate
+		endsOn   []waitWirePredicate
 	}{
 		{"missing wait ID", "", req.EndsOn},
 		{"missing predicates", req.WaitID, nil},
-		{"unsupported predicate", req.WaitID, []record.WaitPredicate{{Type: "issue.closed"}}},
+		{"unsupported predicate", req.WaitID, []waitWirePredicate{{Type: "issue.closed"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			invalid := req
@@ -635,13 +635,14 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		})
 	}
 	withoutSessionSelectors := req
-	withoutSessionSelectors.EndsOn = []record.WaitPredicate{{Type: "session.fact_recorded"}}
+	withoutSessionSelectors.EndsOn = []waitWirePredicate{{Type: "session.fact_recorded"}}
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", withoutSessionSelectors, nil),
 		http.StatusBadRequest, "WAIT_PREDICATE_INVALID")
 	badSessionState := req
 	const mergerRequest = "00000000-0000-4000-8000-000000000011"
-	badSessionState.EndsOn = []record.WaitPredicate{
-		{Type: "session.fact_recorded", RequestID: mergerRequest, State: "ready"},
+	mergerSelector := waitSelector{value: mergerRequest, present: true}
+	badSessionState.EndsOn = []waitWirePredicate{
+		{Type: "session.fact_recorded", RequestID: mergerSelector, State: waitSelector{value: "ready", present: true}},
 	}
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", badSessionState, nil),
 		http.StatusBadRequest, "WAIT_PREDICATE_INVALID")
@@ -651,8 +652,8 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	}
 	merger := req
 	merger.WaitID = "merger-running"
-	merger.EndsOn = []record.WaitPredicate{
-		{Type: "session.fact_recorded", RequestID: mergerRequest, State: "running"},
+	merger.EndsOn = []waitWirePredicate{
+		{Type: "session.fact_recorded", RequestID: mergerSelector, State: waitSelector{value: "running", present: true}},
 	}
 	mergerResponse := h.request(http.MethodPost, "/legion/v1/claims/wait", merger, nil)
 	if mergerResponse.Code != http.StatusOK {
@@ -720,12 +721,13 @@ func TestTypedWaitPredicateWireParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	type predicateCase struct {
+		Name      string          `json:"name"`
+		Predicate json.RawMessage `json:"predicate"`
+		Verdict   string          `json:"verdict"`
+	}
 	var vectors struct {
-		Cases []struct {
-			Name      string          `json:"name"`
-			Predicate json.RawMessage `json:"predicate"`
-			Verdict   string          `json:"verdict"`
-		} `json:"cases"`
+		Cases []predicateCase `json:"cases"`
 	}
 	if err := json.Unmarshal(data, &vectors); err != nil {
 		t.Fatalf("decode %s: %v", fixture, err)
@@ -733,6 +735,11 @@ func TestTypedWaitPredicateWireParity(t *testing.T) {
 	if len(vectors.Cases) == 0 {
 		t.Fatalf("%s contains no cases", fixture)
 	}
+	vectors.Cases = append(vectors.Cases,
+		predicateCase{"numeric ID", json.RawMessage(`{"type":"work.obligation_opened","id":1}`), "invalid body"},
+		predicateCase{"boolean request ID", json.RawMessage(`{"type":"session.fact_recorded","request_id":true,"state":"running"}`), "invalid body"},
+		predicateCase{"object state", json.RawMessage(`{"type":"session.fact_recorded","request_id":"00000000-0000-4000-8000-000000000022","state":{}}`), "invalid body"},
+	)
 	h, architect, at := newTypedWaitArchitect(t)
 	for i, tc := range vectors.Cases {
 		t.Run(tc.Name, func(t *testing.T) {
@@ -762,7 +769,14 @@ func TestTypedWaitPredicateWireParity(t *testing.T) {
 			case "WAIT_PREDICATE_INVALID":
 				refused(t, res, http.StatusBadRequest, tc.Verdict)
 			case "invalid body":
-				wantRefusal(t, res, http.StatusBadRequest, `invalid request body: json: unknown field "unexpected"`)
+				if res.Code != http.StatusBadRequest {
+					t.Fatalf("declare wait = %d, want 400; body %s", res.Code, res.Body)
+				}
+				var body map[string]string
+				decodeInto(t, res, &body)
+				if len(body) != 1 || !strings.HasPrefix(body["error"], "invalid request body: ") {
+					t.Fatalf("declare wait returned %v, want an uncoded invalid request body refusal", body)
+				}
 			default:
 				t.Fatalf("unknown fixture verdict %q", tc.Verdict)
 			}

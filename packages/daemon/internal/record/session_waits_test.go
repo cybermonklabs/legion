@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
@@ -172,6 +174,71 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 					check(tx, deadline, true)
 				}
 			})
+		})
+	}
+}
+
+func TestRegisterEngineWaitUsesSignalCutoff(t *testing.T) {
+	t.Parallel()
+	for _, eventType := range []string{"review.ready_changed", "evidence.standing_changed"} {
+		t.Run(eventType, func(t *testing.T) {
+			testdb.RequireUnderBazel(t)
+			st, ctx := migratedStore(t), t.Context()
+			at := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+			const target = "00000000-0000-4000-8000-000000000004"
+			attempt := SessionAttempt{ID: "00000000-0000-4000-8000-000000000002", Issue: "TEST-215",
+				Revision: 10, RunEpoch: 2, ModeEpoch: 1, Role: "architect", Claim: "fixture-architect", IntentAt: at}
+			wait := EngineWait{ID: "wait-for-signal", AttemptID: attempt.ID, Issue: attempt.Issue, RunEpoch: attempt.RunEpoch,
+				ModeEpoch: attempt.ModeEpoch, SessionID: "architect-session", WaitingOn: eventType,
+				EndsOn: []WaitPredicate{{Type: eventType, ID: target}}, DeclaredAt: at, Deadline: at.Add(time.Hour)}
+			key := EngineWaitKey{AttemptID: attempt.ID, WaitID: wait.ID}
+			issue := EngineIssue{IssueKey: attempt.Issue, Project: "TEST", Status: "in_progress", Revision: attempt.Revision,
+				RunEpoch: attempt.RunEpoch, Mode: "a2", ModeEpoch: attempt.ModeEpoch, AppliedEventSeq: 9}
+			signal := issue
+			signal.AppliedEventSeq = 10
+			inTx(t, st, func(tx pgx.Tx) {
+				if inserted, err := PutEngineIssue(ctx, tx, issue); err != nil || !inserted {
+					t.Fatalf("prepare issue: inserted %t, error %v", inserted, err)
+				}
+				if _, _, err := WantSessionAttempt(ctx, tx, attempt); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := StartSessionAttempt(ctx, tx, attempt.ID, 1, wait.SessionID); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok, err := RunSessionAttempt(ctx, tx, attempt.ID, 1, wait.SessionID, at); err != nil || !ok {
+					t.Fatalf("prepare running architect: %v, %v", ok, err)
+				}
+				must(t, PutEngineWaitSignal(ctx, tx, signal, eventType, target, ""))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				registered, accepted, err := RegisterEngineWait(ctx, tx, wait)
+				if err != nil || !accepted || registered.State != "open" {
+					t.Fatalf("register wait: %+v, accepted %t, error %v", registered, accepted, err)
+				}
+				must(t, MarkEngineWaitFact(ctx, tx, key, at))
+			})
+			check := func(tx pgx.Tx, wantReady bool) {
+				t.Helper()
+				ready, err := ReadyEngineWaits(ctx, tx, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if wantReady {
+					if len(ready) != 1 || ready[0] != key {
+						t.Errorf("signal after registration: ready %v, want [%v]", ready, key)
+					}
+				} else if len(ready) != 0 {
+					t.Errorf("signal before registration made the wait ready: %v", ready)
+				}
+				if woken, err := ResolveEngineWait(ctx, tx, attempt.ID, wait.ID, at); err != nil || woken != wantReady {
+					t.Fatalf("settled wait at signal sequence %d: %t, error %v; want %t", signal.AppliedEventSeq, woken, err, wantReady)
+				}
+			}
+			inTx(t, st, func(tx pgx.Tx) { check(tx, false) })
+			signal.AppliedEventSeq = 11
+			inTx(t, st, func(tx pgx.Tx) { must(t, PutEngineWaitSignal(ctx, tx, signal, eventType, target, "")) })
+			inTx(t, st, func(tx pgx.Tx) { check(tx, true) })
 		})
 	}
 }

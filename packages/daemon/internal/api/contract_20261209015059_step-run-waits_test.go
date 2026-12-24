@@ -22,7 +22,7 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: stepRunWaitsContract,
 		requests: map[string]reflect.Type{
-			"POST /legion/v1/claims/wait":      reflect.TypeFor[waitWireRequest](),
+			"POST /legion/v1/claims/wait":      reflect.TypeFor[WaitRequest](),
 			"POST /legion/v1/claims/wait-news": reflect.TypeFor[WaitNewsRequest](),
 		},
 		answers: func(*testing.T) map[AnswerID]answerFixture {
@@ -52,6 +52,14 @@ func init() {
 			return state
 		},
 	})
+}
+
+func TestWaitRequestIsTheRegisteredWireType(t *testing.T) {
+	t.Parallel()
+	const route = "POST /legion/v1/claims/wait"
+	if got, want := pluginRequests()[route], reflect.TypeFor[WaitRequest](); got != want {
+		t.Fatalf("%s contract walks %v, want the Go request type %v", route, got, want)
+	}
 }
 
 func TestStepRunWaitAnswerGoldens(t *testing.T) {
