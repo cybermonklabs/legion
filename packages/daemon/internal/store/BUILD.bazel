@@ -46,7 +46,6 @@ go_library(
         "scoped.go",
         "state_events.go",
         "store.go",
-        "task_branch_heads.go",
         "tree_lifecycle.go",
         "update_asks.go",
         "volume_notices.go",
@@ -90,12 +89,14 @@ go_test(
     name = "store_test",
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/store/store_test.tsv",
     data = glob(["*_way_back.sql"]) + [
         "obsolete_holds_precheck.sql",
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
         "@daemon_migrations_base//:base",
     ] + glob(["testdata/**"]),  # keep
     embed = [":store"],
+    embedsrcs = ["task_preparation_precheck.sql"],
     env = {"DAEMON_MIGRATION_BASE_STATE": "$(rlocationpath @daemon_migrations_base//:base)"},
     services = ["postgres"],
     shards = 12,  # keep
