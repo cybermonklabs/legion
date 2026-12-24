@@ -53,6 +53,7 @@ const (
 	callerSessionMoveConsumer
 	callerBrowserSignIn
 	callerProvenSession
+	callerPrivacyStore
 )
 
 type callerKindFacts struct {
@@ -207,6 +208,9 @@ func (kind callerKind) facts() callerKindFacts {
 				_, presented := ciphertoken.Presented(r)
 				return !presented || actor.Kind != "session" || !actor.Proven || actor.ID == ""
 			}}
+	case callerPrivacyStore:
+		return callerKindFacts{name: "callerPrivacyStore", auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
+			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool { return s.privacyStoreOf(actor) == "" }}
 	}
 	return callerKindFacts{}
 }

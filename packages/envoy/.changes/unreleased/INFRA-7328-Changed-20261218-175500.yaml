@@ -12,6 +12,7 @@ body: |-
   a credential that names an author, an ask's or a comment thread's follower, a service account
   that `DISPATCH_PROJECT_REPOSITORY_READERS` lists, a service account that
   `DISPATCH_ACCESS_ACCOUNTS` lists (the access answers), a service account that
+  `DISPATCH_PRIVACY_STORES` lists (a project's privacy state), a service account that
   `DISPATCH_SESSION_MOVE_CONSUMERS` lists (a session move's assignment and consumption), a
   session's own box sign-in token (a session move's reservation), a service credential alone (the
   covered repositories), a credential held to no project (Legion's admission blocks), the session a

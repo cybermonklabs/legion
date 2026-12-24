@@ -141,7 +141,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			}
 			switch route.Caller.Kind {
 			case callerBrowser, callerBrowserSignIn, callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
-				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession:
+				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore:
 				if admitted {
 					probeRoute.Caller = callerRule{Kind: callerSignedIn}
 				}

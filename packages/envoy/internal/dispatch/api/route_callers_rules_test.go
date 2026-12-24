@@ -168,6 +168,12 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerBrowserSignIn: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.human, false)
 	},
+	callerPrivacyStore: func(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		credential := call.credential()
+		store := call.actor.Service != nil && call.actor.Owner == nil && credential.ServiceAccount &&
+			w.deps.PrivacyStores[ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service}] != ""
+		return callerExpect(store, true)
+	},
 	callerProvenSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
 	},
