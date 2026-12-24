@@ -26,8 +26,8 @@ type checkStatesIssue struct {
 }
 
 type checkStatesProgress struct {
-	after, failed, saved, serial int64
-	done                         bool
+	after, failed, saved, passedSerial int64
+	done                               bool
 }
 
 func (p checkStatesProgress) cursor() int64 {
@@ -171,7 +171,7 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 	end := checkStatesProgress{after: page.Last, failed: progress.failed}
 	if cursor := end.cursor(); cursor > progress.saved {
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-			return w.records.SetCheckStatesSeq(ctx, tx, key, cursor, progress.serial)
+			return w.records.SetCheckStatesSeq(ctx, tx, key, cursor, progress.passedSerial)
 		}); err != nil {
 			return false, err
 		}
@@ -209,7 +209,7 @@ func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq
 			serial = state.Serial
 		}
 		if held.Carries(state.Repo, state.Head, state.Check, seq) {
-			progress.serial = max(progress.serial, serial)
+			progress.passedSerial = max(progress.passedSerial, serial)
 			return 0, nil
 		}
 	}

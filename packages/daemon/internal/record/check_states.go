@@ -50,31 +50,33 @@ func (s *Postgres) PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head
 	return tag.RowsAffected() == 1, nil
 }
 
+type heldCheckKey struct{ repo, head, check string }
+
 type HeldCheckStateSeqs struct {
-	sets   map[[2]string]int64
-	states map[[3]string]int64
+	sets   map[heldCheckKey]int64
+	states map[heldCheckKey]int64
 }
 
 func (h HeldCheckStateSeqs) Carries(repo, head, check string, seq int64) bool {
-	set, ok := h.sets[[2]string{repo, head}]
+	set, ok := h.sets[heldCheckKey{repo: repo, head: head}]
 	if !ok || set < seq {
 		return false
 	}
 	if check == "" {
 		return true
 	}
-	state, ok := h.states[[3]string{repo, head, check}]
+	state, ok := h.states[heldCheckKey{repo: repo, head: head, check: check}]
 	return ok && state >= seq
 }
 
 func (s *Postgres) HeldCheckStateSeqs(ctx context.Context, tx pgx.Tx, issue string) (HeldCheckStateSeqs, error) {
-	held := HeldCheckStateSeqs{sets: map[[2]string]int64{}, states: map[[3]string]int64{}}
-	var repo, head, check string
+	held := HeldCheckStateSeqs{sets: map[heldCheckKey]int64{}, states: map[heldCheckKey]int64{}}
+	var key heldCheckKey
 	var seq int64
 	rows, err := tx.Query(ctx, `select repo, head, dispatch_seq from check_state_sets where issue = $1`, issue)
 	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&repo, &head, &seq}, func() error {
-			held.sets[[2]string{repo, head}] = seq
+		_, err = pgx.ForEachRow(rows, []any{&key.repo, &key.head, &seq}, func() error {
+			held.sets[key] = seq
 			return nil
 		})
 	}
@@ -83,8 +85,8 @@ func (s *Postgres) HeldCheckStateSeqs(ctx context.Context, tx pgx.Tx, issue stri
 	}
 	rows, err = tx.Query(ctx, `select repo, head, check_id, dispatch_seq from check_states where issue = $1`, issue)
 	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&repo, &head, &check, &seq}, func() error {
-			held.states[[3]string{repo, head, check}] = seq
+		_, err = pgx.ForEachRow(rows, []any{&key.repo, &key.head, &key.check, &seq}, func() error {
+			held.states[key] = seq
 			return nil
 		})
 	}

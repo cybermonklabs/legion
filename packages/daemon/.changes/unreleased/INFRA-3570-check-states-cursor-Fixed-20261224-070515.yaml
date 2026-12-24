@@ -16,11 +16,12 @@ body: |-
   - The boot's catch-up submits no fact for a state event whose set of checks and check state the
     daemon already holds at that event's sequence or a later one: applying it would change no row,
     since the store keeps the newer row. It moves the cursor past such an event, and records its
-    serial, in the commit of the page's cursor. So a boot applies only the state events whose rows
-    it does not hold yet, the first boot of this release included.
+    serial, in the commit of the page's cursor, unless an earlier state event of its read failed.
+    So a boot applies only the state events whose rows it does not hold yet, the first boot of this
+    release included.
   - One issue's page that runs past its deadline no longer cancels the other issues' readers: they
-    finish their pages in the same attempt, and the attempt then ends with the same transient
-    error, so the boot's readiness reads that issue again.
+    finish reading their logs in the same attempt, and the attempt then ends with the same
+    transient error, so the boot's readiness reads that issue again.
 time: 2026-12-24T07:05:15Z
 custom:
     Issue: INFRA-3570
