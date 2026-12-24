@@ -3,13 +3,10 @@
 package main
 
 import (
-	"errors"
+	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -120,8 +117,9 @@ func (r *runner) pathInventory(changes []change) []pathEntry {
 }
 
 type note struct {
-	id               string
-	dependsOn, paths []string
+	id        string
+	dependsOn map[string]string
+	paths     []string
 }
 
 type noteSet struct {
@@ -131,30 +129,34 @@ type noteSet struct {
 	problems []string
 }
 
-func readNotes(side, root string) *noteSet {
+func loadNotes(side, file string) *noteSet {
 	set := &noteSet{side: side, notes: map[string]*note{}}
-	dir := filepath.Join(root, ".dispatch", "architecture")
-	entries, err := os.ReadDir(dir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return set
-	case err != nil:
-		set.problems = append(set.problems, fmt.Sprintf("the %s's .dispatch/architecture cannot be read: %v", side, err))
+	var model struct {
+		Problems   []string `json:"problems"`
+		Components []struct {
+			ID        string   `json:"id"`
+			Paths     []string `json:"paths"`
+			DependsOn []struct {
+				ID   string `json:"id"`
+				Kind string `json:"kind"`
+			} `json:"depends_on"`
+		} `json:"components"`
+	}
+	data, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(data, &model)
+	}
+	if err != nil {
+		set.problems = append(set.problems, fmt.Sprintf("the %s's notes cannot be read: %v", side, err))
 		return set
 	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".md") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			set.problems = append(set.problems, fmt.Sprintf("the %s's note %s cannot be read: %v", side, name, err))
-			continue
-		}
-		n := &note{id: strings.ToLower(strings.TrimSuffix(name, ".md"))}
-		for _, problem := range readFrontMatter(n, string(data)) {
-			set.problems = append(set.problems, fmt.Sprintf("the %s's note %s: %s", side, name, problem))
+	for _, problem := range model.Problems {
+		set.problems = append(set.problems, fmt.Sprintf("the %s's .dispatch/architecture is refused by the notes reader of architecture-check: %s", side, problem))
+	}
+	for _, c := range model.Components {
+		n := &note{id: c.ID, dependsOn: map[string]string{}, paths: c.Paths}
+		for _, d := range c.DependsOn {
+			n.dependsOn[d.ID] = d.Kind
 		}
 		set.notes[n.id] = n
 		set.ids = append(set.ids, n.id)
@@ -183,138 +185,9 @@ func (s *noteSet) owner(p string) (string, string, []string) {
 	return best, match, ties
 }
 
-func (s *noteSet) declares(from, to string) bool {
-	n, ok := s.notes[from]
-	return ok && slices.Contains(n.dependsOn, to)
-}
-
-func readFrontMatter(n *note, text string) []string {
-	lines := strings.Split(text, "\n")
-	for i := range lines {
-		lines[i] = strings.TrimSuffix(lines[i], "\r")
+func (s *noteSet) kind(from, to string) string {
+	if n, ok := s.notes[from]; ok {
+		return n.dependsOn[to]
 	}
-	if len(lines) == 0 || lines[0] != "---" {
-		return nil
-	}
-	closer := slices.Index(lines[1:], "---")
-	if closer < 0 {
-		return []string{"its front matter has no closing ---"}
-	}
-	block := lines[1 : closer+1]
-	var problems []string
-	var list *[]string
-	ignoring := false
-	var flow strings.Builder
-	var flowTarget *[]string
-	flowStart := 0
-	for i, raw := range block {
-		number := i + 2
-		line := strings.TrimRight(raw, " \t")
-		if flowTarget != nil {
-			flow.WriteString(" ")
-			flow.WriteString(strings.TrimSpace(stripComment(line)))
-			if strings.HasSuffix(flow.String(), "]") {
-				*flowTarget = append(*flowTarget, flowItems(flow.String())...)
-				flowTarget = nil
-			}
-			continue
-		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if trimmed == "-" || strings.HasPrefix(trimmed, "- ") {
-			switch {
-			case ignoring:
-			case list == nil:
-				problems = append(problems, fmt.Sprintf("line %d: a list item under no key this reader takes", number))
-			default:
-				*list = append(*list, scalar(stripComment(strings.TrimSpace(trimmed[1:]))))
-			}
-			continue
-		}
-		if line[0] == ' ' || line[0] == '\t' {
-			if !ignoring {
-				problems = append(problems, fmt.Sprintf("line %d: an indented line this reader cannot read", number))
-			}
-			continue
-		}
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			problems = append(problems, fmt.Sprintf("line %d: no key", number))
-			continue
-		}
-		key = strings.TrimSpace(key)
-		value = strings.TrimSpace(stripComment(value))
-		list, ignoring = nil, false
-		var target *[]string
-		switch key {
-		case "parent":
-			continue
-		case "depends_on":
-			target = &n.dependsOn
-		case "paths":
-			target = &n.paths
-		default:
-			ignoring = value == ""
-			continue
-		}
-		switch {
-		case value == "":
-			list = target
-		case strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]"):
-			*target = append(*target, flowItems(value)...)
-		case strings.HasPrefix(value, "["):
-			flow.Reset()
-			flow.WriteString(value)
-			flowTarget, flowStart = target, number
-		default:
-			problems = append(problems, fmt.Sprintf("line %d: %s is a single value, not a list", number, key))
-		}
-	}
-	if flowTarget != nil {
-		problems = append(problems, fmt.Sprintf("line %d: a list with no closing ]", flowStart))
-	}
-	return problems
-}
-
-func flowItems(value string) []string {
-	inner := strings.TrimSpace(value)
-	inner = strings.TrimSuffix(strings.TrimPrefix(inner, "["), "]")
-	var items []string
-	for _, item := range strings.Split(inner, ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			items = append(items, scalar(item))
-		}
-	}
-	return items
-}
-
-func scalar(value string) string {
-	value = strings.TrimSpace(value)
-	switch {
-	case len(value) >= 2 && value[0] == '\'' && value[len(value)-1] == '\'':
-		return strings.ReplaceAll(value[1:len(value)-1], "''", "'")
-	case len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"':
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			return unquoted
-		}
-		return value[1 : len(value)-1]
-	}
-	return value
-}
-
-func stripComment(value string) string {
-	quote := byte(0)
-	for i := range len(value) {
-		switch c := value[i]; {
-		case quote != 0 && c == quote:
-			quote = 0
-		case quote == 0 && (c == '"' || c == '\''):
-			quote = c
-		case quote == 0 && c == '#' && (i == 0 || value[i-1] == ' ' || value[i-1] == '\t'):
-			return strings.TrimRight(value[:i], " \t")
-		}
-	}
-	return value
+	return ""
 }

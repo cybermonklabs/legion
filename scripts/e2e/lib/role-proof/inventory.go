@@ -12,10 +12,12 @@
 // Usage:
 //
 //	role-proof-inventory -base SHA -head SHA -head-tree DIR -base-tree DIR -base-tree-id TREE \
-//	    -diff FILE -checker-exit N -checker-stdout FILE -checker-stderr FILE -out DIR \
-//	    [-base-cache DIR]
+//	    -diff FILE -checker-exit N -checker-stdout FILE -checker-stderr FILE \
+//	    -head-notes FILE -base-notes FILE -out DIR [-base-cache DIR]
 //
-// -base-tree-id is the base commit's root tree id.
+// -base-tree-id is the base commit's root tree id. -head-notes and -base-notes are each tree's
+// architecture notes as lib/role-proof/notes-model.go.txt, built from the head's notes package,
+// writes them.
 //
 // It writes DIR/architecture.json and, under DIR/logs, the arguments, output and exit status of
 // each go list it runs. It prints each finding as "<row>: <finding>" and exits 0 when every row
@@ -100,6 +102,7 @@ type checkerEntry struct {
 
 type runner struct {
 	headTree, baseTree, out   string
+	headNotes, baseNotes      string
 	head, base                *noteSet
 	tree                      *treeIndex
 	findings                  map[string][]string
@@ -263,6 +266,7 @@ func inventory() int {
 		base, head, headTree, baseTree, diffFile string
 		baseTreeID                               string
 		checkerStdout, checkerStderr, out        string
+		headNotes, baseNotes                     string
 		baseCache                                string
 		checkerExit                              int
 	)
@@ -276,12 +280,14 @@ func inventory() int {
 	flags.IntVar(&checkerExit, "checker-exit", -1, "the exit status of architecture-check at the head")
 	flags.StringVar(&checkerStdout, "checker-stdout", "", "architecture-check's standard output, a file under -out")
 	flags.StringVar(&checkerStderr, "checker-stderr", "", "architecture-check's standard error, a file under -out")
+	flags.StringVar(&headNotes, "head-notes", "", "the head's architecture notes as notes-model reads them")
+	flags.StringVar(&baseNotes, "base-notes", "", "the base's architecture notes as notes-model reads them")
 	flags.StringVar(&out, "out", "", "the directory architecture.json and logs/ go to")
 	flags.StringVar(&baseCache, "base-cache", "", "a directory that keeps each base tree's evidence for later runs on that tree")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		return 2
 	}
-	for name, value := range map[string]string{"base": base, "head": head, "head-tree": headTree, "base-tree": baseTree, "base-tree-id": baseTreeID, "diff": diffFile, "checker-stdout": checkerStdout, "checker-stderr": checkerStderr, "out": out} {
+	for name, value := range map[string]string{"base": base, "head": head, "head-tree": headTree, "base-tree": baseTree, "base-tree-id": baseTreeID, "diff": diffFile, "checker-stdout": checkerStdout, "checker-stderr": checkerStderr, "head-notes": headNotes, "base-notes": baseNotes, "out": out} {
 		if value == "" {
 			fmt.Fprintf(os.Stderr, "role-proof-inventory: -%s is required\n", name)
 			return 2
@@ -293,6 +299,7 @@ func inventory() int {
 	}
 	r := newRunner(headTree)
 	r.baseTree, r.out, r.baseCache, r.baseTreeID = baseTree, out, baseCache, baseTreeID
+	r.headNotes, r.baseNotes = headNotes, baseNotes
 	limit := setMemoryLimit()
 	r.progress("runtime=%s GOMAXPROCS=%d available_cpus=%d memory_limit=%d head=%s base=%s base_tree=%s cache=%q", runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), limit, head, base, baseTreeID, baseCache)
 	rep, err := r.build(base, head, diffFile)
@@ -350,8 +357,8 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.head = readNotes("head", r.headTree)
-	r.base = readNotes("base", r.baseTree)
+	r.head = loadNotes("head", r.headNotes)
+	r.base = loadNotes("base", r.baseNotes)
 	for _, set := range []*noteSet{r.base, r.head} {
 		for _, problem := range set.problems {
 			r.finding("path", "%s", problem)

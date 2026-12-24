@@ -266,11 +266,19 @@ func (r *runner) judgeEdges(edges []edge) {
 				finding = "an end no note of the head owns, so the edge cannot be judged"
 			case *e.From.Component == *e.To.Component:
 				e.Status = statusSame
-			case r.head.declares(*e.From.Component, *e.To.Component):
-				e.Status = statusDecl
 			default:
-				e.Status = statusUndecl
-				finding = fmt.Sprintf("%s depends on %s, which its depends_on does not name", *e.From.Component, *e.To.Component)
+				kind := r.head.kind(*e.From.Component, *e.To.Component)
+				imports := e.Kind == "go" || e.Kind == "ts"
+				switch {
+				case kind == "build", kind == "runtime" && !imports:
+					e.Status = statusDecl
+				case kind == "runtime":
+					e.Status = statusUndecl
+					finding = fmt.Sprintf("%s imports %s's code, which its depends_on names only as runtime (an importing edge is build)", *e.From.Component, *e.To.Component)
+				default:
+					e.Status = statusUndecl
+					finding = fmt.Sprintf("%s depends on %s, which its depends_on does not name", *e.From.Component, *e.To.Component)
+				}
 			}
 		default:
 			e.Status = statusExt

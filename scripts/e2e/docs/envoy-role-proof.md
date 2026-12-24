@@ -62,7 +62,8 @@ It exits 2 too when the inventory meets a fault of its own, code its analysis ha
 Every added, modified, type-changed, renamed (both ends) and deleted path has its owning component.
 A path the head no longer holds (a deleted path and a rename's old end) is mapped by the base's notes, and a path the head holds by the head's.
 The owner is the note whose `paths` holds the path, itself or a directory above it, by the longest entry.
-A path no note holds, a path two notes hold by entries of the same length, and a front-matter line of a note the runner cannot read are findings.
+Each tree's notes are read by the reader `architecture-check` runs, `notes.ReadSet` and `notes.Parse` of `packages/envoy/internal/dispatch/architecture/notes`, which the runner builds from the head tree's `packages/envoy` (`lib/role-proof/notes-model.go.txt`) and runs on both trees.
+A path no note holds, a path two notes hold by entries of the same length, and each problem for which that reader refuses a tree's notes are findings; a tree whose notes it refuses has no owner for any path.
 
 ### dependency
 
@@ -91,7 +92,7 @@ A wire edge is changed when the base's reader did not read the fixture, the base
 `architecture.json` keeps every edge with its `changed` flag, and the row judges the changed ones alone: an edge the base held already was the base's to declare.
 
 A standard library package, a third-party module and a runtime built-in (`node:`, `bun:`) are outside the model.
-An edge between two components is declared when the source component's own `depends_on` names the target.
+An edge between two components is declared when the source component's own `depends_on` names the target: a Go or TypeScript import edge with the kind `build`, since an edge where one component imports another's code is `build` (the root `ARCHITECTURE.md`, "Component notes"), and a wire edge with either kind.
 `architecture-check`'s rules (`internal/dispatch/architecture/notes`) make no child take its parent's `depends_on` and make containment no dependency, so an edge from a component to its parent needs the parent in its `depends_on` too.
 A changed edge that is undeclared, that has an end no note owns, or whose end does not resolve (an import `go list` cannot find, a specifier or a package subpath that names no file, a template literal whose module part is not static text, a fixture name that names nothing the head holds, a name of a fixture the range deleted) is a finding: missing source data fails the row, never skips it.
 
@@ -99,7 +100,7 @@ A changed edge that is undeclared, that has an end no note owns, or whose end do
 
 The run runs the head's own checker, `go run ./cmd/architecture-check ../../.dispatch/architecture` in the head tree's `packages/envoy`, and keeps its output and exit status.
 A nonzero exit, such as for a front-matter key the notes do not have, is a finding, with each line the checker printed.
-The runner applies none of the checker's rules itself: it reads only `depends_on` and `paths`, and leaves `parent`, every other key, and the prose under the front matter, to the checker.
+The runner applies none of the checker's rules itself: it takes only `depends_on` and `paths` from the checker's reader, and leaves `parent`, every other key, and the prose under the front matter, to the checker.
 
 ### boundary
 
