@@ -31,32 +31,11 @@ var registryRefusalLine = logLineStarting("dispatch: a live server process refus
 
 var registrationRetryLine = logLine("dispatch: database connection failed during registration; retrying")
 
-// The boot's first probe of the database outlasts the bound /healthz's probe reads within, and it
-// leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
-// always cold, and why the warm bound is no bound for it, is on store.Pool.HealthyWithin; the
-// boot's own bound is bootProbeTimeout, thirty seconds. The proxy delays only the health pool's
-// dial. The process must still register, serve, and answer that first /healthz 200.
-//
-// The listening line comes after joinRegistry. Narrow the boot probe's bound to two seconds and
-// the process exits 1 before it serves anything. The wait fails with the whole output and the
-// hint below names the boot probe's deadline failure.
-//
-// The test reads /healthz once. Delete the boot probe and this read pays the three-second dial
-// inside the two-second warm bound, so it answers 503 with db false. A poll could see a later
-// 200 and hide that failure, so the test also checks for failed health probes in the log.
-// At the listening line, a delayed dispatch-health dial proves boot paid the delay, not this
-// request.
-// The registration line names the step the process reached for a reader of a later failure.
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
 	checkBootWithSlowPostgres(t, false)
 }
 
-// TestBootRegistersAndServesWithEveryPostgresDialDelayed makes every pool's cold dial take
-// three seconds. A boot step that cannot outlast a slow dial stops the process before it serves
-// or leaves the first /healthz unable to answer 200.
-// At the listening line, the proxy must have delayed at least one dial and forwarded none without
-// delay.
 func TestBootRegistersAndServesWithEveryPostgresDialDelayed(t *testing.T) {
 	t.Parallel()
 	checkBootWithSlowPostgres(t, true)
@@ -197,12 +176,6 @@ func holdFirstPostgresHealthStartup(t *testing.T, upstream string) (string, <-ch
 	return address, holding, resume
 }
 
-// A process refused by a live peer waits, before it serves anything, for the peer's heartbeat to
-// lapse (processes.Register), up to a live window and a heartbeat. A deploy that stops it in that
-// wait stops it cleanly: SIGTERM ends the wait, the process logs the stop at INFO and exits 0,
-// and no supervisor reads the signal it sent as a failed start. The peer here is a running
-// process with a key set of its own, so its row keeps heartbeating and the wait does not end on
-// its own before the signal.
 func TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

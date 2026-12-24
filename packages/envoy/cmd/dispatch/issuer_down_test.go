@@ -30,14 +30,6 @@ func whoamiOnceTheEntryEnds(t *testing.T, p *dispatchProcess, session *http.Cook
 
 const issuerDownAudience = "dispatch"
 
-// A process started while both its sign-in issuer and its service-account token issuer are down
-// starts and serves: /healthz answers 200 with `signin` and `service_tokens` false, a shared agent
-// token is served, a pod's JWT is answered 503 OIDC_ISSUER_UNAVAILABLE (never 401: the token was
-// not judged), and /auth/start 503 SIGNIN_UNAVAILABLE. Once the issuers answer, the process
-// discovers both in the background with no restart: /healthz reports both true, the JWT is served,
-// and a person signs in. Then a Google outage at the token endpoint does not sign that person out:
-// past the hour their page and API requests are answered 503 with the same cookie, and 200 again
-// once the issuer answers. Before INFRA-555 the boot exited when either discovery failed.
 func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

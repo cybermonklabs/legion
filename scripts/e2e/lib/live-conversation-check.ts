@@ -151,7 +151,6 @@ type EarlierTurns = {
 };
 
 export const DISPATCH_ANSWER = "CONVERSATION-DISPATCH-ANSWER-PRIVATE";
-export const DISPATCH_ANSWERS_SOURCE = "Envoy Dispatch answers context";
 const excludedMarkers = [
   "CONVERSATION-SHELL-EXCLUDED",
   "CONVERSATION-SYSTEM-PROMPT-ONLY",
@@ -1269,6 +1268,7 @@ export async function checkPhase({
   cases,
   mode,
   baseline,
+  rejectPiAnswerLists = false,
   globalPrivateValues,
   pages,
   historyOffered = true,
@@ -1283,6 +1283,7 @@ export async function checkPhase({
   cases: Check[];
   mode: "frame" | "replay";
   baseline: boolean;
+  rejectPiAnswerLists?: boolean;
   globalPrivateValues?: readonly string[];
   pages?: number;
   historyOffered?: boolean;
@@ -1406,6 +1407,13 @@ export async function checkPhase({
       eventOnlyMarkers.some(
         (marker) => value.includes(marker) && !(marker === DISPATCH_ANSWER && /^c\d+:/.test(id))
       )) ||
+    (!baseline &&
+      rejectPiAnswerLists &&
+      (value.includes("Envoy Dispatch answers context") ||
+        value.includes("[Dispatch: what people wrote to this session in the last 72 hours,") ||
+        value.includes(
+          "[Dispatch: people's answers from the last 72 hours could not be read ("
+        ))) ||
     (!baseline &&
       value.includes(LEGACY_TASK) &&
       taskBookkeeping.some((marker) => value.includes(marker)));

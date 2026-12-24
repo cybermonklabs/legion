@@ -27,11 +27,12 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-//nolint:paralleltest // it starts a second process of the earlier build while its first runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
+	t.Parallel()
 	b := unmigratedPair(t, openPreviousBuild(t))
 	binary := candidateWithLaneMigration(t, "blocked", `alter table projects add column twobuild_pending int;`)
 	var old [2]*dispatchProcess
+	dispatchSlots.reserve(t, len(old))
 	var pids [len(old)]int
 	var instances [len(old)]string
 	for i := range old {
@@ -67,7 +68,8 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		stream.waitForAnswer(t)
 		reads = append(reads, stream)
 	}
-	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t))
+	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t),
+		"DISPATCH_TEST_HOOKS=1", migrateTestRetryBudgetSetting+"=6s")
 	testwait.Eventually(t, "the planted migration waiting for ACCESS EXCLUSIVE on projects", func() bool {
 		select {
 		case <-step.Exited:
@@ -139,12 +141,6 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 
 const candidateTickApplication = "twobuild-candidate-tick"
 
-// A process of the rollback floor 91be99d7ce57 (protocol 1) writes an ask whose asks row names no
-// node after the step-on candidate's first /readyz 200. Every /readyz read answers 200 meanwhile,
-// and the first candidate DecisionStep.Run tick that reads the asks owed after the write marks that
-// row and states the ask's facts, in its asks pass since the floor wrote the ask's node, within one
-// tick interval of the write. requireAskTick joins per-ask SQL witnesses to that source path.
-//
 //nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone; and it holds the stating tick's start to one docs.BlockIndexReconcileInterval after the earlier build's 201 (requireStatedWithinInterval), a wall-clock bound load could break.
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
@@ -158,16 +154,6 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	requireReadyz(t, b.b.url(""), time.Second)
 }
 
-// A process of the rollback floor 91be99d7ce57 (protocol 1) writes an ask whose asks row names no
-// node after the candidate's migrate step ends and before the candidate starts, so before its
-// first readiness read, while the held registry keeps the candidate from registering and so from
-// starting its decisions tick. The candidate answers its first /readyz 200 with no second migrate
-// run, its tick then marks the row and states the ask's facts (requireAskTick), and the floor
-// answers every read throughout. The registry hold leaves the tick's start unbounded, so this test
-// sets no tick-start bound. It passes the floor's 201, so a read after the 201, by a tick before
-// the stating one, that missed the ask in a pass that can find it fails the test
-// (requireFirstAskTick).
-//
 //nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)

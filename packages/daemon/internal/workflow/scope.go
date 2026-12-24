@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TaskScope is one task of an issue's run that a step handler acts on, read once in the handler's
-// transaction: the issue as the record holds it, the task's walk, and the plan both were read
-// from. The issue is never rewritten for the task: where the task stands is its walk's, its place,
-// its state and its hold reason, with the issue's own states kept over it (standing), and the
-// issue's phase is the copy the one writer keeps for Dispatch (putStanding), which no reader of
-// the task's standing reads. For a run with plan rows the walk is its task's (scopeOn), whatever
-// the plan's count of tasks; a run with no plan rows is its issue itself, walking today's line
-// (noPlanScope). Every function that starts, moves, holds, stops or restarts a step takes one, and
-// its fields are unexported, so no package but workflow can make or change a scope: a bare
-// record.Issue reaches no step, and the one place a run with no plan rows becomes a scope is
-// noPlanScope. join is the phase the task stands at where the scope is the view of a later step
-// of the join at the task's place (stepView), whose walk stands at that step's own place; "" for
-// every other scope.
 type TaskScope struct {
 	issue  record.Issue
 	walk   Walk
@@ -157,7 +144,6 @@ func heldAsWritten(written record.Issue) bool {
 	return written.Phase == phase.Held && written.Hold != nil
 }
 
-// Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
 
 func heldSummary(s TaskScope) string {
@@ -345,15 +331,6 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 	return pullRequestIssueScope(ctx, e.store, tx, pr)
 }
 
-// StandingOfPullRequest is the phase and hold of pr's task (TaskScope.standing), whether the
-// reviewer's step of that task runs at that phase (TaskScope.reviewerRunsAt: at a join whose
-// reviewer's step runs, as tester+reviewer's in testing), and the line of phases that task walks
-// (Walk.Line), as store holds them in tx. They come from the scope each handler of a fact of the
-// pull request acts on (issueOfPullRequest), never from the issue's aggregate phase copy. A run
-// with no plan rows uses its own states and today's line. ok is false where the record holds no
-// such issue. The daemon uses this standing to decide whether a read of a conflicting head needs
-// its checks too (classify.ConflictReadsHeadChecks), on the same task the workflow decides the
-// confirmed conflict on (mergeability).
 func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, bool, []phase.Phase, bool, error) {
 	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
 	if err != nil || !ok {
@@ -399,12 +376,8 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 	return scope, steps, true, nil
 }
 
-// ScopeOfStep reads the scope of step for admission's send of a phase worker's owed entry
-// (resumeSlottedWorkers, sendPhaseEntry), using its run's plan rows in tx. Its shared builder
-// (scopeOfStepOn) also serves the silence repair (phaseWorkerRecord), the boot's resume
-// (suspendedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
-// the resume for each running step of the issue it resumes, and the ready for the ask and
-// the hold too (claimReady).
+// (scopeOfStepOn) also serves the boot's resume (suspendedPhaseOwners) and the ready of a claim
+// (readyWorkerTask) on plans each reads once:
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -726,15 +699,6 @@ func (s TaskScope) pullRequestTask() string {
 	return s.walk.Task
 }
 
-// PromotedScope is the scope of role's first open step of issue: the scope of the task whose step
-// role works among the steps that take work (OpenStepsOf, the first in task id order), else the
-// plan's task that merges. A run with no plan rows is its issue. Where role works a later step of
-// the join that task stands at, the scope is that step's view (TaskScope.of) with that step's own
-// run, so the entry it raises, its task and its step record are that step's own. The promotion of
-// a re-admitted tree (admit's startMidPhaseMembers) does not read it: it starts each open step's
-// worker on that step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps
-// of one role each start on their own task, and a hand-over reads the scope of its carried wait's
-// owner (TaskStepScope). Tests read it for the scope of a role's step.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -750,11 +714,6 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return scopeWithRunResult(ctx, e.store, tx, s, err)
 }
 
-// TaskStepScope is the scope of task of issue at its generation, with its stored run attached, and
-// the role of the running step that task stands at (record.Issue.Running), "" where it stands at
-// none; a run with no plan rows is its issue, whose one step is its task's. It is what a hand-over
-// holds its carried wait's start on (admit's readmit): the scope and the worker of the task whose
-// start the wait held, never a role's first step among the tasks.
 func (e *Engine) TaskStepScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, claim.Role, error) {
 	var role claim.Role
 	for _, step := range issue.Running {

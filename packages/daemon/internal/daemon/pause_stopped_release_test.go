@@ -31,9 +31,6 @@ type stoppedReleaseRuntime struct {
 	disk *podDisk
 }
 
-// PodWorkspaceWork is the rig's read through the pod's launcher, with every commit the disk holds
-// unbookmarked on the pod the read names counted where the read is of every head and was made, but
-// those among the merged heads the read was sent.
 func (r stoppedReleaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	work, err := r.releaseRuntime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 	if err != nil || !allHeads {
@@ -214,9 +211,6 @@ func (r *idleRig) rtSuspended() int {
 	return suspended
 }
 
-// The idle release of P, whose implementer is ready in it since the pause's stop: the release's
-// check is P's launcher's read of every head rather than the implementer's ordinary read, and the
-// teardown takes P or nothing.
 func TestTheIdleReleaseReadsEveryHeadOfAPodAPauseStoppedARoleIn(t *testing.T) {
 	t.Parallel()
 	for _, c := range stoppedReleaseCases {
@@ -254,9 +248,6 @@ func TestTheIdleReleaseReadsEveryHeadOfAPodAPauseStoppedARoleIn(t *testing.T) {
 	}
 }
 
-// The release of P once no claim owns it: P's hold ended at the implementer's ready, and every
-// claim of P stopped again. The pause's hold no longer stands, and the release's check is still
-// P's launcher's read of every head, since a stop of the pause covers P.
 func TestTheUnownedReleaseReadsEveryHeadOfAPodAPauseStoppedARoleInAfterItsHoldEnded(t *testing.T) {
 	t.Parallel()
 	for _, c := range stoppedReleaseCases {
@@ -287,13 +278,6 @@ func TestTheUnownedReleaseReadsEveryHeadOfAPodAPauseStoppedARoleInAfterItsHoldEn
 	}
 }
 
-// A pause's stop that the claim's machine owes the store covers the pod it stopped its role in
-// from the moment the machine makes it (supervise.Machine.OwedPauseStops), so the release passes
-// add it to the stops the store's rows name (outbox.stopViewsOf, pods.PauseStopPods.Merge). The tester
-// ran in P beside the implementer; the pause's stop of the tester failed with a connection failure,
-// so the store holds neither its row nor P's hold, and the pause ended. The idle release then
-// reads P whole. The control is the same pass with no reading of the owed stops wired, which reads
-// P through the implementer's shim, as the release did before.
 func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 	t.Parallel()
 	for _, wired := range []bool{true, false} {
@@ -467,19 +451,6 @@ func (r *idleRig) wantNextIdlePassReadsEveryHead(t *testing.T) {
 	r.wantEveryHeadMarked(t)
 }
 
-// The idle release of P, which no stop of a pause covered when the pass marked it, so its check is
-// the implementer's ordinary read. While the check reads P, a pause of LEGION stops a role in P:
-//
-// a_stop_row_names_P: the stop's record lands, naming P (stopRowIn).
-//
-// a_stop_the_tester's_machine_owes_names_P: the stop's transaction fails, so the tester's machine
-// owes the stop, naming P, and the store holds no row of it (owedStopDuringCheck).
-//
-// control:_a_stop_row_names_another_pod: the stop names Q: no stop covers P, and the teardown takes
-// P over the ordinary read, as before.
-//
-// In each case that keeps P, the next idle pass, over the implementer back in P and quiet for the
-// idle period again, marks the launcher's read of every head of P.
 func TestAPauseStopAfterTheIdleReleasesCheckCancelsItsTeardown(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -539,13 +510,6 @@ func TestAPauseStopAfterTheIdleReleasesCheckCancelsItsTeardown(t *testing.T) {
 	}
 }
 
-// The release of P once no claim owns it: every claim of P stopped, no hold of a pause stands on P
-// and no stop of a pause covers it, so the pass marks the pod's launcher's ordinary read and a
-// teardown of P alone. While the launcher reads P, a stop row naming P lands (stopRowIn). No role
-// process runs in such a pod, so in a deployment no pause stops a role there: the rig writes the
-// row by hand, as any stop's record that names P and that the store takes after the check. The
-// teardown reads it as the idle release's teardown does and cancels the release, and the next pass
-// marks the launcher's read of every head of P.
 func TestAPauseStopAfterTheUnownedReleasesCheckCancelsItsTeardown(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

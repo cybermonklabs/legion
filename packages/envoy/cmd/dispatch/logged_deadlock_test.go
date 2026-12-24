@@ -44,13 +44,6 @@ func sqlStateFields(line logtest.Line) []string {
 	return codes
 }
 
-// loggedDeadlocks, which failOnDeadlockLogged (twobuild_ranks_across_projects_test.go) calls on
-// both builds' logs, reads a deadlock in pgx's error text and in each sqlstate field, in text lines
-// and in logging.NewCloudHandler's JSON lines, and reads neither another code in those places nor
-// the deadlock code's characters inside another value. The lines of the room failure and the
-// failed request are captured from docs' writers, the room failure's sqlstate
-// (roomFailureSQLState) and docs.LoggedFault, given a *pgconn.PgError of the code, through
-// logging.NewCloudHandler and through slog's text handler.
 func TestOnlyALoggedDeadlockReadsAsADeadlock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

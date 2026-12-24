@@ -27,32 +27,6 @@ const rollWorkerPath = "/api/v1/issues/_test/task-progress-worker"
 
 const rollFixtureMarkdown = "- [x] rollfixturedone\n- [ ] rollfixtureopen\n- [ ] rollfixturelater\n"
 
-// Each build's processes create issues and then, beside the other build, append task items to
-// their own issues' specs, rename the other build's issues and comment on them, while this tree's
-// fixture hook stores a version of one more issue with no count, as a writer that records none
-// would. Then:
-//   - every write answers its success status (a transaction Postgres ends with 40P01 answers 500),
-//     and while the builds write beside each other, a write of each is in flight at one moment;
-//   - no commit owed an issue its count but the fixture's version: an audit trigger the row adds to
-//     task_progress_owed keeps each owed row, also one the task progress loop deletes at once, so
-//     a version of either build that owed its issue is named here;
-//   - the fixture's version is counted, and this tree's loop then ends a round with no drift; beside
-//     a build whose task progress runs at its boot alone, only this tree's loop can count it;
-//   - every item the previous build wrote reaches search_items, and the queue holds none of them;
-//   - once the previous build's process has exited, a comment this tree writes alone reaches
-//     search_items too, which only this tree's worker can do, on the pass the comment's commit wakes;
-//   - Postgres detected no deadlock in the database (pg_stat_database), read once every backend of
-//     both processes has ended, and neither process logged one.
-//
-// The same pairing runs this tree on both sides, and every claim holds there too.
-//
-// Control: atOnce running each build's jobs to their end before it releases the other build's; the
-// row fails, naming when each build's writes ran (requireOverlap).
-//
-// Control: configureWakes leaving the search items worker's wake nil (`var searchItemsEventsWake
-// <-chan struct{}` in startup_wakes.go): this tree's worker drains its queue at its boot pass alone,
-// and the row fails 30 s before the test binary's deadline, waiting for the comment this tree wrote
-// once the previous build's process had exited, which the queue still holds.
 func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

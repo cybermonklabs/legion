@@ -452,30 +452,22 @@ func pendingMessageOfIssue(t *testing.T, builds *twoBuilds, key string) string {
 	return id
 }
 
+const owedDeliveryAge = 5 * time.Minute
+
 func ageOwedDeliveryAttempts(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	for _, table := range []string{"comment_deliveries", "message_deliveries"} {
 		if _, err := builds.database.Pool.Exec(context.Background(), `
 			update `+table+`
-			set created_at = created_at - interval '5 minutes',
-			    claimed_at = claimed_at - interval '5 minutes'
+			set created_at = created_at - $1::interval,
+			    claimed_at = claimed_at - $1::interval
 			where state = 'pending'
-		`); err != nil {
+		`, owedDeliveryAge); err != nil {
 			t.Fatalf("age the pending attempts of %s: %v", table, err)
 		}
 	}
 }
 
-// TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses uses the previous build's actual
-// executable, not the predicate model in internal/dispatch/outbox. The previous server holds the
-// publisher hold while the current server commits a mention, and its sweep sends the attempt only
-// after the real one-minute claim lease. The listener bridge publishes that send to real
-// JetStream, then withholds its answer until the previous process is killed. The current server takes the
-// hold and sends after the old sweep's real claim lapses. JetStream decides the duplicate and the
-// test reads its stored subject, not the bridge's record of responses.
-//
-// A same-build pairing or a newer previous release that already has delivery intents is not an
-// old sender. A database migrated by the previous binary alone decides that capability.
 func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
@@ -524,11 +516,12 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	const body = "The new build's mention waits through the old publisher's hold."
 	target := "session:" + session
 	comment := current.mention(t, issue, body, target)
+	ctx := testwait.Context(t)
 	oldKey := comment + ":" + target + ":steer"
 
 	var intentID, intentKey, intentState, attemptState string
 	var intentClaim, attemptClaim *time.Time
-	if err := builds.database.Pool.QueryRow(t.Context(), `
+	if err := builds.database.Pool.QueryRow(ctx, `
 		select i.id::text, i.dedupe_id, i.state, i.claimed_at, d.state, d.claimed_at
 		from delivery_intents i
 		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
@@ -542,39 +535,78 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 			intentID, intentKey, intentState, intentClaim, attemptState, attemptClaim, oldKey)
 	}
 
-	first := listener.nextSend(t, "the previous sweep to send after the new claim lapses")
-	if first.err != nil || first.key != oldKey || first.recipient != session {
-		t.Fatalf("the old sweep's send = %+v, want %s to %s, accepted by JetStream", first, oldKey, session)
+	sweepLease := fmt.Sprintf("suggestion-outcomes/%d", intentSweep.Nanoseconds())
+	testwait.Until(t, "the previous sweep to finish a pass over the live claim", func() (bool, bool) {
+		listener.requireNoSend(t, "while the new build's claim is live")
+		var swept bool
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select exists (
+				select 1 from duty_passes
+				where lease = $1 and period_ns = $2 and boundary > $3
+			)
+		`, sweepLease, intentSweep.Nanoseconds(), *attemptClaim).Scan(&swept); err != nil {
+			t.Fatalf("read the previous sweep's completed period: %v", err)
+		}
+		return swept, swept
+	})
+	listener.requireNoSend(t, "while the new build's claim is live")
+
+	var agedClaim, agedAt time.Time
+	if err := builds.database.Pool.QueryRow(ctx, `
+		update comment_deliveries
+		set created_at = created_at - $4::interval, claimed_at = claimed_at - $4::interval
+		where comment_id = $1 and target = $2 and attempt = 1 and state = 'pending'
+		  and claimed_at = $3 and claimed_at + $5::interval > clock_timestamp()
+		returning claimed_at, clock_timestamp()
+	`, comment, target, *attemptClaim, owedDeliveryAge, model.DeliveryClaimLapse).Scan(&agedClaim, &agedAt); err != nil {
+		t.Fatalf("age the new build's still-live attempt: %v", err)
+	}
+
+	first := listener.nextSend(t, ctx, "the previous sweep to send after the new claim lapses")
+	if first.err != nil || first.key != oldKey || first.recipient != session || first.duplicate ||
+		first.databaseAt.Before(agedAt) || first.databaseAt.Sub(agedClaim) <= model.DeliveryClaimLapse {
+		t.Fatalf("the old sweep's send = %+v, want %s to %s stored after the aged claim %s lapsed",
+			first, oldKey, session, agedClaim)
 	}
 	var holdID string
 	var holdLive bool
-	var now, sweptClaim time.Time
-	if err := builds.database.Pool.QueryRow(t.Context(), `
-		select h.holder::text, h.expires_at > now(), clock_timestamp(), d.claimed_at
+	var sweptClaim time.Time
+	if err := builds.database.Pool.QueryRow(ctx, `
+		select h.holder::text, h.expires_at > now(), d.claimed_at
 		from duty_holds h cross join comment_deliveries d
 		where h.name = 'dispatch-outbox' and d.comment_id = $1 and d.target = $2 and d.attempt = 1
-	`, comment, target).Scan(&holdID, &holdLive, &now, &sweptClaim); err != nil {
+	`, comment, target).Scan(&holdID, &holdLive, &sweptClaim); err != nil {
 		t.Fatalf("read the old hold and the sweep's claim: %v", err)
 	}
-	if !holdLive || holdID != startPeriod.instance || now.Sub(*intentClaim) <= model.DeliveryClaimLapse ||
-		sweptClaim.Sub(*intentClaim) <= model.DeliveryClaimLapse {
-		t.Fatalf("old hold=%s live=%v; original claim age=%s; swept claim=%s; want live hold %s and the sweep claim more than a minute after the original",
-			holdID, holdLive, now.Sub(*intentClaim), sweptClaim, startPeriod.instance)
+	if !holdLive || holdID != startPeriod.instance || sweptClaim.Sub(agedClaim) <= model.DeliveryClaimLapse {
+		t.Fatalf("old hold=%s live=%v; aged claim=%s; swept claim=%s; want live hold %s and a fresh sweep claim",
+			holdID, holdLive, agedClaim, sweptClaim, startPeriod.instance)
 	}
 
 	if err := previous.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL the %s after JetStream stored its send: %v", builds.previousName(), err)
 	}
 	previous.WaitExit(t, "SIGKILL after the old sweep's send")
+	tag, err := builds.database.Pool.Exec(ctx, `
+		with lapsed as (
+			update duty_holds set expires_at = now()
+			where name = 'dispatch-outbox' and holder = $1
+			returning name
+		)
+		select pg_notify('dispatch_duty_holds', name) from lapsed
+	`, holdID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expire the dead publisher's hold: %d rows (%v), want one", tag.RowsAffected(), err)
+	}
 	requireSendCallersGone(t, heldSend{key: first.key, gone: first.callerGone})
 	periods := storedTwoBuildHoldPeriods(t, previous)
 	if len(periods) != len(startPeriods) || !periods[len(periods)-1].open ||
 		periods[len(periods)-1].instance != startPeriod.instance ||
-		first.at.Sub(startPeriod.from) <= model.DeliveryClaimLapse {
-		t.Fatalf("the old publisher's periods = %+v, first send at %s; want the initial period open for over a minute", periods, first.at)
+		first.at.Before(startPeriod.from) {
+		t.Fatalf("the old publisher's periods = %+v, first send at %s; want the initial period open through the send", periods, first.at)
 	}
 	var pendingState string
-	if err := builds.database.Pool.QueryRow(t.Context(), `
+	if err := builds.database.Pool.QueryRow(ctx, `
 		select state from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
 	`, comment, target).Scan(&pendingState); err != nil || pendingState != "pending" {
 		t.Fatalf("after the old process died the attempt is %q (%v), want pending", pendingState, err)
@@ -585,16 +617,49 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 		publishing, err := storedTwoBuildPublishing(current)
 		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
 	})
-	second := listener.nextSend(t, "the current relay to send after the old sweep's claim lapses")
+	sweepLapsesAt := sweptClaim.Add(model.DeliveryClaimLapse)
+	testwait.Until(t, "the current relay to defer the intent under the sweep's live claim", func() (*time.Time, bool) {
+		listener.requireNoSend(t, "while the old sweep's claim is live")
+		var next *time.Time
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select next_attempt_at from delivery_intents where id = $1 and state = 'pending'
+		`, intentID).Scan(&next); err != nil {
+			t.Fatalf("read the current relay's deferred intent: %v", err)
+		}
+		return next, next != nil && next.Equal(sweepLapsesAt)
+	})
+	listener.requireNoSend(t, "while the old sweep's claim is live")
+
+	var agedSweepClaim, sweepAgedAt time.Time
+	if err := builds.database.Pool.QueryRow(ctx, `
+		with aged as (
+			update comment_deliveries set claimed_at = claimed_at - $4::interval
+			where comment_id = $1 and target = $2 and attempt = 1 and state = 'pending'
+			  and claimed_at = $3 and $5::timestamptz > clock_timestamp()
+			returning claimed_at
+		), due as (
+			update delivery_intents i set next_attempt_at = next_attempt_at - $4::interval
+			from aged where i.id = $6 and i.state = 'pending' and i.next_attempt_at = $5
+			returning aged.claimed_at
+		), wake as (
+			select claimed_at, pg_notify('dispatch_delivery_intents', '') from due
+		)
+		select claimed_at, clock_timestamp() from wake
+	`, comment, target, sweptClaim, owedDeliveryAge, sweepLapsesAt, intentID).Scan(&agedSweepClaim, &sweepAgedAt); err != nil {
+		t.Fatalf("age the old sweep's still-live claim and bring its intent due: %v", err)
+	}
+
+	second := listener.nextSend(t, ctx, "the current relay to send after the old sweep's claim lapses")
 	if second.err != nil || second.key != oldKey || second.recipient != session || !second.duplicate ||
-		second.sequence != first.sequence || second.databaseAt.Sub(sweptClaim) <= model.DeliveryClaimLapse {
-		t.Fatalf("new relay send = %+v, old sweep send = %+v, sweep claim=%s; want same key, duplicate of the same sequence, after the real claim lapse",
-			second, first, sweptClaim)
+		second.sequence != first.sequence || second.databaseAt.Before(sweepAgedAt) ||
+		second.databaseAt.Sub(agedSweepClaim) <= model.DeliveryClaimLapse {
+		t.Fatalf("new relay send = %+v, old sweep send = %+v, aged sweep claim=%s; want same key and duplicate of the same sequence after the aged claim lapsed",
+			second, first, agedSweepClaim)
 	}
 	testwait.Until(t, "the current relay to settle the attempt and its intent", func() (string, bool) {
 		var intent, attempt string
 		var duplicate bool
-		err := builds.database.Pool.QueryRow(t.Context(), `
+		err := builds.database.Pool.QueryRow(ctx, `
 			select i.state, d.state, d.duplicate from delivery_intents i
 			join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
 			where i.id = $1
@@ -704,13 +769,24 @@ func (l *storedTwoBuildListener) serve(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (l *storedTwoBuildListener) nextSend(t *testing.T, what string) storedTwoBuildSend {
+func (l *storedTwoBuildListener) requireNoSend(t *testing.T, when string) {
 	t.Helper()
 	select {
 	case send := <-l.arrived:
+		t.Fatalf("unexpected send %s: %+v", when, send)
+	default:
+	}
+}
+
+func (l *storedTwoBuildListener) nextSend(t *testing.T, parent context.Context, what string) storedTwoBuildSend {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	select {
+	case send := <-l.arrived:
 		return send
-	case <-time.After(2*model.DeliveryClaimLapse + 30*time.Second):
-		t.Fatalf("%s: no send reached the listener after two claim lapses", what)
+	case <-ctx.Done():
+		t.Fatalf("%s: no send reached the listener: %v", what, ctx.Err())
 		return storedTwoBuildSend{}
 	}
 }

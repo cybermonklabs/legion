@@ -74,6 +74,7 @@ type memoryClaims struct {
 	rowsMu sync.Mutex
 	rows   map[legionclaim.Token]supervise.Claim
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *memoryClaims) Machine(token legionclaim.Token) (*supervise.Machine, bool) {
@@ -165,8 +166,6 @@ func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string
 	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue && c.Tree == tree && c.HoldsSession(session) })
 }
 
-// Step is the step record the rows hold, as the store's own narrow read answers it
-// (store.Store.ClaimStep): what the operator routes serve for one claim.
 func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervise.StepRecord, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
@@ -195,6 +194,17 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 }
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *memoryClaims) StampStop(context.Context, legionclaim.Token, int64) (bool, error) {
+	return false, nil
+}
+
+func (s *memoryClaims) NextRetirementMark(context.Context) (int64, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.rowsMu.Lock()
@@ -231,11 +241,8 @@ func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, sup
 
 func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
 
-// MarkDeliveryRan marks nothing: these rows keep no delivery.
 func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
 
-// PutClaimStep records the step columns on the row alone, as the store's own narrow write does;
-// these tests read none of them.
 func (s *memoryClaims) PutClaimStep(_ context.Context, token legionclaim.Token, step supervise.StepRecord) (bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
@@ -259,7 +266,6 @@ func (s *memoryClaims) ClaimByBootTokenHash(_ context.Context, hash []byte) (sup
 	return supervise.Claim{}, false, nil
 }
 
-// ReadClaim is the row of token, as the store's own read answers it; these rows keep no delivery.
 func (s *memoryClaims) ReadClaim(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
@@ -267,10 +273,6 @@ func (s *memoryClaims) ReadClaim(_ context.Context, token legionclaim.Token) (su
 	return row, known, nil
 }
 
-// The tree barrier is the store's, held to its own tests: here every tree is open at epoch 1, and
-// a close's cleanup releases the tree through the runtime at once. No tree is ever created here
-// (treelifecycle.Lifecycle.Created), so the open runs its created for none of them: this fake
-// holds no transaction for one to write in.
 func (s *memoryClaims) OpenOperatorTreeLifecycle(_ context.Context, project, tree string,
 	_ func(context.Context, pgx.Tx) error) (treelifecycle.Lifecycle, error) {
 	return treelifecycle.Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: treelifecycle.AuthorityOperator}, nil
@@ -523,9 +525,6 @@ func wantOperatorRequest(t *testing.T, seen seenRequest, method, path string) {
 	}
 }
 
-// The spawn: the claim named by its tree, issue, and role, the role prompt read from its file and
-// sent as it is, the first task with it, the operator's bearer on the request — and the claim the
-// daemon answered, printed on one line.
 func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -553,9 +552,6 @@ func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	}
 }
 
-// Omitting --prompt-file selects the daemon-composed role prompt. A caller must not send an empty
-// prompt override, because an absent override is what lets a resumed claim use the same composed
-// role parts.
 func TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -571,7 +567,6 @@ func TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt(t *testing.T) {
 	}
 }
 
-// A spawn without --task sends no task: the claim launches with nothing queued.
 func TestClaimsSpawnWithoutATaskSendsNone(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -609,9 +604,6 @@ func TestClaimsDeliverPostsTheTask(t *testing.T) {
 	}
 }
 
-// suspend, resume, and stop each post their request, with no body, to the claim's route, and
-// print the claim as the request left it. The stop is a worker's: the tree's root claim ends only
-// when its tree closes, and the daemon refuses the operator's stop of it.
 func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -645,8 +637,6 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 	}
 }
 
-// close posts to the root claim's close route, with no body: the operator's close of a tree no
-// workflow issue backs, which the daemon decides (internal/api/operator.go).
 func TestClaimsClosePostsToTheClaimsCloseRoute(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -661,9 +651,6 @@ func TestClaimsClosePostsToTheClaimsCloseRoute(t *testing.T) {
 	}
 }
 
-// retry posts to the claim's retry route, with no body, and prints the claim as the retry left it:
-// a claim whose launches the runtime refused until its budget ran out launches again. A retry of a
-// claim that has not failed is the daemon's refusal, naming its state.
 func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -695,8 +682,6 @@ func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 	}
 }
 
-// forget-session posts the exact session the operator is abandoning and prints the failed claim as
-// the daemon left it.
 func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -726,10 +711,6 @@ func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
 	}
 }
 
-// release-names posts to the claim's release route with no body and prints the release as one
-// line: how many names it freed and how it knew no grant follows one. The ready claim holds only
-// the names of the session it records, which the release keeps, so it frees none and says it
-// asked no broker.
 func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -748,10 +729,6 @@ func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
 	}
 }
 
-// retry --failed lists the claims and retries every one the daemon holds failed, in its token
-// order, printing each retried claim as --claim prints it, and asks nothing of a claim that has not
-// failed; with none failed it retries nothing and exits 0. --claim and --failed name what to retry,
-// so the command takes exactly one of them.
 func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -796,10 +773,6 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 
 const podUpdateNotSwept = "pod update rounds: the daemon has not swept yet"
 
-// list prints one line per claim — token, role, issue, state, why it failed, generation, plugin
-// contract, the update round the claim is in and the head its worker reported when it answered,
-// each `-` when there is none — in the daemon's token order, then the one line of what the last
-// pod-update sweep decided, and --json prints the daemon's answer byte for byte.
 func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -847,23 +820,6 @@ func TestClaimsListFiltersByIssue(t *testing.T) {
 	}
 }
 
-// The listing ends with one line for what the daemon's last pod-update sweep decided
-// (api.PodUpdateRounds): the project's two limits, the issues holding a round under them, and the
-// issues each limit held back. No claim row says either half — an issue a limit held back is
-// drifted and was posted nothing at all, so nothing of it is in the listing above — and this line
-// is what tells the operator whether a fleet-wide roll is being paced or is stuck.
-//
-// A limit the file does not set prints `no limit` rather than a number, since 0 would read as a
-// project that opens no round at all. A fleet-wide roll leaves a fleet's worth of issues waiting,
-// so a list is cut to its first twenty keys with the count of the rest: the whole count is in
-// front of them either way, and the claims themselves stay on the operator's screen. A daemon
-// whose first sweep has not run says so, where every list empty would read as a sweep that found
-// nothing to do.
-//
-// A daemon of a release before this record serves a body with no `pod_update_rounds` member at
-// all. decodeAnswer takes such a body — it refuses a member this binary does not know, never a
-// member it does not find — so the line says what that daemon is rather than printing the
-// not-swept sentence, which would be false of a daemon sweeping every minute.
 func TestClaimsListPodUpdateLine(t *testing.T) {
 	t.Parallel()
 	waiting := make([]string, 25)
@@ -938,10 +894,6 @@ func listingOf(t *testing.T, answer []byte) string {
 	return out.String()
 }
 
-// The head a worker reports when it answers an update round is an agent's own string, which
-// nothing verifies (api.OperatorClaim.UpdateHead), and two listings print it: one row per claim in
-// `legion claims list`, and the open-rounds line of `legion state`. A newline in it would forge a
-// row of either — a claim that is not there, a round nobody opened — so each prints it quoted.
 func TestAWorkerReportedHeadIsPrintedQuoted(t *testing.T) {
 	t.Parallel()
 	const forged = "c0ffee\nlegion-legion-legion-299-tester tester LEGION-299 ready - 1 0 - - -"
@@ -1036,8 +988,6 @@ func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
 	}
 }
 
-// Every answer that is not a 2xx is the daemon's refusal: printed with its status and sentence on
-// stderr, nothing on stdout, and the command fails — under --json too.
 func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -1113,8 +1063,6 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 	}
 }
 
-// A daemon that does not answer at all fails the command, naming where it looked: a port the test
-// holds and nothing listens on, so every dial to it is refused.
 func TestClaimsFailsWhenNoDaemonAnswers(t *testing.T) {
 	t.Parallel()
 	_, port, err := net.SplitHostPort(testport.Refused(t))
@@ -1130,8 +1078,6 @@ func TestClaimsFailsWhenNoDaemonAnswers(t *testing.T) {
 	}
 }
 
-// Without --port, the daemon is found the way `legion state` finds it: the configuration's bind
-// and port.
 func TestClaimsFindsTheDaemonFromTheConfiguration(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -1147,8 +1093,6 @@ func TestClaimsFindsTheDaemonFromTheConfiguration(t *testing.T) {
 	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
 }
 
-// A required flag left out — or given empty — is a usage error named by the flag, and nothing is
-// sent.
 func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 	t.Parallel()
 	token := writeFile(t, "operator-token", claimsOperatorToken)
@@ -1194,11 +1138,6 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 	}
 }
 
-// The bearer is read by config.ReadPrivateSecretPointer's rules: a token file that cannot be read,
-// holds nothing but whitespace, is not a regular file, or that its group or others can read fails
-// the command, and nothing is sent. A file that was opened is named by its path; one that could not
-// be read by the flag and the system's reason alone, since the flag is where a person who pasted
-// the token itself puts it.
 func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	t.Parallel()
 	files := map[string]func(t *testing.T) string{
@@ -1269,7 +1208,6 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	d.wantNothingReached()
 }
 
-// The role prompt is a file too: one that cannot be read fails the spawn naming the path.
 func TestClaimsSpawnRefusesAPromptFileItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -1285,8 +1223,6 @@ func TestClaimsSpawnRefusesAPromptFileItCannotRead(t *testing.T) {
 	d.wantNothingReached()
 }
 
-// A word after the flags is not a flag the command reads: refused, so `claims stop <token>` is
-// never read as a stop of no claim.
 func TestClaimsRefusesAPositionalArgument(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -1311,17 +1247,6 @@ func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
 	d.wantNothingReached()
 }
 
-// The one line a claim prints as says when the claim's idle pod was released, so an operator
-// reading `legion claims list` does not read it as a suspension someone must lift, and says the
-// same of a claim the project release stopped, which the daemon's next boot starts. A claim of an
-// agent the project's controller suspended says so too, so the operator tells that suspension from
-// its own: the controller's resume_agent lifts the controller's suspension, where the operator's
-// own is the operator's alone to lift. Every other claim prints the state it is in, suspended by
-// an operator among them. None of them is in an update round, in a tool call or refused by the
-// leak check, so each line ends in the round, head, call and leak-check cause columns' `-`, and
-// none carries a failure record — the failed one is a claim served by a daemon older than that
-// record — so each prints `-` for the cause beside its state as well
-// (TestTheClaimsListPrintsTheCause reads a line that carries one).
 func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1370,13 +1295,6 @@ func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing
 	}
 }
 
-// dispatch://INFRA-1274: the claim line's call column names the tool call the claim's agent is
-// in — the tool, the call id its stream's frames pair by, and when the daemon received the start
-// — so an operator reading `legion claims list` sees what a worker that has shown as working for
-// hours is stuck in. This is the only listing that carries a controller's, since the state puts
-// the controller's claim on no issue. A call whose end the daemon received is over and the claim
-// is in none, which the column prints as `-`; the arguments are in no column at all, because a
-// shell command routinely holds a credential.
 func TestClaimLineNamesTheCallAClaimIsIn(t *testing.T) {
 	t.Parallel()
 	startedAt := time.Date(2026, 11, 7, 4, 15, 9, 0, time.UTC)
@@ -1417,12 +1335,6 @@ func TestClaimLineNamesTheCallAClaimIsIn(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3083 R6: the claim line says why a claim failed, in the column beside the
-// state word, so an operator reading `legion claims list` reads the cause there rather than
-// opening each failed claim with --json. The column is the one word the site that failed the
-// claim chose (api.ClaimFailureView.Cause); the sentence it wrote, the moment and the counts
-// are in the --json answer, which is where a line of one row per claim cannot carry them. A
-// claim the daemon holds no cause for prints `-`, as every other absent value of the line does.
 func TestTheClaimsListPrintsTheCause(t *testing.T) {
 	t.Parallel()
 	failedAt := time.Date(2026, 11, 11, 18, 22, 14, 0, time.UTC)
@@ -1456,12 +1368,6 @@ func TestTheClaimsListPrintsTheCause(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-3219 R3: the claim line's last column is the sentence the claim's latest
-// launch try was refused with because the shared public leak check could not be installed in
-// its pod, so an operator reading `legion claims list` reads what to fix beside the cause word,
-// for the controller too, whose claim is on no claim view of the state. The sentence is
-// Go-quoted, as the head and the call are: it carries spaces and the pod's own words, and a
-// newline in it would forge a row of this listing.
 func TestTheClaimsListPrintsTheLeakCheckCause(t *testing.T) {
 	t.Parallel()
 	const sentence = "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s"

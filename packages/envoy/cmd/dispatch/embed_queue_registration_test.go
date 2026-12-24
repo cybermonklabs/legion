@@ -29,32 +29,6 @@ var seededEmbeddedAt = time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 
 const retiredIdentity = "azure:retired.example/embed-v-4-0"
 
-// Two processes that start at once with different embedders, while no live process carries an
-// embedder identity, agree on one active identity and drop none of its vectors.
-// Each process's queue embeds and drops only while its identity is the active one, which it
-// looks up over the live registry rows and, when no live row carries an identity, takes as its
-// own (embedqueue, active.go).
-//
-// The test holds both processes in their registration together, as a live peer whose signing
-// keys they do not share holds a deploy's processes (processes.Register's wait): a server_processes
-// row of a key neither holds, carrying no embedder identity, stamped an hour ahead so it stays
-// live without a heartbeat. Once both processes have logged that they wait on that peer, the
-// test deletes the peer's row, as its own deregistration does, and both register. Each process
-// logs its queue launch synchronously on the boot goroutine, so an early launch is detected even
-// if its queue goroutine does not run until after registration.
-//
-// The database holds three vectors of each process's identity, windows of no comment, which no
-// step of the coverage pass but the identity steps touches, and embedder_active records an
-// identity neither process carries. Then:
-//   - each process launched its queue and ran its coverage pass after it registered, which is
-//     the order serve has (startup_http.go);
-//   - the identity each process's pass names active is one a process carries, and every seeded
-//     vector of it is the one seeded: neither process dropped the vectors of an identity a
-//     process found active. The process whose identity is active drops the other identity's
-//     vectors as its pass exists to, so those are not read;
-//   - a process whose pass names the other identity active dropped nothing;
-//   - both passes name one active identity, and embedder_active records it.
-//
 //nolint:paralleltest // both refusals must be observed and the peer deleted before either process gives up admission, processes.LiveWindow and one processes.HeartbeatInterval after its first refusal, on the wall clock.
 func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors(t *testing.T) {
 	dispatchSlots.reserve(t, 2)

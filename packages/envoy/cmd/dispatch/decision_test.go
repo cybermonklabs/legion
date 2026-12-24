@@ -98,7 +98,6 @@ func decide(t *testing.T, decider *api.Decider) error {
 	return err
 }
 
-// With none of the three set the server boots, builds no decider, and says so in one line.
 func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
 	boot := resolveWith(t, nil)
 	if boot.Decision != (decisionConfig{}) {
@@ -114,12 +113,6 @@ func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
 	}
 }
 
-// The endpoint and the token file are set together or not at all, the refusal naming the one
-// missing; the model may be left out; and the endpoint is an absolute https base URL, refused as
-// the Azure chat endpoint is (httpsBaseURL), with no cluster-local http URL taken as the endpoint
-// form's chat endpoint takes one: a query or a fragment by the setting alone, and any other shape
-// with the value quoted through redact.URL, which prints one with no scheme or no host as
-// redact.NotPrinted.
 func TestDecisionModelRefusesAShapeItCannotUse(t *testing.T) {
 	refusedWith(t, mapWithout(decisionEnvironment(nil), "DISPATCH_DECISION_MODEL_TOKEN_FILE"),
 		"DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set")
@@ -145,8 +138,6 @@ func TestDecisionModelRefusesAShapeItCannotUse(t *testing.T) {
 	}
 }
 
-// The bearer every call presents is what the token file holds at that call: a token rewritten
-// between two calls is the one the second presents.
 func TestDecisionModelReadsItsTokenFileOnEveryCall(t *testing.T) {
 	standIn := newSystemOneStandIn(t)
 	tokenFile := writeFile(t, "decision-token", "first-bearer\n")
@@ -168,9 +159,6 @@ func TestDecisionModelReadsItsTokenFileOnEveryCall(t *testing.T) {
 	}
 }
 
-// A token file that is absent or empty boots, reads as unreachable, and fails each call as the
-// model that cannot be reached with no request made; once the file is written the next call is
-// made with it.
 func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "decision-token")
 	boot := resolveWith(t, decisionEnvironment(map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": missing}))
@@ -182,9 +170,15 @@ func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 	if decider == nil {
 		t.Fatal("newDecider built no decider for the measured model")
 	}
+	writeToken := func(contents string) {
+		t.Helper()
+		if err := os.WriteFile(missing, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, name := range []string{"absent", "empty"} {
 		if name == "empty" {
-			writeConfigFile(t, missing, " \n")
+			writeToken(" \n")
 		}
 		if decider.Reachable(t.Context()) {
 			t.Errorf("%s token file: Reachable = true, want unreachable", name)
@@ -197,7 +191,7 @@ func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 		t.Fatalf("the endpoint was called %d times with no token to present, want none", len(calls))
 	}
 
-	writeConfigFile(t, missing, "written-later")
+	writeToken("written-later")
 	if !decider.Reachable(t.Context()) {
 		t.Error("written token file: Reachable = false")
 	}
@@ -209,9 +203,6 @@ func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 	}
 }
 
-// A model the committed record does not hold is no decision model: no decider, one line naming
-// it, and no call to its endpoint. A model named with no endpoint, and an endpoint with no model,
-// build none either.
 func TestDecisionModelUnmeasuredBuildsNoDecider(t *testing.T) {
 	standIn := newSystemOneStandIn(t)
 	tokenFile := writeFile(t, "decision-token", "bearer")
@@ -234,10 +225,6 @@ func TestDecisionModelUnmeasuredBuildsNoDecider(t *testing.T) {
 	}
 }
 
-// The committed record names one chosen model, and the setting check reads the record as it is
-// now, with no threshold in it: each model the record holds, named by DISPATCH_DECISION_MODEL,
-// builds a decider carrying that model's own entry, and the boot line names the model, the host
-// and whether the record chose it, and no credential.
 func TestTheRecordNamesItsChosenModel(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "going", "decision_models.json"))
 	if err != nil {

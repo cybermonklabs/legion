@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,53 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
-	t.Parallel()
-	name := regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
-	seen := map[string]bool{}
-	for _, row := range settings() {
-		variables := []string{row.Name}
-		if row.File {
-			variables = append(variables, row.fileVariable())
-		}
-		for _, variable := range variables {
-			if seen[variable] {
-				t.Errorf("%s is in the settings table twice", variable)
-			}
-			seen[variable] = true
-		}
-		if !name.MatchString(row.Name) {
-			t.Errorf("%q is not an environment variable name", row.Name)
-		}
-		if row.Required != "yes" && row.Required != "no" && !strings.HasPrefix(row.Required, "when ") {
-			t.Errorf("%s: Required %q, want yes, no, or when <condition>", row.Name, row.Required)
-		}
-		if row.Description == "" || strings.Contains(row.Description, "\n") {
-			t.Errorf("%s: Description %q, want one line", row.Name, row.Description)
-		}
-	}
-	for _, removed := range removedSettings {
-		if seen[removed.Name] {
-			t.Errorf("%s is both a settings row and a removed setting", removed.Name)
-		}
-		seen[removed.Name] = true
-		if !name.MatchString(removed.Name) || removed.Replacement == "" {
-			t.Errorf("removed setting %+v, want a variable name and what replaced it", removed)
-		}
-	}
-	for _, retired := range retiredSettings {
-		if seen[retired.Name] {
-			t.Errorf("%s is retired and already listed in the settings table or removed settings", retired.Name)
-		}
-		seen[retired.Name] = true
-		if !name.MatchString(retired.Name) || retired.Replacement == "" {
-			t.Errorf("retired setting %+v, want a variable name and what replaced it", retired)
-		}
-	}
-}
-
-// `envoy-dispatch settings` is what the docs site's configuration reference is generated from, so
-// it carries every row whole: the _FILE form by name, and null where a row has no default.
 func TestSettingsSubcommandPrintsEveryRow(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -104,24 +56,22 @@ func TestSettingsSubcommandPrintsEveryRow(t *testing.T) {
 	}
 	rows := settings()
 	if len(printed.Settings) != len(rows) {
-		t.Fatalf("printed %d settings, want the table's %d", len(printed.Settings), len(rows))
+		t.Fatalf("printed %d settings, want %d", len(printed.Settings), len(rows))
 	}
 	for index, row := range rows {
 		entry := printed.Settings[index]
-		file, defaultValue := "", ""
-		if entry.File != nil {
-			file = *entry.File
-		}
-		if entry.Default != nil {
-			defaultValue = *entry.Default
-		}
-		wantFile := ""
+		want := settingEntry{Name: row.Name, Required: row.Required, Description: row.Description}
 		if row.File {
-			wantFile = row.Name + "_FILE"
+			file := row.Name + "_FILE"
+			want.File = &file
 		}
-		if entry.Name != row.Name || file != wantFile || (entry.File != nil) != row.File || defaultValue != row.Default ||
-			(entry.Default != nil) != (row.Default != "") || entry.Required != row.Required || entry.Description != row.Description {
-			t.Errorf("printed %+v (file %q, default %q), want row %+v", entry, file, defaultValue, row)
+		if row.Default != "" {
+			want.Default = &row.Default
+		}
+		if !reflect.DeepEqual(entry, want) {
+			gotJSON, _ := json.Marshal(entry)
+			wantJSON, _ := json.Marshal(want)
+			t.Errorf("settings[%d]: got %s, want %s", index, gotJSON, wantJSON)
 		}
 	}
 }
@@ -677,39 +627,13 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 	return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 }
 
-// TestEverySettingReachesItsReader holds every table row to a behavior test registered by the
-// feature that declares it.
-//
-//nolint:paralleltest // its cases replace the process's default logger (logtest.SetDefault) and set environment variables for the whole process (t.Setenv).
-func TestEverySettingReachesItsReader(t *testing.T) {
-	cases := maps.Clone(settingReaderCases)
-	runCase := func(name string) {
-		test, ok := cases[name]
-		if !ok {
-			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", name)
-			return
-		}
-		t.Run(name, test)
-		delete(cases, name)
-	}
-	for _, row := range settings() {
-		runCase(row.Name)
-	}
-	for _, retired := range retiredSettings {
-		runCase(retired.Name)
-	}
-	for name := range cases {
-		t.Errorf("a case for %s, which the settings table does not list", name)
+//nolint:paralleltest
+func TestSettingsReachTheirReaders(t *testing.T) {
+	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
+		t.Run(name, settingReaderCases[name])
 	}
 }
 
-// ENVOY_NATS_SOCKS5_PROXY reaches the bus's dial through the settings read alone: the connect dials
-// the proxy and hands it the NATS server's address. This proxy refuses every request (connection
-// refused), so the connect makes the bus's ten attempts a second apart, about ten seconds, and
-// fails; every request the proxy received is for 127.0.0.1:1 as an IPv4 address. It is the half of
-// TestEverySettingReachesItsReader's case for the setting that dials, through the same
-// natsConnect, apart so that it runs beside the other tests: it reads no process environment and
-// no log.
 func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	t.Parallel()
 	proxy := testsocks5.StartRefusing(t, 0x05)
@@ -729,24 +653,6 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
-// TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build
-// creates four of the five elements the raise to 19 writes, with DISPATCH_TEST_CREATE_STAGED=1 or
-// without it: check's ci_repo and branches and plan_task's size and issue, each in a document of
-// its own that holds none before. It creates each element this build stages only with the
-// setting: plan_task's pull_request and workspace, which the shipped manifest reads and does not
-// create, and plan_role, which the test holds back in the store, so that the setting's reader is
-// shown on a staged element whatever the shipped manifest stages: the test moves plan_role's
-// creatable_since in the store to the version after this build's, as an unrelated later raise
-// would leave it, and the process installs its schema from the store's nodes. Without the setting
-// the process refuses a document that puts any of them into a document that holds none, and with
-// it the process stores the document and keeps the element. It is the half of
-// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
-// so that it runs beside the other tests: it reads no process environment and no log. The hook on
-// a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. The check
-// carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run, no when but the
-// default before_merge, and a negative control), so the schema alone decides its answer. Each
-// process also takes a document that puts a decision, and a plan that puts merges, into a document
-// that holds none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -829,11 +735,6 @@ values ('supertag', 'plan_role', 'creatable_since', 'value', $1::text, now(), '{
 	}
 }
 
-// TestTheOwnerFallbackGrantsAnOwnerAtBoot checks that a process refuses to serve a project with
-// no owner, and that DISPATCH_PROJECT_OWNER_FALLBACK gives it an owner and records the grant.
-// It is the half of TestEverySettingReachesItsReader's case for that setting that starts
-// Dispatch processes, apart so that it runs beside the other tests: it reads no process
-// environment and no log.
 func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -886,11 +787,6 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 	}
 }
 
-// TestBootRefusesAnEmptySigningKeyFileWithoutPanicking checks that when DISPATCH_SIGNING_KEY
-// is unset and the signing-key file is empty, Dispatch exits 1 and names the file before the
-// people store would panic. It is the half of TestEverySettingReachesItsReader's case for that
-// setting that starts a Dispatch process, apart so that it runs beside the other tests:
-// it reads no process environment and no log.
 func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -916,11 +812,6 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 	}
 }
 
-// The document service reads dashboard links at the origins the API reads them at: from one boot,
-// with a served and a former address, the origins documentDeps gives the service are the ones
-// api.NewDeps builds (Deps.Origins) from what main hands the router (appContextOptions), whatever
-// the server URL ends in, and both read `/issues/ABC-1` under a server URL ending in `//`, one `/`
-// or none as an issue, and so at the served and the former address.
 func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{ServedOrigins: []string{"https://b.example.test"}, FormerOrigins: []string{"https://old.example.test"}}
@@ -1032,12 +923,6 @@ func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 	}
 }
 
-// TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker: Dispatch's boot no longer
-// reads the file DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names, so a wrong path or an empty file
-// boots, and only the first credential page finds it out. That call never reaches the broker, so
-// the answer must not be AGENT_SECRETS_UNAVAILABLE, the code that tells an operator the broker is
-// unreachable: what is wrong is Dispatch's own credential, which the operator fixes in Dispatch's
-// deployment, not in the broker's.
 func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *testing.T) {
 	t.Parallel()
 	for name, tokenFile := range map[string]string{

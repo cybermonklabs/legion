@@ -38,8 +38,6 @@ const (
 	repairBootAskPause = 50 * time.Millisecond
 )
 
-// Hold the parent's owner lock so the test can distinguish a repair that blocks startup from
-// one that happens to finish before the first request reaches the server.
 func TestTheServerAnswersOnlyAfterTheParentStatusRepair(t *testing.T) {
 	t.Parallel()
 	database := closeOverAnOpenIssue(t)

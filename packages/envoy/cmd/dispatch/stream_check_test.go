@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// Both binds are blocked in the first row: even a process that tries to listen and then exits
-// cannot pass by never answering a probe. The second row can serve, so the old server's owning
-// start is also distinguishable from a refusal caused by the fixture's held ports.
 func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -167,8 +164,6 @@ func TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt(t *testing.T) {
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
 }
 
-// The missing stream leaves a publish owed, not a failed probe or a published event. The
-// priority and the durable subscription command exercise the two kinds of event that owe no send.
 func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

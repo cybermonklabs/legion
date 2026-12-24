@@ -46,7 +46,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
+		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
 		go presence.follow(state.ctx, natsClient, clk, logger)
 	}
@@ -70,7 +70,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			state.exitBoot()
 		}
-		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
+		closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 

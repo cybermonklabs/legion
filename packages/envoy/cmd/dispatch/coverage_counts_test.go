@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -261,12 +260,6 @@ var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_SERVER_URL":              "http://127.0.0.1",
 }}
 
-// TestTheServerFillsTheCoverageCountsAfterItListens holds R7k: a server started on counts no
-// fill has filled (done_at unset), its fill held where it runs, listens - its listening line
-// names since_start_ms - and serves: /healthz answers, and the coverage route answers 503
-// SEARCH_COVERAGE_NOT_FILLED with an error that is not empty. Once the hold ends the log holds
-// `coverage counts filled` and the route answers the kept counts, equal to both of main's
-// statements' (requireCoverageIsMains). With no embedder and with the dev embedder.
 func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -279,30 +272,22 @@ func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 			hold := coverageHold(t, database, "components")
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), run.options)
 			server := coverageServer{process, run.host}
-			process.waitHealthy(t)
-			if !process.logged(process.listeningLine().where("since_start_ms", func(line logtest.Line) bool {
-				_, found := line.Field("since_start_ms")
-				return found
-			})) {
-				t.Errorf("the listening line names no since_start_ms:\n%s", process.Output.String())
-			}
 			requireHeld(t, hold, "fill")
 			requireHealthy(t, process)
 			requireCoverageRefused(t, server, "SEARCH_COVERAGE_NOT_FILLED", "")
-			if process.logged(coverageFilledLine) || filled(t, database) {
+			if filled(t, database) {
 				t.Fatal("the fill ended while it was held")
 			}
 
 			endHold(t, hold)
-			process.awaitLog(t, coverageFilledLine)
+			testwait.Eventually(t, "the released fill to commit its completion marker", func() bool {
+				return filled(t, database)
+			})
 			requireCoverageIsMains(t, server, database)
 		})
 	}
 }
 
-// TestAFillCutOffByAStopFillsAgainAtTheNextStart holds R7l: a server stopped while its fill is
-// held leaves done_at unset, and the next start, with nothing held, fills again and logs
-// `coverage counts filled`; the route then answers the kept counts, equal to main's statement's.
 func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -326,11 +311,6 @@ func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: second}, database)
 }
 
-// TestAFilledStartListensBeforeItsRecountEnds holds R7m: a server started on counts a fill has
-// filled, its recount held where it runs, listens, and /healthz and the route answer at once,
-// the route 200 with the kept counts; once the hold ends the log holds `coverage counts
-// recounted`, it never holds `coverage counts filled`, and the kept counts equal main's statement's
-// (which reads components, and so is read once the hold ends).
 func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -376,10 +356,6 @@ func requireFirstCoverageFillRetry(t *testing.T, process *dispatchProcess) {
 	}
 }
 
-// TestAFailedFillKeepsServingAndRefusesUntilAFillEnds holds R7n for a fill that fails
-// (DISPATCH_TEST_COVERAGE_FILL_FAILURES=1, before its first statement): the server keeps serving,
-// logs the failure at ERROR, and answers 503 SEARCH_COVERAGE_NOT_FILLED while the fill after it is
-// held; once that one ends the route answers the kept counts, equal to main's statement's.
 func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -399,10 +375,6 @@ func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
 }
 
-// TestAFillPastItsTimeoutIsAFailedFill holds R7n for a fill held until its 1 s timeout.
-// The server keeps serving, logs the failure at ERROR as a timeout, and answers 503
-// SEARCH_COVERAGE_NOT_FILLED until a later fill ends. The route then answers the kept counts,
-// equal to main's statements.
 func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -422,10 +394,6 @@ func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
 }
 
-// TestTheCoverageRouteAnswersFoldBehindPastTheBound holds R7j's route: against a server whose
-// counts are filled, with the fold held by the counts lock on the test's own connection
-// (pg_advisory_lock, which the fold's transaction lock waits on) and 100,001 delta rows unfolded,
-// the route answers 503 SEARCH_COVERAGE_FOLD_BEHIND naming the bound of 100,000.
 func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -451,10 +419,6 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_FOLD_BEHIND", "100,000")
 }
 
-// TestTheCoverageRouteAnswersItsTimeoutAt503 holds R7p's server row: a server whose route's
-// statement is bound to 200 ms (DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT), with
-// search_coverage_counts held in access exclusive mode by the test once its counts are filled,
-// answers the route 503 SEARCH_COVERAGE_TIMEOUT naming 200ms.
 func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)

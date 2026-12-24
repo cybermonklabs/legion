@@ -153,20 +153,6 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 		waitingOn
 }
 
-// A write of each build on one issue at once, the previous build's committing first, decides as if
-// the two had run one after the other: this build's PATCH conditional on the issue's sequence
-// (expected_sequence) is refused 409 ISSUE_CHANGED once the previous build's PATCH has moved that
-// sequence, and the previous build's label survives this build's labels_add. (A close would be
-// the plainer refusal, but the previous build's close settles the issue's documents first, before
-// its own transaction, so the lock the test holds would queue that settlement rather than the
-// close.)
-//
-// The row reads the protocol the previous build's process registers once it
-// serves, before this build's process starts, while its row is the registry's only one, and fails
-// unless that build can serve beside this tree. Both builds' PATCHes take the issue's owner lock
-// first, so each waits on it, an advisory lock, and neither on a row lock. The newest release,
-// which dispatch_twobuild_previous_test runs, and this tree's own build, which
-// dispatch_twobuild_same_test runs, are such builds.
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -265,16 +251,15 @@ func startProtocolZeroBuild(t *testing.T, builds *twoBuilds, legacy previousBuil
 	return legacy.executable().start(t, builds.databaseURL(t), options)
 }
 
-// A build at owner lock protocol 0 that boots with its web app on this tree's schema is refused at
-// its dashboard publish, the first write of its boot, by the trigger
-// dashboard_builds_owner_lock_legacy_arrival: it exits 1 without serving and leaves no row in
-// dashboard_builds, and this tree's process writes on beside it. The control drops that trigger
-// first: the same build then publishes its row.
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
+	t.Parallel()
 	legacy := openFirstRolloutBuild(t)
+	control := newTwoBuilds(t)
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 
 	t.Run("control: c-gate-retired without the refusal trigger the build publishes", func(t *testing.T) {
-		builds := newTwoBuilds(t)
+		builds := control
 		ctx := t.Context()
 		if _, err := builds.database.Pool.Exec(ctx, `drop trigger dashboard_builds_owner_lock_legacy_arrival on public.dashboard_builds`); err != nil {
 			t.Fatalf("drop the dashboard publish refusal trigger: %v", err)
@@ -299,7 +284,6 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 		})
 	})
 
-	builds := newTwoBuilds(t)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "PUB")
 	current.createProject(t, project, "Protocol zero publication")
@@ -325,11 +309,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 	}
 }
 
-// A build at owner lock protocol 0 that boots with no web app publishes no dashboard, so its
-// registration is its first write, and the trigger server_processes_owner_lock_legacy_arrival
-// refuses it: it exits 1 without serving and leaves no row in server_processes, while this tree's
-// process keeps its heartbeat within the live window. The control drops that trigger first: the
-// same build then registers and serves.
+//nolint:paralleltest // while the refused build boots, it holds this build's heartbeat row to processes.LiveWindow, a wall-clock bound that load could break.
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	legacy := openFirstRolloutBuild(t)
 
@@ -398,15 +378,12 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	}
 }
 
-// A process at owner lock protocol 0 that is live when this tree boots on its database holds off
-// the migration that retires the gate: the migration's guard names that process and fails, this
-// tree's boot exits 1 without serving, and the protocol-0 process keeps serving its writes. Once it
-// has stopped and its dashboard build's last live time is past the guard's hour, this tree's boot
-// migrates and serves, and a new boot of the protocol-0 build is refused at its publish.
 func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.T) {
+	t.Parallel()
 	legacy := openFirstRolloutBuild(t)
 	url := storetest.Empty(t)
 	_, nats := multiprocessNATS(t)
+	dispatchSlots.reserve(t, 2)
 	previousOptions := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: legacy.path("web")}
 	previous := legacy.executable().start(t, url, previousOptions)
 	waitTwoBuildHealthy(t, previous)

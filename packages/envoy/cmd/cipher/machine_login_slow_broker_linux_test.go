@@ -19,21 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMachineLoginPrintsItsCodeAgainstASlowBroker runs `machine login` in process through a real
-// agent-secrets-helper whose broker holds the device authorization until the row opens its gate.
-// The command and the helper's op run on one fake clock of the row's own. While the broker holds
-// the request, the command has armed its wait for the login op at exactly 30 s and the helper its
-// bound at 20 s, its timer at 21 s and its connection's deadline at 25 s; the row moves that clock
-// 12 s, past a 10 s client wait, requires that the same four deadlines are still armed (nothing on
-// the clock ended in the move) and that the command has not returned and has printed nothing, and
-// opens the gate. The command then prints the broker's code, and the row requires that its first
-// status read reaches the proxy while the command still runs; the login issues on the helper's
-// poll, and the command exits 0.
-//
-// The named revert: give the login op a 10 s client wait (machine.go) in place of
-// helper.BrokerCallWait, and the armed check fails at once, naming start+10s; past that check, the
-// move of 12 s would end the command with an i/o timeout before the broker answered, the defect
-// this client wait closes.
 func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	// Not parallel: t.Setenv of AGENT_SECRETS_HELPER_SOCK and AGENT_SECRETS_APPROVE_URL, which cmdMachineLogin reads from the process.
 

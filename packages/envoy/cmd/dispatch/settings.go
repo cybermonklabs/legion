@@ -108,6 +108,7 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
 }
 
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
@@ -330,6 +331,20 @@ func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	return modes, nil
 }
 
+func mergeWindowCIGate(env settingValues, repos []string) ([]string, error) {
+	gated, err := mergewindow.ParseCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return gated, nil
+}
+
+func mergeWindowCIGateWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckCIGate(env.get("DISPATCH_MERGE_WINDOW_CI_GATE")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: %w", err)
+	}
+	return nil
+}
 func mergeBotModesWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)

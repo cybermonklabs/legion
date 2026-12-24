@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,6 +195,12 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 		t.Fatalf("measure launch executable: %v", err)
 	}
 	options.Binary, options.EarlierBuild = binary.path, binary.earlier
+	if _, set := options.Env["GOMAXPROCS"]; !set {
+		env := make(map[string]string, len(options.Env)+1)
+		maps.Copy(env, options.Env)
+		env["GOMAXPROCS"] = "2"
+		options.Env = env
+	}
 	process := startDispatchProcessWith(t, databaseURL, options)
 	twoBuildLaunches.Store(process, twoBuildLaunch{executable: binary, file: file})
 	t.Cleanup(func() { twoBuildLaunches.Delete(process) })

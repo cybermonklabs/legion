@@ -420,14 +420,6 @@ func startRestoreBoot(t *testing.T, pending pendingRestore) (*restoreResponseGat
 
 const heldPastCleanupTimeout = 1500 * time.Millisecond
 
-// A real Dispatch boot applies a pending concurrent index build through Store.Migrate on its own
-// zero-Deadline store, and the gate holds the response to its restore of session settings.
-// success_records_after_release holds it past the one-second cleanup bound: the index is
-// valid and the version unrecorded meanwhile, and after release the store records the embedded
-// identity on the connection that built and restored, and the process serves.
-// sigterm_cancels_in_flight_restore sends SIGTERM with the restore held: startup's signal context
-// cancels it, the boot fails naming the restore's cancellation, and no version is recorded.
-//
 //nolint:paralleltest // the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which the old one-second restore bound would end the boot, and load from parallel tests could let that exit land past the window.
 func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout(t *testing.T) {
 	t.Run("success_records_after_release", func(t *testing.T) {

@@ -39,6 +39,18 @@ var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/boot_repairs_multiprocess_test.go": {
 		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
 	},
+	"cmd/dispatch/ci_reads_at_boot_e2e_test.go": {
+		`msg="dispatch ci intake: messages left the stream before Dispatch read them"`: mainAddedInEventFedCI.admitting(3),
+		`msg="dispatch delivery: delivery is not configured`:                           mainAddedInEventFedCI,
+		`msg="dispatch: CI-results repair pass"`:                                       mainAddedInEventFedCI,
+		`msg="dispatch: merge group cancel on"`:                                        mainAddedInEventFedCI,
+		`msg="dispatch: merge window pass"`:                                            mainAddedInEventFedCI,
+		`msg="dispatch: merge window reconcile pass"`:                                  mainAddedInEventFedCI,
+		`msg="webhook redelivery sweep"`:                                               mainAddedInEventFedCI,
+	},
+	"cmd/dispatch/ci_reads_at_boot_lane_e2e_test.go": {
+		`msg="dispatch ci `: mainAddedInEventFedCI,
+	},
 	"cmd/dispatch/connection_budget_test.go": {
 		`msg="dispatch: register this server process"`: {OwnLogger, "rows of outOfConnections, which reads Postgres's refusal by its SQLSTATE in any form of the line; the text rows are its fixtures", 2},
 	},
@@ -51,9 +63,6 @@ var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/embedder_test.go": {
 		`msg="dispatch: meaning search embeds through Azure AI Foundry"`: ownDefaultLogger,
 		`msg="dispatch: meaning search unavailable"`:                     ownDefaultLogger,
-	},
-	"cmd/dispatch/extension_log_test.go": {
-		`msg="dispatch: dispatch-test/unavailable"`: {OwnLogger, "logExtensionVersions logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},
 	"cmd/dispatch/migrate_test.go": {
 		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
@@ -74,6 +83,10 @@ var TextReaders = map[string]map[string]Entry{
 	},
 	"cmd/dispatch/text_tree_partition_boot_test.go": {
 		`msg="dispatch: starting the display tree fill"`: mainAddedInMigrateStep,
+	},
+	"cmd/dispatch/twobuild_messages_test.go": {
+		`msg="dispatch: shutting down"`: {ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
+			"and git log -S of it over 43e7f10d..e4fb3175 names 9888bd0bef, seal and shorten command tests (#12837), which git merge-base --is-ancestor finds on origin/main", 1},
 	},
 	"cmd/dispatch/twobuild_migrate_step_test.go": {
 		`msg="dispatch: ask backfill committed a batch"`:                                      mainAddedInMigrateStep,
@@ -174,14 +187,21 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: HNSW freeze inventory"`: {OwnLogger, "the freeze logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 2},
 		`msg="dispatch: HNSW freeze"`:           {OwnLogger, "the freeze logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},
+	"internal/dispatch/outbox/attempt_test.go": {
+		`msg="dispatch outbox: invalid direct session destination"`: outboxTestLogger.admitting(2),
+	},
 	"internal/dispatch/outbox/core_denied_test.go": {
 		`msg="dispatch outbox: publish event"`: outboxTestLogger,
+	},
+	"internal/dispatch/outbox/event_share_nats_test.go": {
+		`msg="dispatch outbox: invalid direct session destination"`: outboxTestLogger,
 	},
 	"internal/dispatch/outbox/mention_copy_order_test.go": {
 		`msg="dispatch outbox: a fallback copy of a mention waits behind an earlier event of its owner"`: outboxTestLogger,
 	},
 	"internal/dispatch/outbox/publisher_mentions_test.go": {
 		`msg="dispatch outbox: fallback copy reached dead-letter threshold"`: outboxTestLogger.admitting(2),
+		`msg="dispatch outbox: invalid direct session fallback"`:             outboxTestLogger.admitting(2),
 	},
 	"internal/dispatch/outbox/role_test.go": {
 		`msg="dispatch outbox: event waits for its role's holder"`: outboxTestLogger,
@@ -230,6 +250,8 @@ var TextReaders = map[string]map[string]Entry{
 }
 
 var (
+	mainAddedInEventFedCI = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
+		"and git log -S of it over a159b46f..e4fb3175 names 278819222e, stage the switch to event-fed CI results (#12616), which git merge-base --is-ancestor finds on origin/main", 1}
 	mainAddedInMigrateStep = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}
 	serverLatencyFixture = Entry{OwnLogger, "a parser's text fixtures: the test writes the request lines it feeds readLatencyLog and the serverLatency command (line, writeLatencyRequestLine) " +

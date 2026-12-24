@@ -19,15 +19,6 @@ func pprofListeningAddress(output string) (string, bool) {
 	return "", false
 }
 
-// What the document rooms hold - how many rooms are resident, how many browsers are connected,
-// what their appends cost - is invisible from outside the process unless it is exported. The
-// loopback profiler's /debug/vars serves it as the expvar variable dispatch_rooms, which an
-// operator reads through `kubectl port-forward` while people edit: after two editors join two
-// documents, it names two resident rooms and two connections.
-//
-// The profiler takes port 0, a port the kernel chooses at its bind, and the test reads the port
-// from the line naming it: a port the test picked and let go of is any process's to take before
-// Dispatch binds it, which refuses the boot.
 func TestDispatchRoomsReportsTheRoomsHeld(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -287,7 +287,7 @@ test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the G
 });
 
 const KIND_WITNESSES: Record<string, string | null> = {
-  ".sh": "packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh",
+  ".sh": "packages/dispatch/e2e/acceptance/lib.sh",
   ".bash": null,
   ".py": "scripts/e2e/github_mix.py",
   ".ts": "scripts/bundled-dependencies.ts",

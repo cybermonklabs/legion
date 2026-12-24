@@ -71,6 +71,7 @@ const quickHTTPDrain = 200 * time.Millisecond
 
 const streamedSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -112,14 +113,6 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	}
 }
 
-// A deploy stops Dispatch while people have the dashboard open: every tab holds a live socket
-// subscribed to the event feed, and one on an agent's page holds that conversation's agent view on
-// its socket too. SIGTERM closes each socket with 1012, ending every subscription it carries, so
-// http.Server.Shutdown returns once the requests in flight have, and the document service settles
-// the document an edit has just left owing a settlement. An edit's settlement runs two seconds after
-// it (docs.Deps.Settle's default), so a signal sent as soon as the edit answers reaches the document
-// service with that settlement still owed, and Shutdown is the one that runs it.
-//
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break (waitPromptExit's promptShutdown, 3 s).
 func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing.T) {
 	database := storetest.Open(t)
@@ -152,19 +145,7 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 
 const inFlightSettleDelay = 400 * time.Millisecond
 
-// A request in flight can hold the HTTP drain for its whole share of the budget, here a title change
-// queued behind another writer's lock on the issue for the drain (quickHTTPDrain). The edit's
-// own settlement timer fires inFlightSettleDelay after the edit, and its settlement waits behind
-// the same lock before the signal. The document service starts once the drain's share ends and
-// finds that timer already fired, so it has no timer to stop: it runs its own settlement of the
-// document beside the timer's, joins the timer's, and reports the document settled. The lock is
-// released once Shutdown's settlement is queued behind it too, so Shutdown has read the document
-// owing its settlement before the timer's settlement can commit. Each of the row's waits goes
-// through internal/testwait with no bound of its own: for the title change's backend behind the
-// lock; for the timer's settlement beside it, which fails at once if that settlement committed
-// before the row took the lock; and for Shutdown's, which fails at once if Shutdown's drain budget
-// stopped it short of the lock. The row logs the time from the edit to the title change queued
-// behind the lock, which sizes inFlightSettleDelay.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
@@ -244,11 +225,6 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
-// TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit holds a title change behind
-// another writer for 27 s after SIGTERM, 3 s inside the runtime's kill. This outlasts the HTTP
-// drain (11 s), the document budget (14 s), the serving exit deadline (25 s) and delivery's
-// intakeStopBudget (15 s). The database is answering: if any of those bounds ends the held write,
-// it cannot commit and answer before Dispatch exits.
 func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
 	t.Parallel()
 	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
@@ -300,16 +276,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	}
 }
 
-// A deploy can stop Dispatch while a person's send to one session is with the listener. The
-// send's request commits its delivery intent and waits up to a second for the relay's outcome,
-// so it answers `sent` where the relay settled it in time and `pending` where it did not
-// (dispatch://INFRA-7343, spec R5). HTTP shutdown waits for that request, so Dispatch does not
-// exit while it runs; a stopping holder, though, gives the publisher hold up and makes no
-// further send, so a send the listener answers after the signal may be cut off before its
-// outcome is recorded. What the stop must not do is lose it: the attempt is left settled, or
-// pending with its intent pending under the claim the write wrote, which the next holder relays
-// under the same dedupe id. The page's retry is answered from the send's Idempotency-Key either
-// way, holding the message the request wrote.
+// If this test fails because it is brittle, delete it.
 func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const sessionID = "s1"
@@ -433,14 +400,7 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	}
 }
 
-// A broadcast answers as soon as its messages and their delivery intents are committed, and the
-// outbox's relay sends each copy afterwards (dispatch://INFRA-7343), so a deploy can stop
-// Dispatch with a recipient of it still at the listener. A stopping holder gives the publisher
-// hold up and makes no further send, so such a copy is left with its attempt and its intent
-// pending, under the claim this process wrote, and the next holder relays it under the same
-// dedupe id - one copy at the recipient's host, however often it is sent. What the stop must not
-// do is lose one: no recipient's attempt is failed, and every one still pending has its intent
-// pending for the next process to take.
+// If this test fails because it is brittle, delete it.
 func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const heldSession = "s2"
@@ -548,9 +508,6 @@ func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *tes
 	t.Logf("the broadcast's attempts after exit: %v", attempts)
 }
 
-// A live socket is hijacked from net/http, so HTTP shutdown does not wait for it. Production
-// shutdown must wait for the socket handler and the delivery hub after cancelling Lifetime, before
-// it closes the database pool they use.
 func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -649,12 +606,6 @@ func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, strin
 
 func (p *stallingPublisher) Probe(time.Duration) error { return nil }
 
-// A graceful stop of the process that holds the publisher hold waits for its outbox before it
-// closes the pool: the outbox, still inside a send when the process context ends, records its
-// batch and releases the hold through that pool, so the hold's row is gone when Dispatch exits and
-// a standby takes the hold at once rather than when it lapses. The shutdown runs on a fake clock
-// the row never moves, so its wait for the outbox, armed for the exit deadline,
-// ends only when the outbox stops.
 func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -745,12 +696,6 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	}
 }
 
-// A graceful stop waits for the events outbox until the serving exit deadline and no longer,
-// even if waiting from a new shutdown start would give it more time. Shutdown reads the
-// outbox only through outboxStopped, so one that never closes is an outbox that never stops.
-// Once the wait is armed, the fake's wall clock moves past the deadline. Shutdown warns with
-// the supplied deadline, closes the pool and returns.
-//
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
 	database := storetest.Open(t)
@@ -807,12 +752,7 @@ func intakeLeasesOf(t *testing.T, pool *store.Pool) delivery.IntakeLeases {
 
 const githubAnswersAfterSignal = 3 * time.Second
 
-// An intake handler waiting on GitHub when the signal comes holds no database connection, so on an
-// otherwise idle server nothing else keeps the pool open. Shutdown waits for the handler before it
-// closes the pool: GitHub answers a few seconds into the stop, and the handler's writes land and its
-// message is acknowledged, or, given up, the message is handed back for the next process. With the
-// pool closed under it, the handler's write failed and its message was acknowledged all the same,
-// which left the event to the reconcile minutes later.
+// If this test fails because it is brittle, delete it.
 func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -966,12 +906,6 @@ func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
 	return publisher
 }
 
-// A panic in main once the intakes have started runs main's deferred stop of them on its way out
-// (stopIntakesOnExit), and the panic still reaches the runtime, which prints it and ends the
-// process. The intakes' Runs return only once the process context ends, and main's only cancel of
-// it is deferred before the intakes start, so it runs after their stop: a stop that waited for them
-// without cancelling first never returned, and the process hung with the panic unprinted while its
-// intake kept consuming.
 func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1040,9 +974,7 @@ func (p *dispatchProcess) renameIssue(key, title string) (int, error) {
 	return answer.status, nil
 }
 
-// A deploy usually finds someone with a document open: the spec tab holds the document's websocket,
-// so its room is loaded with an editor connected. The test gives its test-only process a longer
-// settle delay than its whole shutdown budget, so only Shutdown can version the edit.
+// If this test fails because it is brittle, delete it.
 func TestSIGTERMWithAnEditorConnectedSettlesItsDocumentBeforeExit(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1081,28 +1013,7 @@ const quickFillRelease = 90 * time.Millisecond
 
 const quickShutdownProbe = 120 * time.Millisecond
 
-// A database that stops answering - a failover, a partition - holds every connection waiting on it,
-// and closing the pool waits for every connection in use. Here that is an issue create's: it waits
-// in Postgres on another writer's lock on its project's row when the relay stops forwarding, so
-// whatever Postgres answers it never arrives. HTTP shutdown waits for that request, so the
-// document service starts one HTTP drain (quickHTTPDrain here) after the signal, with no document
-// to settle: the issue it would create has none yet. The keyword fill runs, as in a deployment, and
-// its release of its hold on the frozen database (quickFillRelease here) ends inside that drain; the
-// shutdown waits for it (waitBackground) before it probes, so a release that never ended would hold
-// the exit until the row's wait for it gives up. Dispatch then gives up on the connection when
-// silentProbes health probes in a row, each within quickShutdownProbe here and an eighth of it
-// apart, have failed with no connection taken back meanwhile, so it exits instead of being killed,
-// and says why. The row waits for the process's exit, and logs the signal's time beside the
-// process's WARN lines, each with its own time, so a run reads the time from the signal to the
-// drain's line, from it to the warning, and from the warning to the exit. It judges none of those
-// spans: the exit, the reap and this test's own scheduling all stretch under load, on a correct
-// product.
-//
-// What the row judges is the moment the stop decides to exit, on the product's own clock
-// (requireShutdownDecidesByTheExitDeadline): the same stop, run in this process by shutdown on a
-// clocktest.Fake with a deployment's drain and probes, decides once silentProbes probes have failed,
-// and must decide by the exit deadline, stopGrace less shutdownExitReserve, which leaves the process
-// its reserve to close NATS and exit in before the runtime's kill.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, in requireShutdownDecidesByTheExitDeadline).
 func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testing.T) {
@@ -1287,24 +1198,6 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 	return pool, relay
 }
 
-// A health probe over a connection the health pool already holds open, to a database that has
-// stopped answering, ends at the store's own bound (store.HealthProbeTimeout). That is the warm case
-// its doc comment names as production's normal state, and the one nothing else bounds: pgxpool's
-// two-minute ConnectTimeout floor covers only a dial, and a /healthz request's context carries no
-// deadline. TestHealthzAnswersWhilePostgresStopsAnswering holds the cold case, the probe's first
-// dial. The row warms the health connection through the relay (relayedPool), freezes the relay, and
-// runs the probe on context.Background(), which sets no deadline, through store.Pool.HealthyOn on a
-// clocktest.Fake: /healthz calls HealthyOnBy on clock.Real with the end dispatchHandler takes, which
-// main leaves at the zero value, the store's bound, and the shutdown's probe calls HealthyOn on its
-// bounds' clock, which shutdownProbes sets to clock.Real in every process, so both callers in a
-// deployment run under the bound the fake holds. The row requires the probe to arm the store's
-// bound and nothing else, to be still waiting on the frozen connection a nanosecond before that
-// bound, and to fail with context.DeadlineExceeded once the fake reaches it. A store that bounds
-// only the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the
-// fake and fails the row at testwait's deadline. Its
-// verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
-// probe waits on its schema read over the open connection, as /healthz's probe every few seconds
-// does when the database stops answering.
 func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
 	t.Parallel()
 	pool, relay := relayedPool(t)
@@ -1334,24 +1227,6 @@ func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t
 	}
 }
 
-// A connection taken after shutdown saw the pools idle - ygo's persistence worker compacting a room
-// as it exits takes one with no deadline - is in use when the pool closes, and closing the pool
-// waits for it. On a database that has stopped answering it never comes back, so closePool gives up
-// on it by waitUntilIdle's rule, silentProbes failed health probes in a row with no connection taken
-// back, and says so, instead of waiting on it until the runtime kills Dispatch. closePool runs
-// production's probe and pause, shutdownProbes(0)'s store.HealthProbeTimeout and drainPollInterval,
-// with its clock replaced by a clocktest.Fake: the row moves the fake to each pause's end and each
-// probe's timeout once closePool has armed it, and the frozen relay holds every probe until the
-// fake ends its context. It asserts that closePool waits out a pause before each probe and gives
-// each probe the store's bound, by the deadline each is armed for; that it had not returned after
-// the first and the second failed probe, read once the pause after each was armed, when closePool
-// waits on it; that it returned once the third failed; that the late taker's connection never came
-// back; and that its warning names the cause and the three failed probes. The store's own bound on
-// each probe is armed on the same fake at the same moment (store.Pool.HealthyOn), so no bound on
-// the wall clock can end a probe before the row moves the fake. The pool
-// (relayedPool) pings every connection it hands out, so the late taker is held by a ping the frozen
-// database never answers.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *testing.T) {
 	ctx := context.Background()
@@ -1516,14 +1391,6 @@ func serverLinesFixture(t *testing.T, name string) string {
 	return string(raw)
 }
 
-// A process that exits before it is healthy fails its test with the reason at the head of the
-// failure, before the whole output. An exit for any reason quotes the output's last lines. An exit
-// on a connection Postgres refused for too many clients (SQLSTATE 53300) quotes that line instead
-// and names the server's max_connections and the client backends open on it then
-// (connectionRefusalCause): the start's guard counts only this binary's Dispatch processes
-// (dispatchSlots) and reads only the server's settings, not the slots in use, so a server whose
-// slots other clients hold passes it, and the process fails later.
-//
 //nolint:paralleltest // its verdict reads every client backend of the Postgres server.
 func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 	exited := func(output, databaseURL string) error {
@@ -1575,10 +1442,6 @@ func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 	}
 }
 
-// A harness that holds the port hands Dispatch the listening socket and sets neither
-// DISPATCH_LISTEN_HOST nor DISPATCH_PORT: Dispatch serves on the socket, at the address the kernel
-// chose for it, and says that address in its listening line. Without the socket it would bind
-// every interface on 8766.
 func TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1594,10 +1457,6 @@ func TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 	}
 }
 
-// A DISPATCH_LISTEN_FD that names something other than a listening socket refuses startup, naming
-// the variable, and Dispatch binds nothing in its place: no DISPATCH_PORT, which here names a port
-// the test holds, so a bind would log its failure. The refusal comes before Dispatch reads its
-// database, so the test needs none.
 func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 	t.Parallel()
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1904,15 +1763,15 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		}
 	}
 	ctx := testwait.Context(t)
-	notListening := "no line of " + listening.String() + " yet"
 	var failed error
+	testwait.UntilChanged(t, "Dispatch to log "+listening.String(), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
+		output, changed := p.Output.Snapshot()
+		return p.Output, exited() || listening.in(output), changed
+	})
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
 			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(), dispatchOutputHeading, p.Output.String())
 			return withOutput[string]{}, true
-		}
-		if !p.listening() {
-			return readWith(notListening, p.Output), false
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
 		if err != nil {

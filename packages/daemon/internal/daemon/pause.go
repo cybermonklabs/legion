@@ -58,22 +58,21 @@ func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, to
 		return nil, err
 	}
 	if flag != nil {
-		flag.bind(p.service.Paused)
+		flag.service = p.service
 	}
 	return p, nil
 }
 
 type pauseFlag struct {
-	read func() (int64, bool)
+	service *pause.Service
 }
 
-func (f *pauseFlag) bind(read func() (int64, bool)) { f.read = read }
-
-func (f *pauseFlag) paused() (int64, bool) {
-	if f.read == nil {
-		return 0, false
+func (f *pauseFlag) paused() bool {
+	if f.service == nil {
+		return false
 	}
-	return f.read()
+	_, paused := f.service.Paused()
+	return paused
 }
 
 func releaseBackstop(cfg config.Config) time.Duration {
@@ -142,6 +141,9 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	}
 	if c.Pending != nil {
 		err = p.store.PutClaimAndDeliveryTx(ctx, tx, supervise.StoredClaim(c), *c.Pending)
+		if err == nil {
+			err = markOwnerToldTx(ctx, tx, p.records, c, *c.Pending)
+		}
 	} else {
 		err = p.store.PutClaimTx(ctx, tx, c)
 	}
@@ -291,24 +293,6 @@ func (p *projectPause) startStoppedResumeClocks(ctx context.Context) error {
 	return nil
 }
 
-// Paused is the catch-up once a pause has committed and the flag is set (pause.Effects, decision
-// 3): every live role of the project's machines but the controller's that the pause's
-// transaction did not name — a launch that passed the gate before the flag was set, a claim the
-// store held suspended while its machine was already bringing it back — is asked to stop through
-// the store, a stop row and a `pause_stop` row each (store.Store.AskPauseStops), so a restart
-// keeps the ask. Then the lifecycle lane of every stop's row is woken, under the row's own key
-// (pause.StopKey), so the stops run now rather than at the next sweep. The catch-up's line and the
-// wakes of the rows it queued are the hook of its commit. A failed ask is logged: the gate still
-// holds every launch, and the next boot's pass asks what this one could not.
-//
-// It reads each claim's published view (supervise.Machine.View), never Machine.Claim, which would
-// hold the catch-up for a launch's whole start in the runtime. A launch that passed the gate before
-// the flag was set and whose first write was published before this read is read launching and
-// asked to stop. One whose first write was not published yet is read as the claim stood before it.
-// A claim that stood suspended, failed or retired reads gone and is asked nothing: its launch
-// checks the pause again after its first write, which comes after this read and so after the flag
-// was set, and the pause's gate holds it there (supervise's launchTries). A claim that stood
-// queued (a spawn) or live (a relaunch) reads not gone and is asked to stop, as any live role is.
 func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []store.PauseStopClaim) {
 	named := make(map[claim.Token]bool, len(asked))
 	lanes := map[string]bool{}
@@ -347,16 +331,6 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 	}
 }
 
-// Resumed is what follows a resume's commit once the flag is cleared (pause.Effects, decision 22),
-// in its order: every machine of the project is posted the end of the pause
-// (supervise.ResumePause), which drops a hold of that pause, lets a launch its gate held into the
-// wake pacing and sends the task the claim holds where it may now go; each operator's spawn the
-// pause stopped owing a launch is resumed by rule (resumeOwedSpawns); the hold of each pod with a
-// live role ends (endLiveHolds); every outbox lane of the project with a row is woken, so the rows
-// the pause held run now (outbox.wakeUnfinished); and one admission pass is applied
-// (applyResumePass). Every launch goes through the pacing: each held row launches its role when
-// it runs, and an operator's spawn, whose launch no row can carry, is launched by the rule's
-// resume, which the pacing paces as it paces every resume of the rule.
 func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	for _, m := range p.supervisor.supervised() {
 		token := m.Published().Token

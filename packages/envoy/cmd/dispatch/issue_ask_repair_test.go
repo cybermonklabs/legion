@@ -65,9 +65,6 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 	return broker, ask
 }
 
-// The first leased repair withdraws an ask an older close left open, naming that close's
-// actor and logging the counts.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -267,12 +264,6 @@ func TestBootRepairKeepsNonDocumentErrorDiagnostics(t *testing.T) {
 
 var askRepairLine = logLine("dispatch: repaired the asks of closed and reopened issues")
 
-// The started server's repair pass judges the form of The Spec as a reopen does (R49: "This holds
-// for each route that opens an approval request"). Two issues under the root ACME-1 each hold an
-// approval request that a close withdrew, and a release older than the withdrawal reopened both.
-// The first leased pass leaves resolved, with the findings, the request whose spec breaks the form, and
-// restores the clean one. The process itself builds the dependencies the pass runs on, so only the
-// started binary shows which ones the pass gets.
 func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -314,11 +305,6 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	}
 }
 
-// The started server's repair pass judges a withdrawn request against the list of terms too
-// (R50). The root's terms.md, which the person approved, defines session. Two issues under the
-// root each hold an approval request that a close withdrew, and a release older than the
-// withdrawal reopened both. The first leased pass leaves resolved, with the finding, the request whose
-// spec defines session again, and restores the one whose spec defines a new term.
 func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

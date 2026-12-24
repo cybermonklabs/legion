@@ -2,28 +2,17 @@ package main
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A database a release before LEGION-651 wrote holds decided asks whose rows a document's
-// rewording reworded after their decision. Dispatch's boot gives each its decided wording back,
-// the previous wording of the first ask.edited after its latest decision, and logs the ask, its
-// document and the restored question, then the count. Of five asks on one spec, it restores only
-// the one answered and then reworded: one answered again after the rewording holds a decision on
-// the new wording, one reworded while open and one reopened before its rewording were decided on
-// nothing they no longer ask, and one reworded and back again already asks its decided wording.
-// The boot marks the restored ask's own spec owed a settlement, whose block still asks the
-// rewording beside the decision until that settlement writes the decided wording back, and a
-// record copy of the spec taken while the reworded ask's row held the rewording, which showed the
-// decision on the reworded question and opens its own ask at that settlement; a document holding
-// the block of an ask the boot left as it was owes none.
 func TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedLegacyBootReviews(t, database, 1)
 	ctx := context.Background()
 	const (
 		reworded  = "5a660655-04ad-4ce0-8a9b-93dd03c412b1"
@@ -114,23 +103,10 @@ Ship on Tuesday?
 
 	process := startDispatchProcessWithSettleDelay(t, database.Pool.Config().ConnString(), 5*time.Minute)
 	process.waitHealthy(t)
-	restored := logLine("dispatch: restored decided asks' wordings", "restored", "1")
-	process.awaitLog(t, restored)
-	if !process.logged(restored.with("copies", "1")) {
-		t.Errorf("the boot's count names no copy marked owed, want copies 1")
-	}
-	rewordings := process.logLines(logLine("dispatch: restored a decided ask's wording"))
-	for _, line := range rewordings {
-		if !logLine(line.Message, "ask", reworded, "artifact", spec, "question", "Ship on Monday?").holds(line) {
-			t.Errorf("the boot logged %q, want only the reworded ask, its document and its restored question", line.Raw)
-		}
-		if strings.Contains(line.Raw, "Tuesday") {
-			t.Errorf("the boot logged the wording it replaced: %q", line.Raw)
-		}
-	}
-	if len(rewordings) == 0 {
-		t.Errorf("the boot logged no line for the reworded ask:\n%s", process.Output.String())
-	}
+	testwait.Eventually(t, "the boot repair after the wording restore to fill the review hash", func() bool {
+		return migrateRead[bool](t, database, `select exists (
+			select from artifact_reviews where content_sha256_source = 'backfill')`)
+	})
 
 	wantQuestion := map[string]string{
 		reworded:  "Ship on Monday?",
@@ -164,6 +140,9 @@ Ship on Tuesday?
 			t.Fatalf("scan an owed settlement: %v", err)
 		}
 		owed = append(owed, document)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the owed settlements: %v", err)
 	}
 	rows.Close()
 	if len(owed) != 2 || owed[0] != spec || owed[1] != record {

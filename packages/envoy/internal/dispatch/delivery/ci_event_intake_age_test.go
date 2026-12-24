@@ -6,8 +6,38 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func TestCIReceiptCoverageAlarmStartsAtCutoffAndCoalescesWhileBehind(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	cieventstest.ActivateLongAgo(t, pool)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 1, firstSeq: 1, lastSeq: 2, consumerCreated: 7, maxAge: 72 * time.Hour,
+		oldest: base, oldestFound: true}
+	for _, tc := range []struct {
+		at        time.Time
+		wantAlarm bool
+	}{
+		{base, false},
+		{base.Add(24*time.Hour - time.Second), false},
+		{base.Add(24 * time.Hour), true},
+		{base.Add(24*time.Hour + time.Second), false},
+	} {
+		reading.now, reading.ruleNow = tc.at, tc.at
+		finding, counted, err := watchCIPosition(t.Context(), pool, bus.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, tc.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := !finding.coverageUnknownSince.IsZero(); got != tc.wantAlarm || len(counted) != 0 {
+			t.Errorf("at %s: coverage-unknown alarm = %t, want %t and no known gaps, got %+v", tc.at, got, tc.wantAlarm, counted)
+		}
+	}
+}
 
 func TestCIGapWatchUsesStoredOldestBeforeAdvancing(t *testing.T) {
 	t.Parallel()

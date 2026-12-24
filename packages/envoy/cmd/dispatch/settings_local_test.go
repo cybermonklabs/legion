@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -158,6 +159,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
+		dir := t.TempDir()
+		refusedWith(t, map[string]string{name: dir}, "DISPATCH_TEST_HOOKS=1 required")
+		if !startup.CutoverTestHooks {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}, "requires a build with the testhooks tag")
+			return
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "relative"}, "must name an absolute directory")
+		if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: dir}).TestCutoverHoldDirectory; got != dir {
+			t.Errorf("cutover hold directory = %q, want %q", got, dir)
+		}
+	},
 	"DISPATCH_TEST_SETTLE_DELAY": func(t *testing.T) {
 		const longDelay = 30 * time.Second
 		boot := resolveWith(t, map[string]string{
@@ -175,11 +189,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SettlementResumePeriod != 0 {
+			t.Errorf("unset %s = %s, want 0 to keep the production cadence", name, boot.SettlementResumePeriod)
+		}
 		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "5s"})
 		if boot.SettlementResumePeriod != 5*time.Second {
 			t.Errorf("%s: period = %s, want 5s", name, boot.SettlementResumePeriod)
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, `DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD="0s" (expected a positive Go duration)`)
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
 		refusedWith(t, map[string]string{name: "5s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD": func(t *testing.T) {
@@ -379,6 +399,37 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HORIZON_WARN_EVERY": "250ms"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_BLOCK_INDEX_WAKE": func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+		if boot := resolveWith(t, map[string]string{}); boot.BlockIndexTestWake {
+			t.Error("the block-index wake is enabled without a test setting")
+		}
+		if boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BLOCK_INDEX_WAKE": "1",
+		}); !boot.BlockIndexTestWake {
+			t.Error("the test setting did not enable the block-index wake")
+		}
+	},
+	migrateTestRetryBudgetSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{migrateTestRetryBudgetSetting: "6s"}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "0s"}, "expected a positive Go duration")
+		if boot := resolveWith(t, map[string]string{}); boot.MigrateTestRetryBudget != 0 {
+			t.Errorf("default migration retry budget = %s; want the zero value that keeps production's", boot.MigrateTestRetryBudget)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "6s"}); boot.MigrateTestRetryBudget != 6*time.Second {
+			t.Errorf("migration retry budget = %s; want 6s", boot.MigrateTestRetryBudget)
+		}
+	},
+	cursorFillBatchSetting: func(t *testing.T) {
+		refusedWith(t, map[string]string{cursorFillBatchSetting: "16"}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "0"}, "expected a positive integer")
+		if boot := resolveWith(t, map[string]string{}); boot.CursorFillBatchSize != 0 {
+			t.Fatalf("default cursor-fill batch override = %d; want 0 to keep the production batch", boot.CursorFillBatchSize)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "16"}); boot.CursorFillBatchSize != 16 {
+			t.Fatalf("cursor-fill batch override = %d; want 16", boot.CursorFillBatchSize)
+		}
+	},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET": func(t *testing.T) {
 		const shortQuiet = 3 * time.Second
 		boot := resolveWith(t, map[string]string{
@@ -402,6 +453,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("DISPATCH_TEST_RECONCILE_AT_START=true: ReconcileAtStart true, want only 1 to set it")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_RECONCILE_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_MIGRATE_WAIT_ONCE"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.MigrateWaitOnce {
+			t.Errorf("%s=1: MigrateWaitOnce false", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.MigrateWaitOnce {
+			t.Errorf("%s=true: MigrateWaitOnce true, want only 1 to set it", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}); !boot.HoldDecisionsStep {
@@ -438,53 +499,71 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_RECONCILE_AT_START"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.CIReconcileAtStart {
-			t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START unset: CIReconcileAtStart true")
+			t.Errorf("%s unset: CIReconcileAtStart true", name)
 		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_AT_START": "1"}); !boot.CIReconcileAtStart {
-			t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START=1: CIReconcileAtStart false")
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.CIReconcileAtStart {
+			t.Errorf("%s=1: CIReconcileAtStart false", name)
 		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_AT_START": "true"}); boot.CIReconcileAtStart {
-			t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START=true: CIReconcileAtStart true, want only 1 to set it")
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "true"}); boot.CIReconcileAtStart {
+			t.Errorf("%s=true: CIReconcileAtStart true, want only 1 to set it", name)
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_AT_START": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_AT_START")
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{}); boot.CIReconcileInterval != 0 {
-			t.Errorf("DISPATCH_TEST_CI_RECONCILE_INTERVAL unset: CIReconcileInterval = %v, want 0 (cireconcile.Interval's five minutes)", boot.CIReconcileInterval)
+		const name = "DISPATCH_TEST_CI_RECONCILE_INTERVAL"
+		if boot := resolveWith(t, nil); boot.CIReconcileInterval != 0 {
+			t.Errorf("%s unset: CIReconcileInterval = %v, want zero to use the production interval", name, boot.CIReconcileInterval)
 		}
 		const quick = 2 * time.Second
-		boot := resolveWith(t, map[string]string{
-			"DISPATCH_TEST_HOOKS":                 "1",
-			"DISPATCH_TEST_CI_RECONCILE_INTERVAL": quick.String(),
-		})
-		if boot.CIReconcileInterval != quick {
-			t.Errorf("DISPATCH_TEST_CI_RECONCILE_INTERVAL: CIReconcileInterval = %v, want %v", boot.CIReconcileInterval, quick)
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: quick.String()}); boot.CIReconcileInterval != quick {
+			t.Errorf("%s: CIReconcileInterval = %v, want %v", name, boot.CIReconcileInterval, quick)
 		}
 		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": invalid},
-				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_INTERVAL=%q (expected a positive Go duration)", invalid))
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid}, fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.CIReconcilePassDeadline.IsZero() {
-			t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE unset: CIReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", boot.CIReconcilePassDeadline)
+			t.Errorf("%s unset: CIReconcilePassDeadline = %q, want zero", name, boot.CIReconcilePassDeadline)
 		}
 		for _, want := range []clock.Deadline{
 			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
 			clock.DeadlineAt(time.Time{}, false),
 		} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": want.String()})
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()})
 			if got := boot.CIReconcilePassDeadline; got.String() != want.String() {
-				t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=%q: CIReconcilePassDeadline = %q, want %q", want, got, want)
+				t.Errorf("%s=%q: CIReconcilePassDeadline = %q, want %q", name, want, got, want)
 			}
 		}
 		for _, invalid := range []string{"not-a-deadline", "90s", "0", "2026-12-07"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": invalid},
-				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
 		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE")
+		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.DeliveryReconcilePassDeadline.IsZero() {
+			t.Errorf("%s unset: DeliveryReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", name, boot.DeliveryReconcilePassDeadline)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()})
+			if got := boot.DeliveryReconcilePassDeadline; got.String() != want.String() {
+				t.Errorf("%s=%q: DeliveryReconcilePassDeadline = %q, want %q", name, want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "90s", "0", "2026-12-07"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DELIVERY_SHORT_HOLDS"
@@ -493,6 +572,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.DeliveryShortHolds {
 			t.Errorf("%s unset selected shorter delivery holds", name)
+		}
+		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_DELIVERY_STANDBY_REPORTS": func(t *testing.T) {
+		const name = "DISPATCH_TEST_DELIVERY_STANDBY_REPORTS"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1"}); !boot.DeliveryStandbyReports {
+			t.Errorf("%s=1 did not select reports of every standby decision", name)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.DeliveryStandbyReports {
+			t.Errorf("%s unset did not keep the normal reporting interval", name)
 		}
 		refusedWith(t, map[string]string{name: "1"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
@@ -1112,6 +1201,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"},
 			name+`="61s" (expected at most 1m0s`)
 		refusedWith(t, map[string]string{name: "60s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+	},
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"
+		if boot := resolveWith(t, nil); boot.GitHubRatePublishPeriod != 0 {
+			t.Fatalf("without %s: period = %s, want the production default", name, boot.GitHubRatePublishPeriod)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1s"}); boot.GitHubRatePublishPeriod != time.Second {
+			t.Errorf("%s=1s: period = %s, want 1s", name, boot.GitHubRatePublishPeriod)
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
 	},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_OIDC_DISCOVERY_RETRY"

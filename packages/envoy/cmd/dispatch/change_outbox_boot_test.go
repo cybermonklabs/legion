@@ -1,27 +1,20 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes: two change rows a Legion facts
-// write and a Legion filings write recorded in the change log's outbox, their process killed
-// between its commit and its drain while no other process was alive, are moved into
-// delivery_changes by the next server's boot before it serves an application request. The
-// log holds each change stamped at the drain's own time (migration 20261127133240), with
-// nothing left pending. The drain's notification wakes every hub
-// (TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains holds a hub to the wake).
 func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"off", "on"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			checkChangeOutboxBootDrain(t, mode)
 		})
 	}
@@ -48,24 +41,44 @@ func checkChangeOutboxBootDrain(t *testing.T, mode string) {
 	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&beforeBoot); err != nil {
 		t.Fatal(err)
 	}
-	started := time.Now()
+	lock, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
+		t.Fatalf("hold the delivery change log: %v", err)
+	}
 	process := stepProcess(t, database, env)
-	waitReadyz(t, process)
+	storetest.WaitForLockWaiters(t, lock, 1)
 	const applicationPath = "/api/v1/projects"
+	if mode == "on" {
+		answer := process.send(t, http.MethodGet, applicationPath, "", asUser(dispatchTestLogin))
+		if answer.status != http.StatusServiceUnavailable || answer.code() != "NOT_READY" {
+			t.Fatalf("application response while the drain is held = %s, want NOT_READY", answer)
+		}
+	} else {
+		probe, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(probe, http.MethodGet, process.url(applicationPath), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = asUser(dispatchTestLogin)
+		response, err := dispatchTestClient.Do(req)
+		if err == nil {
+			response.Body.Close()
+			t.Fatalf("application replied %s while the drain is held; want no HTTP response", response.Status)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || probe.Err() != context.DeadlineExceeded {
+			t.Fatalf("request while the drain is held: %v; want it to wait on the inherited socket until the probe ends", err)
+		}
+	}
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatalf("release the change-log lock: %v", err)
+	}
+	waitReadyz(t, process)
 	process.call(t, http.MethodGet, applicationPath, "", http.StatusOK)
-	served := time.Since(started)
-	drained := logLine("dispatch: moved the delivery changes left pending into the change log", "moved", "2")
-	request := logLine(accesslog.Message, "path", applicationPath)
-	testwait.Until(t, "the first application request to appear after the boot drain in the log", func() (*cmdtest.LockedBuffer, bool) {
-		at := process.logIndex(request)
-		if at < 0 {
-			return process.Output, false
-		}
-		if drainedAt := process.logIndex(drained); drainedAt < 0 || drainedAt >= at {
-			t.Fatalf("the first application response was logged as line %d, before the boot drain (line %d):\n%s", at, drainedAt, process.Output.String())
-		}
-		return nil, true
-	})
 	var moved int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from delivery_changes
@@ -83,5 +96,4 @@ func checkChangeOutboxBootDrain(t *testing.T, mode string) {
 	if left != 0 {
 		t.Errorf("%d of the crash's changes are still pending after the boot", left)
 	}
-	t.Logf("the boot moved both pending changes before it served; it served %s after it started", served.Round(time.Millisecond))
 }

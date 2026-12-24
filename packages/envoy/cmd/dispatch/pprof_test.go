@@ -21,7 +21,6 @@ var registerDefaultMuxSentinel = sync.OnceFunc(func() {
 	http.HandleFunc(defaultMuxSentinel, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 })
 
-// Unset or empty, DISPATCH_PPROF_PORT names no address, and startPprof listens on nothing.
 func TestPprofUnsetStartsNoListener(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"", "  "} {
@@ -36,9 +35,6 @@ func TestPprofUnsetStartsNoListener(t *testing.T) {
 	}
 }
 
-// A valid port binds 127.0.0.1 alone, and nothing else: the address it names is the loopback
-// one, whatever the port. 0 is the port the kernel chooses at the bind. Leading zeros are read, as
-// every integer setting reads them (integerSetting), so 00 is 0.
 func TestPprofAddressIsLoopbackOnly(t *testing.T) {
 	t.Parallel()
 	for port, want := range map[string]string{
@@ -52,8 +48,6 @@ func TestPprofAddressIsLoopbackOnly(t *testing.T) {
 	}
 }
 
-// A value that is neither 0 nor a port 1-65535 refuses startup in the one refusal of an integer
-// setting, naming the variable and the value.
 func TestPprofInvalidPortRefusesStartup(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"65536", "-1", "-0", "+6060", "abc", "6060x", "127.0.0.1:6060", "18446744073709552616"} {
@@ -65,11 +59,6 @@ func TestPprofInvalidPortRefusesStartup(t *testing.T) {
 	}
 }
 
-// The listener serves the pprof index on 127.0.0.1 alone, from its own mux, and stops when the
-// process's shutdown context ends. It binds port 0, so the kernel chooses a port no other program
-// holds, and the address startPprof reports is the one it bound; the address DISPATCH_PPROF_PORT
-// builds is TestPprofAddressIsLoopbackOnly's.
-//
 //nolint:paralleltest // it registers a handler on http.DefaultServeMux.
 func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -113,7 +102,6 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 	})
 }
 
-// A port another process holds is a startup error naming the variable, never a silent skip.
 func TestPprofPortInUseIsAnError(t *testing.T) {
 	t.Parallel()
 	held, err := net.Listen("tcp", "127.0.0.1:0")

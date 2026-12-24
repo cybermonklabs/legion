@@ -39,16 +39,7 @@ func bootHNSWIndexes(t *testing.T, database *store.Store) []string {
 
 const bootServesWithin = 2 * time.Minute
 
-// A boot of this release retires embeddings_cosine once it serves, and serves meanwhile. The
-// database holds the graph again, built as its migration built it, as a database of the release
-// before holds it, and a session of the test holds SHARE UPDATE EXCLUSIVE on embeddings, as a
-// vacuum or a concurrent rebuild of the table does, from before the boot. The process becomes
-// healthy within bootServesWithin while its retirement's DROP INDEX CONCURRENTLY waits behind that
-// session, and it writes an issue, whose windows it writes into embeddings, while the drop still
-// waits, the graph still standing, valid. Once the session ends, the same drop goes on, the process
-// logs the removal, and the HNSW indexes of embeddings are the three per-kind graphs alone; it
-// writes on. Control: a boot that drops the graph before it serves becomes healthy only once the
-// drop's five-minute lock wait has ended, and fails the bound.
+// If this test fails because it is brittle, delete it.
 func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

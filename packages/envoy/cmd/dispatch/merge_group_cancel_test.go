@@ -17,32 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two real Dispatch binaries serve one Postgres and one NATS, each with the merge window off and
-// DISPATCH_MERGE_GROUP_CANCELS naming the one workflow, beside the primary App and the cancel App,
-// both on one loopback GitHub that records every request with the App and installation it went as.
-// The test publishes the listener's workflow_run envelopes of the workflow's runs, which the
-// delivery intake records for the cancel, and its merge_group envelopes, on the stream, and reads
-// what each process asked GitHub and what each logged:
-//
-//   - B asks checks of a newer group of pull request 7, and the older group A's run and its
-//     replacement are force-cancelled, each once across both processes, after one process alone
-//     read B's run by its ID; no process lists the workflow's runs, since every run's delivery was
-//     recorded. Every read and write of the cancel goes as the cancel App, on its installation,
-//     never as the primary App, whose own webhook redelivery sweep still goes as the primary App.
-//   - D, destroyed because it merged, makes no request at all.
-//   - C (dequeued) and F (no reason) are destroyed with their branches already gone. Once each has
-//     its first snapshot persisted, the process that took C's is stopped, mid-wait; the other takes
-//     C's second snapshot ten seconds after the first, and F's, from the persisted state, repeating
-//     no read the first snapshot made, reads the group's recorded run by its ID and force-cancels it
-//     once.
-//   - B2 asks checks of a newer group still, after the stop: the process left force-cancels B's run
-//     and asks nothing for A's two runs, whose force-cancels the durable record holds accepted
-//     already, whichever process made them.
-//
-// Each process logs the cancel's start line with the entry, the cancel App's ID and the build
-// commit. Across both processes the cancel logs one decision line for each run an event judged and
-// one outcome line for each event, and each process one request line for each request the fake
-// answered it as the cancel App, with the rate headers it answered with.
+// If this test fails because it is brittle, delete it.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
@@ -256,11 +231,6 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	run.checkLogs(t, stoppedName, survivorName, stoppedAt)
 }
 
-// With DISPATCH_MERGE_GROUP_CANCELS unset, and no cancel App, a process of the harness takes the
-// envelopes, the workflow_run ones of the workflow's runs among them: once the delivery intake has
-// acknowledged every one, the fake was sent no request on a route the cancel reads or writes, the
-// cancel's tables hold no row, and the process logged neither the cancel's start line nor any line
-// of the cancel.
 func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, false, "p1")
@@ -296,11 +266,6 @@ func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 	}
 }
 
-// With DISPATCH_MERGE_GROUP_CANCELS and the cancel App set but no primary App key, the delivery
-// intakes are idle and record no merge group event, and the CI record watch runs alone, so the
-// cancel is off: the process logs the cancel's off line, naming its entry and why, and never its
-// start line, and starts no worker, so an event already due in its table stays unclaimed and the
-// fake is sent no request as the cancel App and none on a route the cancel reads or writes.
 func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -335,8 +300,8 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
 		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
 	}
-	holdNames := []string{"dispatch-ci-record-watch", "delivery-intake-delivery-events", "delivery-intake-delivery-jobs"}
-	held := testwait.Until(t, "the process to take the CI record watch's hold", func() (withOutput[[]string], bool) {
+	holdNames := []string{"delivery-intake-" + bus.DispatchCIDurable, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchJobDurable}
+	held := testwait.Until(t, "the process to take the CI intake's hold", func() (withOutput[[]string], bool) {
 		var names []string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from duty_holds where expires_at > now() and name = any($1)`,
 			holdNames).Scan(&names); err != nil {

@@ -127,8 +127,9 @@ func TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce(t *testing.T) {
 }
 
 func TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
-	_, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+	github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", suspended: true},
 		rateInstallation{id: 102, owner: "example", suspended: true})
 	var written logtest.Buffer
@@ -137,12 +138,19 @@ func TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass(t *testing.T) {
 		t.Fatalf("two passes logged %d rate readings, want one per pass:\n%s", len(lines), written.String())
 	}
 	for i, line := range lines {
-		if line["error"] != "GET /app/installations listed only suspended installations (2 total)" || line["installations"] != float64(2) || line["installation_id"] != "" {
-			t.Errorf("pass %d logged %v, want an error naming both listed installations as suspended", i+1, line)
+		cause, hasError := line["error"].(string)
+		if !hasError || cause == "" || line["installations"] != float64(2) || line["installation_id"] != "" {
+			t.Errorf("pass %d diagnostic = %v, want two installations listed and no installation read", i+1, line)
 		}
 		if _, present := line["core_used"]; present {
 			t.Errorf("pass %d logged a core counter without reading an installation: %v", i+1, line)
 		}
+	}
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if github.listings != 2 || github.minted != 0 || len(github.repositoryListings) != 0 {
+		t.Errorf("all-suspended passes listed %d times, minted %d tokens, and read repositories %v; want only two installation lists",
+			github.listings, github.minted, github.repositoryListings)
 	}
 }
 
@@ -428,24 +436,6 @@ func installationsOf(lines []map[string]any) []string {
 	return ids
 }
 
-// The rate reading of Dispatch (the approved plan's K-2, check C9), with a real App client against
-// a fake GitHub that lists three installations, writes one JSON line per listed installation at
-// each pass through the logger it is handed, and none through the process's own text logger. Each
-// line names the App by GitHub's GET /app, the installation and its owner, how many installations
-// the list held, the installation's permissions as the list named them (one the client reads none
-// of among them), both counters' used count, limit and RFC 3339 reset, and this process's own
-// calls on each counter by caller kind: a call another client of the process made with a token it
-// minted and tagged api, an untagged GraphQL query counted as other, and the reading's own calls
-// as rate_reading, while GET /rate_limit, which costs nothing, counts as none. The second
-// installation's token is minted by the reading alone, and the third's mint is refused, so its
-// line carries the refusal, its listed permissions and no counter. The core reset GitHub answers
-// is 70 s after the reading's first pass, on the reading's own clock, so the second pass is due
-// 25 s later by Next's before-reset branch: it runs in the last minute before that reset, and the
-// two installations whose counters were read say before_reset. Each pass lists the installations
-// afresh, and each installation's repository is listed once and remembered. A last case reads one
-// pass over two installations whose resets differ: only the line of the one in the last minute
-// before a reset of its own says before_reset.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRateReadingIsOneJSONLine(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
@@ -585,11 +575,6 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	})
 }
 
-// The reading in a counter's last minute is taken even when the pass that read the installation
-// began outside that minute and ended inside it (the audit's sequence): installation 101 is read
-// with 70 s left of its core counter's hour, and installation 102's GraphQL read takes 30 s, so
-// the pass ends with 40 s left. The next pass is due at once, reads 101 first, and its line says
-// before_reset; the pass after it is the interval away, since that last minute was read.
 func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -622,14 +607,6 @@ func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T)
 	}
 }
 
-// The reading waits for each next pass on the clock readRates is handed, and on no other. Its first
-// pass runs at once, with the fake standing where the test started it; the next is armed on the
-// fake at the instant githubrate.NextWithin chose, 45 s before installation 101's core reset 70 s
-// out, and runs only once the fake is moved forward to it. In that pass installation 103's GraphQL
-// read takes 25 s, so the pass ends inside the last minute of installation 102's core reset, which
-// it read outside that minute: the next pass is due at a time the fake has already reached, and
-// runs at once with no wait armed, reading 102 first. The one after it is armed the interval away,
-// and ending the reading's context while it waits ends readRates and leaves no wait armed.
 func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -684,10 +661,6 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	}
 }
 
-// A reset read in its last minute asks for no second reading, though GitHub's next answer names
-// it a second later (its measured drift): the first pass reads the core reset 70 s out, the
-// before-reset pass reads it at 25 s with its header a second later, and the pass after that is
-// the interval away, not at once.
 func TestAResetReadInItsLastMinuteThatDriftsASecondSchedulesNoSecondPass(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -713,10 +686,6 @@ func TestAResetReadInItsLastMinuteThatDriftsASecondSchedulesNoSecondPass(t *test
 	}
 }
 
-// A pass that tries an installation inside a counter's last minute and fails to read it has had
-// that minute: the next pass is the interval away, not at once, so a refusal there is not asked
-// again in a loop until the reset. Rows: the workflows answer names no core counter, and GitHub
-// refuses the installation list.
 func TestAFailedTryInsideALastMinuteSchedulesNoPassAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -754,14 +723,6 @@ func TestAFailedTryInsideALastMinuteSchedulesNoPassAtOnce(t *testing.T) {
 	}
 }
 
-// A reading that fails in a counter's last minute is a before_reset line carrying its error: that
-// minute was tried and read nothing, which a reader of a day's before_reset lines must see, where a
-// false says no reading was tried there. Where the failed reading read no counter, before_reset
-// comes from the installation's known resets: the core reset the first pass read 70 s out is 45 s
-// out at the before-reset pass, where GitHub refuses the token mint in one row (the first pass's
-// token lasts a minute, so the client mints again) and answers the workflows read with no core
-// counter in the other. An installation with no known reset whose reading fails says false
-// (installation 103 of TestRateReadingIsOneJSONLine).
 func TestAFailedReadingInALastMinuteIsABeforeResetErrorLine(t *testing.T) {
 	t.Parallel()
 	for failure, cause := range map[string]string{
@@ -798,8 +759,6 @@ func TestAFailedReadingInALastMinuteIsABeforeResetErrorLine(t *testing.T) {
 	}
 }
 
-// With no reset in the next ten minutes, the next pass is due ten minutes after the one before:
-// the interval the plan fixes, held here to its literal value and not to the constant.
 func TestTheNextPassIsDueTenMinutesOutWithNoResetNear(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -813,9 +772,6 @@ func TestTheNextPassIsDueTenMinutesOutWithNoResetNear(t *testing.T) {
 	}
 }
 
-// The next pass is due at the earliest reset of any counter of any installation, less the margin
-// before it: here the GraphQL counter of the second installation, whose reset is three minutes
-// out while every other counter resets in an hour.
 func TestAnotherInstallationsGraphQLResetWakesTheReading(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -832,10 +788,6 @@ func TestAnotherInstallationsGraphQLResetWakesTheReading(t *testing.T) {
 	}
 }
 
-// An installation whose reading fails, between two whose readings GitHub answers, logs its line
-// with the failure in its place and no counter, and the two around it carry their counters: a
-// refused token mint, a workflows answer that names no core counter, a GET /rate_limit GitHub
-// refuses, and one whose body holds no GraphQL counter.
 func TestAFailedInstallationBetweenTwoGoodOnesLogsItsOwnFailure(t *testing.T) {
 	t.Parallel()
 	for failure, cause := range map[string][]string{
@@ -875,14 +827,6 @@ func TestAFailedInstallationBetweenTwoGoodOnesLogsItsOwnFailure(t *testing.T) {
 	}
 }
 
-// A pass that reads nothing of a counter keeps the reset it read before, so the reading before a
-// reset it already knows of is still taken. The counter that resets eleven and a half minutes
-// after the start is read at the first pass, and at the second, ten minutes in, a workflows answer
-// with no core counter, a refused GET /rate_limit, or a refused list of the installations reads
-// nothing of it: the pass after is still due 45 s before that reset, where the other counter's
-// reset, two hours out, would leave it the interval away. (A refused token mint is no row here:
-// the client keeps the token it minted at the first pass for its hour.) An installation no longer
-// listed takes its resets with it: the next pass is ten minutes out again.
 func TestAReadingThatFailsKeepsItsInstallationsKnownResets(t *testing.T) {
 	t.Parallel()
 	const soon = 11*time.Minute + 30*time.Second
@@ -934,9 +878,6 @@ func failing(id int64, failure string) func([]rateInstallation) []rateInstallati
 	}
 }
 
-// A pass reads the installations in their last minute before a reset first, so the reading that
-// must land before a reset is not kept behind the others; every installation is still read, one
-// line each.
 func TestTheInstallationsInTheirLastMinuteAreReadFirst(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -955,11 +896,6 @@ func TestTheInstallationsInTheirLastMinuteAreReadFirst(t *testing.T) {
 	}
 }
 
-// The core counter is the one the workflows read's headers name, never the repository listing's
-// or GET /rate_limit's body's, which here each name another used count. Where the listing gives
-// no repository to read, though GitHub answered it (a refusal, no repository, a name with no
-// owner, a body that is no JSON), the counter is the one the listing's own headers name, and the
-// reading carries it and no error.
 func TestTheCoreCounterIsTheWorkflowsReadsOrTheListingsWithNoRepository(t *testing.T) {
 	t.Parallel()
 	for failure, want := range map[string]float64{
@@ -991,10 +927,6 @@ func TestTheCoreCounterIsTheWorkflowsReadsOrTheListingsWithNoRepository(t *testi
 	}
 }
 
-// Each pass reads the list GitHub answers then: an installation added since is read and its
-// repository listed, one removed is no longer read. A remembered repository that GitHub answers
-// 404 still gives the counter its answer names, and is listed again at the next pass, which reads
-// the repository GitHub lists first by then.
 func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -1041,9 +973,6 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 	}
 }
 
-// A refused GraphQL read omits both counters from the error line, but a core reset already read
-// still schedules the last-minute pass and labels the installation's own last-minute reading. A
-// core reset 70 s out is due for Next; one 50 s out was read in its last minute, so it is not.
 func TestARateReadingKeepsTheResetOfACounterReadBeforeAnotherReadFails(t *testing.T) {
 	t.Parallel()
 	for _, until := range []time.Duration{50 * time.Second, 70 * time.Second} {
@@ -1076,8 +1005,6 @@ func TestARateReadingKeepsTheResetOfACounterReadBeforeAnotherReadFails(t *testin
 	}
 }
 
-// A core answer can belong to the hour that ended while the GraphQL read was in flight. Its
-// own calls must not be taken from the new hour, or from Own's empty expired window.
 func TestARateReadingRefusesACounterWhoseResetPassedBeforeTheOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -1099,8 +1026,6 @@ func TestARateReadingRefusesACounterWhoseResetPassedBeforeTheOwnSnapshot(t *test
 	}
 }
 
-// A listed installation's slug is the App's current one, which the list names at every pass, and
-// not the slug GET /app named when the reading first read it.
 func TestARateReadingUsesTheListedAppsCurrentSlug(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -1123,10 +1048,6 @@ func TestARateReadingUsesTheListedAppsCurrentSlug(t *testing.T) {
 	}
 }
 
-// A line takes the App's id and slug from the installation list, which names both for each
-// installation, so a GET /app GitHub refuses fails no reading: every line still carries its
-// counters and the list's App. GET /app is read only where the list names no App id, once, and
-// remembered.
 func TestARateReadingTakesTheAppFromTheInstallationList(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1166,12 +1087,6 @@ func TestARateReadingTakesTheAppFromTheInstallationList(t *testing.T) {
 	}
 }
 
-// A secondary limit GitHub answers an installation's token with holds that installation's
-// reading in this process until it ends: GitHub answers installation 101's GET /rate_limit with a
-// secondary limit at the first pass, the before-reset pass 25 s later, inside the 90 s GitHub
-// asked for, sends 101 nothing and writes its line with an error naming the limit and its end,
-// while installation 102 is read, and the pass after the limit ended reads 101 again. A secondary
-// limit answered to the workflows read stops the same pass's GET /rate_limit too.
 func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("across passes", func(t *testing.T) {
@@ -1267,9 +1182,6 @@ func rateReadingClient(t *testing.T, base string, options ...githubapp.Option) *
 	return client
 }
 
-// A pass that has no installation to read logs one line saying why, so no pass is silent: a list
-// GitHub refuses, with GitHub's status and message, and a list that holds no installation. Either
-// line names the App and carries no counter.
 func TestARateReadingPassWithNoInstallationToReadLogsOneErrorLine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1315,13 +1227,6 @@ func TestARateReadingPassWithNoInstallationToReadLogsOneErrorLine(t *testing.T) 
 	}
 }
 
-// A refused list writes one error line for each installation the reading holds, with its owner,
-// its id, the permissions and the count the App's last answered list gave, suspended installations
-// included as on that list's own lines, so an owner whose list fails has a line for that hour, and
-// R10 reads it as UNKNOWN rather than finding no line at all. The second pass's list is refused:
-// installation 101, in its core counter's last minute, and 102 each get their line, and 101's says
-// before_reset; 103, suspended, gets none, and both lines count it among the 3 the last list held.
-// The daemon's reading does the same (TestRateReadingWritesALineForEachHeldInstallationOfARefusedList).
 func TestARefusedListWritesALineForEachHeldInstallation(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -1369,14 +1274,6 @@ func TestARefusedListWritesALineForEachHeldInstallation(t *testing.T) {
 	}
 }
 
-// An installation that spent its core budget is the one whose reading before the reset matters
-// most, and it is the one the shared ledger holds (github_rate_limits) for that REST primary limit:
-// every read under the installation's scope fails there with no request sent. The reading is sent
-// past that hold, and takes the counter from GitHub's refusal, which names it as any answer does:
-// the line carries the core counter at its limit and the GraphQL counter, and no error. GitHub
-// refuses the workflows read in one row, and in the other the listing of the installation's
-// repositories before it, where there is no repository to read the counter on and the refusal
-// names it instead.
 func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubAnswered(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1448,14 +1345,6 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 	}
 }
 
-// A hold the shared ledger records on every transport of an installation, a secondary limit
-// another process met or a limit whose kind no reader can tell, holds that installation's reading
-// as a secondary limit this process met does (TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds):
-// GitHub asks a client to send nothing while a secondary limit holds, and warns that it may ban an
-// integration that goes on. The pass sends the installation's token nothing and writes the
-// installation's line with the hold as its error, while installation 102, which the ledger does
-// not hold, is read. A hold of the REST calls alone, a primary limit, is read past
-// (TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubAnswered).
 func TestALedgerHoldOfEveryTransportHoldsItsInstallationsReading(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -1516,27 +1405,9 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration, ratelim
 	return ratelimit.Limit{}, nil
 }
 
-// The rate reading as the real envoy-dispatch binary runs it: main starts it with the App's key,
-// writes its lines to stderr as JSON among the process's text lines, and every GitHub client of
-// the process that calls with an installation token counts on the one Counter under the caller
-// kind of the code path that called. A loopback GitHub with one installation answers every call
-// an installation token makes with its counters. Its core reset is 62 s after the reading's
-// first core read. With a 60 s lead, the next pass is due soon and its core read waits until
-// the architecture import, the delivery reconcile, the CI reconcile, the API and both delivery
-// intakes have read GitHub with a token. The test saves delivery settings through the API,
-// which checks access to the deploy repository, and reads through the GitHub proxy. It also
-// publishes a merged pull request for the GitHub intake to fetch and a job event for a tracked
-// deploy run for the job intake to list jobs. The reading at
-// start counts no call of the intakes, and the reading before the reset counts every one of their
-// reads as webhook_intake, the settings save's as api's one call and the proxy's read as proxy's
-// one, the reading's own among the rest, and no call as other. The webhook redelivery sweep reads
-// with the App's JWT alone, which no installation pays for, so it is in neither own count: its
-// calls count under the App (app_jwt_own). Each caller's own kind, one row a caller, is
-// TestEveryGitHubCallerCountsUnderItsOwnKind's.
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
 	seedDeliverySettings(t, database)
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
@@ -1553,7 +1424,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
 	releaseCoreRead := make(chan struct{})
 	fake := &serverRateGitHub{
 		graphQLReset:    time.Now().Add(time.Hour).Unix(),
@@ -1563,7 +1433,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	github := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
 
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	env["DISPATCH_TEST_RATE_READING_BEFORE_RESET"] = "60s"
@@ -1617,12 +1486,12 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	})
 	process.awaitLog(t, logLine("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", "acme/deploy", "run_id", "9001"))
 	attempts := store.NewGitHubReadAttempts(database.Pool)
-	testwait.Until(t, "the architecture import, the delivery reconcile and the CI reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
+	testwait.Until(t, "the architecture import and the delivery reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
 		rows, err := attempts.All(t.Context())
 		if err != nil {
-			t.Fatalf("read the import and reconciles' GitHub attempts: %v", err)
+			t.Fatalf("read the import's and the reconcile's GitHub attempts: %v", err)
 		}
-		for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile} {
+		for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
 			if !slices.ContainsFunc(rows, func(row githubreads.Recorded) bool { return row.Read == read }) {
 				return rows, false
 			}
@@ -1645,7 +1514,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 	}
 	own := ownCounts(t, reading)
-	for _, kind := range []string{"architecture_import", "delivery_reconcile", "ci_reconcile", rateReadingCaller} {
+	for _, kind := range []string{"architecture_import", "delivery_reconcile", rateReadingCaller} {
 		if own[kind] == 0 {
 			t.Errorf("the reading counts no call of %s: %v", kind, own)
 		}
@@ -1873,13 +1742,6 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	}
 }
 
-// A reading line carries app_jwt_own, the process's answered calls under the App's JWT since it
-// started by caller kind, read as each line is written: another client's grant read and mint as
-// api, and the reading's own installation list and mints as rate_reading, the refused mint of the
-// second installation among them, on that installation's error line too. A line whose counters
-// were read carries graphql_points_own beside graphql_own: the points the process's own GraphQL
-// queries raised GitHub's used count by in the window, 6 for the second of the API's two queries,
-// and none for the first, which set the count the second rose from.
 func TestTheReadingLineCarriesTheAppJWTCountAndTheGraphQLPoints(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -1938,11 +1800,6 @@ func TestTheReadingLineCarriesTheAppJWTCountAndTheGraphQLPoints(t *testing.T) {
 	}
 }
 
-// A line whose counters were read carries graphql_points_bound beside graphql_points_own: by caller
-// kind, the whole used count of each of the process's own GraphQL answers whose cost it could not
-// measure. The API's one query, the first answer of the window, answered at a used count of 2, is
-// such an answer, so the line bounds the API's points at 2 and measures none. A line that failed
-// carries neither.
 func TestTheReadingWritesThePointBound(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)

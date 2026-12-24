@@ -69,13 +69,6 @@ const OUTBOX_SCRATCH_DISPATCH: Entry = {
   reads: 1,
 };
 
-const MAIN_CI_RECONCILE_READS: Entry = {
-  class: CLASSES.changesWithTheFormat,
-  evidence:
-    "main added it after a159b46f: the file is not in a159b46f's tree, and git log -S of the text over a159b46f..5b70d2ad1add names 5113e51501, the CI reconcile stamps a head whose own read shows late, which git merge-base --is-ancestor finds on origin/main",
-  reads: 1,
-};
-
 const MAIN_WORKFLOW_PRODUCTION_READS: Entry = {
   class: CLASSES.changesWithTheFormat,
   evidence:
@@ -100,12 +93,6 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
     'msg="dispatch: requested"': ROLE_HOLDER_FIXTURE,
     "status=200": ROLE_HOLDER_FIXTURE,
     "status=notastatus": ROLE_HOLDER_FIXTURE,
-  },
-  "packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh": {
-    'msg="ci reconcile pass"': MAIN_CI_RECONCILE_READS,
-    'msg="ci reconcile reads a head again later': MAIN_CI_RECONCILE_READS,
-    'msg=\\"ci reconcile repaired a head\'s CI record\\"': MAIN_CI_RECONCILE_READS,
-    'msg="ci reconcile stamped a head from its read"': { ...MAIN_CI_RECONCILE_READS, reads: 3 },
   },
   "packages/dispatch/e2e/acceptance/lib.sh": {
     'textPayload:"msg=\\"dispatch: request\\""': {

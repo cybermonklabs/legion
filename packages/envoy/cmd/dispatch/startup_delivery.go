@@ -5,11 +5,16 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,6 +39,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	}()
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
+	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
+	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()
@@ -44,6 +51,14 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	if boot.ParentPullRequestReadEvery > 0 {
 		reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 	}
+	repair, err := ciRepairStep(natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls)
+	if err != nil {
+		slog.Error("dispatch: open the CI repair step", "error", err)
+		state.exitBoot()
+	}
+	if repair != nil {
+		reconcile.WithCIRepair(repair)
+	}
 	go reconcile.Run(ctx, deliveryReconcileLeases)
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	if natsClient != nil {
@@ -51,7 +66,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, dispatchIntakeOptions(boot, env, name)...)
 		}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline, delivery.WithShortTestHolds(boot.DeliveryShortHolds))
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+			takeDeadline,
+			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
+			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			cancel()
@@ -70,12 +88,14 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		connectCIIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithCredential(boot.NATSCredential), bus.WithName(name))...)
 		}
-		stopCIIntake, err := delivery.StartCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met)
+		window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
+		stopCIIntake, err := delivery.StartCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met, window)
 		if err != nil {
 			slog.Error("dispatch: connect the CI intake to NATS", "error", err)
 			cancel()
 			stopIntakes()
 			stopLegionIntake()
+			state.stopGitHubRate()
 			state.exitBoot()
 		}
 		waitIntakes = func() {
@@ -107,4 +127,20 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 	cancel()
 	waitIntakes()
+}
+
+const ciRepairUserAgent = "envoy-dispatch-ci-repair"
+
+func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
+	counted *githubrate.Counter) (*cievents.RepairStep, error) {
+	if natsClient == nil {
+		return nil, nil
+	}
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)),
+		githubapp.WithRateCounter(counted), githubapp.WithUserAgent(ciRepairUserAgent))
+	if err != nil || github == nil {
+		return nil, err
+	}
+	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers()}
+	return cievents.NewRepairStep(database.Pool, publisher, slog.Default()), nil
 }

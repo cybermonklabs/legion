@@ -91,8 +91,9 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 		case Held, NotJudged:
 			return capCandidate{}, false
 		case Free:
-			c.subjects = append(c.subjects, h.members[m])
-			c.ready = c.ready || w.rankReady(h.members[m])
+			i := h.members[m]
+			c.subjects = append(c.subjects, i)
+			c.ready = c.ready || w.rankReady(i)
 		}
 	}
 	for _, i := range c.subjects {
@@ -239,14 +240,14 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		}
 		return append(admissions, waiting...)
 	}
-	var known, unread []capCandidate
-	for _, c := range candidates {
-		if slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
-			unread = append(unread, c)
-		} else {
-			known = append(known, c)
+	var unread []capCandidate
+	known := slices.DeleteFunc(candidates, func(c capCandidate) bool {
+		if !slices.ContainsFunc(c.sources, func(s int) bool { return !w.prs[s].Rank.Known }) {
+			return false
 		}
-	}
+		unread = append(unread, c)
+		return true
+	})
 	var waiting []Admission
 	stopped, above := false, 0
 	counted := map[int]bool{}
@@ -357,8 +358,9 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	left := slices.Clone(candidates)
 	order := make([]capCandidate, 0, len(left))
+	var scratch []capCandidate
 	for len(left) > 0 {
-		var eligible []capCandidate
+		eligible := scratch[:0]
 		for _, c := range left {
 			if !slices.ContainsFunc(left, func(o capCandidate) bool {
 				return slices.ContainsFunc(o.subjects, func(i int) bool { return slices.Contains(c.below, i) })
@@ -366,13 +368,16 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 				eligible = append(eligible, c)
 			}
 		}
+		scratch = eligible
 		if len(eligible) == 0 {
 			eligible = left
 		}
 		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
 		next := -1
 		for k, c := range eligible {
-			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources, CompareRank) }) {
+			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool {
+				return o.ready == ready && w.ranksAbove(o.sources, c.sources, CompareRank)
+			}) {
 				continue
 			}
 			if next < 0 || readyBefore(c, eligible[next]) {

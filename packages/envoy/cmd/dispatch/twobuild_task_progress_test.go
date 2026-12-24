@@ -46,9 +46,6 @@ const taskProgressWorkerPath = "/api/v1/issues/_test/task-progress-worker"
 
 var taskProgressRecountLine = logLine("dispatch: reconciled issue task progress")
 
-// The pinned old process counts a stored heading box as 1/1 at the latest version. Once it has
-// stopped, the head's boot round must replace that already-current-version count with 0/0 and
-// this rule's stamp, without appending a version or changing a byte of its markdown.
 func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	t.Parallel()
 	roll, head := taskProgressRoll(t)
@@ -100,32 +97,6 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	stopTaskProgressActor(t, roll.database, current, instance)
 }
 
-// A real old process writes a late 1/1 during a rollout while the head's worker is paused. The
-// uncounted version the fixture hook stored owed the issue at its commit (task_progress_owed) and
-// notified the head, which takes the notification once it is resumed; a resume runs no round of
-// its own. While the paused worker leaves the late count standing, both present issue reads answer
-// it, and the head's read at a cut counts the version at the cut again: the late count names the
-// latest version, but no stamp vouches for it, since the old build stamps nothing and the stamp
-// the head's create wrote still names version 1. The round the resumed pass runs must correct the
-// old process's count while the old process still serves. That round serves the old process's
-// registration too, so it does not show which wake ran it: the registration's insert into
-// server_processes notified the registry's membership (processes.MembershipChannel, migration
-// 20261222175300) while the worker was paused, and a membership signal earns a round as an owed
-// one does. Once that round has run, a second uncounted version, stored while the worker is paused
-// again and the old process still serves, owes the issue again, and only its owed notification can
-// run the round that counts it: no membership change is pending, and the last round left no drift,
-// so no retry is due. The old process's normal drain and deregistration, which notify the
-// registry's membership, then wake another round with no drift.
-//
-// Control: with the read at a cut trusting every stored count that names the version at the cut
-// (the stamp test left out of api's tasksAtTheCutStatement), that read answers the late 1/1 and
-// this test fails on it.
-//
-// Control: configureWakes leaving the task progress loop's owed wake nil (`var
-// taskProgressOwedWake <-chan struct{}` in startup_wakes.go): the resumed pass still runs the round
-// that corrects the late count, on the old process's registration, but the second version's
-// notification wakes nothing, and the row fails 30 s before the test binary's deadline, waiting for
-// the round that counts that version.
 func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	t.Parallel()
 	roll, head := taskProgressRoll(t)

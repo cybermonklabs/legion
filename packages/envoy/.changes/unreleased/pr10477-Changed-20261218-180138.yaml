@@ -22,9 +22,8 @@ body: |-
   reads the numbers inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, `DISPATCH_MERGE_BOT_GROUP_SIZES` and
   `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` is an integer setting
   of its own, from 1 to 2147483647, and any other value refuses startup in that one form, where the
-  refusal named both approval check settings. `DISPATCH_REVIEWER_APP_ID` alone logs a warning for
-  such a value and matches no App. `DISPATCH_APP_ID` is read, by the same rule, only where
-  `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
+  refusal named both approval check settings. `DISPATCH_APP_ID` is read, by the same rule, only
+  where `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
   `DISPATCH_APP_ID` is not read and refuses no start.
 
   A fault of `envoy.json` is still refused naming its key as the file writes it, and several

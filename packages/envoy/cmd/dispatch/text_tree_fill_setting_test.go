@@ -48,17 +48,6 @@ func storedBodies(t *testing.T, database *store.Store, bodies []string) []bool {
 	return held
 }
 
-// DISPATCH_TEXT_TREE_FILL decides whether a serving process runs the display tree fill, and a
-// fill the setting paused is taken up where it stopped. The database holds six broadcasts written
-// before their trees and the fill's cursor at this build's version between them, unfinished, as a
-// process stopped mid-pass leaves it: three broadcasts at or above the cursor, which that pass
-// counts as stored, and three below it. Booted with the setting off, a process that the registry
-// of live server processes admitted logs the deferral once and, for a span past the moment a fill
-// that started at boot would have written, stores no tree of the six and leaves the cursor where it
-// stood. Stopped and booted again with it on, on the same database, a process takes the fill up at
-// the cursor: it stores the trees of the three below it and records the pass done, and stores none
-// of the three above it, which a fill that started again from the top would have.
-//
 //nolint:paralleltest // it holds a quiet window (the span below), which the parallel tests' load could stretch past a fill that started anyway and so pass with the defect present.
 func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testing.T) {
 	ctx := context.Background()

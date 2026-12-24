@@ -1,15 +1,3 @@
-// Package ciphertoken decides a caller that presents an access token the secrets broker issued,
-// under the RFC 9449 DPoP scheme: Authorization: DPoP <token> with a DPoP: proof header.
-//
-// Deciding such a caller is two checks. The broker is asked what the token is (RFC 7662
-// introspection, IntrospectPath), and the caller is held to the key that token is bound to (RFC
-// 9449 Section 7.1, which the library's own resource check performs). Neither check is Dispatch's
-// alone — the Envoy listener takes the same one — so this package lives outside
-// internal/dispatch and reaches Dispatch only through the interfaces in Options.
-//
-// What it does not do is write the reasons down for a browser: Verify answers one of the
-// sentinels below and whoever mounts it turns each into a status, and the wait a broker's 503
-// named (RetryAfter) into its own Retry-After.
 package ciphertoken
 
 import (
@@ -37,139 +25,35 @@ import (
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
-// The outcomes a caller has to tell apart. None of them carries the token presented.
 var (
-	// ErrNotPresented is a request carrying no token under the DPoP scheme. Whoever mounts this
-	// check decides a request by the credential it presents, so this is reached only by a caller
-	// that routed one here without a token.
-	ErrNotPresented = errors.New("brokertoken: the request presents no access token under the DPoP scheme")
-	// ErrNotActive is the broker answering that the token is not live: unknown, revoked or
-	// expired. The caller is refused; the answer is never remembered.
-	ErrNotActive = errors.New("brokertoken: the broker answered that the token is not live")
-	// ErrProofInvalid is a proof that did not meet the RFC 9449 Section 4.3 criteria: a bad
-	// signature, a method or target URI that is not this request's, an 'iat' outside the window,
-	// a missing or wrong 'ath', or a proof already spent (a replay).
-	ErrProofInvalid = errors.New("brokertoken: the DPoP proof did not verify")
-	// ErrKeyMismatch is a sound proof signed by a key that is not the one the token is bound to,
-	// which is what makes a stolen token useless. A live token the broker bound to no key at all
-	// is refused here too: no proof can be the key it does not have.
-	ErrKeyMismatch = errors.New("brokertoken: the DPoP proof's key is not the key the token is bound to")
-	// ErrBrokerUnreachable is an introspection that produced no answer: a transport failure, a
-	// status the broker does not answer a sound request with, a body that does not decode, or
-	// Dispatch's own account token unread. It is not a refusal — a caller told its token was
-	// refused would discard a token that may be live — so whoever mounts this check answers 503
-	// and the caller comes back, after the wait the broker's 503 named where it named one
-	// (RetryAfter).
+	ErrNotPresented      = errors.New("brokertoken: the request presents no access token under the DPoP scheme")
+	ErrNotActive         = errors.New("brokertoken: the broker answered that the token is not live")
+	ErrProofInvalid      = errors.New("brokertoken: the DPoP proof did not verify")
+	ErrKeyMismatch       = errors.New("brokertoken: the DPoP proof's key is not the key the token is bound to")
 	ErrBrokerUnreachable = errors.New("brokertoken: the broker could not be reached")
-	// ErrRateLimited is a source address with no introspection left in its bucket
-	// (DefaultAddressLimit). Nothing was asked of the broker.
+
+	ErrStandingLapsed error = &narrowerError{"brokertoken: the broker's answer that the token's person is not held has passed its deadline", ErrBrokerUnreachable}
+
 	ErrRateLimited = errors.New("brokertoken: too many introspections from this source address")
-	// ErrNotASession is a live token that is not a session's credential: the broker's answer
-	// names no session, or names neither a person nor a service, or the token was issued to a
-	// client other than the exchange every Dispatch access token comes from (ExchangeClientID);
-	// or its project scope and its OAuth scope together are no shape this verifier serves, which
-	// shapeNotASession lists and shapeOf decides, a cut that is not an RFC 3339 time among them
-	// (cutOf); or a read-only, a results or an approve-only token was presented to a verifier
-	// built without its switch (Options); or its list of projects is one no exchange mints: a
-	// named list of two or more, a named list of none that names no person and no account, a list
-	// of one or more beside a service under any scope but the two a job's token carries (named
-	// and public), or a list that is not at most oauthwire.MaxProjects project keys, sorted, each
-	// once. A machine login's own access token is exactly that — the credential a dev box holds
-	// to ask the broker for other credentials, DPoP-bound and perfectly live, for which no
-	// exchange ever decided a session, a person or a project scope — and so is any other token
-	// the broker issued for something other than acting as a session. Whoever mounts this check
-	// acts as the session a token names, so a token that names none is refused here rather than
-	// admitted for a request body to name one in its place.
-	//
-	// A token that names a service and no person is a session's credential only in the shapes
-	// shapeOf and sessionCaller admit: a machine's under the scope person, naming no project; an
-	// account entry's under the scope named, naming its account and no project; a job's under
-	// the scope named, naming exactly one project; a job's under the scope public, naming 0 to
-	// oauthwire.MaxProjects private projects; and, to a verifier that serves one (below), a
-	// read-only token, the read entry's or one narrowed from either of the first two. Each other
-	// shape of such a token is refused.
-	//
-	// The scope is refused for the same reason it is read at all: it says what Projects means,
-	// so a word this package does not know is a token it cannot read rather than one that names
-	// no project. Reading an unknown scope as unscoped would hand its caller every project the
-	// moment the broker learns a new word, which is the one mistake a check deciding what a
-	// credential covers must not make.
-	//
-	// A limited token is refused by every verifier whose service did not ask for it (Options), and
-	// a word that limits a token beside a project scope that writes is refused by every verifier,
-	// the switches or not (shapeNotASession). The broker mints none of the latter, and a token
-	// that holds such a word is one its broker meant to limit, so reading it by its project scope
-	// alone would let it write: a limited token fails closed.
-	//
-	// A confirmed box sign-in's token, the scope person approve under the project scope person,
-	// is an ordinary session's token and needs no switch; every other token holding approve but
-	// the approve-only token, which needs Options.ServesApproveOnly, is refused by every verifier.
+
+	ErrExpiring error = &narrowerError{"brokertoken: the token expires within the broker's margin, so its answer holds for no time", ErrNotActive}
+
 	ErrNotASession = errors.New("brokertoken: the access token is not a session's credential")
 )
 
-// AffirmativeCacheTTL is how long one live token's introspection answer is reused, so a caller
-// sending many requests asks the broker about its token a few times a minute rather than once a
-// request.
-//
-// Five seconds is sized against the broker's budget. The broker spends one source-address bucket
-// for its whole account-authenticated class before it verifies anything — a burst of 200 and 50 a
-// second per broker process (internal/cipher/api/limits.go, DefaultAccountLimit) — and that one
-// bucket is shared with the approval relays a person's click produces, so introspection has to
-// stay well under it or a flood of checks would refuse a person their own approval. With
-// single-flight in front, and while the cache keeps each answer, one Dispatch pod's sustained
-// introspection rate is its distinct live tokens divided by this window: under 128 live tokens
-// that is under 26 a second, half the bucket's refill and a fifth of its burst, leaving the relays
-// theirs. Verifier.known says when the cache keeps no answer. The address bucket
-// (DefaultAddressLimit) does not hold that rate down: a live token's introspection gives back the
-// request it took (Verifier.known).
-//
-// Shortening it costs broker requests in that proportion; lengthening it leaves a revoked token
-// accepted for longer, which is the other half of the trade and why the window is seconds. It may
-// never pass ten minutes, the longest Dispatch may keep a broker answer
-// (internal/dispatch/api's TestDispatchKeepsABrokerAnswerTenMinutesAtMost).
-//
-// The window runs from the broker's answer, not from revocation. An answer is remembered when
-// its introspection completes. An introspection already in flight when the broker ends a token
-// may take up to introspectTimeout to complete. A revoked broker token, a read-only one included,
-// therefore stops resolving within ten seconds of revocation: this five-second window plus the
-// five-second introspectTimeout. This bounds token resolution, not when an open socket closes:
-// the end of this window does not itself close a socket. Dispatch checks each live socket and
-// each document socket every second (api.Deps.CredentialCheck), and the check at a kept answer's
-// end asks the broker again (LiveKeptUntil) and waits at most one check more for its answer. A
-// not-live answer closes the socket as a revoke (a live socket 1008), and no answer by then closes
-// it as an admission that ended (a live socket 4001, reason "credential expired"), on which its
-// client reopens it at once and the reopened upgrade asks the broker afresh. So the socket closes
-// within about six seconds of a revoke when the broker answers at once, and at most about 11
-// seconds after it.
-const AffirmativeCacheTTL = 5 * time.Second
+type narrowerError struct {
+	text  string
+	broad error
+}
 
-// AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct
-// live tokens cannot grow the cache without bound. It is far above the live tokens one pod sees —
-// one per running agent session — and an answer that does not fit is simply not remembered, which
-// costs that token an introspection and nothing else.
-const AffirmativeCacheSize = 4096
+func (e *narrowerError) Error() string { return e.text }
 
-// DefaultAddressLimit is the introspection bucket each source address (Options.Address) has of
-// its own: a burst of 20 and five a second, per process. Each introspection takes one request from
-// it before it is sent, and which of them give that request back is Verifier.known's rule.
-//
-// Taking the request before the call is the rule INFRA-228 wrote down
-// (docs/solutions/best-practices/a-route-that-verifies-before-it-limits-lets-a-stranger-spend-your-upstream-INFRA-228.md):
-// a check that costs an upstream call is work an unauthenticated caller can make you do, so the
-// bucket is spent before the call and not inside the handler after it. The budget being guarded
-// is the broker's account-class bucket, which a person's approval relay shares.
-//
-// The residual that best practice records stands here too: the bucket is per process, so a fleet
-// of N pods allows N times this, and a flood spread over many addresses still reaches the broker.
-// What bounds that overall is the broker's own bucket refusing Dispatch 429, which is
-// ErrBrokerUnreachable rather than a refusal of anyone's token.
+func (e *narrowerError) Unwrap() error { return e.broad }
+
+const CacheCapacity = 44_000
+
 var DefaultAddressLimit = ratelimit.Limit{Every: 200 * time.Millisecond, Burst: 20}
 
-// ProofClockSkew and ProofLifespan are the window a proof's 'iat' must fall in: the library
-// accepts a proof from ProofClockSkew before its 'iat' until ProofLifespan plus ProofClockSkew
-// after it. They are the broker's own figures — BROKER_PROOF_SKEW_SECONDS' default of a minute
-// and the one second internal/cipher/oauth sets as the library's lifespan — so a client whose
-// proofs the broker accepts is not refused here for its clock.
 const (
 	ProofClockSkew = time.Minute
 	ProofLifespan  = time.Second
@@ -185,14 +69,13 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller retains the authenticated subject and the token's operation limits, including read-only,
-// results-only, approve-only and delegated authority, so a service can enforce those limits.
-// It also carries the legion-status and issue-create scopes and a Dispatch sign-in's Consented
-// scope set. It never carries the token.
 type Caller struct {
 	Session       string
 	Person        string
 	PersonPod     bool
+	SandboxUID    string
+	BoxMachine    string
+	KeyThumbprint string `json:"-"`
 	Service       string
 	Projects      []string
 	ProjectScope  string
@@ -202,6 +85,10 @@ type Caller struct {
 	ResultsOnly   bool
 	CI            *oauthwire.Run
 	Held          bool
+	// NotHeldUntil describes the broker's answer and times nothing here: the broker counts the
+	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
+	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
+	// answers ErrStandingLapsed (Exhausted).
 	NotHeldUntil  time.Time
 	ApproveOnly   bool
 	Delegated     bool
@@ -212,16 +99,17 @@ type Caller struct {
 	IssueCreate   bool
 }
 
-// Options is what a Verifier needs. BrokerURL, Account, Origins, Replay and Address are required.
 type Options struct {
-	BrokerURL         string
-	Account           Account
-	Origins           []string
-	Replay            rfc9449.DPoPReplayStorage
-	Address           func(r *http.Request) string
-	HTTP              *http.Client
-	WaitArm           WaitArm
-	AddressLimit      ratelimit.Limit
+	BrokerURL    string
+	Account      Account
+	Origins      []string
+	Replay       rfc9449.DPoPReplayStorage
+	Address      func(r *http.Request) string
+	HTTP         *http.Client
+	WaitArm      WaitArm
+	AddressLimit ratelimit.Limit
+	// No deadline is ever an instant the broker wrote: an answer's 'exp' and not_held_until
+	// describe it and time nothing.
 	Now               func() time.Time
 	Logger            *slog.Logger
 	ServesReadOnly    bool
@@ -230,8 +118,6 @@ type Options struct {
 	ServesDelegation  bool
 }
 
-// Verifier decides callers presenting a broker-issued DPoP token. It is safe for concurrent use
-// and is built once per process.
 type Verifier struct {
 	brokerURL string
 	account   Account
@@ -244,7 +130,14 @@ type Verifier struct {
 	flight    singleflight.Group
 	now       func() time.Time
 	logger    *slog.Logger
-	arm       WaitArm
+	// elapsed is the clock each answer's deadline is measured on: the time since began, a
+	// monotonic reading where Options.Now is time.Now. An answer's deadline is the reading taken
+	// as its introspection is sent plus its validity (introspect, known).
+	elapsed func() time.Duration
+	// began is Options.Now's reading as New ran, which turns a deadline back into an instant on
+	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
+	began time.Time
+	arm   WaitArm
 
 	servesReadOnly    bool
 	servesResults     bool
@@ -258,9 +151,6 @@ type proofOrigin struct {
 	tls  *tls.ConnectionState
 }
 
-// New builds a Verifier, refusing options it cannot serve a single request with rather than
-// failing one request at a time: a missing dependency, no origin at all, and an origin that is
-// not an absolute http(s) origin are all deployment errors.
 func New(options Options) (*Verifier, error) {
 	if options.BrokerURL == "" {
 		return nil, errors.New("brokertoken: the broker URL is required")
@@ -310,6 +200,7 @@ func New(options Options) (*Verifier, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	began := now()
 	return &Verifier{
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
@@ -319,9 +210,11 @@ func New(options Options) (*Verifier, error) {
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
-		cache:     newAnswerCache(),
+		cache:     newAnswerCache(CacheCapacity),
 		now:       now,
 		logger:    logger,
+		elapsed:   func() time.Duration { return now().Sub(began) },
+		began:     began,
 
 		servesReadOnly:    options.ServesReadOnly,
 		servesResults:     options.ServesResults,
@@ -330,22 +223,9 @@ func New(options Options) (*Verifier, error) {
 	}, nil
 }
 
-// RetryAfter is how long a source address waits for its next introspection, for the Retry-After
-// an ErrRateLimited answer carries.
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }
 
-// Presented reports the access token r carries under the DPoP scheme, and whether it carries one
-// at all. A bearer token is not one: RFC 9449 Section 7.2 refuses a DPoP-bound token presented
-// under any other scheme, and whoever mounts this check routes a Bearer request to the credential
-// that owns that scheme.
-//
-// The header is read here rather than through rfc9449.AccessTokenFromRequest, which this would
-// otherwise be a line of: for a request not under the DPoP scheme that helper falls back to
-// RFC 6750's other two places for a token, and a request carrying no Authorization header at all
-// — a browser's, under its session cookie — reaches the form one, which costs
-// r.ParseMultipartForm. A check asked whether such a request is this credential would consume
-// the body of every multipart upload that is not. The scheme comparison below is the helper's
-// own, case insensitive as RFC 9110 Section 11.1 requires of an auth scheme.
+func (v *Verifier) LivePeak() int { return v.cache.livePeak() }
 func Presented(r *http.Request) (string, bool) {
 	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !found || !strings.EqualFold(scheme, oauth2.DPoPAccessToken) || token == "" {
@@ -354,105 +234,150 @@ func Presented(r *http.Request) (string, bool) {
 	return token, true
 }
 
-// Verify decides the caller of r. It asks the broker what the presented token is — answering an
-// affirmative answer from its cache while that answer is good — and then holds the caller to the
-// key that token is bound to, through the library's own RFC 9449 resource check.
-//
-// Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
-// called live and whose proof verified.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
-	token, entry, caller, err := v.live(ctx, r, true)
+	verified, err := v.VerifyHeld(ctx, r)
+	return verified.Caller, err
+}
+
+// Verified is a caller Verify decided with the answer it decided on, which VerifyHeld hands a
+// holder that runs a step of its own before it admits the caller, to hold that step to the
+// answer's deadline (Recheck).
+type Verified struct {
+	Caller Caller
+	kept   timedAnswer
+	// askedAgain says Verify already asked the broker a second time, once the proof was spent.
+	askedAgain bool
+}
+
+// VerifyHeld is Verify for a holder that runs a step of its own between deciding the caller and
+// admitting it, such as Dispatch's record of the session the caller names
+// (api.recordSessionToken), which can wait on a lock: it answers the caller with the answer it was
+// decided on, so the holder checks that answer's deadline once more after its step (Recheck).
+func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, error) {
+	token, kept, caller, err := v.live(ctx, r, true)
 	if err != nil {
-		return Caller{}, err
+		return Verified{}, err
 	}
-	answer := entry.answer
 	signed := v.atOrigin(r, v.originFor(r))
-	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
-		return Caller{}, v.refused(err, signed, answer.Thumbprint)
+	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, kept.answer.Thumbprint, false); err != nil {
+		return Verified{}, v.refused(err, signed, kept.answer.Thumbprint)
 	}
-	return caller, nil
+	caller.KeyThumbprint = kept.answer.Thumbprint
+	// The answer passed live's check, so it holds for a while (ValidFor above 0): an answer of no
+	// time never does. So this check fails only for an answer that ran out while the proof was
+	// checked (errRanOut).
+	if err := kept.check(v.elapsed()); err == nil {
+		return Verified{Caller: caller, kept: kept}, nil
+	}
+	_, fresh, caller, err := v.live(ctx, r, true)
+	if err != nil {
+		return Verified{}, err
+	}
+	if fresh.answer.Thumbprint != kept.answer.Thumbprint {
+		return Verified{}, ErrKeyMismatch
+	}
+	caller.KeyThumbprint = fresh.answer.Thumbprint
+	return Verified{Caller: caller, kept: fresh, askedAgain: true}, nil
 }
 
-// Lapsed reports whether caller, a Caller this verifier answered, is not held and its NotHeldUntil
-// is set and not after this verifier's clock: the deadline an IAP deployment's Dispatch put on its
-// answer that the person is not held has passed, so whether they may still act cannot be read,
-// and each reader refuses the caller as unavailable rather than serving it. A held caller is never
-// lapsed: it is refused as held. The verifier's clock is the one its cache keeps the answer by, so
-// a kept answer and a fresh one are judged alike.
-func (v *Verifier) Lapsed(caller Caller) bool {
-	return !caller.Held && !caller.NotHeldUntil.IsZero() && !caller.NotHeldUntil.After(v.now())
-}
-
-// LiveUntil is Verify without the proof check: the broker's answer alone, cached or fresh, and the
-// instant that answer says the token stops being live, its 'exp', or the zero time when the broker
-// named none.
-//
-// It is for a connection that outlives the request that opened it and whose caller has to keep
-// resolving while it is open, where the opening request's proof already authenticated the caller:
-// the listener's relay socket (cmd/listener, relay_socket.go). Dispatch's document and live sockets
-// ask LiveKeptUntil, its twin that answers when the kept answer ends (api.brokerTokenStillLive). A
-// proof is single use by its 'jti' and 'htu', so presenting that one again is a replay and would
-// close a sound connection; what is left to ask of an open connection is whether the token is
-// still live, which is this. Nothing admits a caller through it. A connection reads the instant to
-// tell a token whose life ended from one the broker ended early, since both answer ErrNotActive
-// once they are over and only the first was due: the relay socket closes the one for a fresh trade
-// at once and the other as a refusal.
-//
-// Unlike Verify, it spends nothing of the source address's bucket: its caller is a connection
-// whose opening request Verify admitted with its proof, which spent the bucket then, and which
-// asks again at an interval its own process sets (the relay socket's 20 s check of at most
-// relaySocketMaxPerListener sockets). Charging it would let a stranger who empties the bucket of
-// an address, which every client behind one load balancer shares, close every connection opened
-// from it.
-func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
-	_, entry, caller, err := v.live(ctx, r, false)
+func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verified) (Caller, time.Time, error) {
+	err := verified.kept.check(v.elapsed())
+	if err == nil {
+		return verified.Caller, v.began.Add(verified.kept.deadline), nil
+	}
+	if verified.askedAgain {
+		return Caller{}, time.Time{}, err
+	}
+	_, fresh, caller, err := v.live(ctx, r, true)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
-	return caller, expiryOf(entry.answer), nil
+	if fresh.answer.Thumbprint != verified.kept.answer.Thumbprint {
+		return Caller{}, time.Time{}, ErrKeyMismatch
+	}
+	caller.KeyThumbprint = fresh.answer.Thumbprint
+	return caller, v.began.Add(fresh.deadline), nil
 }
 
-// KeptUntil is when this verifier's currently remembered live answer for the DPoP token r
-// presents ends, or the zero time when r carries no such token, none is remembered, or the
-// remembered answer has ended on the verifier's clock. It reaches no broker and spends nothing of
-// any rate bucket.
+func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
+	_, kept, caller, err := v.live(ctx, r, false)
+	if err != nil {
+		return Caller{}, time.Time{}, err
+	}
+	return caller, expiryOf(kept.answer), nil
+}
+
 func (v *Verifier) KeptUntil(r *http.Request) time.Time {
 	token, ok := Presented(r)
 	if !ok {
 		return time.Time{}
 	}
-	return v.cache.keptUntil(sha256.Sum256([]byte(token)), v.now())
+	kept, _, ok := v.cached(sha256.Sum256([]byte(token)))
+	if !ok {
+		return time.Time{}
+	}
+	return v.began.Add(kept.deadline)
 }
 
-// LiveKeptUntil is LiveUntil, answering when the verifier's remembered answer ends (or the zero
-// time when the answer was not remembered, for instance on a full cache) instead of the token's
-// own 'exp'. It spends nothing of the source address's bucket.
 func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
-	_, entry, caller, err := v.live(ctx, r, false)
+	_, kept, caller, err := v.live(ctx, r, false)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
-	return caller, entry.until, nil
+	return caller, v.began.Add(kept.deadline), nil
 }
 
-func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, cachedAnswer, Caller, error) {
+// The deadline is checked here, once the answer is in hand: whether this request opened the
+// flight that introspected, waited on that flight and resumed when it ended, or found the answer
+// in the cache, it is held to the one deadline the flight's send set, which neither the answer's
+// arrival nor the request's own arrival moves. It is checked at the reading known took after the
+// answer reached this request (read): after the cache lookup, which may wait on the cache's lock,
+// or after this request resumed from the flight. An outer cache hit always passes it, since known
+// checks that same reading before returning the hit and takes the flight path otherwise. A flight
+// answer, whether from an introspection or from the flight's own cache hit, is checked against the
+// fresh reading each caller takes after resuming from the flight; one that ran out by then is
+// never asked for again within the request (Exhausted). Only this package's own reading of the
+// answer runs between that reading and the check, and it waits on nothing. Only Verify, or Recheck
+// after a holder's own step, calls live a second time in a request, once, for an answer that passed
+// this check and ran out since; that second answer is held to this same check.
+func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, timedAnswer, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {
-		return "", cachedAnswer{}, Caller{}, ErrNotPresented
+		return "", timedAnswer{}, Caller{}, ErrNotPresented
 	}
-	entry, err := v.known(ctx, r, token, spend)
+	kept, read, err := v.known(ctx, r, token, spend)
 	if err != nil {
-		return "", cachedAnswer{}, Caller{}, err
+		return "", timedAnswer{}, Caller{}, err
 	}
-	caller, err := sessionCaller(entry.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
+	caller, err := sessionCaller(kept.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
 	if err != nil {
-		return "", cachedAnswer{}, Caller{}, err
+		return "", timedAnswer{}, Caller{}, err
 	}
-	return token, entry, caller, nil
+	if err := kept.check(read); err != nil {
+		return "", timedAnswer{}, Caller{}, err
+	}
+	return token, kept, caller, nil
 }
 
-// SessionCaller keeps every limited-token switch off because the NATS auth service has no
-// route policy for those tokens. Whoever calls it checks the proof against answer.Thumbprint.
+// timedAnswer is a live answer of the broker and its deadline on the verifier's elapsed clock
+// (Verifier.elapsed): the reading taken as the introspection that produced it was sent, plus the
+// answer's validity (ValidFor). The cache keeps one until its deadline, and every request that
+// reads it is held to that deadline. An answer that is not live carries no deadline, and
+// sessionCaller refuses it before any deadline is read.
+type timedAnswer struct {
+	answer   Introspection
+	deadline time.Duration
+}
+
+// check is nil while now is before the answer's deadline, and otherwise the error of an answer
+// that ran out (Exhausted).
+func (a timedAnswer) check(now time.Duration) error {
+	if now < a.deadline {
+		return nil
+	}
+	return Exhausted(a.answer)
+}
+
 func SessionCaller(answer Introspection) (Caller, error) {
 	return sessionCaller(answer, false, false, false, false)
 }
@@ -481,24 +406,40 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	return callerOf(answer, shape, run, cut), nil
 }
 
-func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (cachedAnswer, error) {
+// The outer cache lookup and the flight's own cache lookup are one lookup (cached), which treats a
+// hit that ran out while waiting on the cache's lock as a miss — the outer lookup joins the
+// flight, and the flight's own lookup falls through to introspect — so no expired hit is
+// returned. Once a flight finishes, each caller takes its own post-flight reading for live to
+// check against the shared answer's deadline.
+//
+// A live answer's deadline is the elapsed reading introspect took as it sent the introspection,
+// plus the answer's validity (ValidFor): every request of the flight, the one that opened it and
+// each that waited on it, shares that one deadline, and neither the answer's arrival nor a
+// request's own arrival starts another. A live answer that names no validity this reader can
+// stand behind is ErrBrokerUnreachable for every request of the flight and is never remembered.
+// An answer is remembered only while its deadline is ahead (answerCache.remember), so an answer
+// that ran out in flight, or that holds for no time, admits nobody even once (live).
+func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (timedAnswer, time.Duration, error) {
 	key := sha256.Sum256([]byte(token))
-	if entry, ok := v.cache.lookup(key, v.now()); ok {
-		return entry, nil
+	if kept, read, ok := v.cached(key); ok {
+		return kept, read, nil
 	}
 	flight := string(key[:])
-	entry, err := v.join(ctx, r, token, key, flight, spend)
+	kept, err := v.join(ctx, r, token, key, flight, spend)
 	if !spend && errors.Is(err, ErrRateLimited) {
-		entry, err = v.join(ctx, r, token, key, flight+unspentFlight, false)
+		kept, err = v.join(ctx, r, token, key, flight+unspentFlight, false)
 	}
-	return entry, err
+	if err != nil {
+		return timedAnswer{}, 0, err
+	}
+	return kept, v.elapsed(), nil
 }
 
 const unspentFlight = "/unspent"
 
-func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key [sha256.Size]byte, flight string, spend bool) (cachedAnswer, error) {
+func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key [sha256.Size]byte, flight string, spend bool) (timedAnswer, error) {
 	if err := ctx.Err(); err != nil {
-		return cachedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
+		return timedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
 	results := v.flight.DoChan(flight, func() (shared any, err error) {
 		defer func() {
@@ -509,37 +450,59 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 				err = fmt.Errorf("%w: the introspection panicked: %v\n%s", ErrBrokerUnreachable, recovered, stack)
 			}
 		}()
-		if entry, ok := v.cache.lookup(key, v.now()); ok {
-			return entry, nil
+		if kept, _, ok := v.cached(key); ok {
+			return kept, nil
 		}
 		giveBack := func(time.Time) {}
 		if spend {
 			back, ok := v.addresses.TakeAt(v.address(r), v.now())
 			if !ok {
-				return cachedAnswer{}, ErrRateLimited
+				return timedAnswer{}, ErrRateLimited
 			}
 			giveBack = back
 		}
-		answer, err := v.introspect(context.WithoutCancel(ctx), token)
+		answer, sent, err := v.introspect(context.WithoutCancel(ctx), token)
 		if err != nil {
-			return cachedAnswer{}, err
+			return timedAnswer{}, err
 		}
-		var until time.Time
-		if answer.Active {
-			giveBack(v.now())
-			until = v.cache.remember(key, answer, v.now())
+		if !answer.Active {
+			return timedAnswer{answer: answer}, nil
 		}
-		return cachedAnswer{answer: answer, until: until}, nil
+		giveBack(v.now())
+		validFor, err := ValidFor(answer)
+		if err != nil {
+			return timedAnswer{}, err
+		}
+		kept := timedAnswer{answer: answer, deadline: sent + validFor}
+		v.cache.remember(key, kept, v.elapsed())
+		return kept, nil
 	})
 	select {
 	case res := <-results:
 		if res.Err != nil {
-			return cachedAnswer{}, res.Err
+			return timedAnswer{}, res.Err
 		}
-		return res.Val.(cachedAnswer), nil
+		return res.Val.(timedAnswer), nil
 	case <-ctx.Done():
-		return cachedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, ctx.Err())
+		return timedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, ctx.Err())
 	}
+}
+
+// cached is the answer the cache keeps for key and the elapsed reading taken once the lookup
+// returned, while that reading is before the answer's deadline, and false for a miss. The lookup
+// drops what ended by the reading taken before it, and it can wait on the cache's lock past a
+// hit's deadline. Such a hit ran out before it reached this request and is no answer for it, so it
+// is a miss: the outer lookup's request joins the flight, and the flight's own lookup introspects.
+func (v *Verifier) cached(key [sha256.Size]byte) (timedAnswer, time.Duration, bool) {
+	kept, ok := v.cache.lookup(key, v.elapsed())
+	if !ok {
+		return timedAnswer{}, 0, false
+	}
+	read := v.elapsed()
+	if read >= kept.deadline {
+		return timedAnswer{}, 0, false
+	}
+	return kept, read, true
 }
 
 func (v *Verifier) originFor(r *http.Request) *proofOrigin {
@@ -607,8 +570,6 @@ func (proofConfig) GetDPoPAllowedJWSAlgorithms(context.Context) []string {
 func (proofConfig) GetDPoPClockSkew(context.Context) time.Duration     { return ProofClockSkew }
 func (proofConfig) GetDPoPProofLifespan(context.Context) time.Duration { return ProofLifespan }
 
-// GetDPoPNonceLifespan is read only where a nonce is minted (DefaultStrategy.NewDPoPNonce), which
-// this package never calls, so it names no window.
 func (proofConfig) GetDPoPNonceLifespan(context.Context) time.Duration { return 0 }
 
 type withoutNonces struct {

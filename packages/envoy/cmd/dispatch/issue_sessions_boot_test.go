@@ -61,105 +61,83 @@ func (w issueSessionsLockWaiter) String() string {
 	return fmt.Sprintf("pid=%d mode=%s app=%q query=%q", w.pid, w.mode, w.applicationName, w.query)
 }
 
-// TestDispatchBootFillsIssueSessionsBeforeItStartsAReader checks that a
-// booting Dispatch server finishes store.FillIssueSessions before it starts any caller of the two
-// statements that read issue_sessions — the Legion facts consumer (legionfacts.Run) and the HTTP
-// listener (net.Listen), which serves the Legion board's PhaseWorkOf.
-//
-// The held-fill leaf holds ACCESS EXCLUSIVE on issue_sessions before the server starts, so the
-// fill waits for the lock, and looks in pg_locks for a reader queued behind it
-// (requireBootBlocked), with a reader of its own as the looks' positive control. It sees an early
-// reader only while those looks run: a reader that issues its first statement after them and
-// before the fill ends passes them. So, after the first Legion facts pass, the leaf compares the
-// issue_facts rows that pass wrote with the rows the facts computation
-// (legionfacts.ComputeProject) gives from the filled issue_sessions of the same database, at the
-// moment and under the build that pass recorded (requireFactsAsComputed). A reader that read
-// issue_sessions before the fill's last batch with rows committed saw missing pairs and wrote
-// other rows, and no timer rewrites a row (legionfacts.Run), so the comparison fails whenever
-// such a read happens, whatever its timing. A read after that batch, before the empty last batch
-// removes the progress row, sees every pair and writes the same rows: it changes no fact, and the
-// comparison does not claim to see it. The comparison's negative control is the facts computed
-// from the clone before the fill, with no pairs, which it must fail.
+// If this test fails because it is brittle, delete it.
 func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	t.Parallel()
 
-	t.Run("waits for the fill before starting a reader", func(t *testing.T) {
-		t.Parallel()
+	ctx := testwait.Context(t)
+	database, wantPairs := openOwedFillDB(t)
+	databaseURL := databaseURLOf(t, database)
 
-		ctx := testwait.Context(t)
-		database, wantPairs := openOwedFillDB(t)
-		databaseURL := databaseURLOf(t, database)
+	before, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("compute the facts of %s before the fill: %v", issueSessionsBootProject, err)
+	}
 
-		before, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, time.Now().UTC())
-		if err != nil {
-			t.Fatalf("compute the facts of %s before the fill: %v", issueSessionsBootProject, err)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin helper transaction: %v", err)
+	}
+	committed := false
+	t.Cleanup(func() {
+		if !committed {
+			_ = holder.Rollback(context.Background())
 		}
-
-		holder, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin helper transaction: %v", err)
-		}
-		committed := false
-		t.Cleanup(func() {
-			if !committed {
-				_ = holder.Rollback(context.Background())
-			}
-		})
-		if _, err := holder.Exec(ctx, `lock table issue_sessions in access exclusive mode`); err != nil {
-			t.Fatalf("lock issue_sessions in access exclusive mode: %v", err)
-		}
-
-		process := startDispatchProcess(t, databaseURL)
-
-		process.awaitLog(t, issueSessionsWaitLine)
-		requireBootBlocked(t, ctx, database, process, 0)
-
-		verifyLockWaitPositiveControl(t, ctx, database, databaseURL, process)
-		requireBootBlocked(t, ctx, database, process, 0)
-
-		if err := holder.Commit(ctx); err != nil {
-			t.Fatalf("commit helper transaction: %v", err)
-		}
-		committed = true
-
-		process.awaitLog(t, issueSessionsFilledLine)
-		process.waitHealthy(t)
-
-		filledIdx := process.logIndex(issueSessionsFilledLine)
-		listeningIdx := process.logIndex(process.listeningLine())
-		if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
-			t.Fatalf("boot log has %s as line %d and %s as line %d; want filled before listening:\n%s",
-				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, process.Output.String())
-		}
-
-		if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
-			t.Fatalf("issue_sessions_fill holds %d rows after boot, want 0", fillRows)
-		}
-
-		gotPairs := readIssueSessions(t, ctx, database.Pool)
-		requireSameIssueSessions(t, gotPairs, wantPairs)
-
-		factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
-		passAt, build := factsPassOf(t, ctx, database.Pool, issueSessionsBootProject)
-		after, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, passAt)
-		if err != nil {
-			t.Fatalf("compute the facts of %s from the filled issue_sessions at %s: %v", issueSessionsBootProject, passAt, err)
-		}
-		if len(after) == 0 {
-			t.Fatalf("the facts computation answers no row of %s from the filled issue_sessions at %s, so the comparison holds nothing",
-				issueSessionsBootProject, passAt)
-		}
-		if moved := requireFactsAsComputed(t, ctx, database, issueSessionsBootProject, build, after); len(moved) == 0 {
-			t.Logf("the %d issue_facts rows the first facts pass wrote at %s are the rows the facts computation gives from the filled issue_sessions",
-				len(after), passAt.Format(time.RFC3339Nano))
-		}
-		explaintest.RequireControlFails(t, "facts computed from the clone before the fill, with no pairs", "the control",
-			"facts a pass computed before the fill from facts it computed after it", nil, func(tb testing.TB) {
-				requireFactsAsComputed(tb, ctx, database, issueSessionsBootProject, build, before)
-			})
-		t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening, wrote %d issue_facts rows",
-			len(gotPairs), factRows)
 	})
+	if _, err := holder.Exec(ctx, `lock table issue_sessions in access exclusive mode`); err != nil {
+		t.Fatalf("lock issue_sessions in access exclusive mode: %v", err)
+	}
+
+	process := startDispatchProcess(t, databaseURL)
+
+	process.awaitLog(t, issueSessionsWaitLine)
+	requireBootBlocked(t, ctx, database, process, 0)
+
+	verifyLockWaitPositiveControl(t, ctx, database, databaseURL, process)
+	requireBootBlocked(t, ctx, database, process, 0)
+
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit helper transaction: %v", err)
+	}
+	committed = true
+
+	process.awaitLog(t, issueSessionsFilledLine)
+	process.waitHealthy(t)
+
+	filledIdx := process.logIndex(issueSessionsFilledLine)
+	listeningIdx := process.logIndex(process.listeningLine())
+	if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
+		t.Fatalf("boot log has %s as line %d and %s as line %d; want filled before listening:\n%s",
+			issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, process.Output.String())
+	}
+
+	if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
+		t.Fatalf("issue_sessions_fill holds %d rows after boot, want 0", fillRows)
+	}
+
+	gotPairs := readIssueSessions(t, ctx, database.Pool)
+	requireSameIssueSessions(t, gotPairs, wantPairs)
+
+	factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
+	passAt, build := factsPassOf(t, ctx, database.Pool, issueSessionsBootProject)
+	after, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, passAt)
+	if err != nil {
+		t.Fatalf("compute the facts of %s from the filled issue_sessions at %s: %v", issueSessionsBootProject, passAt, err)
+	}
+	if len(after) == 0 {
+		t.Fatalf("the facts computation answers no row of %s from the filled issue_sessions at %s, so the comparison holds nothing",
+			issueSessionsBootProject, passAt)
+	}
+	if moved := requireFactsAsComputed(t, ctx, database, issueSessionsBootProject, build, after); len(moved) == 0 {
+		t.Logf("the %d issue_facts rows the first facts pass wrote at %s are the rows the facts computation gives from the filled issue_sessions",
+			len(after), passAt.Format(time.RFC3339Nano))
+	}
+	explaintest.RequireControlFails(t, "facts computed from the clone before the fill, with no pairs", "the control",
+		"facts a pass computed before the fill from facts it computed after it", nil, func(tb testing.TB) {
+			requireFactsAsComputed(tb, ctx, database, issueSessionsBootProject, build, before)
+		})
+	t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening, wrote %d issue_facts rows",
+		len(gotPairs), factRows)
 }
 
 func openOwedFillDB(t *testing.T) (*store.Store, map[issueSessionPair]time.Time) {

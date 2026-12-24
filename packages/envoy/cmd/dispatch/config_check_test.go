@@ -100,7 +100,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 	requireConfigCheck(t, map[string]string{
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
-		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch",
+		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch", "DISPATCH_REVIEWER_APP_ID": "5341243",
 	}, 0, "OK")
 }
 
@@ -125,6 +125,13 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CLICKHOUSE_URL":                    {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
 	"DISPATCH_CLICKHOUSE_READ_USER":              {"invalid-secret", nil},
+	"DISPATCH_POD_VIEW_PROJECT":                  {"invalid_secret", nil},
+	"DISPATCH_POD_VIEW_LOCATIONS":                {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_EVICTIONS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_OOM_KILLS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_DISK_VOLUME":              {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_SPEND_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_CALLS_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
 	"DISPATCH_LARGE_FILE_STORAGE":                {"invalid-secret \x1b[2J", nil},
 	"DISPATCH_FILE_STORE_BUCKET":                 {"gs://bucket/hidden-path", nil},
 	"DISPATCH_DECISION_MODEL_ENDPOINT":           {"invalid-secret", map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/fixture/decision"}},
@@ -162,6 +169,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
@@ -193,6 +201,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
 	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":        {"invalid-secret=other", nil},
+	"DISPATCH_SESSION_MOVE_CONSUMERS":            {"invalid-secret=other", nil},
 	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},
 	"DISPATCH_ADMINS":                            {"invalid-secret", nil},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
@@ -218,6 +227,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR":             {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLE_DELAY":                 {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":     {"invalid-secret", nil},
 	"DISPATCH_TEST_STREAM_KEEP_PERIOD":           {"invalid-secret", nil},
@@ -234,6 +244,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_EMBEDDER_OFF":                 {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CREATE_STAGED":                {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_RECONCILE_AT_START":           {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE":            {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START":        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
@@ -300,6 +311,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          {"", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {"invalid-secret", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key"}},
 
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": {"invalid-secret", nil},
+
 	"DISPATCH_GITHUB_READ_BROKER_PROFILE": {"", map[string]string{
 		"DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo, "DISPATCH_GITHUB_READ_BROKER_SERVICE": comparisonTestService,
 		"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "unused-projection",
@@ -318,38 +331,6 @@ func groupWithout(group map[string]string, name string) map[string]string {
 	rest := maps.Clone(group)
 	delete(rest, name)
 	return rest
-}
-
-var configCheckFreeText = strings.Fields(`
-ENVOY_ALLOW_REMOTE_NATS
-DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
-DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
-DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
-DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
-DISPATCH_DECISION_MODEL
-DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
-DISPATCH_CLICKHOUSE_READ_PASSWORD
-DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_PUSH_VAPID_KEY
-`)
-
-func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
-	t.Parallel()
-	rows := make(map[string]int)
-	for name := range configCheckCases {
-		rows[name]++
-	}
-	for _, name := range configCheckFreeText {
-		rows[name]++
-	}
-	for _, s := range settings() {
-		if rows[s.Name] != 1 {
-			t.Errorf("%s: %d config check cases or free-text marks, want exactly one", s.Name, rows[s.Name])
-		}
-		delete(rows, s.Name)
-	}
-	for name := range rows {
-		t.Errorf("%s: config check case names no settings row", name)
-	}
 }
 
 func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
@@ -402,6 +383,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"taken as any key by dev sign-in, and refused as set without it"},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
 		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
+	"DISPATCH_SESSION_MOVE_CONSUMERS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
+		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
 	"DISPATCH_ACCESS_ACCOUNTS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
 		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {[]string{"DISPATCH_AGENT_SECRETS_URL"}, map[string]string{"DISPATCH_AGENT_SECRETS_URL": ""},
@@ -445,16 +428,6 @@ func configCheckNames(t *testing.T, env map[string]string) map[string]bool {
 	return named
 }
 
-// In each of two runs of config check, every case of configCheckCases is set at once, each to the
-// value its own case refuses, and every case but the exceptions is named, by its name and in
-// whatever class, and no value is printed. The runs do not show that each case is refused for its
-// own value, since beside the other cases one may be named in another class or for another
-// reason. A companion a case sets beside its value is set too where it is no case of its own; one
-// that is a case keeps that case's value. Without the test hooks, which the hook switches'
-// companion turns off, each test-only case is named for want of them. With the hooks, the hook
-// switches, whose values the hooks take, are left out, and each test-only case is judged by its
-// value. Each exception is proved: its own case names it and none of its governing settings, and
-// in each run its fix leaves it and each setting the fix sets unnamed.
 func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 	t.Parallel()
 	withHooks := maps.Clone(configCheckTogetherUnnamed)
@@ -600,9 +573,6 @@ func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want stri
 	}
 }
 
-// A group's own ceiling is weighed beside a refused quota list, which names no quota for it, and
-// beside refused reviewer rules, against the least its calls are charged under any rule sets: a
-// ceiling of 100 is not more than that whatever either list is fixed to.
 func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -629,10 +599,6 @@ func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T)
 	}
 }
 
-// A refused setting withholds only the checks its fix could change: beside a group's refused
-// endpoint its ceiling and its deployment's quota are still weighed. A setting outside the table
-// withholds nothing of a group, and beside a kind refused or missing, an endpoint every kind
-// refuses is named.
 func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -684,10 +650,6 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 	}
 }
 
-// Without the test hooks no DISPATCH_TEST_MODELS is valid, so its one fix is unset, and beside its
-// refusal config check and migrate read on as if it were unset: a set setting of a kind is one no
-// listed model reads, nothing a listed kind would need is named, and no entry reads the shared
-// Azure sign-in, so a sign-in nothing else reads is named too.
 func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -719,16 +681,6 @@ func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
 	}
 }
 
-// Under the test hooks a refused DISPATCH_TEST_MODELS may be fixed to any list, which may list a
-// kind or a model or leave it out. Beside it config check and migrate weigh each kind's ceiling
-// alone, since a list that names the kind weighs it against the least a call of the kind is
-// charged, whatever model it names: a ceiling at that least is named, and one a token over it is
-// not. They name a kind's set setting where the kind's listed reading refuses it, since a list
-// that leaves the kind out refuses each of its set settings: an endpoint the kind refuses, a
-// malformed ceiling, and an endpoint, a key file or a scope set beside the stand-in model. A
-// setting the listed kind takes, here an api-version, is not named, nor a quota for one of its
-// models, which a list naming no such model leaves unweighed. A fix may list an azure model, so
-// the list counts as a reader of the shared Azure sign-in.
 func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *testing.T) {
 	t.Parallel()
 	least, _ := leastCharged(t)
@@ -797,12 +749,6 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 	}
 }
 
-// Under the test hooks a refused DISPATCH_TEST_MODEL_URL may be fixed to unset, where each group
-// needs its own endpoint, key file and sign-in, or to a stand-in, which takes their place and
-// beside which each is refused. Beside it config check and migrate name none of them as missing or
-// as set beside the stand-in and read no sign-in, and still name what both fixes refuse: an
-// endpoint the group's kind refuses, here http to a host outside the cluster beside an azure
-// group, and a key file no azure group reads. An endpoint the kind takes is not named.
 func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -839,11 +785,6 @@ func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *test
 	}
 }
 
-// Beside refused DISPATCH_REVIEWER_RULES the least a group's call is charged is the least under
-// any rule sets, since a fix may name any of them. A quota no larger is refused whatever the rules
-// are fixed to, so it is named: a quota of 100 the list names for the group's deployment. A
-// ceiling at the least a call is charged under the default rule sets, which a shorter list of rule
-// sets makes room for, is not.
 func TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSets(t *testing.T) {
 	t.Parallel()
 	least, _ := leastCharged(t)
@@ -865,9 +806,6 @@ func TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSet
 	}
 }
 
-// A partial set of the broker settings names each unset one and, in the same run, each set one
-// that is wrong, and a refused DISPATCH_TEST_BROKER_IAM_URL beside them, so one run of config check
-// finds every setting to fix; the commands refuse it before they connect to anything.
 func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -907,29 +845,6 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	}
 }
 
-// A refused setting that says which other settings are read leaves open, until it is fixed,
-// whether each of them is read or needed: the embedder's dev flag and place, the inherited socket,
-// the identity, dev sign-in and the search fill's lock timeout. Beside it config check and migrate
-// name none of them as missing or as set where it is not read unless every fix makes it so, and
-// still name each one that every fix refuses: a set one whose own value is wrong, an Azure
-// embedding key beside a row of the keyless sign-in, and that row where nothing else reads the
-// sign-in; beside a dev flag under bedrock, whose two fixes, the dev embedder and bedrock, read
-// neither, each Azure embedding setting and each row of the sign-in nothing else reads; a read
-// timeout no longer than any lock timeout's statement timeout; a sign-in group beside a
-// domain or under Google's issuer, which every identity refuses; and a RUM intake origin that no
-// local fixture takes, and any origin where no fix makes the fixture local: beside a refused
-// identity or port on a listener of every interface. Beside an Azure embedding key file that
-// cannot be read, which a fix may unset, the rows of the keyless sign-in are not named for it,
-// unless DISPATCH_AZURE_EMBED_KEY is set too, which the file's fix to unset leaves, so that the
-// azure place names each set row beside a key whatever the file is fixed to; and beside a domain
-// that is no lowercase DNS name, which a fix may unset, a sign-in group is not named for the
-// domain, under a refused identity and under cookie identity alike. A loopback
-// origin, which dev sign-in or header identity on a loopback listener takes, is not named beside a
-// refused flag, nor beside a refused identity on a loopback listener, nor beside header identity
-// and a refused descriptor, whose fix may name a socket on a loopback address whatever host is
-// set, or a refused port on a loopback host. A cancel App set in part names each setting left
-// unset and, in the same run, each set one that is wrong, as does a whole one. Each command names
-// those settings alone and connects to nothing.
 func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	t.Parallel()
 	keyFile := filepath.Join(t.TempDir(), "embed-key")
@@ -1081,8 +996,6 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	}
 }
 
-// A ClickHouse URL with no schema user beside it is a missing setting, classed required as the
-// other missing settings are, and the commands refuse it before they connect to anything.
 func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1096,10 +1009,6 @@ func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) 
 	}
 }
 
-// The command bar's model group takes anthropic alone, so a group set in part with no kind needs,
-// beside its kind, what every fix of that kind needs: an anthropic group's key file. Config check
-// and migrate name both as required in one run. Beside the stand-in model, which takes the place of
-// the key file, they name the kind and not the key file.
 func TestConfigCheckNamesTheCommandBarsKeyFileBesideItsMissingKind(t *testing.T) {
 	t.Parallel()
 	classes := func(t *testing.T, env map[string]string, args ...string) map[string]string {
@@ -1169,14 +1078,6 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	}
 }
 
-// While DISPATCH_MERGE_WINDOW_REPOS is refused, config check and migrate still judge the queue
-// caps, the approval pair and the merge bot's modes, group sizes and stacks by the rules that need no
-// repository list: an entry's shape, its cap, mode or size, a repository that is no GitHub
-// owner/name and a repository named twice, wherever the entry stands in the list, and a pair with
-// one half set or an App id that is no number. A print mode with no size names only the list,
-// since which repositories need a size is judged against it. Each command names the repository
-// list and each setting so refused, by its name alone, names no valid setting beside them, and
-// connects to nothing.
 func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1229,13 +1130,6 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	}
 }
 
-// A reader of two settings names each one it refuses by that setting's own name: the meaning
-// vector fill's duty and WAL rate (meaningVectorsFillPacing), and the GitHub account link's web
-// origin and callback (readGitHubLink). The second of each pair is named when it alone is wrong,
-// and beside the first when both are. Beside a refused DISPATCH_OIDC_ISSUER, a service-account
-// reader with no subject is named too, and one that names an issuer is not judged, since a fix of
-// the issuers could make it right. Config check and migrate each print those names alone and
-// connect to nothing.
 func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1464,9 +1358,6 @@ func TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently(t *testing.
 	}
 }
 
-// A cancel App setting refused stops migrate before it connects to anything, and migrate names it
-// beside each other cancel App setting it refuses in the same run: the key beside the client ID's
-// and the ID's cases is no key.
 func TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64

@@ -3,25 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -31,12 +24,9 @@ import (
 // DISPATCH_CANCEL_APP_ID and DISPATCH_APP_ID call the reader the boot calls for them (cancelApp,
 // loadAppCredentials). Each case first takes the same value without the plus, so the plus is the
 // one fault. The cases are an inventory of the settings table's integer rows: an integer row with
-// no case fails, and so does a case whose row has no integer kind. The one exception is the
-// verdict App's former name, DISPATCH_REVIEWER_APP_ID: a value the parser refuses is logged as a
-// warning and kept as it was set, which matches no App, so a deployment that still sets the former
-// name starts during the upgrade.
+// no case fails, and so does a case whose row has no integer kind.
 func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
-	// Not parallel: the DISPATCH_REVIEWER_APP_ID case replaces the process's default logger
+	t.Parallel()
 	integerRows := map[string]*integerRule{}
 	for _, row := range settings() {
 		if row.Integer != nil {
@@ -165,34 +155,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_VERDICT_APP_ID", "5341240")
 		},
-		"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-			var logged cmdtest.LockedBuffer
-			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5"}); boot.VerdictAppID != "5" {
-				t.Errorf("DISPATCH_REVIEWER_APP_ID=5: VerdictAppID = %q, want 5", boot.VerdictAppID)
-			}
-			start := len(logged.String())
-			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "+5"}); boot.VerdictAppID != "+5" {
-				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: VerdictAppID = %q, want +5, which matches no App", boot.VerdictAppID)
-			}
-			var warnings []string
-			for _, line := range logtest.ServerLines(logged.String()[start:]) {
-				if !strings.Contains(line.Message, "DISPATCH_REVIEWER_APP_ID") {
-					continue
-				}
-				value, _ := line.Field("value")
-				warnings = append(warnings, line.Level+" value="+value)
-			}
-			if !slices.Equal(warnings, []string{"WARNING value=+5"}) {
-				t.Errorf("DISPATCH_REVIEWER_APP_ID=+5: lines naming the setting %q; want one warning line with value +5, in %q", warnings, logged.String()[start:])
-			}
-			if !reconcilePassRecordsTester(t, "5") {
-				t.Error("the CI reconcile pass with VerdictAppID 5 did not record App 5's tester check run")
-			}
-			if reconcilePassRecordsTester(t, "+5") {
-				t.Error("the CI reconcile pass with VerdictAppID +5 recorded App 5's tester check run; want it dropped: +5 matches no App")
-			}
-		},
 	}
 	for _, name := range slices.Sorted(maps.Keys(cases)) {
 		if integerRows[name] == nil {
@@ -206,36 +168,4 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			t.Errorf("%s is an integer row of the settings table with no case here: add one that sets a leading plus in the mode that reads it", name)
 		}
 	}
-}
-
-func reconcilePassRecordsTester(t *testing.T, verdict string) bool {
-	t.Helper()
-	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
-	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
-	github := startCIReconcileGitHubWithTester(t, "5")
-	_, pemText := githubtest.Key(t)
-	requests := newCIVerifyWatch()
-	reconciler, err := ciReconciler(connectSettingsBus(t, natsURL), database,
-		&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, github.URL, verdict, cireconcile.Interval, &registeredInstance{}, nil, requests)
-	if err != nil || reconciler == nil {
-		t.Fatalf("build the CI reconcile pass with VerdictAppID %q: %+v, %v", verdict, reconciler, err)
-	}
-	t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
-	reconciler.Pass(t.Context())
-	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
-	entry, err := ciStateBucket(t, natsURL).Get(key)
-	if err != nil {
-		t.Fatalf("after the pass with VerdictAppID %q the CI bucket holds no record of %s: %v", verdict, key, err)
-	}
-	var state cistore.State
-	if err := json.Unmarshal(entry.Value(), &state); err != nil {
-		t.Fatalf("the record of %s does not decode: %v", key, err)
-	}
-	if build := state.Checks["build"]; uint64(build.CheckRunID) != 11 {
-		t.Fatalf("after the pass with VerdictAppID %q the record of %s holds checks %+v; want build's run 11, which shows the pass read the head", verdict, key, state.Checks)
-	}
-	_, recorded := state.Checks["tester"]
-	return recorded
 }

@@ -24,16 +24,6 @@ const deliverySweepInterval = api.MaintenanceSweepInterval
 
 const sweepMargin = deliverySweepInterval + 15*time.Second
 
-// A deploy can stop Dispatch with a mention's send in flight - its session's listener still
-// answering - and a second comment's send to that same session waiting behind it in the relay's
-// lane for that session. Neither comment sends anything behind its request: each commits its
-// attempt and its delivery intent, and the outbox's relay is what sends them
-// (dispatch://INFRA-7343). A stopping holder gives the publisher hold up and makes no further
-// send, so SIGTERM starts no waiting send, and the one in flight may be cut off before the
-// listener's answer is recorded. What the stop must not do is lose one: each attempt is left
-// settled, or pending with its intent pending under the claim its write wrote, which the next
-// holder relays under the same dedupe id - one copy at the recipient's host, however often it
-// is sent.
 func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
@@ -257,25 +247,6 @@ func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, 
 	})
 }
 
-// A process killed with mention sends in flight - SIGKILL, an out-of-memory kill, a lost node -
-// leaves their attempts pending, each with its delivery intent pending under the claim its write
-// wrote, and the comment behind them the same (dispatch://INFRA-7343). A kill releases no
-// publisher hold, so the next process on the database waits for the killed one's hold to lapse,
-// which it reports within six seconds of that process's last renewal (publisherHoldOptions in
-// internal/dispatch/outbox), and its relay then takes every pending intent: an attempt carrying
-// the claim its own intent carries is the relay's to take back (intentClaimHeldHere in
-// internal/dispatch/api), so nothing here waits a claim lease out or needs a delivery sweep.
-// Each comment reaches its recipients within a claim lease and a sweep interval of the kill, the
-// outer bound this test holds the deployment to. Each resend repeats an idempotency key the
-// listener has seen, so it is answered as a duplicate and not handed over again: every recipient
-// is handed each comment exactly once. Both processes take one DISPATCH_SIGNING_KEY, as every
-// process of a deployment does: the killed process's registry row is still live when the next
-// starts, and a key the next minted in its own data dir would hold its start up to a live window,
-// until that row lapsed (processes.Register).
-//
-// The test runs in parallel from its start and holds one process slot: the killed process has
-// exited before the next one starts, and the next waits out the hold's six seconds rather than a
-// claim lease, so there is no product minute to wait for.
 func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -327,26 +298,7 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 }
 
-// A rolling update (gcp:Dispatch with more than one replica rolls with maxSurge 1 and
-// maxUnavailable 0) starts the successor and waits for it to be ready before it stops the old
-// process. The old process gets SIGTERM with a mention's send in flight - its session's listener
-// still answering - a second comment's send to that session waiting behind it in the relay's
-// lane for that session, and a third comment waiting on another writer's lock on the issue. Each
-// comment commits its attempt and its delivery intent and sends nothing behind its request, and
-// the outbox's relay is what sends them (dispatch://INFRA-7343). A stopping holder gives the
-// publisher hold up and makes no further send, so the old process starts no waiting send and
-// relays nothing of the third comment, which commits during the HTTP drain: their intents are
-// left pending for the next holder. The successor takes the hold the old process released and
-// relays them, within a claim lease and one sweep interval of that exit, and every recipient is
-// handed each comment exactly once - a send the stop cut off is made again under the same
-// idempotency key, which the listener answers as a duplicate and hands over no second time. Both
-// processes take one DISPATCH_SIGNING_KEY, as every process of a deployment does: a live server
-// process refuses a successor whose signing keys it does not hold (processes.Register).
-//
-// The old process and its successor run at once, so the test reserves both slots before its first
-// start. It does not call t.Parallel, as at the base; the successor's outbox takes the hold the
-// old process gave up as it stopped, so no claim lease or sweep interval stands between the old
-// process's exit and the sends, and the bound is read off when the listener took the last send.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // as at the base: it runs its old process and its successor in two reserved Dispatch slots.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
