@@ -146,15 +146,22 @@ here=$PWD/
 real_here=$(pwd -P)/
 parsed=0
 set_aside=0
+others=0
 on_changed=()
 while IFS= read -r line; do
-  [[ $line =~ ^::(error|warning)\ title=[^,]*,file=([^,]*),line=([0-9]+),endLine=([0-9]+), ]] || continue
+  [[ $line =~ ^::(error|warning)\ title=([^,]*),file=([^,]*),line=([0-9]+),endLine=([0-9]+), ]] || continue
   parsed=$((parsed + 1))
-  file=${BASH_REMATCH[2]}
-  first=${BASH_REMATCH[3]}
-  last=${BASH_REMATCH[4]}
+  if [[ ${BASH_REMATCH[2]} != plugin ]]; then
+    others=$((others + 1))
+    continue
+  fi
+  file=${BASH_REMATCH[3]}
+  first=${BASH_REMATCH[4]}
+  last=${BASH_REMATCH[5]}
   file=${file//%2C/,}
   file=${file//%3A/:}
+  file=${file//%0A/$'\n'}
+  file=${file//%0D/$'\r'}
   file=${file//%25/%}
   file=${file#"$real_here"}
   file=${file#"$here"}
@@ -179,7 +186,10 @@ for finding in "${on_changed[@]}"; do
   echo "check-biome-design: design lint fails on $finding, a line this change adds or changes"
 done
 echo "check-biome-design: design lint: ${#on_changed[@]} finding(s) on lines this change adds or changes, $set_aside on lines it does not touch"
-if [[ ${#on_changed[@]} == 0 && $set_aside -gt 0 && $set_aside == "$reported" && $parsed == "$reported" ]]; then
+if [[ $others -gt 0 ]]; then
+  echo "check-biome-design: Biome reported $others diagnostic(s) other than design plugin findings; the check keeps its status"
+fi
+if [[ ${#on_changed[@]} == 0 && $others == 0 && $set_aside -gt 0 && $set_aside == "$reported" && $parsed == "$reported" ]]; then
   echo "check-biome-design: design lint passes: each finding is on a line this change does not touch (INFRA-8370)"
   exit 0
 fi

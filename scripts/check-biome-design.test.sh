@@ -161,6 +161,28 @@ check_run "fails" "$(is "$status" 1)"
 check_run "names the added finding" \
   "$(contains "$out" '^check-biome-design: design lint fails on packages/dispatch/web/src/changed.ts:3, a line this change adds or changes$')"
 
+echo "case: a parse error on a line the change does not touch keeps Biome's status"
+root=$(fixture parse)
+base_file "$root" packages/dispatch/web/src/broken.ts 'export const legacy = ;
+export const keep = 2;
+'
+printf 'export const legacy = ;\nexport const keep = 3;\n' > "$root/packages/dispatch/web/src/broken.ts"
+run_design "$root"
+check_run "fails" "$(is "$status" 1)"
+check_run "does not say it passes" "$(is "$(contains "$out" 'design lint passes')" false)"
+check_run "says which diagnostic keeps the status" \
+  "$(contains "$out" '^check-biome-design: Biome reported 1 diagnostic(s) other than design plugin findings; the check keeps its status$')"
+
+echo "case: a file whose name holds a newline matches its findings"
+root=$(fixture newline-name)
+odd=$'packages/dispatch/web/src/odd\nname.ts'
+base_file "$root" "$odd" "$legacy"
+printf '%s' "${legacy/kept = 2/kept = 3}" > "$root/$odd"
+run_design "$root"
+check_run "exits 0" "$(is "$status" 0)"
+check_run "counts the legacy finding on a line the change does not touch" \
+  "$(contains "$out" '^check-biome-design: design lint: 0 finding(s) on lines this change adds or changes, 1 on lines it does not touch$')"
+
 echo "case: a failing design run with a finding this script cannot match keeps Biome's status (a stand-in design Biome)"
 root=$(fixture unmatched)
 rm "$root/scripts/node_modules"
