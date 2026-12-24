@@ -402,3 +402,87 @@ func TestPoolLauncherConfigRefusals(t *testing.T) {
 		t.Errorf("a pool launcher told a workspace = %v, want a refusal naming --%s", err, WorkspaceFlag)
 	}
 }
+
+func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	projection := filepath.Join(dir, RoleCredentialsDir)
+	for _, role := range poolRoles {
+		for _, path := range []string{RoleLauncherDir, filepath.Join(RoleGHDir, "owner")} {
+			if err := os.MkdirAll(filepath.Join(projection, "..version", role, path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(filepath.Join("..data", role), filepath.Join(projection, role)); err != nil {
+			t.Fatal(err)
+		}
+		for path, value := range map[string]string{
+			filepath.Join(RoleLauncherDir, LauncherTokenFile): "launcher-" + role,
+			filepath.Join(RoleGHDir, "owner", "hosts.yml"):    "gh-" + role,
+		} {
+			if err := os.WriteFile(filepath.Join(projection, "..version", role, path), []byte(value), 0o440); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Symlink("..version", filepath.Join(projection, "..data")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := prepareRoleFiles(Config{RolesDir: dir, Roles: poolRoles}, filepath.Join(dir, "absent-broker-token")); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range poolRoles {
+		want := map[string]string{
+			filepath.Join(RoleLauncherDir, LauncherTokenFile): "launcher-" + role + "\n",
+			filepath.Join(RoleGHDir, "owner", "hosts.yml"):    "gh-" + role,
+		}
+		if files := filesUnder(t, filepath.Join(dir, role)); !maps.Equal(files, want) {
+			t.Fatalf("slot %s has files %v, want only %v", role, files, want)
+		}
+	}
+}
+
+func TestStartupMakesEachSlotsBrokerKeyDirOnlyWithAToken(t *testing.T) {
+	t.Parallel()
+	for _, mounted := range []bool{true, false} {
+		name := "without token"
+		if mounted {
+			name = "with token"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			roles := t.TempDir()
+			token := filepath.Join(t.TempDir(), "token")
+			if mounted {
+				if err := os.WriteFile(token, []byte("broker-test-token"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, role := range poolRoles {
+				dir := filepath.Join(roles, RoleCredentialsDir, role, RoleLauncherDir)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, LauncherTokenFile), []byte(role+"-launcher"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := prepareRoleFiles(Config{RolesDir: roles, Roles: poolRoles}, token); err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range poolRoles {
+				dir := filepath.Join(roles, ".broker-keys", role)
+				if !mounted {
+					if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("unenrolled %s: Stat(%s) = %v, want not found", role, dir, err)
+					}
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(dir, "enrollment"), []byte(role), 0o600); err != nil {
+					t.Errorf("enrolled %s cannot write its broker key directory: %v", role, err)
+				}
+			}
+		})
+	}
+}
