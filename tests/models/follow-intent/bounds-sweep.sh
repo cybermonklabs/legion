@@ -15,7 +15,8 @@ set -u
 # invariant violation, 13 on a temporal one; timeout exits 124. OUT names the output directory (default
 # /work/fi-out); INVARIANTS_ONLY=1 stops a split run after its invariants, NO_FAULTS=1 leaves out its
 # faults, TEMPORAL names its temporal properties in order, CASE_ONLY=1 stops a guided run after its case
-# search, and LEAVE_OUT names invariants that the combined run leaves out.
+# search (INVARIANTS_ONLY=1 after its invariants), and LEAVE_OUT names invariants that the combined run
+# leaves out; after a violation whose last state names failure bits, the run repeats without them.
 kind=$1 config=$2
 shift 2
 out=${OUT:-/work/fi-out}
@@ -183,6 +184,31 @@ fault_runs() {  # fault_runs <label prefix> <faults> <pattern=replacement>...: e
 }
 unknown_faults='17-waits-on-retired-missing-text 20-only-entry-settle-clears-unknown'
 
+inv_runs() {  # inv_runs <tree> <label prefix>: the combined invariants; after a violation whose last state names failure
+  # bits, the same run without the invariants they name, until a run ends otherwise. inv_code is the last exit.
+  local d=$1 prefix=$2 left=${LEAVE_OUT:-} now bits l
+  for _ in 1 2 3 4 5 6; do
+    now=$(for n in ${inv//\/\\/}; do [[ " $left " == *" $n "* ]] || printf '%s /\\ ' "$n"; done)
+    l=$prefix.invariants${left:+-without-$(echo $left | tr ' ' '+')}
+    label=$l tlc "$d" inv_run 'INVARIANT q_inv' "q_inv == ${now% /\\ }"
+    inv_code=$?
+    [ "$inv_code" = 12 ] || return
+    bits=$(python3 - "$out/$l.txt" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+found = re.findall(r'failures \|-> (\{[^}]*\})', text)
+print(' '.join('idPoolNeverExhausted' if b == 'idPoolExhausted' else b for b in re.findall(r'"(\w+)"', found[-1])) if found else '')
+PY
+)
+    if [ -z "$bits" ]; then
+      echo "$l: the last state names no failure bit (a state-predicate invariant is violated)" | tee -a "$out/sweep.txt"
+      return
+    fi
+    echo "$l: violated $bits" | tee -a "$out/sweep.txt"
+    left="$left $bits"
+  done
+}
+
 case $kind in
   split)
     hb=$1 eb=$2
@@ -190,9 +216,8 @@ case $kind in
     rules=("pure val HOST_BUDGET = \\d+=>pure val HOST_BUDGET = $hb" "pure val ENV_BUDGET = \\d+=>pure val ENV_BUDGET = $eb"
       "BUDGET = \\d+\\)=>BUDGET = $((hb + eb)))")
     d=$(tree "$prefix" "" "${rules[@]}") || exit 92
-    label=$prefix.invariants tlc "$d" inv_run 'INVARIANT q_inv' "q_inv == $inv"
-    code=$?
-    if [ "$code" != 0 ] && [ "$code" != 12 ]; then
+    inv_runs "$d" "$prefix"
+    if [ "$inv_code" != 0 ] && [ "$inv_code" != 12 ]; then
       echo "$prefix: the invariant run did not finish; no temporal run" | tee -a "$out/sweep.txt"
     elif [ -z "${INVARIANTS_ONLY:-}" ]; then
       for prop in ${TEMPORAL:-$temporal}; do
@@ -210,7 +235,8 @@ case $kind in
         label=$prefix.case tlc "$d" case_run 'INVARIANT q_inv' 'q_inv == ~caseReached'
         continue
       fi
-      label=$prefix.invariants tlc "$d" inv_run 'INVARIANT q_inv' "q_inv == $inv"
+      inv_runs "$d" "$prefix"
+      [ -z "${INVARIANTS_ONLY:-}" ] || continue
       label=$prefix.case tlc "$d" case_run 'INVARIANT q_inv' 'q_inv == ~caseReached'
       case $cases in
         1|2) props=unknownEventuallyResolves faults=$unknown_faults ;;
@@ -231,7 +257,7 @@ case $kind in
   depth)
     for depth in "$@"; do
       d=$(tree "d$depth" "" "pure val DEPTH = \\d+=>pure val DEPTH = $depth") || exit 92
-      label=d$depth.invariants tlc "$d" inv_run 'INVARIANT q_inv' "q_inv == $inv"
+      inv_runs "$d" "d$depth"
     done
     ;;
 esac
