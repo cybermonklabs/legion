@@ -724,14 +724,14 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 }
 
 // ciAckOutcome is what the acknowledgement of a committed message ends: a give-up for a message the
-// intake will never apply, one parked poison or undecodable or refused for its subject, since the
-// replayer takes only the rows parked for a missing handler; an acknowledgement otherwise, of a
-// message applied, parked for a later build's handler to replay, or refused as a copy of one applied
-// or parked for a missing handler.
+// intake will never apply, one parked poison or undecodable, refused for its subject or refused as a
+// receipt it cannot place, since the replayer takes only the rows parked for a missing handler; an
+// acknowledgement otherwise, of a message applied, parked for a later build's handler to replay, or
+// refused as a copy of one applied or parked for a missing handler.
 func ciAckOutcome(result cievents.Result) eventline.AckOutcome {
 	switch {
 	case result.Parked == cievents.ParkedPoison, result.Parked == cievents.ParkedUndecodable,
-		result.Refused == cievents.RefusedSubject:
+		result.Refused == cievents.RefusedSubject, result.Refused == cievents.RefusedReceipt:
 		return eventline.AckGiveUp
 	}
 	return eventline.AckAck
