@@ -355,15 +355,15 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 }
 
 // RecountAfterAttestation updates the task's review decisions when a wait stops suppressing votes.
-func (e *Engine) RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error {
+func (e *Engine) RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin, rejoined bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	if recoveredJoin {
-		if !s.reviewRoundStands() {
-			return nil
-		}
+	if recoveredJoin && !s.reviewRoundStands() {
+		return nil
+	}
+	if recoveredJoin || rejoined {
 		// The new entry has not started. Recount on the join's scope so an App review of
 		// the previous entry cannot return between clearing the wait and raising the entry.
 		s.walk.Wait = record.StepWaitJoin

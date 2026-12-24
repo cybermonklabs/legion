@@ -47,7 +47,7 @@ type Engine interface {
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
 	StartReviewRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, rejoin bool) error
-	RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error
+	RecountAfterAttestation(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin, rejoined bool) error
 	HeadChecks(pr record.PullRequest) string
 	ProvenReview(run record.Run) string
 	TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (claim.Token, error)
