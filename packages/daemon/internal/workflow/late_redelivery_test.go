@@ -188,8 +188,6 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-// GitHub's submission time, then review ID, decides which review stands. Arrival order must not
-// undo an approval when an older request for changes is replayed.
 func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied

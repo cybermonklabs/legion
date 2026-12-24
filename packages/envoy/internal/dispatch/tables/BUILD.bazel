@@ -41,4 +41,5 @@ go_test(
         "//packages/envoy/testgo",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/tables/tables_test.tsv",
 )
