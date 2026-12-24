@@ -938,34 +938,31 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 	}
 }
 
-var tenfoldCountsSeed struct {
+var productionSeed struct {
 	sync.Mutex
-	corpus  issuelistseed.Corpus
-	private issuelistseed.ProjectSize
+	corpus     issuelistseed.Corpus
+	counts     issueListCounts
+	corpusFile []byte
 }
 
-var tenfoldCountsTemplate = storetest.Filled{Key: "loadtest.tenfold-counts", Fill: func(ctx context.Context, database *store.Store) error {
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
+var productionTemplate = storetest.Filled{Key: "loadtest.production", Fill: func(ctx context.Context, database *store.Store) error {
+	dir, err := os.MkdirTemp("", "loadtest-production-")
 	if err != nil {
 		return err
 	}
-	if err := issuelistseed.WriteLargestProjectReader(ctx, database.Pool, corpus); err != nil {
-		return err
-	}
-	if _, err := writeRestrictedReader(ctx, database.Pool, corpus); err != nil {
-		return err
-	}
-	private, err := writePrivateProject(ctx, database.Pool, corpus)
+	defer os.RemoveAll(dir)
+	out := filepath.Join(dir, issueListCorpusFileName)
+	corpus, counts, err := seedIssueLists(ctx, database.Pool, issuelistseed.Production, out)
 	if err != nil {
 		return err
 	}
-	corpus.PrivateProject = private.Key
-	if corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
+	file, err := os.ReadFile(out)
+	if err != nil {
 		return err
 	}
-	tenfoldCountsSeed.Lock()
-	defer tenfoldCountsSeed.Unlock()
-	tenfoldCountsSeed.corpus, tenfoldCountsSeed.private = corpus, private
+	productionSeed.Lock()
+	defer productionSeed.Unlock()
+	productionSeed.corpus, productionSeed.counts, productionSeed.corpusFile = corpus, counts, file
 	return nil
 }}
 
@@ -1011,10 +1008,24 @@ var tenfoldCountsTemplate = storetest.Filled{Key: "loadtest.tenfold-counts", Fil
 // first-hand, since they read the listener's roster.
 func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	ctx := context.Background()
-	db := storetest.OpenFilled(t, tenfoldCountsTemplate)
-	tenfoldCountsSeed.Lock()
-	corpus, private := tenfoldCountsSeed.corpus, tenfoldCountsSeed.private
-	tenfoldCountsSeed.Unlock()
+	db := storetest.OpenFilled(t, productionTemplate)
+	productionSeed.Lock()
+	corpus := productionSeed.corpus
+	productionSeed.Unlock()
+	if err := issuelistseed.WriteLargestProjectReader(ctx, db.Pool, corpus); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeRestrictedReader(ctx, db.Pool, corpus); err != nil {
+		t.Fatal(err)
+	}
+	private, err := writePrivateProject(ctx, db.Pool, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corpus.PrivateProject = private.Key
+	if corpus, err = issuelistseed.WriteBoard(ctx, db.Pool, corpus); err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("the private project: %s, %d issues (%d open); the board: %d open asks, %d read marks", private.Key, private.Issues, private.Open, corpus.OpenAsks, corpus.ReadMarks)
 	values := v2TenfoldCountValues(t, corpus)
 	type rowQuerier interface {
@@ -1848,7 +1859,8 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 }
 
 // TestTheIssueListSeedWritesProductionsShape seeds the issue list's corpus as `loadgen
-// seed-issue-lists` seeds it (seedIssueLists, issuelistseed.Production) and reads its counts back
+// seed-issue-lists` seeds it (seedIssueLists, issuelistseed.Production, once for the binary in
+// productionTemplate) and reads its counts back
 // as the command does: production's 25 projects at their counts, 5,012 of 17,502 issues open, the
 // largest project of 7,558 issues, 869 issues below the subtree's root (the root not counted), the
 // deepest issue 6 levels below its root, and the four largest priorities' lists and open counts;
@@ -1857,10 +1869,12 @@ func startIssueListDispatch(t *testing.T, databaseURL string) string {
 // an issue takes 1,100 to 1,350 bytes, production's 1,250 or so.
 func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	ctx := context.Background()
-	db := storetest.Open(t)
+	db := storetest.OpenFilled(t, productionTemplate)
+	productionSeed.Lock()
+	corpus, counts, file := productionSeed.corpus, productionSeed.counts, productionSeed.corpusFile
+	productionSeed.Unlock()
 	out := filepath.Join(t.TempDir(), issueListCorpusFileName)
-	corpus, counts, err := seedIssueLists(ctx, db.Pool, issuelistseed.Production, out)
-	if err != nil {
+	if err := os.WriteFile(out, file, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, line := range counts.lines(corpus) {
