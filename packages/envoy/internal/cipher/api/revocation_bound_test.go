@@ -113,24 +113,21 @@ type presentation struct {
 }
 
 //nolint:paralleltest // it measures the ten-second wall-clock bound of a revocation, which the load of the package's parallel tests could push past.
-func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead(t *testing.T) {
-	lastAcceptedWithinTenSecondsWithCipherAhead(t, 0)
+func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveAtOnce(t *testing.T) {
+	revokedTokenIsLastAcceptedWithinTenSeconds(t, 0)
 }
 
 //nolint:paralleltest // it measures the ten-second wall-clock bound of a revocation, which the load of the package's parallel tests could push past.
-func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherAheadAndAnswersThreeSecondsLate(t *testing.T) {
-	lastAcceptedWithinTenSecondsWithCipherAhead(t, 3*time.Second)
+func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveThreeSecondsLate(t *testing.T) {
+	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second)
 }
 
 //nolint:paralleltest // it measures the ten-second wall-clock bound of a revocation, which the load of the package's parallel tests could push past.
-func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherAheadAndAnswersFourPointNineSecondsLate(t *testing.T) {
-	lastAcceptedWithinTenSecondsWithCipherAhead(t, 4900*time.Millisecond)
+func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900MillisecondsLate(t *testing.T) {
+	revokedTokenIsLastAcceptedWithinTenSeconds(t, 4900*time.Millisecond)
 }
 
-// lastAcceptedWithinTenSecondsWithCipherAhead is one row of the ten-second bound: the replica's
-// introspection clock runs a second ahead, and each answer reaches the holder delay after the
-// broker gave it. Each row is a test of its own, so that each stays inside the case cap.
-func lastAcceptedWithinTenSecondsWithCipherAhead(t *testing.T, delay time.Duration) {
+func revokedTokenIsLastAcceptedWithinTenSeconds(t *testing.T, delay time.Duration) {
 	b := newHoldBroker(t)
 	access, gate := secondGate(b.testServer, b.dispatch.URL, &brokerAccount{bearer: b.dispatch.Token})
 	second := b.replica(t, func(c *oauth.Config) {
