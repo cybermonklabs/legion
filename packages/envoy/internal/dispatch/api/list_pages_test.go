@@ -45,6 +45,29 @@ var (
 	rosterTemplate    = &seededTemplate{key: "the agents rows' roster corpus (rosterSizes)", sizes: rosterSizes}
 )
 
+var listPagesTests = []string{
+	"TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost",
+	"TestEveryV2ListPageWalkAnswersTheWholeListOnce",
+	"TestTheRowsReadMeasureCountsRowsAFilterDiscarded",
+	"TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand",
+	"TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount",
+	"TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex",
+	"TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats",
+	"TestTheV2CommentPageReadsAtMostItsPageOfRows",
+	"TestTheV2MarksPageReadsAtMostItsPageOfRows",
+}
+
+const templateVacuums = 10
+
+const listPagesTemplateBeforeTests = "DISPATCH_TEST_LIST_PAGES_TEMPLATE_BEFORE_TESTS"
+
+func listPagesFrom(beforeTests string) []storetest.From {
+	if beforeTests == "" {
+		return nil
+	}
+	return []storetest.From{{Key: listPagesTemplate.key, Migrate: listPagesTemplate.build}}
+}
+
 func rosterSizes() listseed.Sizes {
 	few := listseed.Person{Threads: 4, ThreadSessions: 2, IssueMarks: 2, DocumentMarks: 2, ThreadMarks: 2, MessageMarks: 1, AskMarks: 2}
 	return listseed.Sizes{
@@ -55,13 +78,16 @@ func rosterSizes() listseed.Sizes {
 
 func (s *seededTemplate) open(t *testing.T) (*store.Store, listseed.Corpus) {
 	t.Helper()
-	database := storetest.OpenFrom(t, s.key, func(databaseURL string) error { return s.build(t, databaseURL) })
+	if name, _, _ := strings.Cut(t.Name(), "/"); s == listPagesTemplate && !slices.Contains(listPagesTests, name) {
+		t.Fatalf("%s opens %s, which TestMain makes before the tests in api_access_cases_test, whose -test.run names LIST_PAGES (BUILD.bazel): add %s to listPagesTests and LIST_PAGES", name, s.key, name)
+	}
+	database := storetest.OpenFrom(t, s.key, s.build)
 	t.Logf("%s: listseed.Seed took %v and its %d vacuums (analyze) %v in the template this database is a clone of",
 		s.key, s.seeded.Round(time.Millisecond), s.vacuums, s.vacuumed.Round(time.Millisecond))
 	return database, s.corpus
 }
 
-func (s *seededTemplate) build(t testing.TB, databaseURL string) error {
+func (s *seededTemplate) build(databaseURL string) error {
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -91,20 +117,25 @@ func (s *seededTemplate) build(t testing.TB, databaseURL string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the template's log flush: %w", err)
 	}
-	testwait.Until(t, "every page of the template's tables all-visible", func() (string, bool) {
+	for {
 		s.vacuums++
 		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on)`); err != nil {
-			t.Fatalf("vacuum the template: %v", err)
+			return fmt.Errorf("vacuum the template: %w", err)
 		}
 		var unmarked string
 		if err := database.Pool.QueryRow(ctx, `
 			select coalesce(string_agg(relname || ' ' || relallvisible || '/' || relpages, ', ' order by relname), '')
 			from pg_class
 			where relnamespace = 'public'::regnamespace and relkind = 'r' and relallvisible < relpages`).Scan(&unmarked); err != nil {
-			t.Fatalf("read the template's pages that are not all-visible: %v", err)
+			return fmt.Errorf("read the template's pages that are not all-visible: %w", err)
 		}
-		return "pages all-visible of the tables that have others: " + unmarked, unmarked == ""
-	})
+		if unmarked == "" {
+			break
+		}
+		if s.vacuums == templateVacuums {
+			return fmt.Errorf("after %d vacuums the template's tables still hold pages that are not all-visible: %s", s.vacuums, unmarked)
+		}
+	}
 	s.vacuumed = time.Since(began)
 	s.corpus = corpus
 	return nil

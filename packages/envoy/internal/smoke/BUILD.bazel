@@ -20,6 +20,7 @@ go_test(
         "rdsbundle_test.go",
     ],
     args = ["-test.v"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/smoke/smoke_test.tsv",
     data = [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy:smoke_image_notices",  # keep
