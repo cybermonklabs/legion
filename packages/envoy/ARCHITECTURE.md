@@ -77,7 +77,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
-- Dispatch sends each `controller.feed` copy only to the project's controller role. It publishes no copy on an owner topic, issue route or follower's subject.
+- Dispatch sends each `controller.feed` copy only to the project's controller role.
+  It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
   Each project's feeds use a separate batch prefix from its ordinary events, so a vacancy cannot hold up those events.
   A new claim wakes that project's pending feeds; timed retries still run if the claim wake is missed.
