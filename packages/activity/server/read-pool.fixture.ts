@@ -1,12 +1,21 @@
 import { Database } from "bun:sqlite";
-import { readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { createHandler, defineRoute, type Route, routeRunner } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 
-export type FixtureConfig = { directory: string; startupMs?: number; database?: string };
+/**
+ * `gate`: a reader waits until this file exists before it loads, so a test can hold a restarted
+ * worker for as long as it needs instead of racing its start.
+ */
+export type FixtureConfig = {
+  directory: string;
+  startupMs?: number;
+  database?: string;
+  gate?: string;
+};
 
 const echoSchema = z.strictObject({ changeAt: z.iso.datetime() });
 
@@ -124,6 +133,7 @@ if (import.meta.main) {
   const [mode, raw] = process.argv.slice(2);
   const config: FixtureConfig = JSON.parse(raw ?? "{}");
   if (mode === "read") {
+    while (config.gate !== undefined && !existsSync(config.gate)) await Bun.sleep(10);
     block(config.startupMs ?? 0);
     serveReads(fixtureRoutes(config));
   } else {

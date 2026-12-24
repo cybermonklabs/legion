@@ -184,13 +184,15 @@ test("main routes that fail to build stop the start before any read worker start
   expect(workers).toEqual([]);
 }, 20_000);
 
-async function recordedPool(size: number, config: FixtureConfig) {
+// `restartGate`: workers started after the first `size + 1` wait for this file before they load.
+async function recordedPool(size: number, config: FixtureConfig, restartGate?: string) {
   const spawn = fixtureReader(config);
+  const restart = fixtureReader({ ...config, gate: restartGate });
   const spawned: Bun.Subprocess[] = [];
   const pool = await startReadPool({
     size,
     spawn(receive) {
-      const reader = spawn(receive);
+      const reader = (spawned.length > size && restartGate ? restart : spawn)(receive);
       spawned.push(reader);
       return reader;
     },
@@ -315,14 +317,20 @@ test("a worker that keeps stopping before it loads starts again after a doubling
 }, 20_000);
 
 test("a worker that cannot load the read model at start leaves the others serving, with degraded health until its restart loads", async () => {
-  const fixture = fixtureReader({ directory: temp() });
-  let first = true;
+  const directory = temp();
+  const release = join(directory, "release");
+  const fixture = fixtureReader({ directory });
+  // The restart waits for `release`, so the health check reads the degraded state however long
+  // the first worker takes to load on a busy machine.
+  const restart = fixtureReader({ directory, gate: release });
+  let spawns = 0;
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   const pool = await startReadPool({
     size: 1,
     spawn(receive) {
-      if (!first) return fixture(receive);
-      first = false;
+      spawns++;
+      if (spawns === 2) return fixture(receive);
+      if (spawns > 2) return restart(receive);
       return Bun.spawn({
         cmd: [process.execPath, "-e", "process.exit(3)"],
         stdio: ["ignore", "ignore", "ignore"],
@@ -346,6 +354,7 @@ test("a worker that cannot load the read model at start leaves the others servin
           "1 of 2 read workers have loaded the read model. The service is starting the others again.",
       },
     ]);
+    await Bun.write(release, "");
     await until("the restarted worker to load", () => pool.health().state === "ready");
     const ready = await handle(new Request("http://localhost/healthz"));
     expect([ready.status, await ready.json()]).toEqual([200, { state: "ready" }]);
@@ -386,7 +395,10 @@ test("a request whose worker stops gets 503 with Retry-After, and the next reque
 }, 20_000);
 
 test("health is unavailable with Retry-After while no worker has loaded the read model", async () => {
-  const { pool, spawned } = await recordedPool(1, { directory: temp(), startupMs: 1_000 });
+  const directory = temp();
+  const release = join(directory, "release");
+  // The restarted workers wait for `release`, so no worker is loaded however long the check takes.
+  const { pool, spawned } = await recordedPool(1, { directory }, release);
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   try {
     const handle = createHandler(pool, { health: () => pool.health() });
@@ -402,6 +414,7 @@ test("health is unavailable with Retry-After while no worker has loaded the read
         detail: "No read worker has loaded the read model. The service is starting them again.",
       },
     ]);
+    await Bun.write(release, "");
     await until("a restarted worker to load", () => pool.health().state !== "unavailable");
   } finally {
     errors.mockRestore();
@@ -599,22 +612,26 @@ test("the service answers surface reads from read worker processes it starts fro
 
 test("a read worker that cannot open the read model leaves the service serving, with degraded health until it loads", async () => {
   const directory = temp();
-  const failedOnce = join(directory, "failed-once");
+  const release = join(directory, "release");
   const entryPath = join(await entries(), "entry.ts");
-  // The first read worker to start stops as one that cannot open the read model does.
+  // serviceSettings starts two read workers. The first to start stops as one that cannot open the
+  // read model does; its restart waits for `release`, so the health check reads the degraded
+  // state however long the starts take on a busy machine.
   await Bun.write(
     entryPath,
-    `import { openSync } from "node:fs";
+    `import { existsSync, openSync } from "node:fs";
 import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
 import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
 if (process.argv[2] === "--read") {
-  let first = true;
-  try {
-    openSync(${JSON.stringify(failedOnce)}, "wx");
-  } catch {
-    first = false;
+  let start = 1;
+  for (;; start++) {
+    try {
+      openSync(${JSON.stringify(join(directory, "start-"))} + start, "wx");
+      break;
+    } catch {}
   }
-  if (first) process.exit(3);
+  if (start === 1) process.exit(3);
+  if (start > 2) while (!existsSync(${JSON.stringify(release)})) await Bun.sleep(10);
 }
 await runService({ ...(await serviceEntry()), path: import.meta.path });
 `
@@ -628,10 +645,12 @@ await runService({ ...(await serviceEntry()), path: import.meta.path });
     }
     const health = await service.get("/healthz");
     expect([health.status, (await health.json()).state]).toEqual([200, "degraded"]);
+    await Bun.write(release, "");
     await until(
       "the restarted worker to load",
       async () => (await (await service.get("/healthz")).json()).state === "ready"
     );
+    expect(readdirSync(directory).filter((name) => name.startsWith("start-"))).toHaveLength(3);
   } finally {
     errors.mockRestore();
     await service.stop();
