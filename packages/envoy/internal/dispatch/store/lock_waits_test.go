@@ -261,11 +261,14 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 // holds, and the role's default would end that parse. The holder here takes its table in access
 // exclusive mode and keeps it lockWaitPastTheDefault past the waiter's queuing, under a role default
 // of lockWaitRoleDefault. Each row's lock, or the owner lock's guarded read, names that table in a
-// text no connection has prepared, the text of that row alone: ExecLockWait; two lock waits of one
-// write phase with a read of the bound in force between them, which reads the default; a raw batch's
+// text no connection has prepared, the text of that row alone: ExecLockWait; a LockBatch's
 // QueueLockWait sent through SendBatch; ExecSessionLockWait on a connection that holds no
 // transaction; and LockOwnerAndRead, whose owner lock never waits on a parse, so its read's prepare
 // is what waits. Each wait answers nil, and the bound in force afterwards is the role's default.
+// Two lock waits of one write phase each name a table of their own, which a holder of their own
+// holds, with a read of the bound in force between them, which reads the default: the second
+// lock's prepare queues behind its holder only once the first lock holds its row, so it waits
+// under the second lift, and once the wait answers the waiter holds both rows.
 //
 //nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
@@ -275,8 +278,10 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
 		t.Fatalf("read the test's database: %v", err)
 	}
-	if _, err := s.Pool.Exec(ctx, `create table lock_wait_prepare (id int primary key); insert into lock_wait_prepare values (1)`); err != nil {
-		t.Fatalf("create the table the holder locks: %v", err)
+	if _, err := s.Pool.Exec(ctx, `
+		create table lock_wait_prepare (id int primary key); insert into lock_wait_prepare values (1);
+		create table lock_wait_prepare_second (id int primary key); insert into lock_wait_prepare_second values (1)`); err != nil {
+		t.Fatalf("create the tables the holders lock: %v", err)
 	}
 	if _, err := s.Pool.Exec(ctx, testdb.WithRoleStatementTimeout(name, lockWaitRoleDefault)); err != nil {
 		t.Fatalf("give the role a default statement_timeout of %s: %v", lockWaitRoleDefault, err)
@@ -300,6 +305,14 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 		_, err := tx.Exec(ctx, `lock table lock_wait_prepare in access exclusive mode`)
 		return err
 	}
+	rowLocked := func(t *testing.T, table string) bool {
+		t.Helper()
+		var free int
+		if err := s.Pool.QueryRow(ctx, `select count(*) from (select from `+table+` where id = 1 for share skip locked) as free`).Scan(&free); err != nil {
+			t.Fatalf("read whether a transaction holds the row of %s: %v", table, err)
+		}
+		return free == 0
+	}
 	for _, row := range []struct {
 		name string
 		wait func(context.Context, pgx.Tx) error
@@ -307,23 +320,8 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 		{name: "ExecLockWait", wait: func(ctx context.Context, tx pgx.Tx) error {
 			return ExecLockWait(ctx, tx, `select 1 from lock_wait_prepare where id = $1 for no key update`, 1)
 		}},
-		{name: "two lock waits of a write phase (WriteBatch.QueueLockWait)", wait: func(ctx context.Context, tx pgx.Tx) error {
-			var between int64
-			if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
-				b.QueueLockWait("take the first lock", `select 1 from lock_wait_prepare as first_wait where id = $1 for no key update`, 1)
-				b.Queue("read the bound in force", boundInForce).QueryRow(func(row pgx.Row) error { return row.Scan(&between) })
-				b.QueueLockWait("take the second lock", `select 1 from lock_wait_prepare as second_wait where id = $1 for no key update`, 1)
-				return nil
-			}); err != nil {
-				return err
-			}
-			if got := time.Duration(between) * time.Millisecond; got != lockWaitRoleDefault {
-				return fmt.Errorf("the statement between the two lock waits ran under statement_timeout %s, want the role's default %s back", got, lockWaitRoleDefault)
-			}
-			return nil
-		}},
-		{name: "a raw batch's lock wait (QueueLockWait, SendBatch)", wait: func(ctx context.Context, tx pgx.Tx) error {
-			batch := &pgx.Batch{}
+		{name: "a lock batch's lock wait (QueueLockWait, SendBatch)", wait: func(ctx context.Context, tx pgx.Tx) error {
+			batch := &LockBatch{}
 			QueueLockWait(batch, "take the queued lock", `select 1 from lock_wait_prepare as queued_wait where id = $1 for no key update`, 1)
 			return SendBatch(ctx, tx, batch)
 		}},
@@ -383,6 +381,64 @@ func TestALockWaitsPrepareRunsUnderItsLift(t *testing.T) {
 			t.Fatalf("statement_timeout = %s on the session after the wait, want the role's default %s: the lift outlived the wait", after, lockWaitRoleDefault)
 		}
 	})
+	t.Run("two lock waits of a write phase (WriteBatch.QueueLockWait)", func(t *testing.T) {
+		holdingFirst, holdingSecond, waiting := lockWaitConnection(t, slow), lockWaitConnection(t, slow), lockWaitConnection(t, slow)
+		for _, holding := range []*pgxpool.Conn{holdingFirst, holdingSecond} {
+			testdb.Warm(t, holding, func(_ context.Context, tx pgx.Tx) error {
+				lockWaitQueued(t, tx, 0)
+				return nil
+			})
+		}
+		testdb.Warm(t, waiting, warmHelpers)
+		first := beginLockWaitSide(t, holdingFirst, "hold the first table")
+		if err := holdTable(ctx, first); err != nil {
+			t.Fatalf("hold the first table: %v", err)
+		}
+		second := beginLockWaitSide(t, holdingSecond, "hold the second table")
+		if _, err := second.Exec(ctx, `lock table lock_wait_prepare_second in access exclusive mode`); err != nil {
+			t.Fatalf("hold the second table: %v", err)
+		}
+		waiter := beginLockWaitSide(t, waiting, "wait")
+		if before := lockWaitTimeoutIn(t, waiter); before != lockWaitRoleDefault {
+			t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
+		}
+		var between int64
+		waited := make(chan error, 1)
+		go func() {
+			waited <- RunWrite(ctx, waiter, func(b *WriteBatch) error {
+				b.QueueLockWait("take the first lock", `select 1 from lock_wait_prepare as first_wait where id = $1 for no key update`, 1)
+				b.Queue("read the bound in force", boundInForce).QueryRow(func(row pgx.Row) error { return row.Scan(&between) })
+				b.QueueLockWait("take the second lock", `select 1 from lock_wait_prepare_second as second_wait where id = $1 for no key update`, 1)
+				return nil
+			})
+		}()
+		pid := waiter.Conn().PgConn().PID()
+		releasePastTheDefault(t, first, pid, waited)
+		testwait.Until(t, "the waiter to queue behind the second held table", func() (bool, bool) {
+			select {
+			case err := <-waited:
+				t.Fatalf("the wait answered %v before it queued behind the second held table", err)
+			default:
+			}
+			queued := lockWaitQueued(t, second, pid)
+			return queued, queued
+		})
+		if !rowLocked(t, "lock_wait_prepare") {
+			t.Fatal("the waiter queued behind the second table before its first lock held the first table's row: the second lock was prepared in the first lock's part, before the second lift ran")
+		}
+		waitPastTheDefault(t, second, pid, waited)
+		if got := time.Duration(between) * time.Millisecond; got != lockWaitRoleDefault {
+			t.Fatalf("the statement between the two lock waits ran under statement_timeout %s, want the role's default %s back", got, lockWaitRoleDefault)
+		}
+		for _, table := range []string{"lock_wait_prepare", "lock_wait_prepare_second"} {
+			if !rowLocked(t, table) {
+				t.Fatalf("no transaction holds the row of %s after the wait answered, want the waiter's lock on it", table)
+			}
+		}
+		if after := lockWaitTimeoutIn(t, waiter); after != lockWaitRoleDefault {
+			t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the %s in force before it back", after, lockWaitRoleDefault)
+		}
+	})
 }
 
 func beginLockWaitSide(t *testing.T, connection *pgxpool.Conn, side string) pgx.Tx {
@@ -397,6 +453,15 @@ func beginLockWaitSide(t *testing.T, connection *pgxpool.Conn, side string) pgx.
 
 func waitPastTheDefault(t *testing.T, holder pgx.Tx, pid uint32, waited <-chan error) {
 	t.Helper()
+	releasePastTheDefault(t, holder, pid, waited)
+	if err := testwait.Receive(t, "the wait to answer once the table was let go", waited); err != nil {
+		t.Fatalf("the wait answered %v after waiting %s past the role's default of %s, want nil: its prepare ran under the role's default, not its lift",
+			err, lockWaitPastTheDefault, lockWaitRoleDefault)
+	}
+}
+
+func releasePastTheDefault(t *testing.T, holder pgx.Tx, pid uint32, waited <-chan error) {
+	t.Helper()
 	testwait.Until(t, "the waiter to queue behind the held table", func() (bool, bool) {
 		select {
 		case err := <-waited:
@@ -409,10 +474,6 @@ func waitPastTheDefault(t *testing.T, holder pgx.Tx, pid uint32, waited <-chan e
 	testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
 	if err := holder.Commit(context.Background()); err != nil {
 		t.Fatalf("let the table go: %v", err)
-	}
-	if err := testwait.Receive(t, "the wait to answer once the table was let go", waited); err != nil {
-		t.Fatalf("the wait answered %v after waiting %s past the role's default of %s, want nil: its prepare ran under the role's default, not its lift",
-			err, lockWaitPastTheDefault, lockWaitRoleDefault)
 	}
 }
 

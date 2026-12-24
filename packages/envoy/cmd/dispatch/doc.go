@@ -598,10 +598,10 @@
 // lifts only the session's default statement_timeout, for that statement alone. It keeps a bound
 // that its transaction set of its own, and gives the bound in force before it back after it
 // (store.LiftDefaultStatementTimeout, store.ExecLockWait, store.ExecLockWaitTag,
-// store.QueueLockWait with store.SendBatch, store.WriteBatch.QueueLockWait, and
-// store.ExecSessionLockWait for a session-level lock). The holder may rightly hold the lock past
-// the default: a block-index pass over a large document holds its owner's lock for tens of
-// seconds.
+// store.QueueLockWait on a store.LockBatch, whose only send is store.SendBatch,
+// store.WriteBatch.QueueLockWait, and store.ExecSessionLockWait for a session-level lock). The
+// holder may rightly hold the lock past the default: a block-index pass over a large document holds
+// its owner's lock for tens of seconds.
 //
 // The lift runs before the lock is prepared. pgx prepares each statement new to a connection in a
 // round trip of its own before the batch that holds it runs, and the prepare of a statement that
@@ -752,13 +752,9 @@
 //     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
 //     comment: the analyzer requires select or perform beside those clauses, matches only literal
 //     owner_lock modes, and does not strip SQL comments from Go strings.
-//   - A lock in a file whose build constraints leave it out of the default build and of every tag
-//     set that the vets compile, on linux and on darwin_arm64 (code_rules_vet and go_vet_linux, and
-//     go_vet_darwin): no vetted compile of the package holds that file.
-//   - A batch that queues a lock wait (store.QueueLockWait) and goes out through the transaction's
-//     own SendBatch rather than store.SendBatch: the analyzer checks the call that carries the
-//     lock, not the send, so the lock is prepared under the default where nothing ends a part after
-//     its lift.
+//   - A lock in a file whose build constraints leave it out of the default build, which go_vet_linux
+//     vets, and of every tag set that code_rules_vet vets on linux and go_vet_darwin on
+//     darwin_arm64: no vetted compile of the package holds that file.
 //   - A lock-only function in a schema other than public or none, or with a double-quoted name or
 //     a $ in its name: the migration scan reads only unquoted names in schema public or with no
 //     schema.
@@ -840,8 +836,9 @@
 //	time=2026-10-25T05:56:00.003Z level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
 //
 // minute is the minute's start. caller_kind and caller are the caller as charged. db_ms is the
-// caller's time in that minute. share is that time over process_db_ms, the process's time, to three
-// places. A caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
+// caller's time in that minute and process_db_ms the process's, each cut to the millisecond. share
+// is the caller's time over the process's, divided before the cut and rounded to three places. A
+// caller at exactly a tenth is not logged, and a minute with no charge logs nothing.
 //
 // The ledger holds the current minute and the one before. When a boundary passed while the process
 // could not run, each held minute that has ended is logged once, oldest first. A stopping process

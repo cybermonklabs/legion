@@ -72,10 +72,8 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 	if reindexed != nil {
 		t.Fatalf("the re-index failed: %v", reindexed)
 	}
-	// The write phase's state lock (queueStateLock) follows writes it queued, and store.WriteBatch.Send
-	// sends each lock wait's lift in a part of its own, so the write batch takes one round trip more.
-	const lockWaitsAfterWrites = 1
-	shape := xidwindowtest.XidWindowOf(xidwindowtest.XidBatchedWindow.Statements+lockWaitsAfterWrites,
+	const stateLockWaitsAfterWrites = 1
+	shape := xidwindowtest.XidWindowOf(xidwindowtest.XidBatchedWindow.Statements+stateLockWaitsAfterWrites,
 		"the write phase's batch, in one more round trip for each lock wait after its writes, and its COMMIT")
 	xidwindowtest.AssertXidWindows(t, report, shape)
 	if len(report.Windows) != 1 {

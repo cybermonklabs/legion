@@ -314,7 +314,7 @@ func (r *seedRun) writeLegionObservations(ctx context.Context, project string) e
 }
 
 func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	legion.QueueLockObservations(batch)
 	if err := store.SendBatch(ctx, tx, batch); err != nil {
 		return err

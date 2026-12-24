@@ -30,7 +30,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
 	}
 	changes := func(ctx context.Context, tx pgx.Tx) error {
-		batch := &pgx.Batch{}
+		batch := &store.LockBatch{}
 		queueLockChanges(batch)
 		return store.SendBatch(ctx, tx, batch)
 	}

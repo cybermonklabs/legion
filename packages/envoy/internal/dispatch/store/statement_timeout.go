@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
@@ -148,8 +149,8 @@ func ExecLockWait(ctx context.Context, tx pgx.Tx, sql string, args ...any) error
 // ExecLockWaitTag is ExecLockWait answering the lock's command tag, for a caller that reads how
 // many rows the lock took (RowsAffected), in the same two round trips.
 func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.CommandTag, error) {
-	batch := &pgx.Batch{}
-	restore := queueLiftDefaultStatementTimeout(batch)
+	batch := &LockBatch{}
+	restore := queueLiftDefaultStatementTimeout(&batch.batch)
 	var tag pgconn.CommandTag
 	batch.Queue(sql, args...).Exec(func(answered pgconn.CommandTag) error {
 		tag = answered
@@ -162,17 +163,34 @@ func ExecLockWaitTag(ctx context.Context, tx pgx.Tx, sql string, args ...any) (p
 	return tag, nil
 }
 
+// LockBatch is a batch that queues lock waits (QueueLockWait) beside other statements. Its only
+// send is SendBatch, which ends a part after each lock wait's lift: pgx prepares each statement of
+// a batch it sends whole before the batch runs, so the lift would not yet be in force while a lock
+// that names a table is prepared.
+type LockBatch struct {
+	batch pgx.Batch
+}
+
+// Queue queues sql with args on b, as pgx.Batch.Queue does.
+func (b *LockBatch) Queue(sql string, args ...any) *pgx.QueuedQuery {
+	return b.batch.Queue(sql, args...)
+}
+
+// QueueExec queues sql with args on b, as QueueExec queues it on a pgx.Batch.
+func (b *LockBatch) QueueExec(what, sql string, args ...any) {
+	QueueExec(&b.batch, what, sql, args...)
+}
+
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
 // take a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what
-// names the statement in its failure, which an empty what leaves as Postgres answered it. b goes
-// out through SendBatch.
-func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
-	restore := queueLiftDefaultStatementTimeout(b)
+// names the statement in its failure, which an empty what leaves as Postgres answered it.
+func QueueLockWait(b *LockBatch, what, sql string, args ...any) {
+	restore := queueLiftDefaultStatementTimeout(&b.batch)
 	if what == "" {
 		b.Queue(sql, args...)
 	} else {
-		QueueExec(b, what, sql, args...)
+		b.QueueExec(what, sql, args...)
 	}
 	restore()
 }
@@ -184,8 +202,8 @@ func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
 // or `lock table` holds as its run does; the lift, transaction-local, is in force for the part
 // after its own. A statement queued after a lock wait's restore, in the lock's part, is prepared
 // under the lift too and runs under the restored bound.
-func SendBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
-	queued := b.QueuedQueries
+func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
+	queued := b.batch.QueuedQueries
 	for start := 0; start < len(queued); {
 		end, _ := partEnd(start, len(queued), math.MaxInt, func(int) (int, error) { return 0, nil }, liftEnds(queued))
 		if err := tx.SendBatch(ctx, &pgx.Batch{QueuedQueries: queued[start:end]}).Close(); err != nil {
@@ -220,7 +238,10 @@ func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, ar
 	if status := conn.Conn().PgConn().TxStatus(); status != 'I' {
 		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
 	}
-	if _, err := conn.Exec(ctx, LiftDefaultStatementTimeout+"; "+sql, append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...); err != nil {
+	_, err := conn.Exec(ctx, LiftDefaultStatementTimeout+"; "+sql, append([]any{pgx.QueryExecModeSimpleProtocol}, args...)...)
+	// The request's timer counts this one message as one statement, and it carries two.
+	accesslog.TimingOf(ctx).AddDatabase(0, 1)
+	if err != nil {
 		return closeSession(conn, err)
 	}
 	return nil

@@ -2651,11 +2651,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 				Scopes:        actScopes(authenticated.Credential),
 			}
 		}
-		noted := actor.ID
-		if credential := authenticated.Credential; credential != nil && credential.Delegated {
-			noted = credential.ActingSession
-		}
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+		accesslog.Note(r.Context(), accesslog.KindSession, notedSession(actor.ID, authenticated.Credential))
 		return actor, nil
 	}
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {

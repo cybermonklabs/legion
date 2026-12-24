@@ -365,9 +365,9 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 		return fmt.Errorf("move the later roots under %s: %w", root, err)
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
+		batch := &store.LockBatch{}
 		legion.QueueLockObservations(batch)
-		store.QueueExec(batch, "write the tree of the later roots the sampler saw", `
+		batch.QueueExec("write the tree of the later roots the sampler saw", `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select project_key, key, $1, to_jsonb($2::text), created_at
 			from issues
@@ -1345,9 +1345,9 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// loaded into a serving database lands beside the Legion state intake's writes, and the Legion
 	// facts consumer pages the table by id.
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
+		batch := &store.LockBatch{}
 		legion.QueueLockObservations(batch)
-		store.QueueExec(batch, "write the observations of "+s.spec.Project, `
+		batch.QueueExec("write the observations of "+s.spec.Project, `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select $1, issue, field, value::jsonb, at
 			from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[])

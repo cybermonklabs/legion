@@ -65,17 +65,14 @@
 // (pg_advisory_xact_lock(…))` or `table t for update`), an `owner_lock` call whose mode is not a
 // literal `'exclusive'` or `'shared'`, or a lock in a Go string literal broken by a SQL comment is
 // missed because the rule requires `select` or `perform` beside those clauses, matches only literal
-// `owner_lock` modes, and does not strip SQL comments from Go strings. A batch that queues a lock
-// wait (store.QueueLockWait) and goes out through its transaction's own SendBatch rather than
-// store.SendBatch is missed, since the rule checks the call that carries the lock and not the
-// send. The rule runs in nogo beside each non-race compile of a package (//bazel/go:nogo,
-// internal/lint/analyzers.bzl), and the vets read its findings: code_rules_vet and go_vet_linux
-// under each linux tag set the module's build constraints derive, and go_vet_darwin under each of
-// them on darwin_arm64 (packages/envoy/BUILD.bazel). A lock in a file whose build constraints
-// leave it out of the default build and of every tag set that the vets compile, on linux and on
-// darwin_arm64, is missed: no vetted compile of the package holds that file. The migrations' own
-// forms beyond the scan are LockFunctionsIn's (cmd/dispatch/doc.go lists them): the server's
-// migrations hold one of them, priority_members_lock_shared()
+// `owner_lock` modes, and does not strip SQL comments from Go strings. The rule runs in nogo beside
+// each non-race compile of a package (//bazel/go:nogo, internal/lint/analyzers.bzl), and the vets
+// read its findings: go_vet_linux in the default build, code_rules_vet under each linux tag set the
+// module's build constraints derive, and go_vet_darwin under each of those tag sets on darwin_arm64
+// (packages/envoy/BUILD.bazel). A lock in a file whose build constraints leave it out of the default
+// build and of each of those tag sets is missed: no vetted compile of the package holds that file.
+// The migrations' own forms beyond the scan are LockFunctionsIn's (cmd/dispatch/doc.go lists them):
+// the server's migrations hold one of them, priority_members_lock_shared()
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds

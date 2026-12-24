@@ -257,12 +257,15 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = serviceLoginPrefix + caller.Service
 	}
-	session := caller.Session
-	if caller.Delegated {
-		session = caller.ActingSession
-	}
-	accesslog.NoteBrokerToken(r.Context(), writer, session)
+	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
 	return actor, false, nil
+}
+
+func notedSession(session string, credential *model.Credential) string {
+	if credential != nil && credential.Delegated {
+		return credential.ActingSession
+	}
+	return session
 }
 
 func (s *server) brokerTokenRefusal(ctx context.Context, err error) error {

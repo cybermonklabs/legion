@@ -177,7 +177,7 @@ func (m *farmMeasurement) catchUp(t *testing.T) {
 func (m *farmMeasurement) observe(t *testing.T, issue, field string, value []byte) {
 	t.Helper()
 	var id int64
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	legion.QueueLockObservations(batch)
 	batch.Queue(`
 		insert into legion_observations (project, issue_key, field, value, observed_at)

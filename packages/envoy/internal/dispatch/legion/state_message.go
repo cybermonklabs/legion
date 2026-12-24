@@ -117,7 +117,7 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 // about what the new run reports. A null row also lets the next boot know to refresh generations
 // after a rollback, when none are current.
 func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
-	batch := &pgx.Batch{}
+	batch := &store.LockBatch{}
 	QueueLockObservations(batch)
 	var tracked bool
 	batch.Queue(`

@@ -26,9 +26,8 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	if approved, read := j.approved[root]; read {
 		return approved, nil
 	}
-	if j.lock {
-		// Only refuseSpecForm makes a judge that locks, and it judges in its transaction.
-		if err := lockSpecTerms(ctx, j.q.(pgx.Tx), root); err != nil {
+	if j.lock != nil {
+		if err := lockSpecTerms(ctx, j.lock, root); err != nil {
 			return approvedSpec{}, err
 		}
 	}

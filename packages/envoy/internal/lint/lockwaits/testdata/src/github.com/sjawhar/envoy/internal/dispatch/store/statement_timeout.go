@@ -33,9 +33,14 @@ func ExecSessionLockWait(ctx context.Context, conn Conn, sql string, args ...any
 	return err
 }
 
+// LockBatch is a batch that queues lock waits.
+type LockBatch struct {
+	batch pgx.Batch
+}
+
 // QueueLockWait queues a lock past the role's default.
-func QueueLockWait(b *pgx.Batch, what, sql string, args ...any) {
-	b.Queue(sql, args...)
+func QueueLockWait(b *LockBatch, what, sql string, args ...any) {
+	b.batch.Queue(sql, args...)
 }
 
 // WriteBatch is a write phase's batch.

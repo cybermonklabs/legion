@@ -13,7 +13,7 @@ import (
 const lockFunction = "priority_members_lock"
 
 // lockThings runs its locks through the lock-wait helpers.
-func lockThings(ctx context.Context, tx pgx.Tx, b *pgx.Batch, w *store.WriteBatch, id string) error {
+func lockThings(ctx context.Context, tx pgx.Tx, b *store.LockBatch, w *store.WriteBatch, id string) error {
 	if err := store.ExecLockWait(ctx, tx, `select 1 from messages where id = $1 for no key update`, id); err != nil { // allowed: through store.ExecLockWait
 		return err
 	}
@@ -102,7 +102,7 @@ func ranThings(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
 }
 
 // ownersLockWell hands another package's lock value to a lock-wait helper.
-func ownersLockWell(b *pgx.Batch) {
+func ownersLockWell(b *store.LockBatch) {
 	store.QueueLockWait(b, "owners", store.OwnersLock) // allowed: through store.QueueLockWait
 }
 
