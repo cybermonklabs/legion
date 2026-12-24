@@ -564,8 +564,8 @@ func TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk(t *testing.T
 
 	rig.moveClock(2*time.Hour + time.Minute)
 	sweepAgain(t, first.cfg, sweep)
-	if walked := rig.count(sweepWalkedSeries); walked != 2 {
-		t.Fatalf("%s is %d after the second pass, want the copy read once in each pass", sweepWalkedSeries, walked)
+	if walked := rig.count(sweepWalkedSeries); walked != 1 {
+		t.Fatalf("%s is %d after the second pass, want still one: the pass carries the held copy and the stream stored no copy since the first pass", sweepWalkedSeries, walked)
 	}
 	if age := holdAge(); age < int64((2*time.Hour)/time.Second) {
 		t.Fatalf("%s is %d after the clock moved two hours on, want the copy's age, at least %d", sweepHoldAgeSeries, age, int64((2*time.Hour)/time.Second))

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/nats-io/nats.go"
@@ -13,16 +14,16 @@ import (
 type keptLaneIndex struct {
 	mu      sync.Mutex
 	ready   bool
+	stream  string
 	through uint64
 	copies  map[keptLane][]uint64
-	window  uint64
 }
 
 func newKeptLaneIndex() *keptLaneIndex {
 	return &keptLaneIndex{}
 }
 
-func (x *keptLaneIndex) publish(walk keptCopyWalk, through uint64) {
+func (x *keptLaneIndex) publish(walk keptCopyWalk, through uint64, stream string) {
 	if x == nil {
 		return
 	}
@@ -32,7 +33,7 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, through uint64) {
 	})
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.ready, x.through, x.copies, x.window = true, through, copies, 0
+	x.ready, x.stream, x.through, x.copies = stream != "", stream, through, copies
 }
 
 func (x *keptLaneIndex) clear() {
@@ -41,16 +42,16 @@ func (x *keptLaneIndex) clear() {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.ready, x.through, x.copies = false, 0, nil
+	x.ready, x.stream, x.through, x.copies = false, "", 0, nil
 }
 
-func (x *keptLaneIndex) after(lane keptLane, after uint64) (seq uint64, exact, ready bool) {
+func (x *keptLaneIndex) after(lane keptLane, after uint64, stream string, last uint64) (seq uint64, exact, ready bool) {
 	if x == nil {
 		return 0, false, false
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if !x.ready {
+	if !x.ready || stream != x.stream || last < x.through {
 		return 0, false, false
 	}
 	for _, kept := range x.copies[lane] {
@@ -61,50 +62,41 @@ func (x *keptLaneIndex) after(lane keptLane, after uint64) (seq uint64, exact, r
 	return max(after, x.through) + 1, false, true
 }
 
-func (x *keptLaneIndex) windowStart(ctx context.Context, client *bus.Client) (uint64, error) {
-	if x != nil {
-		x.mu.Lock()
-		window := x.window
-		x.mu.Unlock()
-		if window != 0 {
-			return window, nil
-		}
-	}
-	first, found, err := client.FirstSequenceWithin(ctx, keptSweepFirstWalk)
-	if err != nil {
+func recordedWalkStart(ctx context.Context, client *bus.Client, stream string, last uint64) (uint64, error) {
+	start, found, err := client.ReadKeptSweepStart(ctx)
+	if err != nil || !found || stream == "" || start.Stream != stream || start.From > last+1 {
 		return 0, err
 	}
-	if !found {
-		return 1, nil
-	}
-	if x != nil {
-		x.mu.Lock()
-		if !x.ready {
-			x.window = first
-		}
-		x.mu.Unlock()
-	}
-	return first, nil
+	return start.From, nil
 }
 
 func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64) (bus.StoredMessage, error) {
 	subject := lane.subject()
+	stream, first, last, err := cfg.client.StreamPosition(ctx)
+	if err != nil {
+		return bus.StoredMessage{}, err
+	}
 	for {
-		seq, exact, ready := cfg.keptIndex.after(lane, after)
+		seq, exact, ready := cfg.keptIndex.after(lane, after, stream, last)
 		switch {
 		case !ready:
-			window, err := cfg.keptIndex.windowStart(ctx, cfg.client)
+			from, err := recordedWalkStart(ctx, cfg.client, stream, last)
 			if err != nil {
 				return bus.StoredMessage{}, err
 			}
-			return cfg.client.NextStoredMessage(ctx, subject, max(after+1, window))
+			return cfg.client.NextStoredMessage(ctx, subject, max(after+1, from))
 		case !exact:
 			return cfg.client.NextStoredMessage(ctx, subject, seq)
 		}
 		stored, err := cfg.client.StoredMessageAt(ctx, seq)
-		if errors.Is(err, nats.ErrMsgNotFound) || err == nil && stored.Subject != subject {
+		switch {
+		case errors.Is(err, nats.ErrMsgNotFound) && seq < first:
 			after = seq
 			continue
+		case errors.Is(err, nats.ErrMsgNotFound):
+			return bus.StoredMessage{}, fmt.Errorf("read role %s's kept copy at %d, which the sweep found and the stream still spans: %w", lane.role, seq, err)
+		case err == nil && stored.Subject != subject:
+			return bus.StoredMessage{}, fmt.Errorf("read role %s's kept copy at %d: the stream holds %s there", lane.role, seq, stored.Subject)
 		}
 		return stored, err
 	}

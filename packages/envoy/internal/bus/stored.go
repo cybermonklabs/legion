@@ -50,30 +50,55 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 	return stored, err
 }
 
-// FirstSequenceWithin is the sequence of the first message the notification stream stored within
-// window of its newest message, and false when the stream holds no message. It reads the stream's
-// info and then names a start time and no subject, so the leader finds the sequence by the time
-// range of each block and loads one block: a window bounds a later filtered read's walk, which no
-// filtered read bounds by itself.
-func (c *Client) FirstSequenceWithin(ctx context.Context, window time.Duration) (uint64, bool, error) {
-	state, err := c.readStreamState(ctx)
-	if err != nil || state.lastSeq == 0 || state.lastTime.IsZero() {
-		return 0, false, err
+// KeptSweepSubject holds the kept-role sweep's walk start: the record each completed pass of any
+// listener writes (KeptSweepStart), which a listener that starts reads back.
+const KeptSweepSubject = KeptTopicPrefix + "sweep"
+
+// KeptSweepStart is where the kept-role sweep's next walk starts in the stream named Stream: every
+// kept copy below From was passed by its lane's cursor when the pass that wrote it read the lane.
+// Mark and MarkAt are a kept message that pass rested on, which a reader reads back to tell that
+// the stream still holds what the pass read.
+type KeptSweepStart struct {
+	Stream string    `json:"stream"`
+	From   uint64    `json:"from"`
+	Mark   uint64    `json:"mark,omitempty"`
+	MarkAt time.Time `json:"mark_at"`
+}
+
+// PublishKeptSweepStart stores start on KeptSweepSubject.
+func (c *Client) PublishKeptSweepStart(ctx context.Context, start KeptSweepStart) error {
+	data, err := json.Marshal(start)
+	if err != nil {
+		return err
 	}
-	type sequenceOnly struct {
-		Sequence uint64 `json:"seq"`
-	}
-	first, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
-		StartTime time.Time `json:"start_time"`
-		NoHeader  bool      `json:"no_hdr"`
-	}{StartTime: state.lastTime.Add(-window).UTC(), NoHeader: true})
+	_, err = c.publishStoredRaw(ctx, KeptSweepSubject, data, nil)
+	return err
+}
+
+// ReadKeptSweepStart is the last KeptSweepStart the stream holds, and false when it holds none.
+func (c *Client) ReadKeptSweepStart(ctx context.Context) (KeptSweepStart, bool, error) {
+	stored, err := c.LastStoredMessage(ctx, KeptSweepSubject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return state.lastSeq + 1, true, nil
+		return KeptSweepStart{}, false, nil
 	}
 	if err != nil {
-		return 0, false, err
+		return KeptSweepStart{}, false, err
 	}
-	return first.Sequence, true, nil
+	var start KeptSweepStart
+	if err := json.Unmarshal(stored.Data, &start); err != nil {
+		return KeptSweepStart{}, false, fmt.Errorf("bus: decode the kept-role sweep's start at %d: %w", stored.Sequence, err)
+	}
+	return start, true, nil
+}
+
+// StreamPosition is the stream's identity, "" for a stream that carries none, and its first and
+// last sequences, from one stream info read.
+func (c *Client) StreamPosition(ctx context.Context) (id string, first, last uint64, err error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	return state.id, state.firstSeq, state.lastSeq, nil
 }
 
 type lastStoredMessageRequest struct {
