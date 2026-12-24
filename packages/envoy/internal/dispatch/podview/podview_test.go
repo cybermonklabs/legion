@@ -585,39 +585,48 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// Refusals names each field a query cannot hold, so the boot can name each setting.
+// ShapeRefusals names each set field a query cannot hold, with or without a project, and
+// UnreadRefusals names each field set beside no project, so the boot can name each setting.
 func TestRefusalsNameEachFieldAQueryCannotHold(t *testing.T) {
+	const beside = "beside the pod view's project"
 	for _, row := range []struct {
-		config Config
-		want   map[string]string
+		config        Config
+		shape, unread map[string]string
 	}{
-		{Config{}, map[string]string{}},
+		{Config{}, map[string]string{}, map[string]string{}},
 		{Config{Project: "example-project", Locations: exampleLocations, SpendTable: "a-project.dataset.view", CallsTable: "a-project.dataset.calls",
-			Evictions: []string{"logging_googleapis_com:user_x"}, OOMKills: "example_oom", DiskVolume: "work"}, map[string]string{}},
+			Evictions: []string{"logging_googleapis_com:user_x"}, OOMKills: "example_oom", DiskVolume: "work"}, map[string]string{}, map[string]string{}},
 		{Config{SpendTable: "a-project.dataset.view", DiskVolume: "work", Locations: exampleLocations},
-			map[string]string{"SpendTable": "beside the pod view's project", "DiskVolume": "beside the pod view's project",
-				"Locations": "beside the pod view's project"}},
+			map[string]string{}, map[string]string{"SpendTable": beside, "DiskVolume": beside, "Locations": beside}},
+		{Config{DiskVolume: `work"}`}, map[string]string{"DiskVolume": "not a Kubernetes volume name"}, map[string]string{"DiskVolume": beside}},
 		{Config{Project: "example-project", Locations: []Location{exampleLocations[0], {Cluster: "example-cluster"}}},
-			map[string]string{"Locations": "not a cluster/namespace pair of Kubernetes names"}},
+			map[string]string{"Locations": "not a cluster/namespace pair of Kubernetes names"}, map[string]string{}},
 		{Config{Project: "example-project", Locations: []Location{{Cluster: `x"}`, Namespace: "example-sessions"}}},
-			map[string]string{"Locations": "not a cluster/namespace pair of Kubernetes names"}},
-		{Config{Project: "Example"}, map[string]string{"Project": "not a Google Cloud project id"}},
+			map[string]string{"Locations": "not a cluster/namespace pair of Kubernetes names"}, map[string]string{}},
+		{Config{Project: "Example", OOMKills: "kills[1h]"},
+			map[string]string{"Project": "not a Google Cloud project id", "OOMKills": "not a Prometheus metric name"}, map[string]string{}},
 		{Config{Project: "example-project", SpendTable: "a-project.dataset`; drop", CallsTable: "dataset.table"},
-			map[string]string{"SpendTable": "not a BigQuery table name", "CallsTable": "not a BigQuery table name"}},
+			map[string]string{"SpendTable": "not a BigQuery table name", "CallsTable": "not a BigQuery table name"}, map[string]string{}},
 		{Config{Project: "example-project", Evictions: []string{"x{pod=~\".*\"}"}, OOMKills: "kills[1h]", DiskVolume: `work"}`},
-			map[string]string{"Evictions": "not a Prometheus metric name", "OOMKills": "not a Prometheus metric name", "DiskVolume": "not a Kubernetes volume name"}},
+			map[string]string{"Evictions": "not a Prometheus metric name", "OOMKills": "not a Prometheus metric name", "DiskVolume": "not a Kubernetes volume name"},
+			map[string]string{}},
 	} {
-		got := map[string]string{}
-		for _, refusal := range row.config.Refusals() {
-			got[refusal.Field] = refusal.Err.Error()
-		}
-		if len(got) != len(row.want) {
-			t.Errorf("Refusals(%+v) = %v, want fields %v", row.config, got, row.want)
-			continue
-		}
-		for field, says := range row.want {
-			if !strings.Contains(got[field], says) {
-				t.Errorf("Refusals(%+v)[%s] = %q, want it to say %q", row.config, field, got[field], says)
+		for method, refusals := range map[string]struct {
+			got  []Refusal
+			want map[string]string
+		}{"ShapeRefusals": {row.config.ShapeRefusals(), row.shape}, "UnreadRefusals": {row.config.UnreadRefusals(), row.unread}} {
+			got := map[string]string{}
+			for _, refusal := range refusals.got {
+				got[refusal.Field] = refusal.Err.Error()
+			}
+			if len(got) != len(refusals.want) {
+				t.Errorf("%s(%+v) = %v, want fields %v", method, row.config, got, refusals.want)
+				continue
+			}
+			for field, says := range refusals.want {
+				if !strings.Contains(got[field], says) {
+					t.Errorf("%s(%+v)[%s] = %q, want it to say %q", method, row.config, field, got[field], says)
+				}
 			}
 		}
 	}

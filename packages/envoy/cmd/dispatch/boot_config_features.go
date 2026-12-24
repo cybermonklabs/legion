@@ -95,7 +95,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		if !wellFormedSetting(view, "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", mergeWindowQueueCapsWithoutRepos) {
 			return nil
 		}
-		repos, _ := mergeWindowRepos(view, false)
+		repos := mergeWindowMembers(view)
 		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(view, repos)
 		return err
 	})
@@ -104,7 +104,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		if !wellFormedSetting(view, "DISPATCH_MERGE_BOT_MODES", mergeBotModesWithoutRepos) {
 			return nil
 		}
-		repos, _ := mergeWindowRepos(view, false)
+		repos := mergeWindowMembers(view)
 		boot.MergeBotModes, err = mergeBotModes(view, repos)
 		return err
 	})
@@ -114,7 +114,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		if !wellFormedSetting(view, "DISPATCH_MERGE_BOT_STACKS", mergeBotStacksWithoutRepos) {
 			return nil
 		}
-		repos, _ := mergeWindowRepos(view, false)
+		repos := mergeWindowMembers(view)
 		boot.MergeBotStacks, err = mergeBotStacks(view, repos)
 		return err
 	})
@@ -123,13 +123,15 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		if !wellFormedSetting(view, "DISPATCH_MERGE_WINDOW_CI_GATE", mergeWindowCIGateWithoutRepos) {
 			return nil
 		}
-		repos, _ := mergeWindowRepos(view, false)
+		repos := mergeWindowMembers(view)
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(view, repos)
 		return err
 	})
 	writes := slices.ContainsFunc(boot.MergeWindowRepos, func(repo string) bool { return mergeBotModeProfiles(boot.MergeBotModes.Of(repo)) != nil })
+	gated := len(boot.MergeWindowCIGate) > 0
 	boot.MergeBotBroker = mergeBotBroker(env, func(accepted func(string) bool) bool {
-		return writes && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_BOT_MODES")
+		return writes && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_BOT_MODES") ||
+			gated && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_WINDOW_CI_GATE")
 	}, problems)
 	problems.judge(env, "DISPATCH_MERGE_GROUP_CANCELS", "invalid", func(view settingValues) (err error) {
 		boot.MergeGroupCancels, err = mergeGroupCancels(view, false)
@@ -261,11 +263,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return err
 	})
 	problems.judge(env, privacyStoresSetting, "invalid", func(view settingValues) (err error) {
-		if _, entries, err := privacyStoreEntries(view.get(privacyStoresSetting)); err != nil || len(entries) == 0 {
+		names, entries, err := privacyStoreEntries(view.get(privacyStoresSetting))
+		if err != nil || len(entries) == 0 {
 			return nil
 		}
 		issuers, _ := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", strings.TrimSpace(view.get("DISPATCH_OIDC_ISSUER")))
-		boot.PrivacyStores, err = privacyStores(view.get(privacyStoresSetting), issuers)
+		boot.PrivacyStores, err = privacyStores(names, entries, issuers)
 		return err
 	})
 	problems.judge(env, "DISPATCH_EXCLUSION_ROSTER_READERS", "invalid", func(view settingValues) (err error) {
@@ -383,7 +386,7 @@ func collectMergeBotSizes(env settingValues, problems *settingProblems) mergebot
 		if raw == "" {
 			return nil
 		}
-		repos, _ := mergeWindowRepos(view, false)
+		repos := mergeWindowMembers(view)
 		for entry := range strings.SplitSeq(raw, ",") {
 			if _, _, ok := strings.Cut(entry, "="); !ok {
 				continue
@@ -485,10 +488,12 @@ func podViewConfig(env settingValues, problems *settingProblems) podview.Config 
 			continue
 		}
 		problems.judge(env, setting.name, "invalid", func(view settingValues) error {
-			if strings.TrimSpace(view.get(podViewProjectSetting)) != "" {
+			config := podViewRead(view, setting.name)
+			if podViewRefusal(config.UnreadRefusals(), setting.field, setting.name) == nil {
 				return nil
 			}
-			return podViewRefusal(podViewRead(view, setting.name).Refusals(), setting.field, setting.name)
+			config.Project = strings.TrimSpace(view.get(podViewProjectSetting))
+			return podViewRefusal(config.UnreadRefusals(), setting.field, setting.name)
 		})
 	}
 	return podViewRead(env, names...)

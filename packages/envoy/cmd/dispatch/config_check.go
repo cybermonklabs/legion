@@ -371,6 +371,13 @@ func collectConfigJudgedLogged(env settingValues, names []string, logger *slog.L
 func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.EnvoyConfig {
 	cfg := &config.EnvoyConfig{}
 	problems.judge(env, "XDG_CONFIG_HOME", "invalid", func(env settingValues) error {
+		configHome, _ := env.lookup("XDG_CONFIG_HOME")
+		return config.ConfigHomeRefusal(configHome)
+	})
+	problems.judge(env, "XDG_CONFIG_HOME", "invalid", func(env settingValues) error {
+		if configHome, _ := env.lookup("XDG_CONFIG_HOME"); config.ConfigHomeRefusal(configHome) != nil {
+			return nil
+		}
 		home := env.get("HOME")
 		if home == "" {
 			// Without a home the Envoy config's paths cannot be built; HOME's own judgment refuses it.

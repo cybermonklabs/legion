@@ -25,8 +25,11 @@ func collectConnectionBudget(env settingValues, problems *settingProblems) conne
 		budget.Processes, err = positiveSetting(view, processesSetting)
 		return err
 	})
-	for _, name := range []string{budgetSetting, processesSetting} {
-		problems.judge(env, name, "invalid", func(view settingValues) error {
+	for _, pair := range [][2]string{{budgetSetting, processesSetting}, {processesSetting, budgetSetting}} {
+		problems.judge(env, pair[0], "conflict", func(view settingValues) error {
+			if strings.TrimSpace(view.get(pair[0])) == "" || strings.TrimSpace(view.get(pair[1])) == "" {
+				return nil
+			}
 			budget, budgetErr := positiveSetting(view, budgetSetting)
 			processes, processesErr := positiveSetting(view, processesSetting)
 			if budgetErr != nil || processesErr != nil || budget == 0 || processes <= budget/store.ConnectionsPerProcess {

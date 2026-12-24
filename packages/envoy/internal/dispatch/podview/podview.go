@@ -119,11 +119,11 @@ type Refusal struct {
 	Err   error
 }
 
-// Refusals lists each field of c whose names a query cannot hold, in field order. Beside no
-// Project, each other field that is set is refused, since the view reads none of them.
-func (c Config) Refusals() []Refusal {
+// UnreadRefusals lists, in field order, each field other than Project that c sets beside no
+// Project: the view reads none of them. It lists none while c is Enabled.
+func (c Config) UnreadRefusals() []Refusal {
 	if c.Enabled() {
-		return c.ShapeRefusals()
+		return nil
 	}
 	var refusals []Refusal
 	besides := errors.New("read only beside the pod view's project")

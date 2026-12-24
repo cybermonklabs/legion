@@ -12,6 +12,7 @@ import (
 const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
 
 func privacyStoreEntries(raw string) (names, entries []string, err error) {
+	stores := map[string]string{}
 	for index, item := range strings.Split(raw, ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
@@ -19,31 +20,28 @@ func privacyStoreEntries(raw string) (names, entries []string, err error) {
 		}
 		name, entry, found := strings.Cut(item, "/")
 		entry = strings.TrimSpace(entry)
-		subject, _, _ := strings.Cut(entry, "=")
+		subject, issuer, _ := strings.Cut(entry, "=")
 		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || strings.TrimSpace(subject) == "" {
 			return nil, nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)
 		}
+		pair := strings.TrimSpace(subject) + "=" + strings.TrimSpace(issuer)
+		if previous, held := stores[pair]; held && previous != name {
+			return nil, nil, fmt.Errorf("%s entry for store %q assigns a service account to more than one store", privacyStoresSetting, name)
+		}
+		stores[pair] = name
 		names, entries = append(names, name), append(entries, entry)
 	}
 	return names, entries, nil
 }
 
-func privacyStores(raw string, issuers []oidc.NamedIssuer) (api.PrivacyStores, error) {
-	names, entries, err := privacyStoreEntries(raw)
-	if err != nil || len(entries) == 0 {
-		return nil, err
-	}
+func privacyStores(names, entries []string, issuers []oidc.NamedIssuer) (api.PrivacyStores, error) {
 	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers)
 	if err != nil {
 		return nil, err
 	}
 	stores := make(api.PrivacyStores, len(subjects))
 	for index, subject := range subjects {
-		name := names[index]
-		if previous, held := stores[subject]; held && previous != name {
-			return nil, fmt.Errorf("%s entry for store %q assigns a service account to more than one store", privacyStoresSetting, name)
-		}
-		stores[subject] = name
+		stores[subject] = names[index]
 	}
 	return stores, nil
 }

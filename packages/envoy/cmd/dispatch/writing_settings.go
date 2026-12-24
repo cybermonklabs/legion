@@ -408,9 +408,16 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
+			if place, _ := env.fact("DISPATCH_EMBEDDER", nil); strings.TrimSpace(place) == embed.PlaceAzure {
+				return nil
+			}
 			const keySetting = "DISPATCH_AZURE_EMBED_KEY"
 			key, _ := env.fact(keySetting, nil)
 			if strings.TrimSpace(key) == "" || modelSignInReader(env) != noAzureModel {
+				return nil
+			}
+			// The conflict waits on the embedder: a repair of it to azure makes the embedder the sign-in's reader.
+			if strings.TrimSpace(env.get("DISPATCH_EMBEDDER")) == embed.PlaceAzure {
 				return nil
 			}
 			return azureCredentialConflict(keySetting, azureSignInPresent(env))
@@ -419,9 +426,15 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
+			if place, _ := env.fact("DISPATCH_EMBEDDER", nil); strings.TrimSpace(place) == embed.PlaceAzure {
+				return nil
+			}
 			const keyFileSetting = "DISPATCH_AZURE_EMBED_KEY_FILE"
 			file, readable := env.fact(keyFileSetting, azureKeyFileReadable(env))
 			if strings.TrimSpace(file) == "" || !readable || modelSignInReader(env) != noAzureModel {
+				return nil
+			}
+			if strings.TrimSpace(env.get("DISPATCH_EMBEDDER")) == embed.PlaceAzure {
 				return nil
 			}
 			return azureCredentialConflict(keyFileSetting, azureSignInPresent(env))
@@ -604,9 +617,8 @@ func resolveModelGroup(env settingValues, spec modelGroupSpec, problems *setting
 			case 0:
 				return nil
 			case len(modelKinds):
-				// Every kind refuses this endpoint, so KIND chooses only the refusal's words.
-				kind, _ := env.fact(prefix+"KIND", nil)
-				return modelEndpointRefusal(spec, endpoint, strings.TrimSpace(kind), true)
+				// Every kind refuses this endpoint, so KIND chooses only the refusal's words and is no read of the verdict.
+				return modelEndpointRefusal(spec, endpoint, strings.TrimSpace(env.unrecorded().get(prefix+"KIND")), true)
 			}
 			kind, _ := modelGroupKind(env, spec)
 			return modelEndpointRefusal(spec, endpoint, kind, true)

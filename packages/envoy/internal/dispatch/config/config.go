@@ -84,11 +84,11 @@ func Load(environment func(string) (string, bool), opts LoadOptions) (*EnvoyConf
 		}
 	}
 	configHome, _ := environment("XDG_CONFIG_HOME")
-	switch {
-	case configHome == "":
+	if err := ConfigHomeRefusal(configHome); err != nil {
+		return nil, err
+	}
+	if configHome == "" {
 		configHome = filepath.Join(home, ".config")
-	case !filepath.IsAbs(configHome):
-		return nil, fmt.Errorf("XDG_CONFIG_HOME is %q, which is not an absolute path", configHome)
 	}
 
 	deviceOf := opts.DeviceOf
@@ -127,6 +127,15 @@ func Load(environment func(string) (string, bool), opts LoadOptions) (*EnvoyConf
 		return nil, err
 	}
 	return merged, nil
+}
+
+// ConfigHomeRefusal refuses an XDG_CONFIG_HOME that is set and not an absolute path; unset, the
+// user file is read under the home directory's .config.
+func ConfigHomeRefusal(configHome string) error {
+	if configHome != "" && !filepath.IsAbs(configHome) {
+		return fmt.Errorf("XDG_CONFIG_HOME is %q, which is not an absolute path", configHome)
+	}
+	return nil
 }
 
 func exists(path string) bool {

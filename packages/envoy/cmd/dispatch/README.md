@@ -14,7 +14,7 @@ Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`se
 The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
 
 `envoy-dispatch config check` records the inputs of each value check and derives group requirements without connecting to services.
-A setting whose acceptance depends on a refused, open or required setting enables no requirement outside its circular requirement component.
+A setting whose acceptance depends on a refused, open or required setting enables no requirement outside its circular requirement component, except a set member that is open or refused only through refused members of its own group, which still enables that group's requirements.
 Within that component each original candidate trigger supports its own group's requirements, but stays open to outside readers.
 Either-or companions appear as one requirement listing the alternatives.
 Problems are printed once per setting: own-value refusals first, then cross-check refusals and conflicts, then requirements, sorted by name within each class.

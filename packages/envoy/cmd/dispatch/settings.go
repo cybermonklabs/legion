@@ -250,7 +250,24 @@ func writeSettings(w io.Writer) error {
 }
 
 func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
+	repos, err := parseMergeWindowRepos(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
+	if err == nil && len(repos) > 0 && natsDisabled {
+		return nil, errors.New("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
+	}
+	return repos, err
+}
+
+func mergeWindowMembers(view settingValues) []string {
+	raw, _ := view.fact("DISPATCH_MERGE_WINDOW_REPOS", func(raw string) error {
+		_, err := parseMergeWindowRepos(raw)
+		return err
+	})
+	repos, _ := parseMergeWindowRepos(raw)
+	return repos
+}
+
+func parseMergeWindowRepos(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil
 	}
@@ -266,9 +283,6 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 			repos = append(repos, value)
 			seen[value] = true
 		}
-	}
-	if natsDisabled {
-		return nil, errors.New("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
 	return repos, nil
 }

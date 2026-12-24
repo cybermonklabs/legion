@@ -1053,7 +1053,7 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		}, []string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid", azureCredentialChoice + ": required"}},
 		{"a place of no form beside an Azure key and a row of the keyless sign-in",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key", "DISPATCH_AZURE_TENANT_ID": "tenant-id"},
-			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_EMBEDDER: invalid"}},
+			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_EMBEDDER: invalid"}},
 		{"a dev embedder flag of no form beside an Azure key file and the keyless sign-in",
 			withOverrides(azureFederated, map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_AZURE_EMBED_KEY_FILE": keyFile}), []string{
 				"DISPATCH_AZURE_CLIENT_ID: conflict", "DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: conflict",
@@ -1078,18 +1078,16 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key")}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_EMBEDDER: invalid"}},
 		{"a place of no form beside an Azure key file and the keyless sign-in",
-			withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY_FILE": keyFile}), []string{
-				"DISPATCH_AZURE_CLIENT_ID: conflict", "DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: conflict",
-				"DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_EMBEDDER: invalid",
-			}},
+			withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY_FILE": keyFile}),
+			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_EMBEDDER: invalid"}},
 		{"the azure place beside an Azure key, a key file that cannot be read and a row of the keyless sign-in", map[string]string{
 			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100",
 			"DISPATCH_AZURE_EMBED_KEY": "embed-key", "DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key"), "DISPATCH_AZURE_TENANT_ID": "tenant-id",
-		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_AZURE_TENANT_ID: conflict"}},
+		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_AZURE_CLIENT_ID: required", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required"}},
 		{"the azure place beside a key file that cannot be read and a row of the keyless sign-in", map[string]string{
 			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100",
 			"DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "no-such-key"), "DISPATCH_AZURE_TENANT_ID": "tenant-id",
-		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist"}},
+		}, []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_AZURE_CLIENT_ID: required", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required"}},
 		{"a place of no form beside an Azure key alone",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"},
 			[]string{"DISPATCH_EMBEDDER: invalid"}},

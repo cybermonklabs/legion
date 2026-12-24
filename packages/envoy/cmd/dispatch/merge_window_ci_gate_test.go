@@ -6,9 +6,10 @@ import (
 	"testing"
 )
 
-// DISPATCH_MERGE_WINDOW_CI_GATE as the boot reads it: unset or blank, no repository is gated; each
-// entry names a repository of DISPATCH_MERGE_WINDOW_REPOS, its name trimmed and compared without
-// regard to case, once, and anything else stops startup, naming the setting and the entry.
+// DISPATCH_MERGE_WINDOW_CI_GATE as the boot reads it, beside the secrets broker its label writes
+// go through: unset or blank, no repository is gated; each entry names a repository of
+// DISPATCH_MERGE_WINDOW_REPOS, its name trimmed and compared without regard to case, once, and
+// anything else stops startup, naming the setting and the entry.
 func TestMergeWindowCIGateSetting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -31,11 +32,11 @@ func TestMergeWindowCIGateSetting(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+			boot, err := resolveBootConfig(bootEnvironment(r1Env(mergeBotBrokerEnvironment(t), map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      row.repos,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 				"DISPATCH_MERGE_WINDOW_CI_GATE":    row.value,
-			}))
+			})))
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
 					t.Fatalf("resolveBootConfig(%q) = %v; want the refusal %q", row.value, err, row.refusal)

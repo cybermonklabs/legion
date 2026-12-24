@@ -11,12 +11,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testing.T) {
@@ -60,6 +63,18 @@ func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testin
 			t.Parallel()
 			if tc.want != nil {
 				r1CheckExpected(t, r1ConfigCheck(env), tc.want)
+			}
+			for name, value := range tc.states {
+				if held, set := env[name]; value == r1Unset && set || value != r1Unset && held != value {
+					t.Errorf("the environment generated for %s holds %s=%q, not the requested %q\nenvironment:\n%s", tc.name, name, held, value, r1EnvList(env))
+				}
+			}
+			if tc.active && !slices.ContainsFunc(r1ConfigJudged(env).groups, func(group *togetherGroup) bool {
+				return slices.ContainsFunc(group.members, func(member togetherMember) bool {
+					return slices.ContainsFunc(member.names, func(name string) bool { return slices.Contains(tc.members, name) })
+				})
+			}) {
+				t.Errorf("no production group of %s is registered in the environment generated for it\nenvironment:\n%s", strings.Join(tc.members, ", "), r1EnvList(env))
 			}
 			if tc.reader != "" && !slices.ContainsFunc(r1ConfigJudged(env).judgments.checks, func(check settingJudgment) bool {
 				return check.name == tc.reader && slices.ContainsFunc(check.reads, func(name string) bool { return slices.Contains(tc.members, name) })
@@ -1614,9 +1629,13 @@ type r1Case struct {
 	want   []string
 	binary bool
 	// reader and members name the judgment a generated case is meant to reach,
-	// and the group whose members it reads there.
+	// and the group whose members it reads there; states holds each member's
+	// requested value, r1Unset for an unset one, and active says that production
+	// registers a group of those members.
 	reader  string
 	members []string
+	states  map[string]string
+	active  bool
 }
 
 func r1CheckExpected(t *testing.T, found []settingProblem, want []string) {
@@ -1717,19 +1736,30 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 		}
 	}
 	combine := func(members []string) []r1Refusal {
+		own := func(member string, env map[string]string) map[string]string {
+			kept := map[string]string{}
+			for name, value := range env {
+				if name == member || !slices.Contains(members, name) {
+					kept[name] = value
+				}
+			}
+			return kept
+		}
 		combinations := []r1Refusal{{"", map[string]string{}}}
 		for _, member := range members {
 			states := []r1Refusal{{member + " unset", r1Set(member, r1Unset)}}
 			if valid[member] != nil {
-				states = append(states, r1Refusal{member + " valid", valid[member]})
+				states = append(states, r1Refusal{member + " valid", own(member, valid[member])})
 			}
 			if invalid[member] != nil {
-				states = append(states, r1Refusal{member + " invalid", invalid[member]})
+				states = append(states, r1Refusal{member + " invalid", own(member, invalid[member])})
 			}
 			var next []r1Refusal
 			for _, combination := range combinations {
 				for _, state := range states {
-					next = append(next, r1Refusal{strings.TrimPrefix(combination.by+", "+state.by, ", "), r1Env(combination.env, state.env)})
+					merged := maps.Clone(combination.env)
+					maps.Copy(merged, state.env)
+					next = append(next, r1Refusal{strings.TrimPrefix(combination.by+", "+state.by, ", "), merged})
 				}
 			}
 			combinations = next
@@ -1739,7 +1769,7 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 	seen := map[string]bool{}
 	var cases []r1Case
 	add := func(tc r1Case) {
-		key := r1EnvList(tc.env)
+		key := r1EnvList(tc.env) + "\x00" + tc.reader
 		if !seen[key] {
 			seen[key] = true
 			cases = append(cases, tc)
@@ -1750,6 +1780,7 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 			context := r1Env(group.beside, gate)
 			whole := r1Env(base, context, group.whole)
 			memberSets := [][]string{}
+			active := true
 			for _, production := range r1ConfigJudged(whole).groups {
 				var names []string
 				for _, member := range production.members {
@@ -1767,6 +1798,7 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 				memberSets = append(memberSets, slices.Compact(names))
 			}
 			if len(memberSets) == 0 {
+				active = false
 				var names []string
 				for _, member := range group.members {
 					names = append(names, member.name)
@@ -1774,9 +1806,22 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 				memberSets = append(memberSets, names)
 			}
 			for _, members := range memberSets {
+				conditions := map[string]string{}
+				for name, value := range group.whole {
+					if !slices.Contains(members, name) {
+						conditions[name] = value
+					}
+				}
+				states := func(combination map[string]string) map[string]string {
+					requested := map[string]string{}
+					for _, member := range members {
+						requested[member] = combination[member]
+					}
+					return requested
+				}
 				combinations := combine(members)
 				for _, combination := range combinations {
-					add(r1Case{name: group.name + " members: " + combination.by, env: r1Env(context, combination.env)})
+					add(r1Case{name: group.name + " members: " + combination.by, env: r1Env(context, conditions, combination.env), members: members, states: states(combination.env), active: active})
 				}
 				for _, way := range ways {
 					if slices.Contains(members, way.name) || slices.ContainsFunc(slices.Collect(maps.Keys(way.env)), func(name string) bool { return slices.Contains(members, name) }) {
@@ -1790,8 +1835,8 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 					}
 					for _, combination := range combinations {
 						what := group.name + " members read by " + way.name + " (" + way.by + "): " + combination.by
-						add(r1Case{name: what, env: r1Env(context, way.env, combination.env), reader: way.name, members: members})
-						add(r1Case{name: what + ", nothing beside", env: r1Env(gate, way.env, combination.env), reader: way.name, members: members})
+						add(r1Case{name: what, env: r1Env(context, conditions, way.env, combination.env), reader: way.name, members: members, states: states(combination.env), active: active})
+						add(r1Case{name: what + ", nothing beside", env: r1Env(gate, conditions, way.env, combination.env), reader: way.name, members: members, states: states(combination.env), active: active})
 					}
 				}
 			}
@@ -2079,9 +2124,42 @@ func r1Groups(t *testing.T) []r1Group {
 			name:  "the connection budget",
 			whole: map[string]string{"DISPATCH_CONNECTION_BUDGET": "10000", "DISPATCH_CONNECTION_PROCESSES": "2"},
 			members: []r1Setting{
-				{"DISPATCH_CONNECTION_BUDGET", r1Set("DISPATCH_CONNECTION_BUDGET", "10000"), []r1Refusal{r1Own("DISPATCH_CONNECTION_BUDGET", "0")}},
-				{"DISPATCH_CONNECTION_PROCESSES", r1Set("DISPATCH_CONNECTION_PROCESSES", "2"), []r1Refusal{r1Own("DISPATCH_CONNECTION_PROCESSES", "0")}},
+				{"DISPATCH_CONNECTION_BUDGET", r1Set("DISPATCH_CONNECTION_BUDGET", "10000"), []r1Refusal{
+					r1Own("DISPATCH_CONNECTION_BUDGET", "0"),
+					{"processes whose connections pass it", map[string]string{"DISPATCH_CONNECTION_BUDGET": "1", "DISPATCH_CONNECTION_PROCESSES": "2"}},
+				}},
+				{"DISPATCH_CONNECTION_PROCESSES", r1Set("DISPATCH_CONNECTION_PROCESSES", "2"), []r1Refusal{
+					r1Own("DISPATCH_CONNECTION_PROCESSES", "0"),
+					{"connections that pass the budget", map[string]string{"DISPATCH_CONNECTION_BUDGET": "10000", "DISPATCH_CONNECTION_PROCESSES": "100000"}},
+				}},
 			},
+		},
+		{
+			name:  "the privacy stores",
+			whole: map[string]string{"DISPATCH_OIDC_ISSUER": "https://oidc.example", "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_PRIVACY_STORES": "archive/system:serviceaccount:example:reader"},
+			members: []r1Setting{{"DISPATCH_PRIVACY_STORES", r1Set("DISPATCH_PRIVACY_STORES", "archive/system:serviceaccount:example:reader"), []r1Refusal{
+				r1Own("DISPATCH_PRIVACY_STORES", "archive/system:serviceaccount:example:reader,backup/system:serviceaccount:example:reader"),
+			}}},
+			governing: []r1Setting{{"DISPATCH_OIDC_ISSUER", map[string]string{"DISPATCH_OIDC_ISSUER": "https://oidc.example", "DISPATCH_OIDC_AUDIENCE": "dispatch"}, []r1Refusal{
+				{"its own value", map[string]string{"DISPATCH_OIDC_ISSUER": "https://oidc.example?bad=1", "DISPATCH_OIDC_AUDIENCE": "dispatch"}},
+			}}},
+		},
+		{
+			name:   "the merge window's repository entries",
+			beside: r1Set("DISPATCH_MERGE_WINDOW_WORKER_URL", r1Repos["DISPATCH_MERGE_WINDOW_WORKER_URL"]),
+			whole:  r1Env(r1Repos, map[string]string{"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=4", "DISPATCH_MERGE_BOT_STACKS": "acme/widgets"}),
+			members: []r1Setting{
+				{"DISPATCH_MERGE_WINDOW_QUEUE_CAPS", r1Set("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "acme/widgets=4"), []r1Refusal{
+					{"a repository the list does not name", r1Set("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "acme/other=4")},
+				}},
+				{"DISPATCH_MERGE_BOT_STACKS", r1Set("DISPATCH_MERGE_BOT_STACKS", "acme/widgets"), []r1Refusal{
+					{"a repository the list does not name", r1Set("DISPATCH_MERGE_BOT_STACKS", "acme/other")},
+				}},
+				{"DISPATCH_MERGE_WINDOW_CI_GATE", r1Set("DISPATCH_MERGE_WINDOW_CI_GATE", "acme/widgets"), []r1Refusal{
+					{"a repository the list does not name", r1Set("DISPATCH_MERGE_WINDOW_CI_GATE", "acme/other")},
+				}},
+			},
+			governing: []r1Setting{repos},
 		},
 		{
 			name:   "the merge window's approval check",
@@ -2156,8 +2234,9 @@ func r1Groups(t *testing.T) []r1Group {
 			},
 		},
 		{
-			name:  "the Azure embedder",
-			whole: r1Env(r1AzureEmb, r1Set("DISPATCH_AZURE_EMBED_KEY", "embed-key")),
+			name:   "the Azure embedder",
+			beside: r1Set("DISPATCH_EMBEDDER", "azure"),
+			whole:  r1Env(r1AzureEmb, r1Set("DISPATCH_AZURE_EMBED_KEY", "embed-key")),
 			members: []r1Setting{
 				{"DISPATCH_AZURE_EMBED_ENDPOINT", r1Set("DISPATCH_AZURE_EMBED_ENDPOINT", r1AzureEmb["DISPATCH_AZURE_EMBED_ENDPOINT"]), []r1Refusal{r1Own("DISPATCH_AZURE_EMBED_ENDPOINT", "http://embed.example/models")}},
 				{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", r1Set("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "60000"), []r1Refusal{r1Own("DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "0")}},
@@ -2185,7 +2264,7 @@ func r1Groups(t *testing.T) []r1Group {
 			name:      "the merge bot's broker in " + mode + " mode",
 			beside:    r1Env(r1Repos, r1Set("DISPATCH_MERGE_BOT_GROUP_SIZES", "acme/widgets=4")),
 			whole:     r1Env(r1Repos, map[string]string{"DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/widgets=4", "DISPATCH_MERGE_BOT_MODES": "acme/widgets=" + mode}, broker),
-			members:   slices.Clone(groups[12].members),
+			members:   slices.Clone(groups[slices.IndexFunc(groups, func(group r1Group) bool { return group.name == "the merge bot's broker" })].members),
 			governing: []r1Setting{modes(mode)},
 		})
 	}
@@ -2344,7 +2423,7 @@ func r1AcceptedValues(t *testing.T, groups []r1Group) map[string][]string {
 		"DISPATCH_INSECURE_COOKIE":                         {"1", "0"},
 		"DISPATCH_TEST_MODELS":                             {"gm-1=azure", "gm-2=anthropic", "gm-1=azure,gm-2=anthropic", "gm-3:low=anthropic"},
 		"DISPATCH_REVIEWER_RULES":                          {"phrases", strings.Join(ruleSetNames(reviewer.DefaultRules...), ","), strings.Join(ruleSetNames(reviewer.AllRuleSets...), ",")},
-		"DISPATCH_MERGE_WINDOW_REPOS":                      {"acme/widgets", "acme/one", "acme/one,acme/two"},
+		"DISPATCH_MERGE_WINDOW_REPOS":                      {"acme/widgets", "acme/one", "acme/one,acme/two", "acme/widgets,acme/other"},
 		"DISPATCH_MERGE_BOT_MODES":                         {"acme/one=off", "acme/one=print", "acme/one=stage", "acme/one=drain", "acme/one=land"},
 		"DISPATCH_MERGE_BOT_GROUP_SIZES":                   {"acme/widgets=1", "acme/widgets=2", "acme/widgets=4", "acme/widgets=43", "acme/widgets=44", "acme/widgets=2147483647", "acme/one=2"},
 		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":                 {"grok-4.7=" + deploymentQuota, "claude-haiku-4-5-20251001=" + deploymentQuota, "gm-1=" + deploymentQuota + ",gm-2=" + deploymentQuota},
@@ -2860,6 +2939,67 @@ func r1Named(t *testing.T) []r1Case {
 			}, binary: true,
 		},
 		{
+			name: "an endpoint every kind refuses, beside a malformed kind, requires no deployment or quota",
+			env:  map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azur", "DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT": "http://models.example"},
+			want: []string{"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT: invalid", "DISPATCH_REWRITE_DEFINE_MODEL_KIND: invalid"}, binary: true,
+		},
+		{
+			name: "a privacy-store pair naming two stores is refused beside a malformed issuer",
+			env: map[string]string{
+				"DISPATCH_OIDC_ISSUER": "https://oidc.example?bad=1", "DISPATCH_OIDC_AUDIENCE": "dispatch",
+				"DISPATCH_PRIVACY_STORES": "archive/system:serviceaccount:example:reader,backup/system:serviceaccount:example:reader",
+			},
+			want: []string{"DISPATCH_OIDC_ISSUER: invalid", "DISPATCH_PRIVACY_STORES: invalid"}, binary: true,
+		},
+		{
+			name: "entries no repair of a repository list refused beside a disabled NATS can admit are refused",
+			env: map[string]string{
+				"DISPATCH_NATS_DISABLED": "1", "DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_CI_GATE": "acme/other",
+				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/other=4", "DISPATCH_MERGE_BOT_MODES": "acme/other=print",
+				"DISPATCH_MERGE_BOT_STACKS": "acme/other", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/other=2",
+			},
+			want: []string{
+				"DISPATCH_MERGE_BOT_GROUP_SIZES: invalid", "DISPATCH_MERGE_BOT_MODES: invalid", "DISPATCH_MERGE_BOT_STACKS: invalid",
+				"DISPATCH_MERGE_WINDOW_CI_GATE: invalid", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid", "DISPATCH_MERGE_WINDOW_REPOS: invalid",
+			}, binary: true,
+		},
+		{
+			name: "processes whose connections pass the budget are one conflict of both settings",
+			env:  map[string]string{"DISPATCH_CONNECTION_BUDGET": "1", "DISPATCH_CONNECTION_PROCESSES": "2"},
+			want: []string{"DISPATCH_CONNECTION_BUDGET: conflict", "DISPATCH_CONNECTION_PROCESSES: conflict"}, binary: true,
+		},
+		{
+			name: "a relative config home is refused beside no home",
+			env:  map[string]string{"HOME": r1Unset, "XDG_CONFIG_HOME": "relative"},
+			want: []string{"HOME: invalid", "XDG_CONFIG_HOME: invalid"},
+		},
+		{
+			name: "a CI gate requires the broker",
+			env: map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_MERGE_WINDOW_CI_GATE": "acme/widgets",
+			},
+			want: []string{"DISPATCH_BROKER_CA_FILE: required", "DISPATCH_BROKER_PROXY_URL: required", "DISPATCH_BROKER_URL: required"}, binary: true,
+		},
+		{
+			name: "a missing key file beside part of the keyless sign-in under the azure embedder requires the rest of the sign-in",
+			env: map[string]string{
+				"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "60000",
+				"DISPATCH_AZURE_CLIENT_ID": "client-id", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": r1TokenFile,
+				"DISPATCH_AZURE_EMBED_KEY_FILE": filepath.Join(t.TempDir(), "missing-key"),
+			},
+			want: []string{"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "DISPATCH_AZURE_TENANT_ID: required"}, binary: true,
+		},
+		{
+			name: "a readable key file beside part of the keyless sign-in under the azure embedder is the key file's conflict",
+			env: map[string]string{
+				"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "60000",
+				"DISPATCH_AZURE_CLIENT_ID": "client-id", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": r1TokenFile,
+				"DISPATCH_AZURE_EMBED_KEY_FILE": writeFile(t, "embed-key", "embed-key\n"),
+			},
+			want: []string{"DISPATCH_AZURE_EMBED_KEY_FILE: conflict", "DISPATCH_AZURE_TENANT_ID: required"}, binary: true,
+		},
+		{
 			name: "a sign-in group held open by a refused domain still requires the rest of the sign-in",
 			env:  map[string]string{"DISPATCH_SIGNIN_DOMAIN": "Example.com", "DISPATCH_SIGNIN_GROUP": "dispatch-members"},
 			want: []string{
@@ -3089,12 +3229,18 @@ func TestConfigCheckReadsNoAppFileWithoutAHome(t *testing.T) {
 	t.Parallel()
 	cmd := releaseCommand(t, nil, "config", "check")
 	cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool { return strings.HasPrefix(entry, "HOME=") })
-	if err := os.WriteFile(filepath.Join(cmd.Dir, "app.json"), []byte("not an app\n"), 0o600); err != nil {
+	if err := syscall.Mkfifo(filepath.Join(cmd.Dir, "app.json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	_ = cmd.Run()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Run() }()
+	if _, finished := testwait.Within(exited, time.Minute); !finished {
+		_ = cmd.Process.Kill()
+		<-exited
+		t.Fatal("config check did not finish within a minute: it opened ./app.json, a FIFO that no writer serves")
+	}
 	const want = "HOME: invalid\n"
 	if code := cmd.ProcessState.ExitCode(); code != 1 || stdout.String() != "" || stderr.String() != want {
 		t.Errorf("binary exit=%d stdout=%q stderr=%q; want exit=1 stdout=\"\" stderr=%q", code, stdout.String(), stderr.String(), want)

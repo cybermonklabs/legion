@@ -542,7 +542,7 @@ func TestAnAzureEmbedderReadsSignInBesideARefusedModelKind(t *testing.T) {
 	}{
 		{"keyless azure embedder", azureEmbedEnvironment(azureKeyless), judgmentAccepted},
 		{"non-azure embedder", withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "bedrock"}), judgmentOpen},
-		{"azure embedder with a key", azureEmbedEnvironment(azureFederated), judgmentOpen},
+		{"azure embedder with a key", azureEmbedEnvironment(azureFederated), judgmentAccepted},
 		{"refused embedder", withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "not-a-place"}), judgmentOpen},
 		{"refused dev selector behind dev sign-in", withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_DEV_SIGNIN": "1", "DISPATCH_DEV_EMBEDDER": "yes"}), judgmentOpen},
 		{"refused dev selector without dev sign-in", withOverrides(azureFederated, map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_DEV_EMBEDDER": "yes"}), judgmentAccepted},
@@ -560,45 +560,36 @@ func TestAnAzureEmbedderReadsSignInBesideARefusedModelKind(t *testing.T) {
 	for _, reader := range []struct {
 		name string
 		env  map[string]string
-		want judgmentState
 	}{
-		{"no model reader", nil, judgmentRefused},
-		{"azure rewrite model", azureGroup(rewriteDefineModel, noAzureSignIn), judgmentAccepted},
-		{"listed azure model", testModelsEnv(noAzureSignIn), judgmentAccepted},
-		{"azure rewrite model beside a refused embedder", azureGroup(rewriteDefineModel, withOverrides(noAzureSignIn, map[string]string{"DISPATCH_EMBEDDER": "not-a-place"})), judgmentAccepted},
-		{"listed azure model beside a refused embedder", testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_EMBEDDER": "not-a-place"})), judgmentAccepted},
-		{"malformed model kind", map[string]string{rewriteDefineModel + "KIND": "azur"}, judgmentOpen},
-		{"malformed model list", map[string]string{"DISPATCH_TEST_HOOKS": "1", testModelsSetting: "a=azure,broken"}, judgmentOpen},
+		{"no model reader", nil},
+		{"azure rewrite model", azureGroup(rewriteDefineModel, noAzureSignIn)},
+		{"listed azure model", testModelsEnv(noAzureSignIn)},
+		{"azure rewrite model beside a refused embedder", azureGroup(rewriteDefineModel, withOverrides(noAzureSignIn, map[string]string{"DISPATCH_EMBEDDER": "not-a-place"}))},
+		{"listed azure model beside a refused embedder", testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_EMBEDDER": "not-a-place"}))},
+		{"malformed model kind", map[string]string{rewriteDefineModel + "KIND": "azur"}},
+		{"malformed model list", map[string]string{"DISPATCH_TEST_HOOKS": "1", testModelsSetting: "a=azure,broken"}},
 	} {
 		t.Run("conflicted embed key/"+reader.name, func(t *testing.T) {
 			for partial, value := range azureFederated {
 				t.Run(partial+" alone", func(t *testing.T) {
 					env := withOverrides(reader.env, withOverrides(noAzureSignIn, map[string]string{partial: value}))
 					_, _, problems := collectConfigJudged(bootEnvironment(azureEmbedEnvironment(env)), nil)
-					if reader.want == judgmentAccepted {
-						if got := problems.judgments.valueStates["DISPATCH_AZURE_EMBED_KEY"]; got != judgmentRefused {
-							t.Errorf("embed key ordinary state = %v; want refused beside the model's sign-in", got)
-						}
+					if got := problems.judgments.valueStates["DISPATCH_AZURE_EMBED_KEY"]; got != judgmentRefused {
+						t.Errorf("embed key ordinary state = %v; want refused beside the sign-in the azure embedder reads", got)
 					}
-					if got := problems.judgments.valueStates[partial]; got != reader.want {
-						t.Errorf("%s ordinary state = %v; want %v", partial, got, reader.want)
+					if got := problems.judgments.valueStates[partial]; got != judgmentAccepted {
+						t.Errorf("%s ordinary state = %v; want accepted: the azure embedder reads it", partial, got)
 					}
 				})
 				t.Run("missing "+partial, func(t *testing.T) {
 					env := withOverrides(withOverrides(reader.env, azureFederated), map[string]string{partial: ""})
 					_, _, problems := collectConfigJudged(bootEnvironment(azureEmbedEnvironment(env)), nil)
-					if reader.want == judgmentAccepted {
-						if got := problems.judgments.valueStates["DISPATCH_AZURE_EMBED_KEY"]; got != judgmentRefused {
-							t.Errorf("embed key ordinary state = %v; want refused beside the model's sign-in", got)
-						}
+					if got := problems.judgments.valueStates["DISPATCH_AZURE_EMBED_KEY"]; got != judgmentRefused {
+						t.Errorf("embed key ordinary state = %v; want refused beside the sign-in the azure embedder reads", got)
 					}
 					for name := range azureFederated {
-						want := reader.want
-						if name == partial {
-							want = judgmentAccepted
-						}
-						if got := problems.judgments.valueStates[name]; got != want {
-							t.Errorf("%s ordinary state = %v; want %v", name, got, want)
+						if got := problems.judgments.valueStates[name]; got != judgmentAccepted {
+							t.Errorf("%s ordinary state = %v; want accepted: the azure embedder reads it", name, got)
 						}
 					}
 				})
