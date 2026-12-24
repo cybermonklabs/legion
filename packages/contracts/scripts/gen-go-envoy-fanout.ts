@@ -59,6 +59,11 @@ const LISTS: Record<
     all: "AllFanoutWakeKinds",
     doc: "FanoutWakeKind is the kind of a wake a wake key keeps owed (FanoutOwedWake): followed_topic for a copy of a topic a session follows, and agent_message for a copy of a message sent to the session. Generated from FANOUT_WAKE_KINDS.",
   },
+  project_visibility: {
+    type: "FanoutProjectVisibility",
+    all: "AllFanoutProjectVisibilities",
+    doc: "FanoutProjectVisibility is the visibility of a project's line in an authority pass record, as partition 0's floor keeps it in the project's authority state: public or private. Generated from PROJECT_VISIBILITIES.",
+  },
 };
 
 /** The Go name of each fan-out bound; a bound added in TypeScript fails here until it has one. */

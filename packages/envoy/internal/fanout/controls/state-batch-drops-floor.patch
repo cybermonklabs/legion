@@ -1,0 +1,24 @@
+Control state-batch-drops-floor of fanout-v-eligibility: partition 0's owner writes each authority
+state of its state batch as the protocol core gave it, so a batch overwrites the visibility floor
+the authority writer stored in that key.
+It must fail TestAStateBatchCarriesTheFloorTheWriterLastStored:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAStateBatchCarriesTheFloorTheWriterLastStored$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -418,13 +418,8 @@
+ 	entries := make([]batchEntry, 0, len(o.pending.state)+1)
+ 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
+ 		value := o.pending.state[key]
+-		if f, ok := o.floors[key]; ok {
+-			carried, err := f.carriedBy(value)
+-			if err != nil {
+-				return fmt.Errorf("store: partition %d's state batch: %s: %w", o.cfg.Partition, key, err)
+-			}
+-			value = carried
+-		}
++		// Control state-batch-drops-floor: the state batch writes the core's authority state as it
++		// is, with no floor the writer stored.
+ 		entries = append(entries, batchEntry{key: key, value: value})
+ 	}
+ 	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
