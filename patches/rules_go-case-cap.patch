@@ -86,10 +86,10 @@ index 0000000..49f9872
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000..bc3bc13
+index 0000000..c20c706
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,294 @@
 +package bzltestutil
 +
 +import (
@@ -97,7 +97,9 @@ index 0000000..bc3bc13
 +	"flag"
 +	"fmt"
 +	"io"
++	"math"
 +	"os"
++	"slices"
 +	"sort"
 +	"strconv"
 +	"strings"
@@ -105,16 +107,80 @@ index 0000000..bc3bc13
 +	"time"
 +)
 +
++type caseSpan struct {
++	start, end time.Time
++}
++
++type caseTest struct {
++	parent       *caseTest
++	beforePause  caseSpan
++	since        time.Time
++	bodySeen     time.Time
++	firstResume  time.Time
++	lastChildEnd time.Time
++	children     int
++	paused       bool
++}
++
 +type caseClock struct {
-+	since   time.Time
-+	elapsed time.Duration
-+	paused  bool
++	root     caseTest
++	subtests map[string]*caseTest
++	spans    []caseSpan
++}
++
++func (clock *caseClock) runningParent(name string) *caseTest {
++	for at := strings.LastIndexByte(name, '/'); at >= 0; at = strings.LastIndexByte(name[:at], '/') {
++		if test := clock.subtests[name[:at]]; test != nil && !test.paused && test.firstResume.IsZero() {
++			return test
++		}
++	}
++	return &clock.root
++}
++
++func (clock *caseClock) addSpan(span caseSpan) {
++	if span.start.Before(span.end) {
++		clock.spans = append(clock.spans, span)
++	}
++}
++
++func (clock *caseClock) addTest(test *caseTest, now time.Time, seconds float64) {
++	clock.addSpan(test.beforePause)
++	bodyEnd := now
++	if !test.firstResume.IsZero() && seconds >= 0 && !math.IsInf(seconds, 0) {
++		remaining := seconds + .005 - test.beforePause.end.Sub(test.beforePause.start).Seconds()
++		bodyEnd = test.firstResume
++		if remaining < bodyEnd.Sub(test.since).Seconds() {
++			bodyEnd = test.since.Add(time.Duration(math.Round(max(0, remaining) * float64(time.Second))))
++		}
++		if test.bodySeen.After(bodyEnd) {
++			bodyEnd = test.bodySeen
++		}
++		clock.addSpan(caseSpan{test.lastChildEnd, now})
++	}
++	clock.addSpan(caseSpan{test.since, bodyEnd})
++}
++
++func (clock *caseClock) elapsed() time.Duration {
++	slices.SortFunc(clock.spans, func(a, b caseSpan) int { return a.start.Compare(b.start) })
++	var end time.Time
++	var total time.Duration
++	for _, span := range clock.spans {
++		if span.end.After(end) {
++			start := span.start
++			if start.Before(end) {
++				start = end
++			}
++			total += span.end.Sub(start)
++			end = span.end
++		}
++	}
++	return total
 +}
 +
 +type caseCap struct {
 +	out        *json.Encoder
 +	now        func() time.Time
-+	active     map[string]caseClock
++	active     map[string]*caseClock
 +	ended      bool
 +	failed     bool
 +	completed  int
@@ -126,13 +192,14 @@ index 0000000..bc3bc13
 +	return &caseCap{
 +		out:        json.NewEncoder(out),
 +		now:        time.Now,
-+		active:     make(map[string]caseClock),
++		active:     make(map[string]*caseClock),
 +		allowEmpty: allowEmpty,
 +	}
 +}
 +
-+func (c *caseCap) observe(action, name string) {
-+	if name == "" || strings.ContainsRune(name, '/') || strings.HasPrefix(name, "Benchmark") {
++func (c *caseCap) observe(action, name string, seconds float64) {
++	top, _, subtest := strings.Cut(name, "/")
++	if top == "" || strings.HasPrefix(top, "Benchmark") {
 +		return
 +	}
 +	switch action {
@@ -140,8 +207,18 @@ index 0000000..bc3bc13
 +	default:
 +		return
 +	}
-+	clock, active := c.active[name]
-+	if (action == "run") == active || (active && (action == "cont") != clock.paused) {
++	clock := c.active[top]
++	var test *caseTest
++	if clock != nil {
++		if subtest {
++			test = clock.subtests[name]
++		} else {
++			test = &clock.root
++		}
++	}
++	if (subtest && clock == nil) || (action == "run") == (test != nil) ||
++		(test != nil && (action == "cont") != test.paused) ||
++		((action == "pass" || action == "skip" || action == "fail") && test.children != 0) {
 +		if c.err == nil {
 +			c.err = fmt.Errorf("unexpected framed %s for %s", action, name)
 +		}
@@ -150,22 +227,57 @@ index 0000000..bc3bc13
 +	c.ended = false
 +	now := c.now()
 +	switch action {
-+	case "run", "cont":
-+		clock.since = now
-+		clock.paused = false
-+		c.active[name] = clock
++	case "run":
++		if !subtest {
++			c.active[top] = &caseClock{root: caseTest{since: now}}
++			return
++		}
++		parent := clock.runningParent(name)
++		parent.children++
++		if !parent.paused && parent.firstResume.IsZero() {
++			parent.bodySeen = now
++		}
++		if clock.subtests == nil {
++			clock.subtests = make(map[string]*caseTest)
++		}
++		clock.subtests[name] = &caseTest{parent: parent, since: now}
++	case "cont":
++		test.since = now
++		test.bodySeen = now
++		test.paused = false
++		if parent := test.parent; parent != nil && parent.firstResume.IsZero() {
++			parent.firstResume = now
++		}
 +	case "pause":
-+		clock.elapsed += now.Sub(clock.since)
-+		clock.paused = true
-+		c.active[name] = clock
++		test.beforePause = caseSpan{test.since, now}
++		test.paused = true
++		if parent := test.parent; parent != nil && !parent.paused && parent.firstResume.IsZero() {
++			parent.bodySeen = now
++		}
 +	default:
-+		delete(c.active, name)
++		if subtest {
++			parent := test.parent
++			parent.children--
++			parent.lastChildEnd = now
++			if !parent.paused && parent.firstResume.IsZero() {
++				parent.bodySeen = now
++			}
++			clock.addTest(test, now, seconds)
++			delete(clock.subtests, name)
++			return
++		}
++		delete(c.active, top)
 +		c.completed++
++		elapsed := test.beforePause.end.Sub(test.beforePause.start) + now.Sub(test.since)
++		if clock.subtests != nil {
++			clock.addTest(test, now, seconds)
++			elapsed = clock.elapsed()
++		}
 +		record := struct {
 +			Case    string  `json:"case"`
 +			Status  string  `json:"status"`
 +			Seconds float64 `json:"seconds"`
-+		}{name, action, (clock.elapsed + now.Sub(clock.since)).Seconds()}
++		}{name, action, elapsed.Seconds()}
 +		if c.err == nil {
 +			c.err = c.out.Encode(record)
 +		}
@@ -274,10 +386,10 @@ index 0000000..bc3bc13
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644
-index 0000000..1552de2
+index 0000000..102aaeb
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap_test.go
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,203 @@
 +package bzltestutil
 +
 +import (
@@ -288,6 +400,124 @@ index 0000000..1552de2
 +	"testing"
 +	"time"
 +)
++
++func TestCaseClockParallelSubtests(t *testing.T) {
++	type frame struct {
++		at   int
++		line string
++	}
++	parallel := []frame{
++		{0, "=== RUN   TestOne"}, {0, "=== PAUSE TestOne"}, {10, "=== CONT  TestOne"},
++		{10, "=== RUN   TestOne/a"}, {10, "=== PAUSE TestOne/a"},
++		{10, "=== RUN   TestOne/b"}, {10, "=== PAUSE TestOne/b"},
++	}
++	for _, tc := range []struct {
++		name   string
++		frames []frame
++		want   float64
++		over   bool
++	}{
++		{"outside slot contention", append([]frame{
++			{0, "=== RUN   TestOther"}, {0, "=== PAUSE TestOther"},
++			{0, "=== RUN   TestNext"}, {0, "=== PAUSE TestNext"},
++			parallel[0], parallel[1], parallel[2], parallel[3], parallel[4], parallel[5], parallel[6],
++			{10, "=== CONT  TestOther"}, {40010, "--- PASS: TestOther (40.00s)"},
++			{40010, "=== CONT  TestNext"}, {70010, "--- PASS: TestNext (30.00s)"},
++		},
++			frame{70010, "=== CONT  TestOne/a"}, frame{71010, "--- PASS: TestOne/a (1.00s)"},
++			frame{71010, "=== CONT  TestOne/b"}, frame{72010, "--- PASS: TestOne/b (1.00s)"},
++			frame{72010, "--- PASS: TestOne (0.00s)"}), 2.005, false},
++		{"own work overlaps", append(append([]frame{}, parallel...),
++			frame{10, "=== CONT  TestOne/a"}, frame{10010, "=== CONT  TestOne/b"},
++			frame{60010, "--- PASS: TestOne/a (60.00s)"}, frame{70010, "--- PASS: TestOne/b (60.00s)"},
++			frame{70010, "--- PASS: TestOne (0.00s)"}), 70, true},
++		{"idle again between children", append(append([]frame{}, parallel...),
++			frame{10, "=== CONT  TestOne/a"}, frame{1010, "--- SKIP: TestOne/a (1.00s)"},
++			frame{71010, "=== CONT  TestOne/b"}, frame{72010, "--- PASS: TestOne/b (1.00s)"},
++			frame{72010, "--- PASS: TestOne (0.00s)"}), 2, false},
++		{"nested a/b/c", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{10000, "=== CONT  TestOne/a"}, {10000, "=== RUN   TestOne/a/b"}, {10000, "=== PAUSE TestOne/a/b"},
++			{20000, "=== CONT  TestOne/a/b"}, {20000, "=== RUN   TestOne/a/b/c"}, {20000, "=== PAUSE TestOne/a/b/c"},
++			{30000, "=== CONT  TestOne/a/b/c"}, {31000, "--- PASS: TestOne/a/b/c (1.00s)"},
++			{31000, "--- PASS: TestOne/a/b (0.00s)"}, {31000, "--- PASS: TestOne/a (0.00s)"},
++			{31000, "--- PASS: TestOne (0.00s)"},
++		}, 1.015, false},
++		{"serial parent with work after launching children", []frame{
++			{0, "=== RUN   TestOne"}, {1000, "=== RUN   TestOne/a"}, {1000, "=== PAUSE TestOne/a"},
++			{70000, "=== CONT  TestOne/a"}, {71000, "--- PASS: TestOne/a (1.00s)"},
++			{71000, "--- PASS: TestOne (2.00s)"},
++		}, 3.005, false},
++		{"slash in sibling name", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{0, "=== RUN   TestOne/a/b"}, {0, "=== PAUSE TestOne/a/b"},
++			{70000, "=== CONT  TestOne/a"}, {70000, "=== CONT  TestOne/a/b"},
++			{71000, "--- PASS: TestOne/a/b (1.00s)"}, {72000, "--- PASS: TestOne/a (2.00s)"},
++			{72000, "--- PASS: TestOne (0.00s)"},
++		}, 2.005, false},
++		{"concurrent Run does not stop parent body", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{0, "=== RUN   TestOne/serial"}, {60000, "--- PASS: TestOne/serial (60.00s)"},
++			{80000, "=== CONT  TestOne/a"}, {81000, "--- PASS: TestOne/a (1.00s)"},
++			{81000, "--- PASS: TestOne (65.00s)"},
++		}, 66.005, true},
++		{"cleanup after last child", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{0, "=== CONT  TestOne/a"}, {1000, "--- PASS: TestOne/a (1.00s)"},
++			{62000, "--- PASS: TestOne (61.00s)"},
++		}, 62, true},
++		{"serial subtest only", []frame{
++			{0, "=== RUN   TestOne"}, {1000, "=== RUN   TestOne/a"},
++			{2000, "--- PASS: TestOne/a (1.00s)"}, {3000, "--- PASS: TestOne (3.00s)"},
++		}, 3, false},
++		{"missing duration", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{70000, "=== CONT  TestOne/a"}, {71000, "--- PASS: TestOne/a (1.00s)"},
++			{72000, "--- PASS: TestOne"},
++		}, 72, true},
++		{"bad duration", []frame{
++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"},
++			{70000, "=== CONT  TestOne/a"}, {71000, "--- PASS: TestOne/a (1.00s)"},
++			{72000, "--- PASS: TestOne (NaNs)"},
++		}, 72, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var records bytes.Buffer
++			c := NewConverter(io.Discard, "test", Timestamp)
++			c.caseCap = newCaseCap(&records, false)
++			var now time.Time
++			c.caseCap.now = func() time.Time { return now }
++			for _, f := range tc.frames {
++				now = time.UnixMilli(int64(f.at))
++				io.WriteString(c, "\x16"+f.line+"\n")
++			}
++			io.WriteString(c, "\x16PASS\n")
++			c.Close()
++			if err := c.caseCap.finish(true); err != nil {
++				t.Fatal(err)
++			}
++			dec := json.NewDecoder(&records)
++			for dec.More() {
++				var row struct {
++					Case    string
++					Seconds float64
++				}
++				if err := dec.Decode(&row); err != nil {
++					t.Fatal(err)
++				}
++				if row.Case != "TestOne" {
++					continue
++				}
++				if row.Seconds != tc.want || (row.Seconds > 60) != tc.over {
++					t.Fatalf("TestOne took %g s (over 60 s cap: %t); want %g s (over cap: %t)",
++						row.Seconds, row.Seconds > 60, tc.want, tc.over)
++				}
++				return
++			}
++			t.Fatal("missing TestOne record")
++		})
++	}
++}
 +
 +// Uses a deterministic clock; no sleeps.
 +func TestCaseClockAtParse(t *testing.T) {
@@ -345,6 +575,9 @@ index 0000000..1552de2
 +		{"unterminated run", one + "\x16PASS\n" + one, true, false},
 +		{"failed run", "\x16=== RUN   TestOne\n\x16--- FAIL: TestOne (0.00s)\n\x16FAIL\n" + one + "\x16PASS\n", true, false},
 +		{"case across runs", "\x16=== RUN   TestOne\n\x16PASS\n\x16--- PASS: TestOne (0.00s)\n\x16PASS\n", true, false},
++		{"unexpected CONT", "\x16=== RUN   TestOne\n\x16=== CONT  TestOne\n\x16--- PASS: TestOne (0.00s)\n\x16PASS\n", false, false},
++		{"unfinished subtest", "\x16=== RUN   TestOne\n\x16=== RUN   TestOne/a\n\x16--- PASS: TestOne (0.00s)\n\x16PASS\n", false, false},
++		{"unexpected subtest CONT", "\x16=== RUN   TestOne\n\x16=== CONT  TestOne/a\n\x16--- PASS: TestOne (0.00s)\n\x16PASS\n", false, false},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			var records bytes.Buffer
@@ -361,7 +594,7 @@ index 0000000..1552de2
 +	}
 +}
 diff --git a/go/tools/bzltestutil/test2json.go b/go/tools/bzltestutil/test2json.go
-index b1d8fc4..e274288 100644
+index b1d8fc4..5fa3b8f 100644
 --- a/go/tools/bzltestutil/test2json.go
 +++ b/go/tools/bzltestutil/test2json.go
 @@ -66,6 +66,7 @@ type Converter struct {
@@ -390,27 +623,40 @@ index b1d8fc4..e274288 100644
  		c.flushReport(0)
  		c.testName = ""
  		c.needMarker = sawMarker
-@@ -329,6 +334,9 @@ func (c *Converter) handleInputLine(line []byte) {
+@@ -312,10 +317,12 @@ func (c *Converter) handleInputLine(line []byte) {
+ 	}
+ 	if line[0] == '-' { // PASS or FAIL report
+ 		// Parse out elapsed time.
++		seconds := -1.0
+ 		if i := strings.Index(name, " ("); i >= 0 {
+ 			if strings.HasSuffix(name, "s)") {
+ 				t, err := strconv.ParseFloat(name[i+2:len(name)-2], 64)
+ 				if err == nil {
++					seconds = t
+ 					if c.mode&Timestamp != 0 {
+ 						e.Elapsed = &t
+ 					}
+@@ -329,6 +336,9 @@ func (c *Converter) handleInputLine(line []byte) {
  			c.output.write(origLine)
  			return
  		}
 +		if framed && indent == 0 {
-+			c.caseCap.observe(action, name)
++			c.caseCap.observe(action, name, seconds)
 +		}
  		// Flush reports at this indentation level or deeper.
  		c.needMarker = sawMarker
  		c.flushReport(indent)
-@@ -338,6 +346,9 @@ func (c *Converter) handleInputLine(line []byte) {
+@@ -338,6 +348,9 @@ func (c *Converter) handleInputLine(line []byte) {
  		c.output.write(origLine)
  		return
  	}
 +	if framed {
-+		c.caseCap.observe(action, name)
++		c.caseCap.observe(action, name, -1)
 +	}
  	// === update.
  	// Finish any pending PASS/FAIL reports.
  	c.needMarker = sawMarker
-@@ -402,6 +413,9 @@ func (c *Converter) writeOutputEvent(out []byte) {
+@@ -402,6 +415,9 @@ func (c *Converter) writeOutputEvent(out []byte) {
  // writeEvent writes a single event.
  // It adds the package, time (if requested), and test name (if needed).
  func (c *Converter) writeEvent(e *event) {
