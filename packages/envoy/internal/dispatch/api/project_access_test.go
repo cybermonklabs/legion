@@ -161,6 +161,10 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 			t.Errorf("channel change timestamp = %v, want present: %t", got.SlackChannelsChangedAt, wantChannelTime)
 		}
 		got.SlackChannelsChangedAt = nil
+		if got.VisibilityRevision <= 0 {
+			t.Errorf("access record's visibility_revision = %d, want a positive revision", got.VisibilityRevision)
+		}
+		got.VisibilityRevision = 0
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("access record = %+v, want %+v", got, want)
 		}
@@ -169,7 +173,7 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 		t.Helper()
 		if response.Code == http.StatusOK {
 			object := decodeBody[map[string]json.RawMessage](t, response)
-			wantKeys := []string{"groups", "not_signed_in", "owner", "people", "project", "slack_channels", "slack_channels_changed_at", "visibility"}
+			wantKeys := []string{"groups", "not_signed_in", "owner", "people", "project", "slack_channels", "slack_channels_changed_at", "visibility", "visibility_revision"}
 			if keys := slices.Sorted(maps.Keys(object)); !slices.Equal(keys, wantKeys) {
 				t.Fatalf("limited access JSON keys = %v, want %v", keys, wantKeys)
 			}
