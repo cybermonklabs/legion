@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// The variables a process names its NATS credential with: its user's nkey seed, as a file holding
-// the seed or as the seed itself, or a service's platform identity token for a hub whose
-// connections the auth service admits (internal/cipher/natscallout), as a file holding the token
-// (a projected Kubernetes ServiceAccount token) or as the audience this VM's Google identity token
-// is minted for. They are exported for what writes or checks a process's environment, and for a
-// caller that reads them into a Credential itself.
 const (
 	NkeySeedFileEnvVar          = "NATS_NKEY_SEED_FILE"
 	NkeySeedEnvVar              = "NATS_NKEY_SEED"
@@ -26,13 +20,6 @@ const (
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
-// Credential is a NATS credential as the four credential variables (NATS_NKEY_SEED_FILE,
-// NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE, NATS_SERVICE_GOOGLE_AUDIENCE) name it. A caller that
-// read them itself, as envoy-dispatch's settings do, builds one and hands it to its connections,
-// which then read none of them; FromEnvironment reads the environment into one
-// (EnvironmentCredential). Either goes through the one rule of Option. The zero value names no
-// credential. fmt and slog print it as the variables it was read from alone (String), never the
-// seed or a file's path.
 type Credential struct {
 	Seed         string
 	SeedVariable string
@@ -47,8 +34,6 @@ type Credential struct {
 	seedFile string
 }
 
-// FromEnvironment is the NATS credential the environment names, and its keeper when it is a
-// service credential: Option of the Credential lookup's credential variables name.
 func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
 	return EnvironmentCredential(lookup).Option()
 }
@@ -200,12 +185,6 @@ func nkeyOption(seed, source string) (nats.Option, error) {
 	return nats.Nkey(public, user.Sign), nil
 }
 
-// CredentialName names the NATS user the environment names its credential as
-// (EnvironmentCredential), for the line an operator reads to find the user a server refused: "nkey
-// user" and the public key of a seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), the variable that
-// names a service's token, "no credential" when none is set, and the reason a credential is
-// unusable. It never carries a seed or a token: nats.Nkey keeps the public key in the options it
-// sets, which is all this reads of the seed's option.
 func CredentialName(environment func(string) (string, bool)) string {
 	c := EnvironmentCredential(environment)
 	option, _, err := c.Option()

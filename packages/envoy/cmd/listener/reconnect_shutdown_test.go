@@ -17,8 +17,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -231,6 +231,16 @@ func (r *listenerRelay) heldRequest() (natsgo.Msg, bool) {
 		return natsgo.Msg{}, false
 	}
 	return natsgo.Msg{Subject: fields[1], Reply: fields[2], Data: rest[:size]}, true
+}
+
+func (r *listenerRelay) holds(fragment string) (held int, found bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, link := range r.links {
+		held += len(link.held)
+		found = found || bytes.Contains(link.held, []byte(fragment))
+	}
+	return held, found
 }
 
 func (r *listenerRelay) release(t *testing.T, publisher *natsgo.Conn) {

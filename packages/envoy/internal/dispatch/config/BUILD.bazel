@@ -14,5 +14,6 @@ go_test(
         "decode_test.go",
         "token_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/config/config_test.tsv",
     embed = [":config"],
 )

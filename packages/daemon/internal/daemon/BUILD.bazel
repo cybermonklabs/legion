@@ -3,6 +3,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tes
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 
+# gazelle:build_tags composed_review_hold_writer
+# gazelle:build_tags composed_v87_plan_writer
+# gazelle:build_tags composed_v87_preplan_writer
+# gazelle:build_tags composed_v87_seal_writer
 # gazelle:build_tags e2e,legion_stagefault
 
 go_library(
@@ -19,6 +23,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agenthistory",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -29,7 +34,6 @@ go_library(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
@@ -91,6 +95,7 @@ go_library(
         "//packages/envoy/checknames",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
@@ -174,6 +179,7 @@ go_test(
         "-test.skip",
         anchored(PART_TESTS + _BARRIER_CENSUS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
     deadline = 120,  # keep
     embed = [":daemon"],
@@ -209,7 +215,6 @@ go_test(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
@@ -302,6 +307,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/contractshape",
@@ -395,6 +401,7 @@ go_test_part(
     tags = ["x86_64"],
     tools = [
         "go",
+        "jj",
         "source_tree_git",
     ],
 )

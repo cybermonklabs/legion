@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// Credential settings keep their bus spellings; natscred owns the environment rules.
 const (
 	nkeySeedFileVariable        = natscred.NkeySeedFileEnvVar
 	NkeySeedEnvVar              = natscred.NkeySeedEnvVar
@@ -24,8 +23,6 @@ func credential(lookup func(string) (string, bool)) (nats.Option, error) {
 	return allOf(option, keepAlongside(keeper)), nil
 }
 
-// ConnectsAsStaticUser reports whether a process whose environment lookup reads connects to NATS as
-// an nkey user with no service token (natscred.Credential.StaticUser).
 func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {
 	return natscred.EnvironmentCredential(lookup).StaticUser()
 }
@@ -67,5 +64,4 @@ func (o connectOpts) connectCredential(environment func(string) (string, bool)) 
 	return credential(environment)
 }
 
-// HoldsSeed is natscred.HoldsSeed under the bus's name, which infra/ and internal/cipher/config read.
 var HoldsSeed = natscred.HoldsSeed
