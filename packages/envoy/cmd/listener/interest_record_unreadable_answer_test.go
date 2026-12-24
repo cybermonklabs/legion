@@ -65,7 +65,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 		[]string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
 		t.Fatalf("write %s's interest record: %v", readable, err)
 	}
-	if _, err := registry.SetRole(readable, "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole(readable, "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("claim reviewer for %s: %v", readable, err)
 	}
 	waitForRegistry(t, registry)
@@ -89,7 +89,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 		handler http.HandlerFunc
 	}{
 		{"/v1/registry/" + unreadable, sessionEntryHandler(state)},
-		{"/v1/interests/" + unreadable, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))},
+		{"/v1/interests/" + unreadable, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)},
 	} {
 		t.Run(route.path, func(t *testing.T) {
 			before := len(logs.String())
@@ -119,7 +119,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	}
 
 	before := len(logs.String())
-	recorder := get(sessionsHandler(registry, sessions, nil), "/v1/sessions")
+	recorder := get(sessionsHandler(registry, sessions, nil, nil), "/v1/sessions")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 	}

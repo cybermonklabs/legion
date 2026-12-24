@@ -17,12 +17,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// consumerNamesFile holds the answers of the module's nats-server to the page requests of the
+// consumerNamesFile holds the answers of nats-server v2.15.1 to the page requests of the
 // stream's consumer names that consumerNamesOn sends: TestCaptureConsumerNamesPages writes it, and
 // TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem reads it as a start reads each page.
 const consumerNamesFile = "consumer-names-v" + capturedServerVersion + ".json"
@@ -210,32 +209,40 @@ func TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem(t *testing.T) {
 	}
 }
 
-// Each page of the stream's consumer names a start's migration lists is one raw request of the
-// caller stream_subjects, counted at its send and answer in the bank of the client the page goes
-// out on, with its own operation, and its failure reaches the migration's caller: no failed page
-// is read as a list with no consumer. A stream of more than a page of consumers is listed in two
-// pages, each counted once, and its legacy filter on the second page is rewritten as on the first.
-// A page the server answers with a coded error, one the grant refuses and one no answer reaches
-// within its wait each fail the start that migrates the stream, with that page's error, before it
-// purges or updates the stream, and each is counted once, as an answer by its code, or as an
-// attempt with no answer, with an operation that returned it.
-func TestConsumerNamesPagesAreCountedAndTheirFailuresReachTheMigration(t *testing.T) {
+// namesClient connects a client to the server at uri for a test of the migration's listing, with
+// options besides its name.
+func namesClient(t *testing.T, uri string, options ...ConnectOption) *Client {
+	t.Helper()
+	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
+	if err != nil {
+		t.Fatalf("connect the client: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	return client
+}
+
+// The migration of the role lanes off a stream lists the stream's consumers through the pages of
+// their names sent on the client's connection, and a page that fails reaches the migration's
+// caller: no failed page is read as a list with no consumer. A stream of more than a page of
+// consumers is listed in two pages, and its legacy filter on the second page is rewritten as on the
+// first. A page the server answers with a coded error, one the grant refuses and one no answer
+// reaches within its wait each fail the start that migrates the stream, with that page's error,
+// before it purges or updates the stream.
+func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing.T) {
 	t.Parallel()
 	ctx := testnats.Context(t)
 	t.Run("more than a page of names", func(t *testing.T) {
 		t.Parallel()
-		rig := newAPIRig(t, testnats.URL(t), false, true)
+		uri := testnats.URL(t)
+		client := namesClient(t, uri)
 		legacy := []int{0, namesPastAPage - 1}
-		streamWithConsumers(t, testnats.Connect(t, rig.uri), namesPastAPage, legacy...)
+		streamWithConsumers(t, testnats.Connect(t, uri), namesPastAPage, legacy...)
 		subjects := StreamCarriedSubjects()
-		rig.row(t, "the migration lists both pages", countsOf(rawAnswered("CONSUMER.NAMES", "stream_subjects", "none", 2), operation("stream_subjects", "api", "success", "none", 2),
-			sdkAnswered("CONSUMER.INFO", "none", namesPastAPage), sdkAnswered("CONSUMER.CREATE", "none", uint64(len(legacy))), operation("durable", "api", "success", "none", namesPastAPage+uint64(len(legacy)))), func(t *testing.T) {
-			if err := migrateLegacyConsumerFilters(ctx, rig.client.JS(), consumerNamesOn(rig.client, rig.client.Connection()), subjects); err != nil {
-				t.Fatalf("migrate the legacy filters: %v", err)
-			}
-		})
+		if err := migrateLegacyConsumerFilters(ctx, client.JS(), consumerNamesOn(client, client.Connection()), subjects); err != nil {
+			t.Fatalf("migrate the legacy filters: %v", err)
+		}
 		for _, index := range legacy {
-			info, err := rig.client.JS().ConsumerInfo(Stream, namesConsumer(index))
+			info, err := client.JS().ConsumerInfo(Stream, namesConsumer(index))
 			if err != nil {
 				t.Fatalf("read %s: %v", namesConsumer(index), err)
 			}
@@ -247,12 +254,12 @@ func TestConsumerNamesPagesAreCountedAndTheirFailuresReachTheMigration(t *testin
 
 	// legacyStart runs a start of the stream as a stream an older listener made holds it, its one
 	// subject notifications.> taking the role lanes, read through a fake context, with the page
-	// sender of rig's client: a start whose migration lists the consumers first.
-	legacyStart := func(rig *apiRig) (*streamInfoJetStream, error) {
+	// sender of client: a start whose migration lists the consumers first.
+	legacyStart := func(client *Client) (*streamInfoJetStream, error) {
 		legacy := *streamCfg
 		legacy.Subjects = []string{"notifications.>"}
 		js := &streamInfoJetStream{config: legacy}
-		_, err := ensureStreamWithConfig(ctx, slog.Default(), js, consumerNamesOn(rig.client, rig.client.Connection()), streamCfg, capsAnUnsetStream, atStart)
+		_, err := ensureStreamWithConfig(ctx, slog.Default(), js, consumerNamesOn(client, client.Connection()), streamCfg, capsAnUnsetStream, atStart)
 		return js, err
 	}
 	// wentNoFurther fails the test unless the start whose fake js is left the stream as it found
@@ -266,28 +273,23 @@ func TestConsumerNamesPagesAreCountedAndTheirFailuresReachTheMigration(t *testin
 
 	t.Run("a coded page", func(t *testing.T) {
 		t.Parallel()
-		rig := newAPIRig(t, testnats.URL(t), false, true)
-		rig.row(t, "the page of a stream the account does not hold", countsOf(rawAnswered("CONSUMER.NAMES", "stream_subjects", "10059", 1), operation("stream_subjects", "api", "coded_error", "10059", 1)), func(t *testing.T) {
-			js, err := legacyStart(rig)
-			var coded *nats.APIError
-			if !errors.As(err, &coded) || coded.ErrorCode != nats.JSErrCodeStreamNotFound {
-				t.Fatalf("a start whose page the server refused = %v, want the page's coded error %d", err, nats.JSErrCodeStreamNotFound)
-			}
-			wentNoFurther(t, js)
-		})
+		js, err := legacyStart(namesClient(t, testnats.URL(t)))
+		var coded *nats.APIError
+		if !errors.As(err, &coded) || coded.ErrorCode != nats.JSErrCodeStreamNotFound {
+			t.Fatalf("a start whose page the server refused = %v, want the page's coded error %d", err, nats.JSErrCodeStreamNotFound)
+		}
+		wentNoFurther(t, js)
 	})
 
 	t.Run("a denied page", func(t *testing.T) {
 		t.Parallel()
 		seed, public := testnats.User(t)
-		rig := newAPIRig(t, testnats.StartNkeyDenied(t, public, StreamConsumerNamesSubject), false, false, WithEnvironment(testnats.SeedOnly(seed)))
-		rig.row(t, "the page the grant refuses", countsOf(rawUnanswered("CONSUMER.NAMES", "stream_subjects", 1), operation("stream_subjects", "api", "returned_error", "none", 1)), func(t *testing.T) {
-			js, err := legacyStart(rig)
-			if !errors.Is(err, ErrPublishDenied) || !strings.Contains(err.Error(), StreamConsumerNamesSubject) {
-				t.Fatalf("a start whose page the grant refused = %v, want the refusal of %s", err, StreamConsumerNamesSubject)
-			}
-			wentNoFurther(t, js)
-		})
+		client := namesClient(t, testnats.StartNkeyDenied(t, public, StreamConsumerNamesSubject), WithEnvironment(testnats.SeedOnly(seed)))
+		js, err := legacyStart(client)
+		if !errors.Is(err, ErrPublishDenied) || !strings.Contains(err.Error(), StreamConsumerNamesSubject) {
+			t.Fatalf("a start whose page the grant refused = %v, want the refusal of %s", err, StreamConsumerNamesSubject)
+		}
+		wentNoFurther(t, js)
 	})
 
 	t.Run("a held page", func(t *testing.T) {
@@ -295,30 +297,26 @@ func TestConsumerNamesPagesAreCountedAndTheirFailuresReachTheMigration(t *testin
 		relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), StreamConsumerNamesSubject)
 		// The page's own wait, the client's request wait, ends the page while the start's wait goes
 		// on, so the error the start returns is the page's.
-		rig := newAPIRig(t, relay.URL(), false, false, WithRequestWait(time.Second))
+		client := namesClient(t, relay.URL(), WithRequestWait(time.Second))
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
 		relay.HoldNext(release)
-		rig.row(t, "the page no answer reaches", countsOf(rawUnanswered("CONSUMER.NAMES", "stream_subjects", 1), operation("stream_subjects", "api", "returned_error", "none", 1)), func(t *testing.T) {
-			js, err := legacyStart(rig)
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("a start whose page drew no answer = %v, want the page's %v", err, context.DeadlineExceeded)
-			}
-			if sent := relay.Sent(); sent != 1 {
-				t.Fatalf("the start sent %d pages, want the one held", sent)
-			}
-			wentNoFurther(t, js)
-		})
+		js, err := legacyStart(client)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a start whose page drew no answer = %v, want the page's %v", err, context.DeadlineExceeded)
+		}
+		if sent := relay.Sent(); sent != 1 {
+			t.Fatalf("the start sent %d pages, want the one held", sent)
+		}
+		wentNoFurther(t, js)
 	})
 }
 
 // A start of a client that owns the stream lists the consumers of a stream it migrates on the
-// connection it is installing, before that connection is the client's Conn and before the client
-// is one a connection's owner can be found by (install, clientOwning): the page reaches the
-// server while the constructor has yet to return, counted already as an attempt in the bank the
-// client was given, and once it is answered the start goes on and rewrites the legacy filter of
-// the consumer the page named, with the page counted once.
-func TestTheConsumerNamesPageUsesTheInstallingConnection(t *testing.T) {
+// connection it is installing: the page reaches the server while the constructor has yet to
+// return, and once it is answered the start goes on and rewrites the legacy filter of the consumer
+// the page named.
+func TestAnOwningStartListsTheConsumersOnTheConnectionItIsInstalling(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	legacyJS, err := testnats.Connect(t, uri).JetStream()
@@ -338,14 +336,13 @@ func TestTheConsumerNamesPageUsesTheInstallingConnection(t *testing.T) {
 	var released sync.Once
 	releasePage := func() { released.Do(func() { close(release) }) }
 	relay.HoldNext(release)
-	bank := NewJetStreamAPIBank(metrics.NewProcessIdentity())
 	type started struct {
 		client *Client
 		err    error
 	}
 	start := make(chan started, 1)
 	go func() {
-		client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithName(t.Name()), WithJetStreamAPIBank(bank))...)
+		client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithName(t.Name()))...)
 		start <- started{client, err}
 	}()
 	// The row's end releases the page and closes the client the start returns, whenever the row
@@ -368,16 +365,10 @@ func TestTheConsumerNamesPageUsesTheInstallingConnection(t *testing.T) {
 		t.Fatalf("the start returned (%v) while its page was held", got.err)
 	default:
 	}
-	if counts := bankCounts(bank); counts["A CONSUMER.NAMES raw stream_subjects"] != 1 || counts["R CONSUMER.NAMES raw stream_subjects none"] != 0 {
-		t.Fatalf("the bank counted\n%swhile the start's page was held, want its one attempt in the bank the client was given, and no answer", sortedCounts(counts))
-	}
 	releasePage()
 	got, taken = testwait.Receive(t, "the start once its page was answered", start), true
 	if got.err != nil {
 		t.Fatalf("the start: %v", got.err)
-	}
-	if counts := bankCounts(bank); counts["A CONSUMER.NAMES raw stream_subjects"] != 1 || counts["R CONSUMER.NAMES raw stream_subjects none"] != 1 {
-		t.Fatalf("the bank counted\n%safter the start, want the one page answered", sortedCounts(counts))
 	}
 	info, err := got.client.JS().ConsumerInfo(Stream, legacyDurable)
 	if err != nil {

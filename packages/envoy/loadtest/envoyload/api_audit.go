@@ -700,8 +700,8 @@ type AuditShutdown struct {
 // readiness), the accounts without JetStream (SYS, and NOJS where the run has it), the program
 // map's connection names (each to its program), the client name the tally files each advisory of
 // a user of ClientUsers under, whatever name its connection carries (each program generation's
-// ordinary and operation users, under that generation's connection name), the run's marker prefix
-// (each server's marker is the prefix and the server's name), the reads, the clock (nil: the wall clock),
+// user, under that generation's connection name), the run's marker prefix (each server's marker is
+// the prefix and the server's name), the reads, the clock (nil: the wall clock),
 // StoreObject, which stores each read under audit/<server>/ and the tally by whole subject, and the
 // bounds of readiness, the quiet point and the drain, with the interval of their polls.
 type AuditEngineConfig struct {

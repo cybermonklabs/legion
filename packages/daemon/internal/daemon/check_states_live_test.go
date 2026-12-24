@@ -1,37 +1,8 @@
 //go:build e2e
 
-// The live proof of Dispatch's check states on the real-process development stack, which
-// scripts/e2e/check-states.sh builds with `-tags e2e` and runs over the nats-server and the
-// PostgreSQL it owns (scripts/e2e/lib/live-daemon-proof.sh's run). This file holds the run, its
-// case filter and the rig every case shares; check_states_live_github_test.go holds the stand-in
-// of GitHub and its log of each request, check_states_live_listener_test.go the Envoy listener's
-// process and the webhooks a case sends it, check_states_live_reads_test.go what a case reads of
-// the broker, the CI record, Dispatch and the daemon, and check_states_live_ci_results_test.go the
-// case group ci-results-from-record.
-//
-// Nothing between a GitHub webhook and the daemon's hold of a check's state is stood in for. The
-// listener is the real envoy-listener this checkout builds, with its GitHub webhook route on and
-// its CI record in the broker's bucket envoy_ci_state; Dispatch is the real envoy-dispatch, on a
-// database of its own, with its events on the run's broker, its delivery intake, its CI record
-// watch and its CI reconcile pass running, and a GitHub App of the run's own whose every call goes
-// to the stand-in; and the daemon is the whole daemon (run, through startDaemonLogging), consuming
-// Dispatch's events off the broker, over the fake runtime, which launches no agent. A case drives
-// GitHub's side alone: it posts each pull_request and check_run delivery to the listener's
-// /webhook/github, signed as GitHub signs one, and tells the stand-in what GitHub holds of each
-// head, which only a read of GitHub by a process of the run can learn.
-//
-// What the rig seeds is what every whole-daemon proof seeds: the project, its default repository
-// and each case's issues are made through Dispatch's own routes, as a person makes them, and the
-// daemon's record of each issue is written through its store. The CI record's bucket is made
-// before the listener starts, with an age limit of statesRecordLifetime in place of the
-// deployment's seven days, so a record of the run expires within the run (makeCIBucket).
-//
-// The cases are chosen with CHECK_STATES_E2E_CASES, a comma- or space-separated list of case names;
-// every case when it is unset or empty. A case may be a group of rows that runs whole: the filter
-// names the group, never one of its rows. Each case prints `== <case>`, what it drove and read, and
-// `ok <case>` or `FAIL <case>: <why>`; each row of a group prints `== <row>`, what it drove and
-// read, and `ok <row>` or `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier
-// one did. Any FAIL fails the run.
+// The check-state proof uses real Dispatch and listener processes and the whole daemon.
+// Cases register separately so later groups can share the runner without editing it.
+// scripts/e2e/docs/check-states/ describes each case and its controls.
 package daemon
 
 import (
@@ -55,17 +26,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // statesCasesEnv names the cases a run makes; empty, it makes every one.
 const statesCasesEnv = "CHECK_STATES_E2E_CASES"
 
-// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start; unset,
-// the driver builds ./cmd/dispatch itself (testbuild.EnvoyBinary).
+// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start, the
+// test server (`go build -tags testhooks ./cmd/dispatch`); unset, the driver builds it itself
+// (testbuild.EnvoyBinary).
 const statesDispatchBinEnv = "CHECK_STATES_DISPATCH_BIN"
 
 // statesRecordLifetime is the age limit of the run's CI record bucket (makeCIBucket): a record
@@ -77,30 +52,22 @@ const statesRecordLifetime = 3 * time.Minute
 // DISPATCH_TEST_CI_RECONCILE_AT_START): a deployment runs it every five minutes.
 const statesReconcileInterval = 10 * time.Second
 
-// statesCase is one case of the proof: its name, which CHECK_STATES_E2E_CASES names it by, the
-// issues it files, and its body.
-type statesCase struct {
-	name   string
-	issues []statesIssueSpec
-	run    func(r *statesProof)
-}
-
-// statesCaseOrder is every case, in the order a run makes them.
-var statesCaseOrder = []statesCase{
-	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
-}
-
 // statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
 type statesIssueSpec struct {
-	row, title string
+	row, title   string
+	verification func(*statesIssue) string
 }
 
 // statesIssue is one issue of the run: its key as Dispatch filed it, its title, the row it is
-// driven by, and the number and branch of its pull request.
+// driven by, and the number and branch of its pull request. opened is the pull request the daemon's
+// record holds for it, and tester says whether its tester's run is started in the record (seed).
 type statesIssue struct {
 	key, title, row string
 	number          int
 	branch          string
+	links           []string
+	opened          statesPull
+	tester          bool
 }
 
 // head is the commit of issue's pull request named word: 40 lower-case hexadecimal characters of
@@ -126,10 +93,14 @@ type statesProof struct {
 	github     *statesGitHub
 	bus        *statesBus
 	// records is the CI record's bucket, which a case reads the presence of a head's record in.
-	ciRecords nats.KeyValue
-	daemonLog *recordingLog
-	cases     []statesCase
-	issues    map[string][]*statesIssue
+	ciRecords   nats.KeyValue
+	daemonLog   *recordingLog
+	cases       []statesCase
+	issues      map[string][]*statesIssue
+	dispatchEnv []string
+	windows     map[string]*rankWindow
+	land        *statesLandGitHub
+	pane        *statesTesterPane
 	// current is the row being made, and failed every row that failed.
 	current string
 	failed  []string
@@ -140,13 +111,20 @@ type statesProof struct {
 // TestCheckStatesLive makes each chosen case, in statesCaseOrder. Its name is short on purpose: the
 // daemon's worker socket is made under the test's own temporary directory, which carries the name,
 // and a unix socket's path holds 107 bytes.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and makes the CI record's bucket envoy_ci_state on the one NATS server LEGION_E2E_NATS_URL names, which a proof beside it would share.
 func TestCheckStatesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and makes the CI record's bucket envoy_ci_state on the one NATS server LEGION_E2E_NATS_URL names, which a proof beside it would share.
 	fixtureenv.Live(t)
+	if !t.Run("case-registry", checkStatesRegistry) {
+		return
+	}
+	if !t.Run("github-scoped-token", checkStatesGitHubScopesTokensByRepository) {
+		return
+	}
 	cases := statesSelected(t)
 	r := newStatesProof(t, cases)
 	for _, c := range cases {
-		c.run(r)
+		c.Run(r)
 	}
 	if len(r.failed) > 0 {
 		t.Errorf("rows that failed: %s", strings.Join(r.failed, ", "))
@@ -157,37 +135,34 @@ func TestCheckStatesLive(t *testing.T) {
 // it names none. A name that is no case fails the run before anything starts, naming the cases.
 func statesSelected(t *testing.T) []statesCase {
 	t.Helper()
-	named := strings.FieldsFunc(os.Getenv(statesCasesEnv), func(r rune) bool { return r == ',' || r == ' ' })
-	var chosen []statesCase
-	for _, name := range named {
-		if !slices.ContainsFunc(statesCaseOrder, func(c statesCase) bool { return c.name == name }) {
-			var names []string
-			for _, c := range statesCaseOrder {
-				names = append(names, c.name)
-			}
-			t.Fatalf("%s names %q, which is no case of this proof; the cases are %s", statesCasesEnv, name, strings.Join(names, ", "))
-		}
+	cases, err := selectStatesCases(statesCaseOrder, os.Getenv(statesCasesEnv))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, c := range statesCaseOrder {
-		if len(named) == 0 || slices.Contains(named, c.name) {
-			chosen = append(chosen, c)
-		}
-	}
-	return chosen
+	return cases
 }
 
-// newStatesProof readies everything the cases drive before the daemon boots: the stand-in of
-// GitHub, the driver's reads of the broker, the CI record's bucket, the listener, Dispatch with its
-// events on the run's broker, the project, its default repository and every chosen case's issues,
-// the daemon's record of each issue, and the daemon booted over the fake runtime.
+// The registered stack parts start before Dispatch so they can supply its settings.
 func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/check-states.sh")
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
-	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
+	// daemon's project is its Dispatch project, so the run's project is a short one of its own
+	// unless a case's fixtures name one (statesCase.Project).
 	proof.cfg.Project = "CS" + randomSuffix(t)[:6]
+	named := ""
+	for _, c := range cases {
+		if c.Project != "" && named != "" && c.Project != named {
+			t.Fatalf("the selected cases need the projects %s and %s; a run has one", named, c.Project)
+		}
+		if c.Project != "" {
+			named = c.Project
+		}
+	}
+	if named != "" {
+		proof.cfg.Project = named
+	}
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.ReviewRoundCap = 3
 	proof.cfg.AdmissionCap = 16
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
@@ -196,7 +171,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r := &statesProof{liveProof: proof, cases: cases, issues: map[string][]*statesIssue{}}
 	var names []string
 	for _, c := range cases {
-		names = append(names, c.name)
+		names = append(names, c.Name)
 	}
 	r.note("cases %s; project %s", strings.Join(names, ", "), r.cfg.Project)
 
@@ -210,7 +185,8 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.bus = watchStatesBus(t, natsURL)
 	r.ciRecords = r.bus.makeCIBucket(t, statesRecordLifetime)
 	r.listener = startStatesListener(t, natsURL, evidence)
-	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, evidence)
+	r.startStack(cases)
+	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, evidence, r.dispatchEnv)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -220,6 +196,9 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	}
 	t.Cleanup(r.dispatchDB.Close)
 	r.setUpDispatch()
+	if r.pane != nil {
+		r.prepareStatesTesterPane(r.paneTarget())
+	}
 	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
 	// the pass's (statesGitHub), and the pass lists the CI-results runs of the project's default
 	// repository, which teaches it, at its first pass after the project exists.
@@ -227,15 +206,21 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
 	r.seed()
 
-	rt := fake.NewRuntime()
-	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
-	// the daemon cloning acme/widgets from github.com.
-	rt.InPod = true
-	o := fakeRuntime(rt, &built{})
+	var o overrides
+	if r.pane == nil {
+		rt := fake.NewRuntime()
+		rt.InPod = true
+		o = fakeRuntime(rt, &built{})
+	} else {
+		o = r.pane.runtime.daemonOverrides(r.pane.runtime)
+	}
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	r.daemonLog = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
+	if r.pane != nil {
+		r.awaitStatesTesterPane()
+	}
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, CI reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
 	return r
@@ -247,7 +232,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 // calls go to github; and with its CI reconcile pass at its start and every
 // statesReconcileInterval. Its log goes to dispatch.log in evidence when evidence names a
 // directory.
-func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string) *handoffDispatch {
+func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, env []string) *handoffDispatch {
 	t.Helper()
 	if natsURL == "" {
 		t.Fatalf("%s names no broker for Dispatch to publish its events on", liveNATSURLEnv)
@@ -257,56 +242,67 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string) *
 		"DISPATCH_TEST_CI_RECONCILE_AT_START=1",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL=" + statesReconcileInterval.String(),
 	}}
+	options.env = append(options.env, env...)
 	if evidence != "" {
 		options.log = evidenceFile(t, filepath.Join(evidence, "dispatch.log"))
 	}
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 30 * time.Second}}
 }
 
-// setUpDispatch creates the run's project on Dispatch, maps liveRepo to it as its default, and files
-// each chosen case's issues, in progress and carrying the legion label, as a running daemon leaves
-// them, each with the Verification document of the CI check k3 (statesCIVerification). The
-// duplicate gate is forced: the titles of one case share words on purpose.
+// The duplicate gate is forced because a group's fixture titles share words. Each issue is filed in
+// its case's repository (statesCase.Repo), and the project's default repository is the first
+// selected case's, whose CI-results runs the CI reconcile pass lists first.
 func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": r.cases[0].Repo}, http.StatusOK, nil)
 	base, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range r.cases {
-		for _, spec := range c.issues {
+		for _, spec := range c.Issues {
 			var created struct {
 				Key string `json:"key"`
 			}
-			r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": spec.title, "force": true}, http.StatusCreated, &created)
+			input := map[string]any{"project": r.cfg.Project, "title": spec.title, "force": true, "repo": c.Repo}
+			r.dispatch.user(http.MethodPost, "/api/v1/issues", input, http.StatusCreated, &created)
 			if created.Key == "" {
 				t.Fatalf("Dispatch created the issue %q with no key", spec.title)
 			}
-			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
-			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": statesCIVerification}, http.StatusCreated, nil)
 			base++
 			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key)}
+			// The daemon's record holds each issue's pull request on liveRepo, where the CI-record
+			// group drives its heads, except the one the tester pane tests (paneTarget).
+			issue.opened = statesPull{repo: liveRepo, number: issue.number, branch: issue.branch, head: issue.head("opened")}
+			verification := statesCIVerification
+			if spec.verification != nil {
+				verification = spec.verification(issue)
+			}
+			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": verification}, http.StatusCreated, nil)
 			r.issues[spec.row] = append(r.issues[spec.row], issue)
-			r.note("%s filed %s %q with the Verification document of k3, whose ci_check names %s; its pull request will be #%d on %s",
-				spec.row, issue.key, issue.title, statesCIJob, issue.number, issue.branch)
+			r.note("%s filed %s %q; its seeded pull request is #%d on %s",
+				spec.row, issue.key, issue.title, issue.number, issue.branch)
 		}
 	}
 }
 
 // seed records each issue as the daemon would hold it while its tester works: a root handed to
-// Legion, in testing, on an open pull request, holding its tree's admission slot with its lifecycle
-// open, and a role prompt file of its tester, its implementer and its reviewer. The daemon holds
-// the check states of an issue it records alone (workflow's checkState).
+// Legion, in testing, on its open pull request (statesIssue.opened), with its spec's design gate
+// opened, which the merge bot reads before it stages or lands a pull request (mergebot's
+// readIssue), holding its tree's admission slot with its lifecycle open, and a role prompt file of
+// its tester, its implementer and its reviewer. The issue the tester pane tests also holds its
+// tester's open run (statesIssue.tester). The daemon holds the check states of an issue it records
+// alone (workflow's checkState).
 func (r *statesProof) seed() {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	var all []*statesIssue
 	for _, c := range r.cases {
-		for _, spec := range c.issues {
+		for _, spec := range c.Issues {
 			for _, issue := range r.issues[spec.row] {
 				if !slices.Contains(all, issue) {
 					all = append(all, issue)
@@ -314,27 +310,43 @@ func (r *statesProof) seed() {
 			}
 		}
 	}
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	var engine *workflow.Engine
+	if slices.ContainsFunc(all, func(issue *statesIssue) bool { return issue.tester }) {
+		engine = workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	}
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
+			pull := issue.opened
 			// The seed writes the issue at testing with the plan, the task and the tester's open run
 			// that put it there, as the daemon holds an issue whose tester works (seedIssueAt).
-			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
+			seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
+				Key: issue.key, Repo: pull.repo, DefaultBranch: "main", GitHubRepo: pull.repo, Tree: issue.key, Project: r.cfg.Project,
 				Title: listed.Title, Phase: phase.Testing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
-			}, phase.Testing); err != nil {
+			}, phase.Testing)
+			if err != nil {
 				return err
 			}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
-				State: record.PullRequestOpen, Issue: issue.key, Repo: liveRepo, Number: issue.number, Branch: issue.branch,
-				HeadSHA: issue.head("opened"), Base: "main", Failing: []string{},
+				State: record.PullRequestOpen, Issue: issue.key, Repo: pull.repo, Number: pull.number, Branch: pull.branch,
+				HeadSHA: pull.head, Base: "main", Failing: []string{},
 				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 			}); err != nil {
 				return err
 			}
+			approved := 1
+			if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec,
+				ArtifactID: listed.PrimaryArtifactID, LatestVersion: approved, ApprovedVersion: &approved, EverOpened: true}); err != nil {
+				return err
+			}
 			if err := r.admit(ctx, tx, issue.key); err != nil {
 				return err
+			}
+			if issue.tester {
+				if err := startRoles(ctx, tx, r.records, engine, seeded, []claim.Role{claim.RoleTester}); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

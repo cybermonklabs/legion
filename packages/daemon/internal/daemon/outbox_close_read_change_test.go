@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A close read queued before a production next change counts for that change when its read begins
@@ -33,8 +34,8 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 	readAt := since.Add(time.Hour)
 	now := since.Add(2 * time.Minute)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, quietLogger())
-	issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+		ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
+	issue := waitingIssue(t, since, record.StoredWait{Entered: since, EnteredGeneration: 4})
 	issue.Phase, issue.Status = phase.Implementing, "in_progress"
 	issue.Generation, issue.NextChange, issue.NextChanges = 4, 4, 1
 	merge := record.Merge{Number: 70, Head: "1111111111111111111111111111111111111111",
@@ -70,7 +71,7 @@ func TestACloseReadQueuedBeforeAProductionChangeCountsForIt(t *testing.T) {
 		blocks:   map[int][]dispatch.DocumentBlock{1: blocks},
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
-		handlers: []intake.Handler{engine}, now: func() time.Time { return readAt }}
+		handlers: []intake.Handler{engine}, now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return readAt }}
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
 		result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine)
@@ -151,8 +152,8 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 			since := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 			now := since.Add(2 * time.Minute)
 			clock := func() time.Time { return now }
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock}, quietLogger())
-			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since, EnteredGeneration: 4})
 			issue.Phase, issue.Status, issue.DispatchStatus = phase.Held, "in_progress", "in_progress"
 			issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &since}
 			issue.Generation, issue.NextChange, issue.NextChanges = 4, 4, 1
@@ -220,7 +221,7 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 				_, _ = w.Write([]byte(`{"status":"diverged"}`))
 			}})
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
-				handlers: []intake.Handler{engine}, now: clock, tokens: roleTokens{}, githubAPI: github}
+				handlers: []intake.Handler{engine}, now: clock, tokens: roleTokens{}, githubAPI: github, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
 				result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine)

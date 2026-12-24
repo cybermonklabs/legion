@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -62,24 +64,25 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "a listener whose NATS refuses", causes: []registrationRefusal{refusedNotReady}, run: notReadyRefusals},
 		{name: "an open listener and an edge listener beside it", causes: []registrationRefusal{
 			refusedHostNotAllowed, refusedContentTypeNotJSON, refusedMethod, refusedBodyTooLarge, refusedInvalidJSON,
-			refusedSessionIDMissing, refusedPort, refusedNotRequested, refusedInvalidSessionID,
+			refusedSessionIDMissing, refusedSessionIDReserved, refusedPort, refusedNotRequested, refusedInvalidSessionID,
 			refusedCallerAddressMissing, refusedProxiedWithoutBrokerToken, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
 			refusedRepositoryNotInProject, refusedRepositoriesUnknown, refusedEdgeReleaseFailed,
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
-			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed,
+			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
 			refusedSessionNotBound, refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
 			refusedRateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []registrationRefusal{
 			refusedUnauthorized, refusedIdentityIssuerUnavailable, refusedIdentityToken,
 		}, run: identityRefusals},
+		{name: "a listener whose only credential is a broker token it requires", causes: []registrationRefusal{refusedBrokerTokenRequired}, run: brokerRequiredRefusals},
 		{name: "a listener whose grant manages no session consumer", causes: []registrationRefusal{refusedNoGrant}, run: grantRefusals},
 		{name: "a listener on a server with a small max payload", causes: []registrationRefusal{refusedTooLarge}, run: payloadRefusals},
 		{name: "the listener's handler chain", chain: true, causes: []registrationRefusal{
 			refusedTokensOpening, refusedConsumerError, refusedRegistryUnavailable, refusedStoreUnavailable,
 			refusedInterestPlanConflict, refusedAnswerUnrecorded, refusedAnswerStoreError, refusedConsumerLimit,
-			refusedEdgeBusUnavailable,
+			refusedEdgeBusUnavailable, refusedPrivateProjectsUnknown, refusedRegistrationRepairFailed,
 		}, run: chainRefusals},
 	}
 	rowOf := map[registrationRefusal]string{}
@@ -416,6 +419,11 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration naming no session", status, body, http.StatusBadRequest, "session_id is required")
 		return oneRefusal(refusedSessionIDMissing)
 	})
+	rows.row(t, refusedSessionIDReserved, func(t *testing.T) map[registrationRefusal]int {
+		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"`+contracts.TaskSubagentPrefix+`refused"}`)
+		requireAnswer(t, "a registration of a task subagent's address", status, body, http.StatusBadRequest, "reserved task subagent prefix")
+		return oneRefusal(refusedSessionIDReserved)
+	})
 	rows.row(t, refusedPort, func(t *testing.T) map[registrationRefusal]int {
 		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_port","port":1}`)
 		requireAnswer(t, "a registration naming a port", status, body, http.StatusBadRequest, "port is not supported")
@@ -594,6 +602,15 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration whose not-held answer has lapsed", status, body, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE")
 		return oneRefusal(refusedMembershipLapsed)
 	})
+	rows.row(t, refusedDelegationOnly, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID, project = "ses_refused_delegated", "INFRA"
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, live(sessionID, func(answer *ciphertoken.Introspection) {
+			answer.ProjectScope, answer.Subject, answer.Projects = ciphertoken.ProjectScopeDelegated, sessionID, []string{project}
+			answer.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + project}
+		})))
+		requireAnswer(t, "a registration on a delegated token", status, body, http.StatusForbidden, contracts.DispatchDelegationOnlyToken)
+		return oneRefusal(refusedDelegationOnly)
+	})
 	rows.row(t, refusedSessionNotBound, func(t *testing.T) map[registrationRefusal]int {
 		status, body := registerOn(t, "ses_refused_bound_other", dpop(t, caller, listenerBrokerOrigin, live("ses_refused_bound", nil)))
 		requireAnswer(t, "a registration of another session than the token's", status, body, http.StatusForbidden, "so it may not act as ses_refused_bound_other")
@@ -702,6 +719,62 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 			return "status " + strconv.Itoa(status), status == http.StatusUnauthorized
 		})
 		return made
+	})
+}
+
+// brokerRequiredRefusals is the row of a listener whose only credential is the stub broker's
+// tokens, on a socket on every interface that it inherits, without ENVOY_API_ALLOW_UNAUTHENTICATED,
+// so it requires a broker token (listenerRequiresBrokerToken). Its registrations come from
+// loopback, a peer no trusted proxy range names, one with no credential and one on a bearer it does
+// not take: each counts under broker_token_required, and unauthorized, the cause of a bearer
+// listener's refusal, does not move.
+func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
+	uri := testnats.URL(t)
+	listenertest.Provision(t, uri, nil)
+	wildcard, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("listen on every interface: %v", err)
+	}
+	port := wildcard.Addr().(*net.TCPAddr).Port
+	socket, err := wildcard.(*net.TCPListener).File()
+	_ = wildcard.Close() // The descriptor being passed now holds the socket.
+	if err != nil {
+		t.Fatalf("take the listening socket's descriptor: %v", err)
+	}
+	account := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(account, []byte(edgeAccountToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const machineID = "refusals-broker-required"
+	cmd := exec.Command(binary)
+	cmd.Env = []string{
+		"ENVOY_MACHINE_ID=" + machineID,
+		"NATS_URLS=" + uri,
+		"ENVOY_LISTEN_FD=3",
+		EnvBrokerURL + "=" + ciphertokentest.NewStubBroker(t).Server.URL,
+		EnvBrokerAccountTokenFile + "=" + account,
+		EnvPublicURL + "=" + listenerBrokerOrigin,
+	}
+	cmd.ExtraFiles = []*os.File{socket}
+	listener := cmdtest.Start(t, "the listener "+machineID, cmd)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's log:\n%s", listener.Output.String())
+		}
+	})
+	testwait.Until(t, "the listener's /readyz to answer 200", func() (string, bool) {
+		status, body := callListener(t, port, http.MethodGet, "/readyz", "")
+		return fmt.Sprintf("%d %s", status, strings.TrimSpace(body)), status == http.StatusOK
+	})
+	origin := listenerOrigin(port)
+	rows.on(t, processMetrics(port))
+	rows.row(t, refusedBrokerTokenRequired, func(t *testing.T) map[registrationRefusal]int {
+		const sessionID = "ses_refused_no_broker_token"
+		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"))
+		requireAnswer(t, "a registration with no credential", status, body, http.StatusUnauthorized, "unauthorized")
+		status, body = postRegistration(t, origin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), bearer(listenerTestToken))
+		requireAnswer(t, "a registration on a bearer the listener does not take", status, body, http.StatusUnauthorized, "unauthorized")
+		return map[registrationRefusal]int{refusedBrokerTokenRequired: 2}
 	})
 }
 
@@ -908,6 +981,92 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		})
 		return oneRefusal(refusedEdgeBusUnavailable)
 	})
+	rows.row(t, refusedPrivateProjectsUnknown, func(t *testing.T) map[registrationRefusal]int {
+		// A listener that is not an edge whose copy of the private projects holds no list: no read
+		// of the bucket has answered since its start.
+		t.Run("a listener that has read no list of private projects", func(t *testing.T) {
+			private := newPrivateRigWith(t, privateRigOptions{unread: true})
+			private.deps.registrationRefusals = refusals
+			const sessionID = "ses_refused_private_unread"
+			recorder := private.subscribe(t, private.namedToken(sessionID, "INFRA"), sessionID, privTopic)
+			requireRecorded(t, "a registration of a project's topic its token does not name while the listener holds no list of private projects", recorder, http.StatusServiceUnavailable, `"reason":"`+privateProjectsUnknown+`"`)
+		})
+		return oneRefusal(refusedPrivateProjectsUnknown)
+	})
+	rows.row(t, refusedRegistrationRepairFailed, func(t *testing.T) map[registrationRefusal]int {
+		// A listener that is not an edge refuses a registration for a private project's topic, and
+		// the update of the session consumer's filter that its repair of the stored interests makes
+		// is denied, as a grant without the session consumers' calls answers it.
+		t.Run("a listener whose repair of a refused registration's filter is denied", func(t *testing.T) {
+			private := newPrivateRig(t)
+			private.deps.registrationRefusals = refusals
+			const sessionID = "ses_refused_repair_denied"
+			token := private.namedToken(sessionID, "INFRA")
+			requireStatus(t, private.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"), http.StatusOK, "the registration of PRIV's topic while PRIV is public")
+			private.makePrivate(t, "PRIV")
+			private.deps.consumers.consumers.SetUpdateFault(func(string) error {
+				return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, fmt.Errorf("%w: nats: Permissions Violation for Publish to %q", bus.ErrPublishDenied, "$JS.API.CONSUMER.CREATE."+bus.Stream))
+			})
+			recorder := private.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-2.comment.created")
+			requireRecorded(t, "a registration refused for PRIV's topic whose filter repair is denied", recorder, http.StatusServiceUnavailable, `"reason":"`+registrationRepairFailed+`"`)
+		})
+		return oneRefusal(refusedRegistrationRepairFailed)
+	})
+}
+
+// A listener that is not an edge refuses a broker token's registration for a topic of a private
+// project the token does not name, and its release of the session's claim of that project's role
+// fails (dropRefusedStored): the refusal counts under the release's cause, as at the edge -
+// edge_bus_unavailable where the role bucket's read does not answer, edge_release_failed where it
+// answers with a claim record no read decodes. TestEachRegistrationRefusalCountsItsCause makes
+// both causes on the edge's path alone, so these rows hold the private path's count. Control: the
+// release's refusal written uncounted in dropRefusedStored fails both rows.
+func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	refusals := newRegistrationRefusals(met)
+	rows := &refusalRows{}
+	rows.on(t, chainMetrics(met))
+	const asked = "notifications.dispatch.issue.PRIV.PRIV-2.comment.created"
+	rows.row(t, refusedEdgeBusUnavailable, func(t *testing.T) map[registrationRefusal]int {
+		// Each row's rig is a subtest's: the rigs of one test share a server account, so PRIV made
+		// private on one would be private on the next.
+		t.Run("a role bucket whose read does not answer", func(t *testing.T) {
+			const sessionID = "ses_private_release_unanswered"
+			rig, token := privateRoleHolder(t, refusals, sessionID)
+			setRegistryRoleKV(t, rig.deps.registry, bucketThatFails{KeyValue: registryRoleKV(t, rig.deps.registry), err: errors.New("nats: timeout")})
+			recorder := rig.subscribe(t, token, sessionID, asked)
+			requireRecorded(t, "a registration refused for PRIV's topic whose release of PRIV's role the bus does not answer", recorder, http.StatusServiceUnavailable, busUnansweredPrefix)
+		})
+		return oneRefusal(refusedEdgeBusUnavailable)
+	})
+	rows.row(t, refusedEdgeReleaseFailed, func(t *testing.T) map[registrationRefusal]int {
+		t.Run("a claim record no read decodes", func(t *testing.T) {
+			const sessionID = "ses_private_release_unreadable"
+			rig, token := privateRoleHolder(t, refusals, sessionID)
+			// JSON that is not a claim is a record no read can decode (store.ErrMalformedRoleClaim).
+			if _, err := registryRoleKV(t, rig.deps.registry).Put(privRole, []byte(`{"holder_session_id":7}`)); err != nil {
+				t.Fatalf("store an unreadable claim of %s: %v", privRole, err)
+			}
+			recorder := rig.subscribe(t, token, sessionID, asked)
+			requireRecorded(t, "a registration refused for PRIV's topic whose release meets PRIV's unreadable role claim", recorder, http.StatusServiceUnavailable, edgeReleaseFailedPrefix)
+		})
+		return oneRefusal(refusedEdgeReleaseFailed)
+	})
+}
+
+// privateRoleHolder is a private rig whose registration refusals count in refusals, on which
+// sessionID, under a token naming INFRA alone, followed a PRIV issue topic and claimed PRIV's
+// role while PRIV was public, and PRIV has turned private since. It answers the rig and the token.
+func privateRoleHolder(t *testing.T, refusals *registrationRefusals, sessionID string) (*privateRig, string) {
+	t.Helper()
+	rig := newPrivateRig(t)
+	rig.deps.registrationRefusals = refusals
+	token := rig.namedToken(sessionID, "INFRA")
+	requireStatus(t, rig.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"), http.StatusOK, "the registration while PRIV is public")
+	requireStatus(t, rig.claimAs(t, token, sessionID, privRole), http.StatusOK, "the claim of PRIV's role while PRIV is public")
+	rig.makePrivate(t, "PRIV")
+	return rig, token
 }
 
 // relayedSession is a listener process relaying one registered session to its stand-in.
@@ -1043,11 +1202,12 @@ func TestAConsumerMadeAgainAfterItWasLostIsCountedAsALostRestart(t *testing.T) {
 	requireRestarts(t, "once the session is relayed again", readConsumerSeries(t, s.listener.port), map[string]float64{consumerRestartLost: 1})
 }
 
-// A relay whose session answers no frame pauses, and restarts at its consumer's ack floor with the
-// frame awaiting its acknowledgement: RestartAtFloor deletes and creates the consumer, a restart of
-// reason redeliver, and the frame is sent again. Once the session answers that copy done, nothing
-// restarts any more, and the count is the stand-in's own count of the copies it took after the
-// first.
+// A relay whose session answers no frame pauses and sends that frame again as its probe, under the
+// frame's own reply token and with no restart. The session's received to the probe takes the relay
+// to the full restart at its consumer's ack floor with the frame awaiting its acknowledgement:
+// RestartAtFloor deletes and creates the consumer, a restart of reason redeliver, and the frame is
+// sent again under a new token. Once the session answers that copy done, nothing restarts any more,
+// and the count is the stand-in's own count of the copies it took after the probe.
 func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 	t.Parallel()
 	var answerCopies atomic.Bool
@@ -1058,13 +1218,18 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 		return listenertest.Nothing(frame)
 	})
 	s.store(t, "unanswered until it comes again")
-	s.standIn.Next(t)
-	again := s.standIn.Next(t)
+	first := s.standIn.Next(t)
+	probe := s.standIn.Next(t)
+	if probe.Msg.Reply != first.Msg.Reply {
+		t.Fatalf("the copy after the pause came on reply subject %s, want the probe's resend on the frame's own %s", probe.Msg.Reply, first.Msg.Reply)
+	}
 	answerCopies.Store(true)
-	s.standIn.Reply(again, bus.RelayReplyReceived)
-	s.standIn.Reply(again, bus.RelayReplyDone)
+	s.standIn.Reply(probe, bus.RelayReplyReceived)
 	if err := s.standIn.Flush(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's answer: %v", err)
+	}
+	if again := s.standIn.Next(t); again.Msg.Reply == first.Msg.Reply {
+		t.Fatalf("the copy after the probe's answer came on the probe's reply subject %s, want the restart's new token", again.Msg.Reply)
 	}
 	// Once the consumer has no pending work or acknowledgements and holds an empty pull,
 	// all copies have completed. No unacknowledged message remains to start another pause.
@@ -1075,7 +1240,7 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 	})
 	copies := s.standIn.Frames()
 	series := readConsumerSeries(t, s.listener.port)
-	requireRestarts(t, "after the copy sent again", series, map[string]float64{consumerRestartRedeliver: float64(copies - 1)})
+	requireRestarts(t, "after the copy sent again", series, map[string]float64{consumerRestartRedeliver: float64(copies - 2)})
 	if series.missing != 0 || series.without != 0 {
 		t.Fatalf("the paused session's restarts counted %g finds of no consumer and %g sessions without one, want none", series.missing, series.without)
 	}
@@ -1090,6 +1255,15 @@ func TestARelayStartThatKeepsItsConsumerIsNoRestart(t *testing.T) {
 	s := startRelayedSession(t, "consumer-kept", "ses_consumer_kept", listenertest.Done)
 	s.requireRelayed(t, "by the relay's first start")
 	requireRestarts(t, "after the relay's first start", readConsumerSeries(t, s.listener.port), nil)
+	// requireRelayed returns once the stand-in has queued the frame; its done has still to reach the
+	// listener, and the listener's ack, sent with no reply, to reach the consumer. A stop before the
+	// consumer holds that ack leaves the message awaiting one, and the next listener's start then
+	// rightly restarts the consumer to redeliver it (KeepListed, RestartAtFloor), which this row does
+	// not test.
+	testwait.Until(t, "the relayed message's acknowledgement before the listener stops", func() (string, bool) {
+		info := sessionConsumerInfo(t, s.publisher, s.sessionID)
+		return fmt.Sprintf("pending=%d ack_pending=%d", info.NumPending, info.NumAckPending), info.NumPending == 0 && info.NumAckPending == 0
+	})
 	s.listener.Terminate(t)
 	s.listener.WaitExit(t, "SIGTERM")
 	next := startListenerProcess(t, s.binary, s.uri, s.machineID)

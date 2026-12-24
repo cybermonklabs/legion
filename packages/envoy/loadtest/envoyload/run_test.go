@@ -310,10 +310,7 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 			{"a generation in the admin inbox", "overlaps the harness inbox", func(rf *RunFile) {
 				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX.harness-admin.child"
 			}},
-			{"a generation in the census reader inbox", "overlaps the harness inbox", func(rf *RunFile) {
-				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX.harness"
-			}},
-			{"a generation containing the harness inboxes", "overlaps the harness inbox", func(rf *RunFile) {
+			{"a generation containing the harness inbox", "overlaps the harness inbox", func(rf *RunFile) {
 				rf.Programs[0].Generations[0].InboxPrefix = "_INBOX"
 			}},
 			{"a generation containing another generation inbox", "overlaps inbox_prefix", func(rf *RunFile) {
@@ -692,7 +689,7 @@ func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T
 
 	unknown := runTestFile(t, runTestLoadRun)
 	unknown.Variant = "no_such_variant"
-	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, pre_counter_baseline or a variant of the clause manifest (census_eligibility, census_full_erasure, census_record_loss, census_same_sequence, gauge_binding_expiry, gauge_two_process, invalid_build, repair_window, unrelayed_plant)`) {
+	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, pre_counter_baseline or a variant of the clause manifest (gauge_binding_expiry, gauge_two_process, invalid_build, repair_window, unrelayed_plant)`) {
 		t.Errorf("an unknown variant: %v, want a refusal naming every variant", err)
 	}
 }
@@ -711,10 +708,6 @@ func TestACaseRunServesOnlyTheChecksWhoseManifestNamesItsVariant(t *testing.T) {
 	}
 	for _, row := range []struct{ variant, check, lacking string }{
 		{VariantRepairWindow, "h-v-counters", "h-v-recipients"},
-		{VariantCensusEligibility, "h-v-recipients", "h-v-counters"},
-		{VariantCensusRecordLoss, "h-v-recipients", "h-v-traffic"},
-		{VariantCensusFullErasure, "h-v-recipients", "h-v-traffic"},
-		{VariantCensusSameSequence, "h-v-recipients", "h-v-job"},
 		{VariantGaugeTwoProcess, "h-v-traffic", "h-v-recipients"},
 		{VariantGaugeBindingExpiry, "h-v-traffic", "h-v-counters"},
 		{VariantInvalidBuild, "h-v-job", "h-v-events"},

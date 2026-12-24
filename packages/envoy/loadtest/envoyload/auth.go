@@ -10,13 +10,10 @@ package envoyload
 // Users by account:
 //   - ENVOY: one user for each generation of each measured program, holding the grant that
 //     program's kind holds in a deployment (natsgrant.Listener, Edge or Dispatch), one user for
-//     each simulated session (natsgrant.Session), and the harness's own users: harness, which
-//     reads the census bucket (bus.CensusBucket) for the settle's read of census/frontier,
-//     harness-admin, which sets up and drives a run, and, in a run that selects an observer other
-//     than core, harness-observer, which observes the run for those observers and changes nothing
-//     (NewObserverUser). In such a run whose checks hold h-v-traffic and whose listener build is
-//     the observation build, each listener generation also has an operation user, its own grant
-//     under an inbox prefix of its own (operationUser).
+//     each simulated session (natsgrant.Session), and the harness's own users: harness-admin,
+//     which sets up and drives a run, and, in a run that selects an observer other than core,
+//     harness-observer, which observes the run for those observers and changes nothing
+//     (NewObserverUser).
 //   - AUDIT: harness-audit, which subscribes every subject of the account and publishes only its
 //     marker, on the advisory subject.
 //   - SYS: harness-sys, which asks each server's VARZ and reads the answers on its inbox.
@@ -61,9 +58,6 @@ const (
 
 // The harness's own users.
 const (
-	// HarnessUser is the harness's user in ENVOY that reads: JetStream's account info and the
-	// census bucket (harnessKVReads of bus.CensusBucket).
-	HarnessUser = "harness"
 	// HarnessAdminUser is the harness's user in ENVOY that sets up and drives a run: every
 	// subject of the account.
 	HarnessAdminUser = "harness-admin"
@@ -80,10 +74,9 @@ const (
 	defaultInboxPrefix = "_INBOX"
 	// authInboxes is every inbox under defaultInboxPrefix.
 	authInboxes = defaultInboxPrefix + ".>"
-	// harnessAdminInboxPrefix and harnessCensusInboxPrefix lie inside the existing _INBOX grants
-	// so request taps can attribute even closed harness connections (runCheck.programs reserves them).
-	harnessAdminInboxPrefix  = defaultInboxPrefix + "." + HarnessAdminUser
-	harnessCensusInboxPrefix = defaultInboxPrefix + "." + HarnessUser
+	// harnessAdminInboxPrefix lies inside the existing _INBOX grants so request taps can
+	// attribute even a closed admin connection (runCheck.programs reserves it).
+	harnessAdminInboxPrefix = defaultInboxPrefix + "." + HarnessAdminUser
 	// The subject spaces of NATS itself that a refusal's deny names: the JetStream API, a KV
 	// bucket's keys and the stream behind a bucket.
 	authJSAPI    = "$JS.API."
@@ -94,27 +87,7 @@ const (
 	// observerInboxPrefix is the inbox prefix of the run's observer connection: its own, apart
 	// from every generation's (runCheck.programs refuses a generation's prefix inside it).
 	observerInboxPrefix = "_OBSERVER"
-	// operationInboxPrefix holds each listener generation's operation user's inbox prefix
-	// (operationUser), apart from every generation's own (runCheck.programs refuses a generation's
-	// prefix inside it) and from the observer's.
-	operationInboxPrefix = "_OPERATION"
 )
-
-// harnessKVReads are the calls a reader of one bucket makes and nothing that writes it: the
-// bucket's stream info, direct and stream message gets, its watchers' consumer create and delete,
-// and their flow-control replies. It holds no write to a key and no create or update of the
-// bucket's stream, so the harness's reading user can neither change an entry nor make the bucket.
-func harnessKVReads(bucket string) []string {
-	stream := authKVStream + bucket
-	return []string{
-		authJSAPI + "STREAM.INFO." + stream,
-		authJSAPI + "DIRECT.GET." + stream + ".>",
-		authJSAPI + "STREAM.MSG.GET." + stream,
-		authJSAPI + "CONSUMER.CREATE." + stream + ".>",
-		authJSAPI + "CONSUMER.DELETE." + stream + ".>",
-		"$JS.FC." + stream + ".>",
-	}
-}
 
 // authInstanceID is the form of an instance id: one word a user name and a connection name can
 // carry, as l0.g1 for the second generation of the first listener.
@@ -143,7 +116,7 @@ type AuthUserSpec struct {
 	// InboxPrefix is the request inbox prefix each connection for this user sets
 	// (nats.CustomInboxPrefix), inside its existing subscribe grant. prepareCluster replaces a
 	// measured generation's default with its run-file prefix. Sessions make no requests and
-	// leave it empty; the admin and census reader use reserved prefixes under _INBOX.
+	// leave it empty; the admin uses a reserved prefix under _INBOX.
 	InboxPrefix string
 	// Measured is whether the user is a measured program's.
 	Measured bool
@@ -238,26 +211,18 @@ func NewSessionUser(sessionID, password string) (AuthUserSpec, error) {
 	}, nil
 }
 
-// NewHarnessUsers are the harness's own users, each with password: HarnessUser and
-// HarnessAdminUser in ENVOY, HarnessAuditUser in AUDIT, HarnessSysUser in SYS, and, with
-// includeNOJS, HarnessNOJSUser in NOJS, whose control runs send JetStream requests from an account
-// without JetStream.
+// NewHarnessUsers are the harness's own users, each with password: HarnessAdminUser in ENVOY,
+// HarnessAuditUser in AUDIT, HarnessSysUser in SYS, and, with includeNOJS, HarnessNOJSUser in NOJS,
+// whose control runs send JetStream requests from an account without JetStream.
 func NewHarnessUsers(password string, includeNOJS bool) []AuthUserSpec {
 	harness := func(name, account string, grant natsgrant.Permissions) AuthUserSpec {
 		prefix := defaultInboxPrefix
-		switch name {
-		case HarnessAdminUser:
+		if name == HarnessAdminUser {
 			prefix = harnessAdminInboxPrefix
-		case HarnessUser:
-			prefix = harnessCensusInboxPrefix
 		}
 		return AuthUserSpec{Name: name, Password: password, Account: account, Permissions: grant, Program: ProgramHarness, InboxPrefix: prefix}
 	}
 	users := []AuthUserSpec{
-		harness(HarnessUser, AccountENVOY, natsgrant.Permissions{
-			Publish:   append([]string{authJSAPI + "INFO"}, harnessKVReads(bus.CensusBucket)...),
-			Subscribe: []string{authInboxes},
-		}),
 		harness(HarnessAdminUser, AccountENVOY, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}),
 		harness(HarnessAuditUser, AccountAUDIT, natsgrant.Permissions{Publish: []string{advisorySubject}, Subscribe: []string{">"}}),
 		harness(HarnessSysUser, AccountSYS, natsgrant.Permissions{Publish: []string{sysVarzRequest}, Subscribe: []string{authInboxes}}),
@@ -318,34 +283,6 @@ func observerInbox(prefix string) bool {
 // inboxPrefixesOverlap reports whether a reply under either prefix could be filed under the other.
 func inboxPrefixesOverlap(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+".") || strings.HasPrefix(b, a+".")
-}
-
-// operationInbox reports whether prefix is the operation users' inbox prefix or lies inside it.
-func operationInbox(prefix string) bool {
-	return prefix == operationInboxPrefix || strings.HasPrefix(prefix, operationInboxPrefix+".")
-}
-
-// operationUser is the operation user of the listener generation whose user is generation, for the
-// second client its observation build's control opens (DriverView.OperationClient): generation's
-// account, grant, program, instance and machine, so the servers, the program map and the audit
-// count that client's connection and requests as the generation's, under the name
-// <generation's name>-operation with the inbox prefix _OPERATION.<instance id>, which its grant
-// subscribes beside generation's own inboxes. An instance id that leaves an empty token in that
-// prefix is refused, naming it.
-func operationUser(generation AuthUserSpec) (AuthUserSpec, error) {
-	prefix := operationInboxPrefix + "." + generation.InstanceID
-	if slices.Contains(strings.Split(prefix, "."), "") {
-		return AuthUserSpec{}, fmt.Errorf("envoyload: operation user of %s: inbox prefix %q holds an empty token", generation.InstanceID, prefix)
-	}
-	user := generation
-	user.Name, user.InboxPrefix = generation.Name+"-operation", prefix
-	user.Permissions = natsgrant.Permissions{
-		Publish:       slices.Clone(generation.Permissions.Publish),
-		Subscribe:     append(slices.Clone(generation.Permissions.Subscribe), prefix+".>"),
-		PublishDeny:   slices.Clone(generation.Permissions.PublishDeny),
-		SubscribeDeny: slices.Clone(generation.Permissions.SubscribeDeny),
-	}
-	return user, nil
 }
 
 // checkGeneration refuses an instance id that is not one word (authInstanceID) and a machine id

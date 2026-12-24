@@ -75,8 +75,6 @@ func TestTheBinaryRevokesOneOfItsOwnAccessTokens(t *testing.T) {
 
 	live.registered(t, mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, revocationPodUID), revocationSession, registrarToken)
 	podToken := mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, revocationPodUID)
-	// Two exchanges of the same standing pod token: two access tokens of two requests, so that
-	// what the revocation ends can be told from what it leaves alone.
 	ending := live.exchanged(t, exchangeForm(podToken, revocationSession))
 	keeping := live.exchanged(t, exchangeForm(podToken, revocationSession))
 	if ending == keeping {
@@ -334,8 +332,9 @@ func requireBeforeDeadline(t *testing.T, deadline time.Time, observation string)
 // TestTheBinaryBoundsScalarValidity drives the real scalar route on an isolated database.
 // Token lifetimes stay unchanged. Only the expiry rows are shortened through endAccessTokens.
 // A fresh process reads changed hold decisions instead of sleeping out Dispatch's cache.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the zero-validity expiry 1.9 s ahead and the 6 s not_held_until).
 func TestTheBinaryBoundsScalarValidity(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the zero-validity expiry 1.9 s ahead and the 6 s not_held_until).
 	const (
 		heldPerson        = "ivy@example.com"
 		deadlinePerson    = "dan@example.com"
@@ -360,8 +359,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	token := live.exchanged(t, machineTrade(machine, "validity-session", ""))
 	_, deadlineToken := devBoxSession(t, broker.Addr, apiToken, deadlinePerson, "validity-dan")
 	_, uncheckableToken := devBoxSession(t, broker.Addr, apiToken, uncheckablePerson, "validity-lee")
-	// The reader pod proves a key of its own: key now holds ivy's launcher credential, and the
-	// broker binds no read token to such a key.
 	read := newLiveBroker(broker.Addr, proofKey(t)).exchanged(t, exchangeForm(mintPodToken(t, cluster, clusterKey, readerAccount, exchangeAudience, "pod-validity-reader"), ""))
 
 	beforeHold := make(map[string]oauthwire.Introspection)
@@ -388,7 +385,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 		t.Fatalf("the short-expiry token = %d %+v, want active, its stored exp and valid_for at most 5", status, answer)
 	}
 
-	// A live token with less than a second left after the skew margin has explicit zero validity.
 	zero := live.exchanged(t, machineTrade(machine, "validity-zero", ""))
 	_, zeroSignature, _ := strings.Cut(zero, ".")
 	zeroExpires := time.Now().Add(1900 * time.Millisecond)
@@ -404,7 +400,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 		t.Fatalf("the zero-validity token = %d %v, want active, its stored exp and explicit valid_for 0", zeroStatus, zeroBody)
 	}
 
-	// Expired and revoked tokens remain inactive, not active answers with zero validity.
 	endAccessTokens(t, conn, "signature = $1", signature, time.Now().Add(-time.Hour))
 	live.requireInactiveScalar(t, short, apiToken, "its stored expiry is past")
 	revoked := live.exchanged(t, machineTrade(machine, "validity-revoked", ""))
@@ -417,7 +412,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
 	broker.Await(t, "token exchange")
 	live = newPlainBroker(broker.Addr)
-	// Set the deadline after boot, before this process's first read of this person.
 	deadline := time.Now().Add(6 * time.Second)
 	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
 	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)
@@ -445,7 +439,6 @@ func TestTheBinaryBoundsScalarValidity(t *testing.T) {
 	}
 	live.requireActive(t, read, apiToken, true, "a personless token asks no hold, even when a deadline is required")
 
-	// A fresh gate reads Dispatch's already-passed deadline without waiting for wall time.
 	stopBroker(t, broker)
 	dispatch.SetNotHeldUntil(deadlinePerson, time.Now().Add(-time.Hour))
 	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})

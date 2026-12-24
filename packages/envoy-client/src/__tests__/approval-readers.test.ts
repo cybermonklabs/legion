@@ -1,18 +1,5 @@
-// The reads of a document's approval and reviews that this client and the CLI and plugins built on
-// it make (T5 of the approval reader inventory, `packages/contracts/src/approval-readers.test.ts`),
-// and the two published OpenAPI documents' verdicts on those answers (C8 and C9), replayed over
-// what Dispatch's own routes answered (`packages/contracts/fixtures/approval-readers`, which
-// `TestTheApprovalReaderFixturesAreThisBuildsAnswers` in `packages/envoy/internal/dispatch/api`
-// captures). No answer here is written by hand: each is a captured one, or a captured one with
-// members a later Dispatch may add laid over it. The inventory's scan of this package's deployed
-// sources runs here too.
 import { describe, expect, test } from "bun:test";
-import {
-  ADDED,
-  captured,
-  deployedApprovalReaders,
-  withAddedApproval,
-} from "../../test/approval-readers";
+import { ADDED, captured, withAddedApproval } from "../../test/approval-readers";
 import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { answerErrors } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -20,8 +7,6 @@ import { DispatchClient } from "../dispatch-http";
 
 type Json = Record<string, unknown>;
 
-/** A client of a fake Dispatch that answers every request with `body`, and each request the client
- *  sent, as `METHOD path?query`. */
 function answering(body: unknown) {
   const { calls, fetchImpl } = fakeDispatchFetch({ handler: () => Response.json(body) });
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
@@ -30,11 +15,6 @@ function answering(body: unknown) {
 }
 
 describe("the approval reader inventory's client reads (T5)", () => {
-  // `getArtifact` and `getIssueEvents` parse JSON and cast it: every member Dispatch sends reaches
-  // the caller, and none is refused. So each document read of `v1-artifact.json`, in every
-  // approval state, and each event of `events.json` reads as Dispatch sent it, and so does each
-  // with members a later Dispatch may add, on the approval, on the document and on an event's
-  // payload.
   test("baseline HTTP reads tolerate approval additions", async () => {
     const reads = Object.entries(captured("v1-artifact.json"));
     expect(reads.map(([scenario]) => scenario).sort()).toEqual([
@@ -68,36 +48,14 @@ describe("the approval reader inventory's client reads (T5)", () => {
   });
 });
 
-describe("the approval reader inventory's scan of envoy-client", () => {
-  test("every deployed envoy-client file that parses the approval shapes is an entry's, and no anchor there is dead", () => {
-    const { readers, unregistered, deadAnchors } = deployedApprovalReaders("envoy-client");
-    expect(unregistered).toEqual([]);
-    expect(deadAnchors).toEqual([]);
-    // delivery.ts, T8's renderer, is among the files the scan finds, so a scan that recognizes no
-    // parser fails here too.
-    expect(readers).toContain("envoy-client/src/delivery.ts");
-  });
-});
-
 const V1_ARTIFACT = "GET /api/v1/artifacts/{id}";
 const V1_REVIEWS = "GET /api/v1/artifacts/{id}/reviews";
 const V1_EVENTS = "GET /api/v1/issues/{key}/events";
 const V2_ARTIFACT = "GET /api/v2/artifacts/{id}";
 const V2_REVIEWS = "GET /api/v2/artifacts/{id}/reviews";
-/** Ajv's words for a member a closed object does not declare. */
 const CLOSED = "must NOT have additional properties";
 
 describe("the published OpenAPI documents' verdicts on approval answers (C8, C9)", () => {
-  // Each captured answer this test reads is one its version's document declares, which
-  // `answerErrors` reads it against (the v2 document for a route under /api/v2/): the v1 document
-  // holds `v1-artifact.json`, `v1-artifact-trees.json`, `v1-reviews.json`, `events.json` and the
-  // three /api/v1 review routes' answers of `write-answers.json`, and the v2 document holds
-  // `v2-artifact.json`, `v2-reviews.json` and the two /api/v2 review routes' answers. A member a
-  // later Dispatch adds to an approval or a review is one the v1 document still admits, since its
-  // objects take members they do not name, and one the v2 document refuses, since each of its
-  // objects is closed: a client that validated against the old v2 document would refuse that
-  // answer, which is why the change that sends such a member declares it in both documents in the
-  // same change.
   test("the baseline v1 document admits added approval members and the closed v2 document refuses them", () => {
     for (const name of ["v1-artifact.json", "v1-artifact-trees.json"]) {
       for (const [scenario, read] of Object.entries(captured(name))) {

@@ -1,0 +1,178 @@
+package workflow
+
+import (
+	"reflect"
+	"slices"
+	"testing"
+)
+
+// These cases exercise revocation, except for inputs on main and revoked inputs done again,
+// which attester_done_inputs_test.go covers.
+
+func inputsIn(aState, cState TaskState, aPull, cPull string) State {
+	s := integrationOverDone(TaskDone)
+	s.Tasks[0].State, s.Tasks[0].PullState = aState, aPull
+	s.Tasks[1].State, s.Tasks[1].PullState = cState, cPull
+	return s
+}
+
+func failsA() Report {
+	return attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"a"})
+}
+
+func failsAC() Report {
+	return attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"a", "c"})
+}
+
+func wantRevoked(t *testing.T, got State, effects []Effect, id string) {
+	t.Helper()
+	if x := taskIn(t, got, id); x.State != TaskRunning || x.At != 1 || x.Pass != 1 {
+		t.Errorf("input %s is %s at place %d, pass %d; want it running at its implementation step, pass 1", id, x.State, x.At, x.Pass)
+	}
+	if owed, _ := owedAt(effects, id, 1); !owed {
+		t.Errorf("no start is owed to input %s at its implementation step", id)
+	}
+}
+
+func wantWaiting(t *testing.T, got State, effects []Effect, id string, place int64) {
+	t.Helper()
+	if x := taskIn(t, got, id); x.Wait != WaitAttestation || x.At != place || x.Pass != 0 {
+		t.Errorf("attester %s waits for %q at place %d, pass %d; want the attestation wait at place %d, pass 0", id, x.Wait, x.At, x.Pass, place)
+	}
+	if owed, ended := owedAt(effects, id, place); owed || ended {
+		t.Errorf("attester %s is owed a start %t, its run ends returning to its place %t; want neither: it does not run again", id, owed, ended)
+	}
+}
+
+// wantHeld: while a task of the state verifies, the failure holds the input where it stands, and
+// owes it no start (returnInput's hold, LEGION's rule and ruling (a)).
+func wantHeld(t *testing.T, before, got State, effects []Effect, id string) {
+	t.Helper()
+	was, now := taskIn(t, before, id), taskIn(t, got, id)
+	if now.State != was.State || now.At != was.At || now.Pass != was.Pass {
+		t.Errorf("input %s is %s at place %d, pass %d; want it held where it stood: %s at place %d, pass %d",
+			id, now.State, now.At, now.Pass, was.State, was.At, was.Pass)
+	}
+	if owed, _ := owedAt(effects, id, 1); owed {
+		t.Errorf("a start is owed to input %s at its implementation step; want none: a task verifies", id)
+	}
+}
+
+// wantWaitingVerifying: the attester of a held input waits for the verifying that holds its
+// return, not for its attestation. The settle gives the attestation wait back once no task
+// verifies (releaseVerifying).
+func wantWaitingVerifying(t *testing.T, got State, effects []Effect, id string, place int64) {
+	t.Helper()
+	if x := taskIn(t, got, id); x.Wait != WaitVerifying || x.At != place || x.Pass != 0 {
+		t.Errorf("attester %s waits for %q at place %d, pass %d; want the verifying wait at place %d, pass 0",
+			id, x.Wait, x.At, x.Pass, place)
+	}
+	if owed, ended := owedAt(effects, id, place); owed || ended {
+		t.Errorf("attester %s is owed a start %t, its run ends returning to its place %t; want neither: it does not run again", id, owed, ended)
+	}
+}
+
+// The control of TestRevokeTable_VerifyingInputHeld: no task verifies, so the done input goes
+// back.
+func TestRevokeTable_DoneInputRevoked(t *testing.T) {
+	start := inputsIn(TaskDone, TaskDone, "", "")
+	if aTaskVerifies(start.Tasks) {
+		t.Fatal("a task of the control's fixture verifies; the control wants none, so that the input goes back")
+	}
+	got, effects := Step(start, NewReport(200, failsA()))
+	wantRevoked(t, got, effects, "a")
+	wantWaiting(t, got, effects, "t", 1)
+	if c := taskIn(t, got, "c"); c.State != TaskDone {
+		t.Errorf("input c is %s, want it left done: the failure does not name it", c.State)
+	}
+	want := []EffectKind{EffectOweTask, EffectOpen, EffectEndStep}
+	if k := effectKinds(effects); !slices.Equal(k, want) {
+		t.Errorf("effects %v, want %v", k, want)
+	}
+}
+
+// While a task of the state verifies, the failure returns no input: the verifying input stays
+// where it stands and its attester waits for the verifying.
+// TestRevokeTable_DoneInputRevoked is the control, where nothing verifies and the input goes back.
+func TestRevokeTable_VerifyingInputHeld(t *testing.T) {
+	start := inputsIn(TaskVerifying, TaskDone, "", "")
+	if !aTaskVerifies(start.Tasks) {
+		t.Fatal("no task of the fixture verifies; the hold wants one")
+	}
+	got, effects := Step(start, NewReport(200, failsA()))
+	wantHeld(t, start, got, effects, "a")
+	wantWaitingVerifying(t, got, effects, "t", 1)
+	if c := taskIn(t, got, "c"); c.State != TaskDone {
+		t.Errorf("input c is %s, want it left done: the failure does not name it", c.State)
+	}
+	want := []EffectKind{EffectEndStep}
+	if k := effectKinds(effects); !slices.Equal(k, want) {
+		t.Errorf("effects %v, want %v: no input goes back, so no start is owed and no step opens", k, want)
+	}
+}
+
+func TestRevokeTable_W1RevokesItsDoneInput(t *testing.T) {
+	report := attesterFail("b", cTester, 2, "b1", []Input{{Key: "a", Head: "a1"}}, []string{"a"})
+	got, effects := Step(plannerThenTester(), NewReport(200, report))
+	wantRevoked(t, got, effects, "a")
+	wantWaiting(t, got, effects, "b", 2)
+}
+
+func TestRevokeTable_W2RevokesBothDoneInputs(t *testing.T) {
+	got, effects := Step(integrationOverDone(TaskDone), NewReport(200, failsAC()))
+	wantRevoked(t, got, effects, "a")
+	wantRevoked(t, got, effects, "c")
+	wantWaiting(t, got, effects, "t", 1)
+}
+
+func TestRevokeTable_PassedAndDoneInputsReturn(t *testing.T) {
+	got, effects := Step(integrationOverDone(TaskPassed), NewReport(200, failsAC()))
+	wantRevoked(t, got, effects, "a")
+	wantRevoked(t, got, effects, "c")
+	wantWaiting(t, got, effects, "t", 1)
+}
+
+// revokeWithD is integrationOverDone with a's own pull request in state aPull and a running
+// implementer task d that needs a.
+func revokeWithD(aPull string) State {
+	s := integrationOverDone(TaskDone)
+	s.Tasks[0].PullState = aPull
+	s.Tasks = []Task{s.Tasks[0], s.Tasks[1], {ID: "d", Line: implementing(cImplD), At: 1, State: TaskRunning, Needs: []string{"a"}},
+		s.Tasks[2]}
+	s.Runs = []Run{s.Runs[0], s.Runs[1], {Task: "d", Place: 1, Role: Implementer, Claim: cImplD, Entry: 1, Given: true}, s.Runs[2]}
+	return s
+}
+
+// t fails a and c, both done. Because a's own pull request merged to main, c goes back but d,
+// which needs a, is told nothing.
+func TestRevokeTable_MergedInputToldToNobody(t *testing.T) {
+	start := revokeWithD(PullRequestMerged)
+	got, effects := Step(start, NewReport(200, failsAC()))
+	if k, want := effectKinds(effects), []EffectKind{EffectOweTask, EffectOpen, EffectEndStep}; !slices.Equal(k, want) {
+		t.Errorf("effects %v, want %v", k, want)
+	}
+	if effects[0].Owe.Task != "c" {
+		t.Errorf("the failure owes task %s, want c", effects[0].Owe.Task)
+	}
+	if !reflect.DeepEqual(got.Tasks[0], start.Tasks[0]) {
+		t.Errorf("input a is %+v, want it as it was: its work is on main", got.Tasks[0])
+	}
+	if c := got.Tasks[1]; c.State != TaskRunning {
+		t.Errorf("input c is %s, want it running: it goes back", c.State)
+	}
+}
+
+// With a's pull request open, d is told about a's failed head and both inputs go back.
+func TestRevokeTable_UnmergedInputTold(t *testing.T) {
+	_, effects := Step(revokeWithD(PullRequestOpen), NewReport(200, failsAC()))
+	want := []EffectKind{EffectTell, EffectOweTask, EffectOpen, EffectOweTask, EffectOpen, EffectEndStep}
+	if k := effectKinds(effects); !slices.Equal(k, want) {
+		t.Fatalf("effects %v, want %v", k, want)
+	}
+	if tell := effects[0].Tell; tell.Task != "d" || tell.Claim != cImplD {
+		t.Errorf("the failure tells task %s's %s, want d's %s", tell.Task, tell.Claim, cImplD)
+	}
+	if effects[1].Owe.Task != "a" || effects[3].Owe.Task != "c" {
+		t.Errorf("the failure owes %s then %s, want a then c", effects[1].Owe.Task, effects[3].Owe.Task)
+	}
+}

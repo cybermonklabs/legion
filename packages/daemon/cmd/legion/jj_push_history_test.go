@@ -72,18 +72,16 @@ func (f *rolePushFixture) mutableHistory(n int) {
 	}
 }
 
-// checkHistory checks that origin's legion/K-1 holds the n commits of a long history above the
-// seed (mutableHistory, rolePushHistory), and that its tip, every 500th commit below it and its
-// first have author.
-func (f *rolePushFixture) checkHistory(author rolePushIdentity, stderr string) {
+// checkHistory checks the number and author of all the remote commits above the seed.
+func (f *rolePushFixture) checkHistory(commits int, author rolePushIdentity, stderr string) {
 	f.t.Helper()
 	got, ok := f.remoteCommits(f.bare, "refs/heads/legion/K-1")
-	if !ok || len(got) != rolePushHistory {
-		f.t.Errorf("origin holds %d commits of legion/K-1 above the seed (%v), want %d; the push printed:\n%s", len(got), ok, rolePushHistory, stderr)
+	if !ok || len(got) != commits {
+		f.t.Errorf("origin holds %d commits of legion/K-1 above the seed (%v), want %d; the push printed:\n%s", len(got), ok, commits, stderr)
 		return
 	}
 	for i, c := range got {
-		if (i%500 == 0 || i == len(got)-1) && (c.name != author.name || c.email != author.email) {
+		if c.name != author.name || c.email != author.email {
 			f.t.Errorf("origin's legion/K-1 commit %d, %s, has author %s <%s>, want %s <%s>", i, c.id, c.name, c.email, author.name, author.email)
 		}
 	}
@@ -103,33 +101,51 @@ func rolePushCountRewrites(stderr string) (rewrites int, printed string) {
 	return rewrites, strings.Join(rest, "\n")
 }
 
-// A push of a history that no remote holds and that is longer than one revset of the step's reads
-// can name, more than 3,000 commits, each of which the reviewer authored with the implementer's
-// trailer (rolePushFixture.mutableHistory): each read of the step that names those commits, or
-// their changes, goes to as many reads as keep each revset under 100,000 bytes, so the step
-// rewrites them all and the push exits 0. Origin's tip commit, every 500th commit below it and the
-// first have the implementer's author, the step prints one rewrite for each commit, and no change
-// is divergent. jj alone, on a twin history made the same way, sends them with the reviewer's
-// author.
+// A push of a history longer than one revset can name rewrites every commit
+// with the implementer's author, prints one rewrite per commit, and leaves no
+// divergent change. Lower the word bound so a short history still takes more
+// than one read. Jujutsu alone sends a twin history with the reviewer's author.
 func TestAPushOfALongHistorySetsEveryAuthor(t *testing.T) {
 	t.Parallel()
+	// Nine full commit IDs and their union separators need more than 200 bytes.
+	// A single commit or change ID and its query's delimiters still fit.
+	const commits, wordBound = 9, 200
 	// jj alone runs no form of Legion's, so its twin needs one fixture, the pod's.
 	twin := newRolePushFixture(t, rolePushPod, "")
-	twin.mutableHistory(rolePushHistory)
+	twin.mutableHistory(commits)
 	if code, _, stderr := twin.alone(rolePushImplementer, rolePushBookmark...); code != 0 {
 		t.Fatalf("jj alone exited %d:\n%s", code, stderr)
 	}
-	twin.checkHistory(rolePushReviewer, "")
+	twin.checkHistory(commits, rolePushReviewer, "")
 	rolePushStepLogic(t, func(t *testing.T, form rolePushForm) {
-		f := newRolePushFixture(t, form, "")
-		f.mutableHistory(rolePushHistory)
+		f := newRolePushFixture(t, form, rolePushRecords)
+		f.bound = wordBound
+		f.mutableHistory(commits)
 		divergent := f.divergence()
 		code, _, stderr := f.push(rolePushImplementer, rolePushBookmark...)
 		rewrites, printed := rolePushCountRewrites(stderr)
 		f.check(rolePushWant{others: true}, rolePushBookmark, code, printed, divergent, 0)
-		f.checkHistory(rolePushImplementer, printed)
-		if rewrites != rolePushHistory {
-			t.Errorf("the push printed %d rewrites, want %d; it printed beside them:\n%s", rewrites, rolePushHistory, printed)
+		f.checkHistory(commits, rolePushImplementer, printed)
+		if rewrites != commits {
+			t.Errorf("the push printed %d rewrites, want %d; it printed beside them:\n%s", rewrites, commits, printed)
+		}
+		batches := 0
+		for _, call := range f.calls() {
+			if !call.has("log") {
+				continue
+			}
+			for _, word := range call.args {
+				if !strings.Contains(word, " | ") || !(strings.Contains(word, "commit_id(") || strings.Contains(word, "change_id(")) {
+					continue
+				}
+				batches++
+				if len(word) >= wordBound {
+					t.Errorf("a Jujutsu read used a %d-byte revision word, want under %d: %q", len(word), wordBound, word)
+				}
+			}
+		}
+		if batches < 2 {
+			t.Errorf("the recording Jujutsu saw %d batched revision reads, want at least two", batches)
 		}
 	})
 }

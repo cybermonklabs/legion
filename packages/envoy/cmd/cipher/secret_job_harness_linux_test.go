@@ -226,12 +226,8 @@ func (s *promptShell) start(wrapper bool, background bool) bool {
 	s.t.Helper()
 	reference := ""
 	if background {
-		// fg hands the job the terminal in the state bash hands every foreground
-		// job, which is what the prompt must restore: not what the terminal holds
-		// while the job waits behind bash's line editor.
 		reference = "AGENT_SECRETS_JOB_REFERENCE=" + s.foregroundState() + " "
 	}
-	// The helper's deadline is read after the probe above, so the probe's time is not in it.
 	command := reference + s.env + "AGENT_SECRETS_JOB_HELPER=1 " + shellword.Word(os.Args[0]) + " -test.run='^TestPromptJobHelper$'" + helperTimeout(s.t)
 	if wrapper {
 		ignores := s.wrapperIgnores
@@ -254,8 +250,6 @@ func (s *promptShell) start(wrapper bool, background bool) bool {
 		s.t.Fatal(err)
 	}
 	s.pid = pid
-	// The label shows once the prompt holds the terminal in its own mode: a stop
-	// before it discards nothing, so each test's stop comes after it.
 	marker := "Value for DEMO_KEY: "
 	if background {
 		marker = "PROMPT_STARTING"
@@ -264,8 +258,6 @@ func (s *promptShell) start(wrapper bool, background bool) bool {
 	if first == setupOutranDeadline {
 		return false
 	}
-	// Keep everything after the marker, and keep a deadline announcement even if it came
-	// before the label, so a late setup cannot lose the evidence that the deadline passed.
 	shown := s.out.String()
 	deadlineLine := deadlineReached + "\r\n"
 	if at := strings.Index(shown[:end], deadlineLine); at >= 0 {
@@ -350,10 +342,6 @@ func (s *promptShell) noShellValue(markers ...string) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	// The commands this test typed to start the helper are in the history too, and bash shows a
-	// job's command again at fg and at a stop, with the test binary's path and the helper's
-	// settings in them: a marker that only those hold (a path under a directory named "head") is
-	// no leak, so they are taken out before the check.
 	terminal := s.out.String()
 	for _, command := range s.typed {
 		for _, shown := range []string{command, strings.TrimSuffix(command, " &")} {
@@ -385,8 +373,8 @@ func (c *labelCheck) Write(p []byte) (int, error) {
 	return os.Stderr.Write(p)
 }
 
+//nolint:paralleltest // it signals the test process or changes its signal handling (main.watchCreateSignals, signal.Notify); it sets a package variable the package's other tests read (maxPasteDrain set from AGENT_SECRETS_JOB_PASTE_BOUND).
 func TestPromptJobHelper(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.watchCreateSignals, signal.Notify); it sets a package variable the package's other tests read (maxPasteDrain set from AGENT_SECRETS_JOB_PASTE_BOUND).
 	if os.Getenv("AGENT_SECRETS_JOB_HELPER") == "" {
 		t.Skip("subprocess helper")
 	}
@@ -410,10 +398,6 @@ func TestPromptJobHelper(t *testing.T) {
 		discardInput = func(int) error { return errors.New("TIOCFLUSH failed") }
 	}
 	if hook := os.Getenv("AGENT_SECRETS_JOB_DEATH_HOOK"); hook != "" {
-		// What create sets while the secret it made is empty (onSignalDeath, onSecondSignal),
-		// reduced to lines the test can see on the terminal, with create's own watch on the
-		// signals running beside the prompt's, as it does in a create. AGENT_SECRETS_JOB_DEATH_HOOK
-		// =hang makes the cleanup wait an hour, as one waiting on a store call that never answers.
 		onSignalDeath = func() {
 			fmt.Println("DEATH_HOOK_RAN")
 			if hook == "hang" {
@@ -425,16 +409,12 @@ func TestPromptJobHelper(t *testing.T) {
 	}
 	reference := os.Getenv("AGENT_SECRETS_JOB_REFERENCE")
 	if reference == "" {
-		// Started in the foreground: bash has already handed it the terminal.
 		saved, err := unix.IoctlGetTermios(0, unix.TCGETS)
 		if err != nil {
 			t.Fatal(err)
 		}
 		reference = termiosKey(saved)
 	} else {
-		// Started with &: start the prompt only once bash's line editor holds the
-		// terminal (canonical mode off), which a prompt in the background must
-		// neither take as its baseline nor show its label over.
 		for ; ; time.Sleep(time.Millisecond) {
 			tio, err := unix.IoctlGetTermios(0, unix.TCGETS)
 			if err != nil {
@@ -449,10 +429,6 @@ func TestPromptJobHelper(t *testing.T) {
 		}
 		fmt.Println("PROMPT_STARTING")
 		if os.Getenv("AGENT_SECRETS_JOB_AFTER_SHELL_EXIT") != "" {
-			// The interactive bash leads this session, even when a wrapper bash is this
-			// helper's parent. Its PID remains the session ID after it exits. Wait until
-			// exit_notify has made it a zombie (or it was reaped), not merely PF_EXITING:
-			// disassociate_ctty runs between those two points and takes the terminal away.
 			shell, err := unix.Getsid(0)
 			if err != nil || shell <= 0 {
 				t.Fatalf("read the shell's session ID: %d, %v", shell, err)
@@ -487,20 +463,6 @@ func TestPromptJobHelper(t *testing.T) {
 			fmt.Println("TERMINAL_AFTER_SHELL_EXIT=gone")
 		}
 	}
-	// AGENT_SECRETS_JOB_DEADLINE gives the read a deadline that long after it starts, as a create's
-	// window does, and names it so in the timeout's message. AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY
-	// places that deadline inside the entry: the reader's first wait lasts until input comes,
-	// however late, so the entry is under way when the deadline passes. That wait polls the
-	// terminal alone (read(fd, -1, buf, -1)), so the deadline's byte on the watcher's pipe ends no
-	// part of it, and waits there for the notice of the reader's expired path to take it, as it
-	// does for input that comes just past the deadline. Its first wait after that input lasts until
-	// the deadline has passed, where it has not, and then ends with nothing read, as an entry,
-	// typed or pasted, that falls quiet across the deadline does. The helper decides that by the
-	// deadline, not by the wait's bound. It prints DEADLINE_PASSED then, and READING_ON at the
-	// reader's next wait, if it waits again; where the input itself came after the deadline, the
-	// reader is already reading on, and it prints both at once. With
-	// AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE it prints DEADLINE_REACHED once the deadline has passed,
-	// so a test can send its input after it.
 	var window time.Duration
 	if d := os.Getenv("AGENT_SECRETS_JOB_DEADLINE"); d != "" {
 		var err error
@@ -517,9 +479,6 @@ func TestPromptJobHelper(t *testing.T) {
 	stopRead := false
 	announceDeadline := os.Getenv("AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE") != ""
 	printDeadline := sync.OnceFunc(func() { fmt.Println(deadlineReached) })
-	// Until the holdReads file exists, the hook announces untimed reads and holds timed reads
-	// until input arrives. Tests can send input when the prompt asks for it, regardless of how
-	// slowly the machine runs. A zero-time read is a nonblocking check, not a wait to announce.
 	holdReads := os.Getenv("AGENT_SECRETS_JOB_HOLD_READS")
 	read := func(fd, wake int, buf []byte, timeout int) (int, error) {
 		if holdReads == "" || timeout == 0 {
@@ -536,10 +495,10 @@ func TestPromptJobHelper(t *testing.T) {
 		for {
 			n, err := real(fd, wake, buf, 20)
 			if errors.Is(err, unix.EINTR) {
-				continue // a signal to this process (Go's own preemption among them), no event
+				continue
 			}
 			if n != 0 || err != nil {
-				return n, err // input, or the watcher's event
+				return n, err
 			}
 			if _, err := os.Stat(holdReads); err == nil {
 				return real(fd, wake, buf, timeout)
@@ -550,21 +509,16 @@ func TestPromptJobHelper(t *testing.T) {
 	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
 		reads++
 		if stopRead {
-			// The preceding read included Ctrl-Z. Reaching the next read means feed has
-			// handled it, unlike READ_SOME, which is printed before feed sees the bytes.
 			fmt.Println("IGNORED_STOP_HANDLED")
 			stopRead = false
 		}
 		if midEntry && !readSome {
-			// Poll passes over a negative fd (revents 0): the deadline's byte ends none of this wait.
 			timeout, wake = -1, -1
 		}
 		if timeout >= 0 && !quiet {
 			quiet = true
 			fmt.Println("QUIET_READY")
 			if os.Getenv("AGENT_SECRETS_JOB_HOLD_QUIET") != "" {
-				// Hold the first quiet window open until input comes, so what the test sends
-				// after QUIET_READY arrives inside it however slowly this process runs.
 				timeout = -1
 			}
 		}
@@ -573,8 +527,6 @@ func TestPromptJobHelper(t *testing.T) {
 			fmt.Println("READING_ON")
 		}
 		if midEntry && readSome && !held {
-			// The reader's first wait after input: decided by the deadline itself, not by the
-			// wait's bound, which inside a paste that began after the deadline is maxPasteDrain.
 			held = true
 			if time.Until(deadline) > 0 {
 				time.Sleep(time.Until(deadline))
@@ -592,8 +544,6 @@ func TestPromptJobHelper(t *testing.T) {
 		}
 		if n > 0 && !readSome {
 			readSome = true
-			// The timer goroutine may run late. Publish an already-passed deadline before
-			// READ_SOME so the test cannot mistake a late first read for an early one.
 			if announceDeadline && !deadline.IsZero() && !time.Now().Before(deadline) {
 				printDeadline()
 			}
@@ -611,9 +561,6 @@ func TestPromptJobHelper(t *testing.T) {
 	}
 	value, err := readSecretValue("DEMO_KEY", "agent-secrets secret set DEMO_KEY", deadline, label)
 	if midEntry && reads == 0 && errors.Is(err, errValueTimedOut) {
-		// The prompt reached its first check of the deadline only after the deadline had passed,
-		// before it read at all: the machine stalled between the helper setting the deadline and
-		// the prompt's first read, and this run says nothing of the entry (stallRetries).
 		fmt.Println(setupOutranDeadline)
 	}
 	restored, restoreErr := unix.IoctlGetTermios(0, unix.TCGETS)

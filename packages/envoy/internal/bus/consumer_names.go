@@ -1,12 +1,12 @@
 // The list of the notification stream's consumer names that a start's migration of legacy consumer
 // filters reads (migrateLegacyConsumerFilters): a paginated $JS.API.CONSUMER.NAMES request of this
-// package's own, sent on the connection the start ensures the stream on, each page counted where it
-// is sent and each page's failure returned to the migration.
+// package's own, sent on the connection the start ensures the stream on, each page's failure
+// returned to the migration.
 //
-// nats.go v1.55.0's legacy listing methods (ConsumerNames, ConsumersInfo, StreamNames, Streams and
-// the like) build a context of their own that drops the bank's trace (jsm.go:1821-1849), and end
-// their channel at a page that failed with nothing to say so (jsm.go:846-870): a page the server
-// refused or never answered read as a list with no consumer. So no path of this package calls them.
+// nats.go's legacy listing methods (ConsumerNames, ConsumersInfo, StreamNames, Streams and the
+// like) end their channel at a page that failed with nothing to say so (nats.go
+// v1.56.1-0.20261214110948-3817e088bf1f jsm.go:846-870): a page the server refused or never
+// answered read as a list with no consumer. So no path of this package calls them.
 
 package bus
 
@@ -16,15 +16,13 @@ import (
 	"fmt"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
-// StreamConsumerNamesSubject is the subject of a page of the notification stream's consumer names,
-// $JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS: the one read of a start that moves the role lanes off
-// a stream that still carries them lists the stream's consumers with (consumerNamesOn). Only a
-// listener's start owns the stream, and the listener beside envoy-dispatch connects as Dispatch's
-// user, so the grants of the listener and of Dispatch hold it, and no other grant does
-// (natsgrant.Listener, natsgrant.Dispatch).
-const StreamConsumerNamesSubject = jetStreamAPIPrefix + "CONSUMER.NAMES." + Stream
+// StreamConsumerNamesSubject is the subject of a request for one page of the notification stream's
+// consumer names (consumerNamesOn).
+const StreamConsumerNamesSubject = "$JS.API.CONSUMER.NAMES." + Stream
 
 // consumerNamesPage is one page of the stream's consumer names as the server answers it (nats-server
 // v2.15.1 server/jetstream_api.go, JSApiConsumerNamesResponse): how many consumers the stream holds,
@@ -53,15 +51,10 @@ type consumerNamesPages func(ctx context.Context, offset int) (consumerNamesPage
 // (refusedBy), so a page the grant refuses ends at once naming the refusal. Its wait is the start's
 // context, which ends a page whose connection the reconnect's run gave up on, bounded by owner's
 // request wait (WithRequestWait), the wait of each request of the context the start sends its other
-// requests through. Each page is a raw request of the caller stream_subjects, counted at its send
-// and its answer in owner's bank (WithJetStreamAPIBank), and what it returns is one operation of
-// that caller, as each page of a bucket's key list is (KeyValue.subjectsPageAt): no other operation
-// of the inventory holds the list (docs/architecture.md, "JetStream API requests"). An owner nil, a
-// connection no client owns, reads no record and counts nothing.
+// requests through. An owner nil, a connection no client owns, reads no record.
 func consumerNamesOn(owner *Client, conn *nats.Conn) consumerNamesPages {
-	bank, wait := owner.apiBank(), owner.jetStreamWait()
-	return func(ctx context.Context, offset int) (page consumerNamesPage, err error) {
-		defer func() { bank.operationReturned(CallerStreamSubjects, OperationAPI, err) }()
+	wait := owner.jetStreamWait()
+	return func(ctx context.Context, offset int) (consumerNamesPage, error) {
 		request, err := json.Marshal(struct {
 			Offset int `json:"offset"`
 		}{offset})
@@ -71,19 +64,14 @@ func consumerNamesOn(owner *Client, conn *nats.Conn) consumerNamesPages {
 		ctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
 		answer, err := refusedBy(owner, []string{StreamConsumerNamesSubject}, func() (*nats.Msg, error) {
-			attempt := bank.RawAttempt(CallerStreamSubjects, StreamConsumerNamesSubject)
-			answer, err := conn.RequestWithContext(ctx, StreamConsumerNamesSubject, request)
-			if err != nil {
-				attempt.Refused(err)
-				return nil, err
-			}
-			attempt.Answered(answer.Data, answer.Header)
-			return answer, nil
+			return conn.RequestWithContext(ctx, StreamConsumerNamesSubject, request)
 		})
 		if err != nil {
 			return consumerNamesPage{}, Reconnecting(err)
 		}
-		return decodeConsumerNamesPage(answer.Data, offset)
+		page, err := decodeConsumerNamesPage(answer.Data, offset)
+		eventline.APIError("consumerNamesOn", "CONSUMER.NAMES", err)
+		return page, err
 	}
 }
 
@@ -124,12 +112,9 @@ func decodeConsumerNamesPage(data []byte, offset int) (consumerNamesPage, error)
 func listConsumerNames(ctx context.Context, pages consumerNamesPages) ([]string, error) {
 	var names []string
 	for offset := 0; ; {
-		observeAPIPage("consumer-names-before-page", offset, nil)
 		page, err := pages(ctx, offset)
 		if err != nil {
-			failure := fmt.Errorf("bus: list the consumers of %s from offset %d: %w", Stream, offset, err)
-			observeAPIPage("consumer-names-after-failure", offset, failure)
-			return nil, failure
+			return nil, fmt.Errorf("bus: list the consumers of %s from offset %d: %w", Stream, offset, err)
 		}
 		names = append(names, page.Consumers...)
 		offset += len(page.Consumers)

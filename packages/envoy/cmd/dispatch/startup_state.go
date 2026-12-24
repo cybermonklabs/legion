@@ -2,20 +2,22 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -26,11 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
@@ -49,8 +50,33 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	// signals ends at SIGINT or SIGTERM. ctx, the boot's and the loops' context, ends with it and
+	// at every exit of the boot, so only signals says whether a signal stopped the process.
+	signals     context.Context
+	stopSignals context.CancelFunc
+	// kill is when the runtime kills the process a signal stopped (killAt), nil before the signal;
+	// grace is how long after the signal that comes: stopGrace, or a test build's stopGraceBuild.
+	kill  atomic.Pointer[time.Time]
+	grace time.Duration
+	// marks are the options of the process's Log, which main starts (startLines) and whose writer
+	// it holds where holdLines is set (holdLinesBuild).
+	marks     []eventline.Option
+	holdLines bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+
+	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
+	// server, its request observer and the readiness gate after the publisher's stream check, and
+	// serveErr is that server's. In step-off mode serve makes the listener, server and observer;
+	// state.gate and state.observer stay nil.
+	// registration is this process's row in the registry of live server processes once the
+	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
+	listener     net.Listener
+	server       *http.Server
+	serveErr     <-chan error
+	gate         *readinessGate
+	observer     *accesslog.Observer
+	registration *processes.Registration
 
 	natsClient     *bus.Client
 	presence       *streamPresence
@@ -62,9 +88,14 @@ type startupState struct {
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	attributor         *delivery.Attributor
-	webDistDir         string
-	dashboardBuild     dashboard.Published
-	fileStore          files.Store
+	// intakeLimits is the delivery intake's limits the build's settings lower (buildSettings), the
+	// zero value, production's, in every other build.
+	intakeLimits   delivery.IntakeLimits
+	webDistDir     string
+	release        readiness.Build
+	dashboardEntry string
+	releaseEnv     releasePassEnv
+	fileStore      files.Store
 	// searchIndexesInBackground is that openDatabase left the search indexes to the background
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
 	searchIndexesInBackground bool
@@ -74,56 +105,51 @@ type startupState struct {
 	signingKey      auth.SigningKeys
 	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
+	identityCache   *identity.Cache
 	broker          *events.Broker
 	documentService *docs.Service
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.LazyVerifier
+	serviceTokens   *oidc.VerifierSet
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
-	answersLatency  *sessionanswers.Latency
-	built           routes.AppContextOptions
-	// met is the registry /metrics serves, built in prepareStartup before any NATS client starts
-	// (dispatchMetrics).
-	met *metrics.Registry
-	// intakeCounts is where the delivery intakes and the Legion state intake count each
-	// acknowledgement they send their durables, registered on met (dispatchMetrics).
-	intakeCounts *delivery.IntakeCounts
-	// apiBank is the process's one JetStream API bank, registered on met beside the process's one
-	// lifetime (dispatchMetrics): the publisher and every intake client take it in their connect
-	// options, so the first request a background connect sends counts too.
-	apiBank *bus.JetStreamAPIBank
-	// publishes counts the outbox's logical publications, native records and retries, on met
-	// (dispatchMetrics).
-	publishes *bus.Publishes
+	// githubRatePublications counts the github_rate messages the process publishes
+	// (githubRatePass).
+	githubRatePublications *metrics.Counter
+	answersLatency         *sessionanswers.Latency
+	built                  routes.AppContextOptions
+	met                    *metrics.Registry
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
 	appCtx       *routes.AppContext
 
-	outboxPublisher   *outbox.Outbox
-	outboxStopped     chan struct{}
-	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	outboxPublisher *outbox.Outbox
+	outboxStopped   chan struct{}
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead    githubreads.Recorder
-	gitHubReadCopy      *githubreads.Copy
-	sweeper             *redeliver.Sweeper
-	ciReconcileInterval time.Duration
-	ciInstance          *registeredInstance
-	reconciler          *cireconcile.Reconciler
-	windowRecords       delivery.CIRecords
-	reconcile           *delivery.Reconcile
+	recordGitHubRead       githubreads.Recorder
+	gitHubReadCopy         *githubreads.Copy
+	sweeper                *redeliver.Sweeper
+	ciReconcileInterval    time.Duration
+	ciInstance             *registeredInstance
+	reconciler             *cireconcile.Reconciler
+	windowRecords          delivery.CIRecords
+	windowReconcileRecords delivery.CIRecords
+	reconcile              *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()
 	waitCounts  func()
 	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
 	// cancelled ctx stops it.
-	waitCancel       func()
+	waitCancel func()
+	// stopGitHubRate stops the rate publisher and waits for its final flush, which ends by the
+	// serving exit deadline, before NATS closes.
+	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
@@ -131,43 +157,6 @@ type startupState struct {
 	serving          chan struct{}
 	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
 	exitDeadline time.Time
-}
-
-// dispatchMetrics is the registry /metrics serves (dispatchHandler), built whether or not NATS is
-// configured, in prepareStartup, before connectMessageBus starts the first NATS client: the probe
-// answers from the moment the server does, and a process with no bus simply leaves the outbox's
-// counter at zero. The API adds the gauges of the mention sends it holds behind an earlier event
-// to it (api.Deps.Metrics), and the outbox those of its fallback copies. It holds the
-// question-blocks cache's gauges, and the counts of the acknowledgements the intakes send their
-// durables (delivery.IntakeCounts: envoy_service_durable_acknowledgements_total and
-// envoy_dispatch_intake_give_ups_total), which it answers for startDelivery to hand the intakes.
-// It holds the process's one lifetime and JetStream API bank too (processAPIBank), which it
-// answers for the publisher and every intake client to take in their connect options.
-// Its fourth return is the logical-publication counters registered on met (bus.NewPublishes),
-// which startOutbox hands to the process's outbox.
-func dispatchMetrics() (*metrics.Registry, *delivery.IntakeCounts, *bus.JetStreamAPIBank, *bus.Publishes) {
-	met := metrics.New()
-	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
-		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
-		return int64(entries)
-	})
-	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_bytes", "Estimated bytes held in the question-blocks cache", func() int64 {
-		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
-		return approxBytes
-	})
-	return met, delivery.NewIntakeCounts(met), processAPIBank(met), bus.NewPublishes(met)
-}
-
-// processAPIBank registers on met the process's one lifetime (metrics.RegisterProcessLifetime)
-// and the JetStream API bank whose cuts read it, and answers the bank. Each Dispatch process
-// makes it once, before any of its NATS clients can send a request: the server in
-// dispatchMetrics and redeliver-webhooks in redeliveryMetrics.
-func processAPIBank(met *metrics.Registry) *bus.JetStreamAPIBank {
-	process := metrics.NewProcessIdentity()
-	metrics.RegisterProcessLifetime(met, process)
-	bank := bus.NewJetStreamAPIBank(process)
-	bank.Register(met)
-	return bank
 }
 
 type startupLeases struct {
@@ -194,10 +183,11 @@ type startupLeases struct {
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
 	checkStates             duty.Leases
-	parentStatusFix         duty.Leases
+	bootRepairs             duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases
+	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
 }
 
@@ -213,4 +203,9 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	searchItemsEvents                                 <-chan struct{}
+	taskProgressOwed, taskProgressMembership          <-chan struct{}
+	announcerMembership, announcerAnnounced           <-chan struct{}
+	privateProjects                                   <-chan struct{}
+	keptCounts                                        <-chan struct{}
 }

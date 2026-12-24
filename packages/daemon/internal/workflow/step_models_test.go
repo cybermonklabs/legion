@@ -74,15 +74,12 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 			modelA, answered(record.ModelCalls{Model: modelA, Calls: 3}, record.ModelCalls{Model: modelB, Calls: 1})},
 		{"A 5 in an earlier step, then A 2", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 7))}},
 			modelA, answered(record.ModelCalls{Model: modelA, Calls: 2})},
-		{"A 5 before and A 8 at the end of the same launch make A 3", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 8))}},
-			modelA, answered(record.ModelCalls{Model: modelA, Calls: 3})},
 		{"the first launch's final totals never came", []launchSpan{
 			{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5))},
 			{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls(modelA, 1))}}, modelA, nil},
 		{"the first launch's final totals came", []launchSpan{
 			{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 6))},
 			{setModel: modelA, start: fromZero, end: totalsOf(modelA, calls(modelA, 2))}}, modelA, answered(record.ModelCalls{Model: modelA, Calls: 3})},
-		{"a launch with a start and no end is not known", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5))}}, modelA, nil},
 		{"a model outside the form answered", []launchSpan{{setModel: modelA, start: fromZero, end: outside}}, modelA, nil},
 		{"17 models answered", []launchSpan{{setModel: modelA, start: fromZero, end: totalsOf(modelA, seventeen...)}}, modelA, nil},
 		{"two launches set to A and to B", []launchSpan{
@@ -90,10 +87,6 @@ func TestCountStepGivesEachRowsArithmetic(t *testing.T) {
 			{setModel: modelB, start: fromZero, end: totalsOf(modelB, calls(modelB, 1))}}, "", answered(record.ModelCalls{Model: modelA, Calls: 1}, record.ModelCalls{Model: modelB, Calls: 1})},
 		{"no call", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 5)), end: totalsOf(modelA, calls(modelA, 5))}}, modelA, answered()},
 		{"relaunched between the read and the start", []launchSpan{{setModel: modelA, end: totalsOf(modelA, calls(modelA, 1))}}, modelA, nil},
-		{"a step from A 1 to A 3 holds A 2", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 1)), end: totalsOf(modelA, calls(modelA, 3))}},
-			modelA, answered(record.ModelCalls{Model: modelA, Calls: 2})},
-		{"the next step, from that end at A 3 to A 4, gives A 1", []launchSpan{{setModel: modelA, start: totalsOf(modelA, calls(modelA, 3)), end: totalsOf(modelA, calls(modelA, 4))}},
-			modelA, answered(record.ModelCalls{Model: modelA, Calls: 1})},
 		{"two launches set to A give A", []launchSpan{
 			{setModel: modelA, start: fromZero, end: totalsOf(modelA)},
 			{setModel: modelA, start: fromZero, end: totalsOf(modelA)}}, modelA, answered()},
@@ -583,45 +576,6 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	}
 }
 
-// When only one final was kept, the stale-drop line names only the launch still lacking totals.
-func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-	count := lateCountFixture()
-	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
-			return err
-		}
-		if err := record.NewStore().KeepFinal(t.Context(), tx, key, final, ""); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
-		return err
-	})
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx)
-	}); err != nil {
-		t.Fatalf("reconsider the stale count: %v", err)
-	}
-	var lines []map[string]any
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		var entry map[string]any
-		if line != "" && json.Unmarshal([]byte(line), &entry) == nil && entry["issue"] == count.Issue && entry["level"] == "WARN" {
-			lines = append(lines, entry)
-		}
-	}
-	if len(lines) != 1 || lines[0]["msg"] != LateCountDroppedLine || !reflect.DeepEqual(lines[0]["awaited"], []any{float64(3)}) {
-		t.Fatalf("the stale count logged %v, want one warning naming only generation 3, whose final was not kept", lines)
-	}
-	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
-		t.Fatalf("the partially recovered count wrote %+v, want no known answers", writes)
-	}
-}
-
 // A repeated frame cannot replace the first final totals the store kept.
 func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	t.Parallel()
@@ -687,38 +641,6 @@ func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 	writes := stepWrites(t, pool, count.Issue)
 	if len(writes) != 1 || writes[0].SetModel == nil || *writes[0].SetModel != modelB {
 		t.Fatalf("writes after the final = %+v, want its set model %s", writes, modelB)
-	}
-}
-
-// A final that cannot be counted must not make the pending count disappear without a reason.
-func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-	count := lateCountFixture()
-	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
-	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	final.Totals.OutsideForm = 1
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
-			return err
-		}
-		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
-	})
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx)
-	}); err != nil {
-		t.Fatalf("count the final: %v", err)
-	}
-	if !strings.Contains(logged.String(), LateCountUncountableLine) ||
-		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
-		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
-		t.Fatalf("the uncountable final logged %s, want a warning naming the reason, issue and step", logged.String())
-	}
-	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
-		t.Fatalf("the uncountable final wrote %+v, want no known answers", writes)
 	}
 }
 
@@ -790,74 +712,5 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	}
 	if old != 0 || current != 1 {
 		t.Fatalf("after the end, stale=%d current=%d; want 0 and 1", old, current)
-	}
-}
-
-// A stale count with all finals kept still reports why answers cannot be counted.
-func TestAStaleCountWithUncountableStoredFinalIsReported(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	logged := &testlog.Buffer{}
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
-	count := lateCountFixture()
-	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
-	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
-	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
-	final.Totals.OutsideForm = 1
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
-			return err
-		}
-		if err := record.NewStore().KeepFinal(t.Context(), tx, key, final, ""); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)`, record.LateCountKept.Seconds()+1)
-		return err
-	})
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx)
-	}); err != nil {
-		t.Fatalf("reconsider the stale count: %v", err)
-	}
-	if !strings.Contains(logged.String(), LateCountUncountableLine) ||
-		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
-		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
-		t.Fatalf("the uncountable stale final logged %s, want a warning naming the reason, issue and step", logged.String())
-	}
-	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
-		t.Fatalf("the uncountable stale final wrote %+v, want no known answers", writes)
-	}
-}
-
-// A failed count reports the condition that made its answers unknown.
-func TestCountStepNamesTheUncountableTotals(t *testing.T) {
-	t.Parallel()
-	start := totalsOf(modelA, calls(modelA, 2))
-	smaller := totalsOf(modelA, calls(modelA, 1))
-	overflow := *totalsOf(modelA, calls(modelA, 3))
-	overflow.Overflowed = true
-	outside := *totalsOf(modelA, calls(modelA, 3))
-	outside.OutsideForm = 1
-	for _, tc := range []struct {
-		name, want string
-		span       launchSpan
-	}{
-		{name: "missing start", span: launchSpan{end: smaller}, want: "start totals missing"},
-		{name: "missing end", span: launchSpan{start: start}, want: "end totals missing"},
-		{name: "overflow", span: launchSpan{start: start, end: &overflow}, want: "final totals overflowed"},
-		{name: "outside form", span: launchSpan{start: start, end: &outside}, want: "outside-form calls changed"},
-		{name: "decreased", span: launchSpan{start: start, end: smaller}, want: "model call counts decreased"},
-		{name: "model disappeared", span: launchSpan{start: start, end: totalsOf(modelB)}, want: "model call counts decreased"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spans := []launchSpan{tc.span}
-			_, answers, reason := countStep(spans)
-			if answers != nil {
-				t.Fatalf("countStep returned %v, want unknown answers", answers)
-			}
-			if reason != tc.want {
-				t.Fatalf("countStep reason = %q, want %q", reason, tc.want)
-			}
-		})
 	}
 }

@@ -1063,7 +1063,9 @@ func payloadHasMentions(payload any) bool {
 
 // holdFallbackCopy records the fallback row of the copy of the comment at destination, decided by
 // the attempts under key of kind, unless the destination has one already (publishFallbackCopies).
-// It commits before the batch that holds the copy back can mark the event published.
+// It commits before the batch that holds the copy back can mark the event published. The insert
+// that writes the row of a role's topic is the batch's first hold of that role route as a row, and
+// writes the route's role-send line (writeRoleSend), whatever ends the row later.
 //
 // Its insert runs inside the statement gate the batches of one scan share (lanes.statement): the
 // scan's batches read and write on one tracked context, so a statement run beside another's would
@@ -1071,15 +1073,20 @@ func payloadHasMentions(payload any) bool {
 // it. The gate is a no-op for a batch run by itself and for the fallback pass, neither of which
 // has lanes.
 func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination string) error {
+	inserted := false
 	if err := c.deps.lanes.statement(func() error {
-		_, err := c.deps.Store.Pool.Exec(c.ctx, `
+		tag, err := c.deps.Store.Pool.Exec(c.ctx, `
 		insert into comment_fallback_copies (comment_id, destination, event_id, `+kind.fallbackColumn()+`)
 		values ($1, $2, $3, $4)
 		on conflict (comment_id, destination) do nothing
 	`, c.id, destination, c.event.ID, key)
+		inserted = err == nil && tag.RowsAffected() == 1
 		return err
 	}); err != nil {
 		return fmt.Errorf("hold the fallback copy of comment %q at %s: %w", c.id, destination, err)
+	}
+	if role, isRole := strings.CutPrefix(destination, contracts.RoleTopicPrefix); inserted && isRole {
+		writeRoleSend(c.event, role)
 	}
 	return nil
 }
@@ -1233,8 +1240,9 @@ type fallbackRecord struct {
 // session gets a new comment once - by its mention, or by the outbox's copy - however the
 // mention's send ends; every other description points here.
 //
-// A comment's mention is sent by the API after the comment commits (mentionSender in
-// internal/dispatch/api), and every destination of the comment.created event that would reach a
+// A comment's mention is sent by the outbox's relay of its delivery intent after the comment
+// commits (relayIntent in internal/dispatch/api), and every destination of the
+// comment.created event that would reach a
 // mentioned session - the route, the claimant, an author, a follower - leaves that session's copy
 // to the mention by the rule destinations.leftTo applies to the attempts the session counts under
 // (model.MentionSession). A sent attempt delivered the comment, so the copy is skipped; a live
@@ -1247,8 +1255,9 @@ type fallbackRecord struct {
 // the attempt and the other finds it taken.
 //
 // A mention attempt past that lease (model.MentionResumedSQL) is a send the outbox waits no
-// longer on: the delivery sweep resends it (resumeOwedDeliveries in internal/dispatch/api) under
-// the attempt's own idempotency key once no sender holds it - the process that queued it died
+// longer on: the relay sends it again (the intent its write committed, or the one
+// adoptOldBuildAttempts writes for an older build's attempt) under the attempt's own idempotency
+// key once no sender holds it - the process that queued it died
 // with the send in flight, or never started it, perhaps after the listener took it, and the
 // listener drops the resend as a repeat when it did - or a live sender holds it, queued behind a
 // lane its recipient has held longer than a lease, and sends it when that lane reaches it, or
@@ -1449,9 +1458,6 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	// keep's failed probe on a connection the client has replaced since is told from NATS lost.
 	changed := deps.Publisher.ConnectionChanged()
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
-	observe, finishObservation := deps.publications.copies()
-	sender.ObservePublishes(observe)
-	defer finishObservation()
 	handed := newKeptHandovers()
 	var sent []sentCopy
 	probeFailed := false
@@ -1650,7 +1656,8 @@ func decideFallbackCopy(
 		// session it may yet be pinned to. The row waits, bounded by that attempt's own lease.
 		return fallbackWaits, fallbackSend{}, nil
 	}
-	item, err := envelope(event.event, event.slug)
+	// A fallback copy is of a comment, which an issue or a document owns: never a record row.
+	item, err := envelope(event.event, event.slug, nil)
 	if err != nil {
 		return 0, fallbackSend{}, err
 	}
@@ -1750,8 +1757,8 @@ func fallbackCopyKey(subject string, forward *roleForward) string {
 // failed, to any session; or a role route whose holder is session, the session key names
 // (copyWaitsForRole) - and nil while it waits for none: copyrule.Holder, which reads the rule in
 // one snapshot (model.MentionCopyRuleSQL). A key that names no session, a role topic for a copy
-// kept for the role's next holder, asks no role's holder, and no role route holds it. The API's
-// send of a mention asks copyrule.Holder too (mentionCopyHolderFor in internal/dispatch/api), so
+// kept for the role's next holder, asks no role's holder, and no role route holds it. The relay's
+// lane of delivery intents asks copyrule.Holder too (relayIntentLane), so
 // both roads a mention's copy takes outside the owner's chains keep the order planChains keeps
 // inside them.
 func copyHolder(ctx context.Context, deps Deps, eventID int64, key, session string) (*model.MentionCopyHolder, error) {

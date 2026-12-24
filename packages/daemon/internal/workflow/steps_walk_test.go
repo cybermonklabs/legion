@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -286,56 +284,6 @@ func TestEachPhaseRowNamesItsStep(t *testing.T) {
 	})
 }
 
-// The start and the end of one run of a step of an owner's plan are two writes, and a boot of the
-// daemon between them rebuilds the engine on the same store. They meet in one record only
-// because both compute one id, and the count of starts is what carries it: the one count of the
-// place, in step_starts, raised by the start and read unchanged by the end. So the reviewer's
-// start, before the boot, and its end, after it, both carry the id of the first start of task a's
-// step 2; with that count set to 0 between them the end computes another id.
-func TestTheStartAndTheEndOfARunHaveOneIDAcrossABoot(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	run := func(t *testing.T, between func(pool *pgxpool.Pool)) (start, end record.StepRecord) {
-		pool := migratedPool(t)
-		root := stepRoot(t, pool, phase.Admitted)
-		seedStepsPlan(t, pool, key, root.Generation, "implementer", "reviewer")
-		move(t, pool, returnEngine(), key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, returnEngine(), key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		between(pool)
-		// The boot: a new engine on a new store over the same database.
-		move(t, pool, returnEngine(), key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-		for _, w := range stepWrites(t, pool, key) {
-			if w.Task != "a" || w.Kind != record.PlaceStep || w.Step != 2 {
-				continue
-			}
-			if isStart(w) {
-				start = w
-			}
-			if isEnd(w) {
-				end = w
-			}
-		}
-		return start, end
-	}
-	want := StepID(key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, 1)
-	start, end := run(t, func(*pgxpool.Pool) {})
-	if start.ID != want || end.ID != want || resultOf(end) != "passed" {
-		t.Fatalf("the reviewer's start has id %q and its end, after the boot, %q (%s); want both %s, the first start of a/step/2",
-			start.ID, end.ID, resultOf(end), want)
-	}
-	t.Run("control: the count of the place set to 0 between the start and the end", func(t *testing.T) {
-		start, end := run(t, func(pool *pgxpool.Pool) {
-			if _, err := pool.Exec(t.Context(), `update step_starts set starts = 0 where issue = $1 and task = 'a' and kind = 'step' and place = 2`, key); err != nil {
-				t.Fatalf("set the count of a/step/2 to 0: %v", err)
-			}
-		})
-		if start.ID != want || end.ID == "" || end.ID == start.ID {
-			t.Fatalf("with the count set to 0 between the start and the end, the start has id %q and the end %q; the count is what carries the id, so the end must have another",
-				start.ID, end.ID)
-		}
-	})
-}
-
 // assertPlanNodes fails unless the plan node rows key's outbox holds are want, in the order they
 // were queued, saying when.
 func assertPlanNodes(t *testing.T, pool *pgxpool.Pool, key, when string, want ...record.PlanRecord) {
@@ -357,10 +305,10 @@ func ownersNode(version int) record.PlanRecord {
 // work starts is the node the start writes: the source owner, the document, version 1 and the
 // task a with its steps; a version given before the start writes no node of its own, since the
 // start writes the version then in force. A version 2 taken while a runs writes the node again,
-// whole, at version 2, under the run's one id. A version that replaces the stopped task default
-// with a writes the node of a. An issue whose owner gave no plan writes the source default, with
-// no document and no version, and the project's default_steps as the task default. Each task's
-// needs are written, [] for a task that needs none, so Dispatch records them.
+// whole, at version 2, under the run's one id. A version that changes only the text of the stopped
+// task default writes the owner's node of default. An issue whose owner gave no plan writes the
+// source default, with no document and no version, and the project's default_steps as the task
+// default. Each task's needs are written, [] for a task that needs none, so Dispatch records them.
 func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's plan: version 1 at the start, and version 2 again when it is taken", func(t *testing.T) {
@@ -377,21 +325,26 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		assertPlanNodes(t, pool, root.Key, "after version 2", ownersNode(1), ownersNode(2))
 	})
 
-	t.Run("a version that replaces the stopped task default writes the node of a", func(t *testing.T) {
+	t.Run("a version that changes the stopped task default's text writes the owner's node", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		apply := applyFacts(t, pool, engine)
 		root := stepRoot(t, pool, phase.Admitted)
 		firstStep(t, pool, engine, root.Key)
+		steps := []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 		defaults := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
-			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: steps, Needs: &[]string{}}}}
 		assertPlanNodes(t, pool, root.Key, "at the start on the default steps", defaults)
 		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
 			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 		}
-		mustTake(t, "version 1, which replaces default with a", apply(planID(root.Key, root.Generation, 1),
-			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, ownersNode(1))
+		mustTake(t, "version 1, which changes default's text", apply(planID(root.Key, root.Generation, 1),
+			ownersPlan(t, root.Key, root.Generation, 1, plan.Task{ID: plan.DefaultTask, Text: "Build the widget."})))
+		// The owner's version keeps the daemon's task default, so it keeps the block ID the daemon gave it.
+		owners := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceOwner,
+			PlanDocument: &record.PlanDocument{ArtifactID: planArtifact, Version: 1},
+			Tasks:        []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: steps, Needs: &[]string{}}}}
+		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, owners)
 	})
 
 	t.Run("an issue whose owner gave no plan: the source default with the project's default_steps", func(t *testing.T) {
@@ -400,43 +353,14 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		root := stepRoot(t, pool, phase.Admitted)
 		firstStep(t, pool, engine, root.Key)
 		assertPlanNodes(t, pool, root.Key, "at the start", record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
-			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: []string{"implementer", "reviewer"}, Needs: &[]string{}}}})
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: []string{"implementer", "reviewer"}, Needs: &[]string{}}}})
 	})
 }
 
-// The default steps are stated in one place, the project's setting (config.Project.RunsByDefault,
-// which the daemon wires as Config.DefaultSteps). With default_steps [implementer, reviewer], the
-// plan node an issue whose owner gave no plan writes at its first step holds exactly the one task
-// default of those two steps, which needs no task, so a list the package held of its own would name
-// other steps there. With default_steps [implementer, tester+reviewer], the stored steps hold the
-// join as the setting wrote it, and the plan node names each of its steps by its own word
-// (plan.Words). An issue with no plan rows runs today's steps at today's places whatever the
-// project names: under the same setting its implementer is step 2 and its tester step 3 of the task
-// default.
+// The project's default steps supply the stored join and the plan node's step names.
+// An issue with no plan rows still runs today's steps at today's places.
 func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
 	t.Parallel()
-	t.Run("the plan node holds the project's default_steps", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := engineRunningByDefault(t, "implementer", "reviewer")
-		root := stepRoot(t, pool, phase.Admitted)
-		firstStep(t, pool, engine, root.Key)
-		rows := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindPlanRecord))
-		if len(rows) != 1 {
-			t.Fatalf("the first step queued %d plan nodes, want 1", len(rows))
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(rows[0].payload, &fields); err != nil {
-			t.Fatalf("decode the plan node: %v", err)
-		}
-		var tasks bytes.Buffer
-		if err := json.Compact(&tasks, fields["tasks"]); err != nil {
-			t.Fatalf("compact the plan node's tasks %q: %v", fields["tasks"], err)
-		}
-		if want := `[{"id":"default","needs":[],"steps":["implementer","reviewer"]}]`; tasks.String() != want {
-			t.Fatalf("the plan node's tasks = %s, want %s", tasks.String(), want)
-		}
-	})
-
 	t.Run("the stored steps hold the join of the project's default_steps", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := engineRunningByDefault(t, "implementer", "tester+reviewer")
@@ -447,7 +371,7 @@ func TestThereIsOneDefinitionOfTheDefaultSteps(t *testing.T) {
 			t.Fatalf("the stored steps of default = %q, want %q", got, want)
 		}
 		assertPlanNodes(t, pool, root.Key, "at the start", record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
-			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: []string{"implementer", "tester", "reviewer"}, Needs: &[]string{}}}})
+			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, BlockID: "default:" + PlanID(root.Key, 1), Steps: []string{"implementer", "tester", "reviewer"}, Needs: &[]string{}}}})
 	})
 
 	t.Run("an issue with no plan rows keeps today's places under the project's default_steps", func(t *testing.T) {

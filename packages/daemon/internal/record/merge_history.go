@@ -8,7 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // MergeHistoryClass is what the record's rows show of an issue's merge: ANSWERED, PARTIAL or NONE.
@@ -140,10 +142,70 @@ func (s *Postgres) MergeHistoryOf(ctx context.Context, tx pgx.Tx, key string) (M
 	return rows[0], nil
 }
 
+// MergeReadsOf is what a request for new work on issue at done is decided from, read through store
+// and writing nothing: the merge read its request already waits for (nil for none) and its merge
+// history (MergeHistoryOf). The workflow's RouteRequest decides by them, and RequestRunsToday asks
+// the same question of them without deciding it. PendingMergeRead locks the row it reads, so a
+// caller reads them in a transaction that may take a lock, never a read-only one.
+func MergeReadsOf(ctx context.Context, store Store, tx pgx.Tx, issue string) (*PendingMergeRead, MergeHistoryRow, error) {
+	pending, err := store.PendingMergeRead(ctx, tx, issue)
+	if err != nil {
+		return nil, MergeHistoryRow{}, err
+	}
+	history, err := store.MergeHistoryOf(ctx, tx, issue)
+	return pending, history, err
+}
+
+// ClosedHistory says whether issue, at done, closed: its record's own status is done, or its
+// request already waits for a merge read (pending), which only a closed issue's request queues.
+// A park leaves an issue at done with the status it was parked at, and a non-person's move of a
+// closed issue out of the workflow keeps the status done (workflow's closedHistoryMove), so a
+// closed issue stays closed for every request but a person's confirmed one.
+func ClosedHistory(issue Issue, pending *PendingMergeRead) bool {
+	return pending != nil || issue.Status == DoneStatus
+}
+
+// RequestRunsToday says, writing nothing, whether a request for new work on issue, at done, runs it
+// again at the first step of a new run (workflow's ReenterChild), as the workflow's RouteRequest
+// routes such a request from the same reads (MergeReadsOf): an answered merge history starts a
+// next change, whose first step takes no earlier generation's plan, and a closed issue
+// (ClosedHistory) waits for the read of its merge, while every other issue runs as today. It does
+// not read a person's confirmation that the work never merged, which RouteRequest takes and so
+// spends; its answer is the one RouteRequest gives a request that carries none. Two readers ask it
+// before any request is made: register_plan, which takes a plan for such an issue at generation 0
+// to wait for that first step (api's planOwner), and the workflow, which judges whether that plan
+// waits there (workflow's waitsAtZero and releasedToFirstStep).
+func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
+	pending, history, err := MergeReadsOf(ctx, store, tx, issue.Key)
+	if err != nil || history.Class == MergeHistoryAnswered {
+		return false, err
+	}
+	return !ClosedHistory(issue, pending), nil
+}
+
+// ReentersAtFirstStep says, writing nothing, whether issue, a child of its tree parked at done
+// (StandsAt phase.Done) and no next change of its own, runs again at a first step at the next
+// request for new work on it: that request runs as today (RequestRunsToday), so its todo, from a
+// person, rerun_child or release_children, re-enters it at a new generation (workflow's
+// ReenterChild), whose first step takes the newest plan its owner gave. An adoption leaves such a
+// record of each record it moves beneath a released member, and a person's move to the backlog
+// leaves one of a child. register_plan takes such a record's plan at generation 0, to wait for that
+// step (api's planOwner, workflow's waitsAtZero). A tree's root at done is admission's to re-admit,
+// so it is none.
+func ReentersAtFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
+	if StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.Tree) || OnNextChange(issue) {
+		return false, nil
+	}
+	return RequestRunsToday(ctx, store, tx, issue)
+}
+
 // MergeHistoryRows reads the merge history of each recorded issue of project through the same
 // projection, in key order: of the issues on one of repos, compared without case, or of every
 // issue of the project where repos is empty.
 func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project string, repos []string) ([]MergeHistoryRow, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	lowered := make([]string, 0, len(repos))
 	for _, repo := range repos {
 		lowered = append(lowered, strings.ToLower(repo))

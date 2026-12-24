@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -43,6 +44,8 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+func (p *slowBodyPublisher) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
 // noCI is a CI store that answers each observation a check it did not hold.
 type noCI struct{}
 
@@ -52,6 +55,10 @@ func (noCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, 
 
 func (noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	return cistore.DecisionNew, nil
+}
+
+func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	return nil, nil
 }
 
 // slowBodyReadTimeout is the server read timeout these rows pass to newHTTPServer in place of
@@ -162,7 +169,7 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 		"X-Hub-Signature-256": "sha256=" + hex.EncodeToString(mac.Sum(nil)),
 	}
 	pub := &slowBodyPublisher{}
-	bodies := webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)
+	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
 		"/webhook/github": webhook.GitHubHandler(secret, "@legion", "", pub, noCI{}, bodies),
@@ -191,14 +198,15 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 
 // A GitHub sender that goes away partway through its body fails the read, and the failure is
 // logged with what the delivery was and how far its body got.
+//
+//nolint:paralleltest // it swaps the log package's output (log.SetOutput).
 func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
-	// Not parallel: it swaps the log package's output (log.SetOutput).
 	logged := &lockedBuffer{}
 	previous := log.Writer()
 	log.SetOutput(logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	addr := serveWebhook(t, 10*time.Second, map[string]http.Handler{
-		"/webhook/github": webhook.GitHubHandler("s", "@legion", "", &slowBodyPublisher{}, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)),
+		"/webhook/github": webhook.GitHubHandler("s", "@legion", "", &slowBodyPublisher{}, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)),
 	})
 	conn, _ := startWebhookPOST(t, addr, "/webhook/github", map[string]string{
 		"X-GitHub-Delivery": "delivery-cut",
@@ -232,7 +240,7 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	pub := &slowBodyPublisher{}
 	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
-		"/webhook/slack": webhook.SlackHandler(secret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithSlackClock(slackClock)),
+		"/webhook/slack": webhook.SlackHandler(secret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithSlackClock(slackClock)),
 	})
 	waitForSlackReadTimeout(t, addr, secret, slackClock.Now())
 	pub.mu.Lock()

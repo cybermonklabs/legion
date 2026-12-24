@@ -28,10 +28,12 @@ import (
 const (
 	// BrokerURLVar names the secrets broker, as it does for every other form of agent-secrets.
 	BrokerURLVar = "AGENT_SECRETS_URL"
-	// IdentityVar says which identity this machine proves: kubernetes, metadata, pool or
-	// github-actions. Unset, this machine has none and nothing trades — which is every deployment
-	// that has not turned the exchange on, and is why no program here fails for want of it.
+	// IdentityVar selects a machine exchange identity or a runtime-issued token file.
 	IdentityVar = "AGENT_SECRETS_MACHINE_IDENTITY"
+	// TokenFileVar names the default token written by the session runtime.
+	TokenFileVar = "CIPHER_TOKEN_FILE"
+	// IdentityTokenFile selects an access token issued outside this client, not an exchange subject.
+	IdentityTokenFile = "token-file"
 	// MachineTokenFileVar is the projected Kubernetes service-account token file, which
 	// IdentityKubernetes reads and IdentityPool federates, and the file an
 	// IdentityGitHubActions job with no runner endpoint reads its run's token from.
@@ -91,8 +93,10 @@ const (
 	identityDeviceLogin = "device-login"
 )
 
-// callTimeout bounds one call a client of this package makes to the broker, including the dial.
-const callTimeout = 30 * time.Second
+// callTimeout bounds one call a client of this package makes to the broker, including the dial,
+// and tradeTimeout one trade, the token endpoint being one request. They are variables only so
+// agent-secrets' test-only build can raise them (StretchTimeoutsForTest).
+var callTimeout, tradeTimeout = 30 * time.Second, 30 * time.Second
 
 // clientTransport is the transport HTTPClient's clients send over (SetTransport), nil for
 // http.DefaultTransport.
@@ -246,6 +250,8 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 			return nil, err
 		}
 		return &GitHubActionsIdentity{RequestURL: requestURL, RequestToken: requestToken, Audience: audience, HTTP: HTTPClient()}, nil
+	case IdentityTokenFile:
+		return nil, errTokenFileTrade
 	case identityDeviceLogin:
 		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s or %s",
 			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
@@ -255,21 +261,17 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	}
 }
 
-// MachineKey is the key a machine trade proves. A role in a pod, where IdentityVar is
-// IdentityKubernetes and KeyDirVar names the role's own agent-secrets directory, proves the key
-// in that directory's RoleKeyFile, because the broker refuses a pod session's exchange whose DPoP
-// key is not the one its registration names, which is that key. A file there that cannot be read,
-// or is no PKCS#8 P-256 key, is an error: a fresh key in its place would be refused at the broker
-// in words that name neither the file nor the key. The error names the directory by KeyDirVar and
-// a read's failure by the system's reason alone (redact.File), never the directory's path, as
-// SignInFlow names its file and `agent-secrets` names this directory (cmd/cipher, keyDirName); a
-// key that does not parse is refused in fixed words, with none of the parser's. It reaches the
-// daemon's boot refusal (daemon.go). Every other machine proves a fresh key of this process's own,
-// as each always has. The TypeScript client keeps the same key rule
-// (packages/cipher-client/src/environment.ts, brokerTokenClient).
+// MachineKey returns the bound key for a token-file session or a registered pod role.
+// A pod without a key directory and other machine trades make their own process key.
+// The file must hold a PKCS#8 P-256 key; a new key could not prove the session's existing token.
+// Refusals name KeyDirVar, not the directory path or the private key.
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
+	kind := strings.TrimSpace(getenv(IdentityVar))
 	dir := strings.TrimSpace(getenv(KeyDirVar))
-	if strings.TrimSpace(getenv(IdentityVar)) != IdentityKubernetes || dir == "" {
+	if kind == IdentityTokenFile && dir == "" {
+		return nil, fmt.Errorf("%s is required by %s=%s", KeyDirVar, IdentityVar, kind)
+	}
+	if kind != IdentityTokenFile && (kind != IdentityKubernetes || dir == "") {
 		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, RoleKeyFile))

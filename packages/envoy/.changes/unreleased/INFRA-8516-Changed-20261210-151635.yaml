@@ -27,7 +27,10 @@ body: |-
     none, and any other value refuses the start.
     The registration answer's `delivery.gap` is also true when the resume point plus 1 is below the
     stream's first sequence, and is told once for each resume point: a later registration with the
-    same resume point on the same stream, a heartbeat among them, is told no gap from it.
+    same resume point on the same stream, a heartbeat among them, is told no gap from it. A
+    heartbeat that changes nothing, which reads no stream, tells that gap from the stream's first
+    sequence each listener holds from its presence observer's read every 60 s, so it is told at the
+    first heartbeat after the read that shows the first sequence above the resume point plus 1.
 time: 2026-12-10T15:16:35Z
 custom:
     Issue: INFRA-8516

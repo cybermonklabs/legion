@@ -1,8 +1,8 @@
 // A record of the timers a program arms, for a test that holds the program's way to a fact to the
 // delays the program chose on that way, rather than to how long the way took: a loaded machine
-// stretches a program's time as much as a test's, so no verdict compares two readings of a clock
-// (docs/testing.md, R2 and R4), while a delay a timer was armed with is a number the program
-// chose, and a load cannot change it. A defect that makes the program wait - a timer of its own
+// stretches a program's time as much as a test's, so no verdict compares two readings of a clock,
+// while a delay a timer was armed with is a number the program chose and load cannot change.
+// A defect that makes the program wait - a timer of its own
 // on the way, a sleep, a deadline - shows here with the delay it waits, whatever the machine does.
 //
 // It wraps `setTimeout`, `setInterval`, `Bun.sleep` and `AbortSignal.timeout` of the process it is
@@ -128,7 +128,9 @@ const FRAME_PATTERNS = {
  * path from every `/` of the frame took time quadratic in a frame of many `/` and no line after
  * them.
  */
-function frameLocation(frame: string): { readonly file: string; readonly at: string } | undefined {
+export function frameLocation(
+  frame: string
+): { readonly file: string; readonly at: string } | undefined {
   const tail = FRAME_PATTERNS.tail.exec(frame);
   const line = tail?.[1];
   if (tail === null || line === undefined) return undefined;

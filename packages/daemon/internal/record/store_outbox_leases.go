@@ -4,14 +4,18 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ClaimRow leases row id for leaseFor from now, if a lane may still run it at now: it is in the
@@ -35,9 +39,9 @@ import (
 // refuses. The lock statement is a select over the row, so a board row, or a row finished and gone,
 // selects nothing and locks nothing: an issue's board lane never waits on its lifecycle claim. The
 // lock is released at the claim transaction's commit, so it is held for the claim alone, never
-// across an executor. intake.ApplyFact's advisory lock (hashtext('legion.apply_fact')) is a
-// different key, and no transaction takes both — a lane claims in a transaction of its own, and no
-// fact handler claims a row — so no lock ordering arises between them.
+// across an executor. The project barrier intake.ApplyFact holds (treelock) is a different key,
+// and no transaction takes both — a lane claims in a transaction of its own, and no fact handler
+// claims a row — so no lock ordering arises between them.
 func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, leaseFor time.Duration) (OutboxRow, bool, error) {
 	if leaseFor <= 0 {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: lease duration must be positive", id)
@@ -138,9 +142,9 @@ func heldUnder(p string) string {
 // finishLease ends the run of row id that leaseToken holds, and answers whether that lease held
 // it. A row the run still holds as it claimed it is deleted. A row an enqueue queued again while
 // the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
-// after the delete: no lease, no attempt, no error and no wait for its pod (awaits_pod_since), due
-// at the next_at it holds, which is past, so the lane's next list runs it again at once with what
-// the change made. The delete is the first
+// after the delete: no lease, no attempt, no error, no wait for its pod (awaits_pod_since) and no
+// first publish (first_publish), due at the next_at it holds, which is past, so the lane's next
+// list runs it again at once with what the change made. The delete is the first
 // statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
 // delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
 // enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
@@ -152,7 +156,8 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null
+	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
+		first_publish = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -180,6 +185,39 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
+// KeepFirstPublish is Store.KeepFirstPublish. It writes first only over a null first_publish, so
+// no later attempt replaces what an earlier one may have sent.
+func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error) {
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
+	}
+	var kept []byte
+	err = tx.QueryRow(ctx, `update outbox set first_publish = coalesce(first_publish, $3::jsonb)
+		where id = $1 and `+heldUnder("$2")+` returning first_publish`, id, leaseToken, string(encoded)).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
+	}
+	if err != nil {
+		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
+	}
+	var stored FirstPublish
+	if err := json.Unmarshal(kept, &stored); err != nil {
+		return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
+	}
+	return stored, nil
+}
+
+// AcceptRoleNotice records the listener's acceptance while the publishing attempt holds its
+// lease. The marker lives with the first publish: a retry sends those bytes again, but a newly
+// queued message that reuses the row starts with neither.
+func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"notice_recorded":true}'::jsonb
+		where id = $1 and `+heldUnder("$2")+` and first_publish is not null
+		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken)
+	return tag.RowsAffected() != 0, err
+}
+
 // FinishStateRows finishes head while its lease still holds it, and with it every row of head's
 // transaction whose sequence is above head's and at most through: the rows published beside head
 // in one message (StateRowsAfter). A lease no longer head's is ErrOutboxLeaseLost, as
@@ -190,6 +228,11 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `insert into state_published (project, seq) values ($1, $2)
+		on conflict (project) do update set seq = greatest(state_published.seq, excluded.seq)`,
+		head.Issue, max(head.StateSeq, through)); err != nil {
+		return fmt.Errorf("record state sequence %d of %s published: %w", max(head.StateSeq, through), head.Issue, err)
+	}
 	if through <= head.StateSeq {
 		return nil
 	}
@@ -198,6 +241,40 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 		return fmt.Errorf("finish the state rows of row %d through sequence %d: %w", head.ID, through, err)
 	}
 	return nil
+}
+
+// PublishedStateSeq answers the project's row of state_published, 0 where it has none.
+func (s *Postgres) PublishedStateSeq(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	var seq int64
+	if err := tx.QueryRow(ctx, `select coalesce((select seq from state_published where project = $1), 0)`, project).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("read the state sequence published for %s: %w", project, err)
+	}
+	return seq, nil
+}
+
+// tickRows is the predicate of a tick row of project's worker lane, whose rows carry the bare
+// project key as their issue (internal/daemon's queueWorkerEvent): $1 is the worker_event kind and
+// $2 the project.
+const tickRows = `kind = $1 and issue = $2 and payload @> '{"events":[{"kind":"tick"}]}'`
+
+// RefreshQueuedTick gives each tick of project's worker lane that no run has ever claimed (no
+// lease, and no attempt counted) seq and at, in one statement, and answers whether it gave one:
+// the daemon queues a tick only where no such tick waits, so at most one waits. The answer is the
+// statement's own count, so a tick a run claims or finishes while this runs is not counted and the
+// caller queues one: a due tick is never lost to a racing claim or finish. A tick a run has
+// claimed is never changed again, a retry of a failed attempt and a lease that lapsed included:
+// every attempt of the row sends the bytes its first attempt sent, which the listener stores once
+// under the row's key, so a late attempt cannot store an older tick beside a newer one. Its at and
+// state_seq stay the pair of its last refresh, and the tick that comes due after names the
+// sequence current then.
+func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project string, seq int64, at time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(jsonb_set(payload, '{events,0,state_seq}', to_jsonb($3::bigint)), '{at}', to_jsonb($4::text))
+		where `+tickRows+` and lease_token = '' and attempts = 0`,
+		string(OutboxKindWorkerEvent), project, seq, at.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return false, fmt.Errorf("refresh the tick of %s that waits in the outbox: %w", project, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // RetryOutbox returns row id to the outbox, due again at nextAt, while leaseToken holds it, a lease
@@ -218,6 +295,108 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil
+}
+
+// HoldOutbox is RetryOutbox without the attempt: it puts back a row its lane claimed and did not
+// run, which is a row the daemon's project release holds (the daemon's outbox.runRow), while
+// leaseToken holds it, a lease an enqueue marked queued again (queuedAgainMark) included.
+func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
+	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
+		return fmt.Errorf("hold outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
+// StartFailure reads only an actual failed attempt of this exact owed start.
+func (s *Postgres) StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error) {
+	var text string
+	err := tx.QueryRow(ctx, `select last_error from core_start_errors
+		where project = $1 and issue = $2 and generation = $3 and owed_effect = $4`,
+		project, issue, generation, owedEffect).Scan(&text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read start failure for %s effect %d: %w", issue, owedEffect, err)
+	}
+	return text, true, nil
+}
+
+// ClearStartFailure forgets an episode's failure after the composed table ends it.
+func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error {
+	_, err := tx.Exec(ctx, `delete from core_start_errors
+		where project = $1 and issue = $2 and generation = $3 and owed_effect = $4`,
+		project, issue, generation, owedEffect)
+	return err
+}
+
+// RecordRefusedStart records why the engine queued no start of an owed step (the workflow's
+// refuseLostStart: the deployment no longer lists its model), against that step's owed
+// effect at the obligation's generation, as the start error StartFailure reads and the obligation's
+// end clears. It answers whether it wrote the row: a refusal already recorded for that owed start
+// writes nothing, so its caller tells the controller once.
+func (s *Postgres) RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error) {
+	if project == "" || issue == "" || generation == 0 || generation > maxInt64 || owedEffect <= 0 {
+		return false, fmt.Errorf("record a refused start: incomplete obligation identity")
+	}
+	tag, err := tx.Exec(ctx, `insert into core_start_errors(project,issue,generation,owed_effect,last_error)
+		values ($1,$2,$3,$4,$5) on conflict (project,issue,generation,owed_effect) do nothing`,
+		project, issue, int64(generation), owedEffect, storetext.FarSideError(redact.TokenRunsShown(why, "[redacted]")))
+	if err != nil {
+		return false, fmt.Errorf("record the refused start of %s effect %d: %w", issue, owedEffect, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// RecordLiveStartFailure records a real start failure only while both the claim's persisted start
+// and the composed table still name the exact episode. The project lock precedes the claim and
+// projection locks, matching the composed runner's ordering.
+func (s *Postgres) RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error) {
+	if !identity.Valid() || launchGeneration == 0 || launchGeneration > maxInt64 {
+		return false, fmt.Errorf("record start failure: incomplete obligation or launch identity")
+	}
+	var locked int
+	if err := tx.QueryRow(ctx, `select 1 from core_obligation_tables where core='workflow' and project=$1 for update`,
+		identity.Project).Scan(&locked); err != nil {
+		return false, fmt.Errorf("lock obligation table of %s: %w", identity.Project, err)
+	}
+	var encoded []byte
+	var state string
+	var hasProcess bool
+	var storedGeneration int64
+	err := tx.QueryRow(ctx, `select start_obligation, state, locator is not null, generation from claims where token=$1 for update`,
+		string(token)).Scan(&encoded, &state, &hasProcess, &storedGeneration)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock start claim %s: %w", token, err)
+	}
+	var stored supervise.StartObligation
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		return false, fmt.Errorf("decode start obligation of %s: %w", token, err)
+	}
+	if stored != identity || state != string(supervise.StateLaunching) || hasProcess || storedGeneration != int64(launchGeneration) {
+		return false, nil
+	}
+	err = tx.QueryRow(ctx, `select 1 from core_live_obligations
+		where core='workflow' and project=$1 and issue=$2 and generation=$3
+		and kind=$4 and subject=$5 and episode=$6 for update`,
+		identity.Project, identity.Issue, int64(identity.Generation), identity.Kind, identity.Subject, identity.Episode).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock live start obligation: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into core_start_errors(project,issue,generation,owed_effect,last_error)
+		values ($1,$2,$3,$4,$5) on conflict (project,issue,generation,owed_effect) do update
+		set last_error=excluded.last_error, updated_at=clock_timestamp()`,
+		identity.Project, identity.Issue, int64(identity.Generation), identity.Episode, storetext.FarSideError(redact.TokenRunsShown(lastErr, "[redacted]"))); err != nil {
+		return false, fmt.Errorf("record start failure of %s: %w", identity.Issue, err)
+	}
+	return true, nil
 }
 
 func leaseToken() (string, error) {

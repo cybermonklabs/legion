@@ -30,8 +30,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // awaitingDispatch is the Dispatch a boot catch-up reads: the issue, the design document's
@@ -182,7 +184,7 @@ func catchUpRigLogging(t *testing.T, client dispatch.Client, cap int, log *slog.
 func catchUpRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, cap int, log *slog.Logger) *workflowRuntime {
 	t.Helper()
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: catchUpClock}, log)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: catchUpClock}, log, workflowtest.Core)
 	admission := admit.New(records, engine, cap, "CAPTURE", log)
 	return &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: "CAPTURE", engine: engine, admission: admission,
 		gatedSteps: config.DesignGateRootIssues.Steps(),
@@ -196,7 +198,7 @@ func bootCatchUp(t *testing.T, w *workflowRuntime) error {
 	if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.holdForCatchUp(context.Background(), tx) }); err != nil {
 		t.Fatalf("hold the roots to catch up: %v", err)
 	}
-	if err := w.catchUpAwaiting(context.Background()); err != nil {
+	if err := w.catchUpAwaiting(testwait.Context(t)); err != nil {
 		return err
 	}
 	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.engine, w.admission)
@@ -1601,7 +1603,7 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 3})
 	})
 	ctx := context.Background()
-	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now}
+	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	// A version-3 seed queued earlier reads the version-4 review before the registration's own,
 	// older read applies.
 	if err := runner.seedGate(ctx, record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 3, Generation: 1}); err != nil {
@@ -1641,7 +1643,7 @@ func TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent(t *testing.T)
 		}
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 4})
 	})
-	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now}
+	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	seed := func() {
 		t.Helper()
 		if err := runner.seedGate(context.Background(), record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 4, Generation: 1}); err != nil {
@@ -1998,7 +2000,7 @@ func TestAnEventThatFailsAtEveryBootLeavesTheNextBootOnlyItsOwnApply(t *testing.
 		t.Fatalf("open the counted pool: %v", err)
 	}
 	t.Cleanup(counted.Close)
-	w.pool, w.caughtUp, w.bootID = store.NewPool(counted), nil, "boot-2"
+	w.pool, w.caughtUp, w.bootID = testpg.ForProject(counted).(*store.Pool), nil, "boot-2"
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("second boot's catch-up: %v", err)
 	}

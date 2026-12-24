@@ -15,7 +15,7 @@ func TestTheCountAtSendFaultIsBuiltOnlyUnderItsTag(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
 	o := newDeliveryOutcomes(met)
-	o.sent(false)
+	o.sent(countedDelivery{streamSeq: 1, subject: "notifications.agent.s", session: "s"}, false)
 
 	wantReceived := 0.0
 	if faultCountAtSendEnabled {

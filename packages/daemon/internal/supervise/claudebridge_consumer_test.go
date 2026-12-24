@@ -81,29 +81,7 @@ func startBridgeConsumer(t *testing.T, extraEnv ...string) *bridgeConsumerRig {
 		_ = json.NewEncoder(w).Encode(claim.TurnOutcomeResponse{RefusedRun: answer.RefusedRun, Failed: answer.Failed})
 	}))
 	t.Cleanup(api.Close)
-	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(token string) (claim.Token, uint64, bool, bool, error) {
-		return h.token, generation, false, token == "consumer-test-boot", nil
-	}, stream.Options{RPCTimeout: helperWait(t), Log: h.deps.Log})
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer, err := net.DialTimeout("tcp", strings.TrimPrefix(listener.Addr(), "tcp://"), helperWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = peer.Close() })
-	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.Hello2{BootToken: "consumer-test-boot"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
-		t.Fatal(err)
-	}
-	testwait.ReceiveWithin(t, helperWait(t), "stream hello", "the stream did not register", listener.Events())
-	conn, err := listener.Await(ctx, h.token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.conns.Register(h.token, conn)
+	listener, _, peer := registerShim(t, ctx, h, helperWait(t), "consumer-test-boot")
 	gate, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -226,8 +204,9 @@ func readInboxAnswer(t *testing.T, reader *bufio.Reader) claudebridge.InboxAnswe
 // The child stands in only for native Claude Code. Bridge frames go through the real stream
 // connection before reaching Machine.Handle; the harness must not invent a late refusal that the
 // connection would drop.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, own := range []string{"completed", "cancelled", "discarded", "refused", "runs"} {
 		t.Run(own, func(t *testing.T) {
 			r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_OWN="+own)
@@ -304,8 +283,9 @@ func TestClaudeBridgeBackgroundFailureIsJudgedOnce(t *testing.T) {
 // refused busy before the queued Send continues. Live and stored ProviderErrorRun stay 1 (with 0
 // task retries) before the Send's clean turn runs; the Send completes without retiring the unrun
 // task; and after that turn ends the daemon resends and retires the task only on its own run.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeQueuedSendDoesNotCompleteUnrunPrompt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
 		name, mode string
 	}{
@@ -415,8 +395,9 @@ func TestClaudeBridgeQueuedSendDoesNotCompleteUnrunPrompt(t *testing.T) {
 // and an interrupted foreign result arrives before the prompt's own final row, the background abort
 // never becomes a false prompt_result or provider error; the prompt stays eligible, resends cleanly,
 // and Stop withdraws the captured queued person Send.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=stop-interrupted-own-final", "LEGION_BRIDGE_CONSUMER_OWN=cancelled")
 	h := r.h
 	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Generation: 7})
@@ -488,8 +469,9 @@ func TestClaudeBridgeCapturedInterruptionPreservesPromptEligibility(t *testing.T
 // is kept to be sent again. A clean prompt is retired once with its phase completion; under the
 // Stop the turn ends aborted, with no error object. The other turn's result is judged
 // once, unprompted.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
 		name, own, foreign            string
 		foreignOutcome, turnOutcome   string
@@ -599,8 +581,9 @@ func TestClaudeBridgePromptThatRanIsNotRefusedByAQueuedSendsForeignEnd(t *testin
 // numbers the Send's turn report by when its own result ended, so the newer evidence decides the
 // run: a clean step that ended before the failure leaves the run at 1, and one that ended after it
 // ends the run. The failure is judged once, and no prompt_result is invented.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
 		name, mode        string
 		ownFirst          bool
@@ -683,8 +666,9 @@ func TestClaudeBridgeSendOnlyTurnIsOrderedByItsOwnResult(t *testing.T) {
 // Send's own clean result then ends after that 529, so the reservation goes unused. The turn
 // reports under the next number after the 529's and ends the run, the prompt retires once, and the
 // next turn's report, after the unused number, is judged in order.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeAnUnusedReservationLeavesTheReportsInOrder(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-529-runs")
 	h := r.h
 	h.must(RequestDeliver{Claim: h.token, Task: "consumer task", Phase: "testing", Generation: 7,
@@ -747,8 +731,9 @@ func TestClaudeBridgeAnUnusedReservationLeavesTheReportsInOrder(t *testing.T) {
 // and its turn report reach the daemon before that clean report, which the rig holds. The error
 // counts (run 1) until the newer clean report arrives and ends the run, and the task is kept with
 // one send counted.
+//
+//nolint:paralleltest // it sets environment variables of the whole process.
 func TestClaudeBridgeAnOlderPromptErrorCountsUntilTheNewerCleanReportArrives(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE=prompt-ran-foreign-clean", "LEGION_BRIDGE_CONSUMER_OWN=529")
 	gate := make(chan struct{})
 	releaseClean := sync.OnceFunc(func() { close(gate) })
@@ -834,11 +819,19 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 	for {
 		event := testwait.ReceiveWithin(t, helperWait(t), "bridge consumer event "+boundary, "no frame reached "+boundary, listener.Events())
 		t.Logf("stream (%s): %T", boundary, event)
+		if step, ok := event.(stream.ToolStep); ok {
+			if step.Tool != boundary {
+				t.Fatalf("unexpected tool step %q, want %q", step.Tool, boundary)
+			}
+			return seen
+		}
+		mapped, ok := superviseEventOf(event)
+		if !ok {
+			t.Fatalf("unexpected bridge event %T: %+v", event, event)
+		}
+		h.mustQuiet(mapped)
 		switch ev := event.(type) {
-		case stream.TurnStart:
-			h.mustQuiet(StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID})
 		case stream.TurnEnd:
-			h.mustQuiet(StreamTurnEnd{Claim: ev.Claim})
 			seen.afterTurnEnd = nil
 			if p := h.claim().Pending; p != nil {
 				kept := *p
@@ -847,20 +840,8 @@ func consumeBridgeConsumerUntil(t *testing.T, h *harness, listener *stream.Liste
 		case stream.PromptResult:
 			seen.promptResults++
 			seen.promptStatus, seen.promptError = ev.Status, ev.Error
-			h.mustQuiet(StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID, AgentInvoked: ev.AgentInvoked,
-				Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable, HTTPStatus: ev.HTTPStatus,
-				Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome, TurnSequence: ev.TurnSequence})
 		case stream.LateRefusal:
 			seen.lateRefusal = true
-			h.mustQuiet(StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, Error: ev.Error,
-				Outcome: ev.Outcome, Replayed: ev.Replayed, ConnSequence: ev.ConnSequence})
-		case stream.ToolStep:
-			if ev.Tool != boundary {
-				t.Fatalf("unexpected tool step %q, want %q", ev.Tool, boundary)
-			}
-			return seen
-		default:
-			t.Fatalf("unexpected bridge event %T: %+v", event, event)
 		}
 	}
 }

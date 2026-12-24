@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -104,7 +105,7 @@ func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool
 func jobKey(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "job", nil, true }
 
 func (j *JobIntake) Run(ctx context.Context) {
-	j.ctx = githubrate.WithCaller(ctx, intakeCaller)
+	j.ctx = githubrate.WithCaller(ctx, IntakeCaller)
 	defer j.stopPending()
 	j.run(ctx)
 }
@@ -150,9 +151,15 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 	}
 	// The acknowledgement waits for NATS at most the intake's callWait (callNATS; bus.ConnLockWait
 	// outside tests): a stop waits for this handler. One NATS has not taken by then goes on without
-	// it, and a failure is logged, as before: the event's read below does not depend on it. The
-	// acknowledgement is counted where the client sent it (intakeDelivery.ack).
-	callNATS(d.tuning, "acknowledge job message", func() (struct{}, error) { return struct{}{}, d.ack(msg) }, "subject", msg.Subject)
+	// it, and a failure is logged, as before: the event's read below does not depend on it.
+	callNATS(d.tuning, "acknowledge job message", func() (struct{}, error) {
+		if err := msg.Ack(); err != nil {
+			return struct{}{}, err
+		}
+		metadata, _ := msg.Metadata()
+		eventline.NewDurableAck(d.durable, msg.Subject, metadata, eventline.AckAck).Write()
+		return struct{}{}, nil
+	}, "subject", msg.Subject)
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		d.tuning.log.Error("dispatch delivery: decode job envelope", "subject", msg.Subject, "error", err)

@@ -507,11 +507,12 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 // event above since can arrive later below it.
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	t.Parallel()
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
 	// The relay's coalescing window and its listener run on this clock, which stands still while the
 	// second subscription opens, so the relay is guaranteed to stand behind that subscription's
 	// since on every run without waiting out a real second.
-	fake := newRelayClock(rig.served.eventRelay)
+	fake := newRelayClock(t, rig.served.eventRelay)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 
 	// The first subscription starts the relay, whose cursor stops at what has committed by now.
@@ -1184,9 +1185,9 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 // the envelope's own `trees` map keyed by the payload field's path: a browser can set no header
 // on a socket, so the frame never waits to be asked. The tree is the one ReadForDisplay makes of
 // that text.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator for the whole process
-	// (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 	frame := liveFixtureEventFrame(t)
 	var carried struct {
 		Trees map[string]json.RawMessage `json:"trees"`

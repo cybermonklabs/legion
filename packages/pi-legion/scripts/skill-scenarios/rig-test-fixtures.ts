@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
-import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SyncSubprocess } from "bun";
 import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 
@@ -84,8 +85,10 @@ const PREBUILT_PROGRAMS = [
  * TMPDIR can be in the home). A tmpfs, because the file's afterAll removes the whole directory under
  * the file's 60 s: on the disk TMPDIR names, that removal of about 1,600 entries took 70 to 90 s at
  * a five-minute load of about 2,200, and failed the file with "a beforeEach/afterEach hook timed
- * out" after every row had passed. `need` holds the largest thing a row writes there: the real
- * controller profile's pinned Oh My Pi and its native module.
+ * out" after every row had passed. `need` holds what the rows write there themselves: profiles,
+ * plugin trees, checkouts and logs. No row writes Oh My Pi's native module there, about 125 MiB a
+ * pin: each row that runs the real binary first links it into the .omp/natives that binary reads,
+ * from the one copy under the user's cache directory (linkOmpNatives).
  *
  * The children's cwd: the test runner's own cwd is in the checkout, and every checkout on a devbox
  * is in the developer's home. mise reads a config file in the cwd and in each directory above it.

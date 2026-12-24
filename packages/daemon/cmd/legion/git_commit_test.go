@@ -61,13 +61,11 @@ func assertTrailersAdded(t *testing.T, alone, wrapped string, lines []string) {
 	}
 }
 
-// Every form of a commit's message, once with git alone and once through `legion git --real
-// <git>`, each in a new repository with GIT_EDITOR=true: both refuse or both commit, and a commit
-// through the wrapper holds git alone's message with the expected lines added, none where the
-// wrapper adds none. The forms are every form of c-git-trailers steps 1 to 5 and 7, the refusals
-// git's empty-message rules make, each other source of a message, the option spellings git takes,
-// the caller's own trailers and git's trailer configuration, and the cases where the wrapper adds
-// nothing although git commits.
+// Commit messages, once with git alone and once through `legion git --real <git>`, each in a new
+// repository with GIT_EDITOR=true: both refuse or both commit, and a commit through the wrapper
+// holds git alone's message with the expected lines added, none where the wrapper adds none. The
+// cases include git's empty-message refusals, sources of a message, option spellings, trailer
+// configuration, and cases where the wrapper adds nothing although git commits.
 func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
@@ -110,18 +108,11 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 		// fifo, when it is not empty, runs the command under bash with ` <(printf %s <fifo>)`
 		// after args.
 		fifo string
-		// env is the session's variables, the session pair where it is nil.
-		env []string
 		// commits is whether git alone commits, and lines what the wrapper adds then.
 		commits bool
 		lines   []string
 	}{
-		{name: "step 1: -m and two trailers of the caller's", commits: true, lines: pair,
-			args: []string{"commit", "--allow-empty", "-m", "one", "--trailer", "Co-authored-by: a <a@example.invalid>", "--trailer", "Co-authored-by: b <b@example.invalid>"}},
 		{name: "step 2: --amend", setup: base, args: []string{"commit", "--amend", "--allow-empty"}, commits: true, lines: pair},
-		{name: "step 3: --amend with the other role's variables", setup: base, args: []string{"commit", "--amend", "--allow-empty"},
-			env: []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=other-session", "LEGION_ROLE=tester"}, commits: true,
-			lines: []string{"Omp-Session: other-session", "Legion-Role: tester"}},
 		{name: "step 4: a new file and -m base", setup: [][]string{{"sh", "-c", "echo one > f"}, {"add", "f"}},
 			args: []string{"commit", "-m", "base"}, commits: true, lines: pair},
 		{name: "step 4: -am two", setup: [][]string{{"sh", "-c", "echo one > f"}, {"add", "f"}, {"commit", "-m", "base"}, {"sh", "-c", "echo two > f"}},
@@ -137,9 +128,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 		{name: "step 5: -F - with empty input", args: []string{"commit", "--allow-empty", "-F", "-"}},
 		{name: "step 5: -e -m '#x'", args: []string{"commit", "--allow-empty", "-e", "-m", "#x"}},
 		{name: "step 5: --cleanup=strip -m '#x'", args: []string{"commit", "--allow-empty", "--cleanup=strip", "-m", "#x"}},
-		{name: "step 7: --amend of a message that ends with three trailers", setup: [][]string{{"commit", "--allow-empty", "-m", "seven\n\nOmp-Session: S1\nLegion-Role: tester\nOmp-Session: S2"}},
-			args: []string{"commit", "--amend", "--allow-empty"}, env: []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=S3", "LEGION_ROLE=implementer"},
-			commits: true, lines: []string{"Omp-Session: S3", "Legion-Role: implementer"}},
 		{name: "a Signed-off-by line alone", args: []string{"commit", "--allow-empty", "-m", "Signed-off-by: x <x@x.invalid>"}},
 		{name: "-s -m ''", args: []string{"commit", "--allow-empty", "-s", "-m", ""}},
 		{name: "-s --cleanup=verbatim -m ''", args: []string{"commit", "--allow-empty", "-s", "--cleanup=verbatim", "-m", ""}, commits: true, lines: pair},
@@ -213,9 +201,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 				tc.files(t, dir)
 			}
 			env := trailerEnv(t, trailerPath(git), session...)
-			if tc.env != nil {
-				env = trailerEnv(t, trailerPath(git), tc.env...)
-			}
 			args := make([]string, len(tc.args))
 			for i, arg := range tc.args {
 				args[i] = strings.ReplaceAll(arg, "{files}", dir)
@@ -285,7 +270,7 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 // descriptor's offset (fd(4)), where Linux opens the file again at offset 0. So on macOS git reads
 // a message or template the wrapper hands it through a descriptor from wherever that descriptor's
 // offset is. A stand-in for the real git that reads the descriptor it is given from its current
-// offset, as macOS does (descriptorGitSource), gets the caller's whole text through
+// offset, as macOS does, gets the caller's whole text through
 // `legion git --real`, with both lines added: a -F process substitution and a -t one beside
 // --amend, each of which the wrapper keeps in a file of its own, and -F /dev/stdin from a regular
 // file. On macOS the wrapper's own read of /dev/stdin moves standard input to its end, and a Linux
@@ -296,7 +281,7 @@ func TestGitWrapperTrailerHandsGitTheMessageFromItsStart(t *testing.T) {
 	t.Parallel()
 	git := fixturegit.CompiledGit(t)
 	legion := trailerLegion(t)
-	standIn := goGitProgram(t, descriptorGitSource)
+	standIn := fixtureExecutable(t, "LEGION_TEST_FIXTURE_GIT_DESCRIPTOR")
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)
@@ -369,64 +354,6 @@ func TestGitWrapperTrailerHandsGitTheMessageFromItsStart(t *testing.T) {
 		}
 	})
 }
-
-// descriptorGitSource is a stand-in for the real git. For a `commit` whose last -F or -t value is
-// /dev/stdin or /dev/fd/<n>, it reads descriptor 0 or n itself, from its current offset to its
-// end, as macOS's open of that path does, and prints one JSON object: its arguments, that value,
-// the descriptor, the device and inode of the descriptor's file, and what it read. It runs every
-// other command, the wrapper's reads among them, with the real git that STAND_IN_REAL_GIT names.
-const descriptorGitSource = `package main
-
-import (
-	"encoding/json"
-	"io"
-	"os"
-	"strconv"
-	"strings"
-	"syscall"
-)
-
-func main() {
-	args := os.Args[1:]
-	if len(args) == 0 || args[0] != "commit" {
-		git := os.Getenv("STAND_IN_REAL_GIT")
-		syscall.Exec(git, append([]string{git}, args...), os.Environ())
-		os.Exit(126)
-	}
-	file := ""
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "-F" || args[i] == "-t" {
-			file = args[i+1]
-		}
-	}
-	descriptor := -1
-	if file == "/dev/stdin" {
-		descriptor = 0
-	} else if n, err := strconv.Atoi(strings.TrimPrefix(file, "/dev/fd/")); err == nil && strings.HasPrefix(file, "/dev/fd/") {
-		descriptor = n
-	}
-	read := []byte{}
-	var device, inode uint64
-	if descriptor >= 0 {
-		var stat syscall.Stat_t
-		if err := syscall.Fstat(descriptor, &stat); err != nil {
-			os.Exit(1)
-		}
-		device, inode = uint64(stat.Dev), uint64(stat.Ino)
-		var err error
-		if read, err = io.ReadAll(os.NewFile(uintptr(descriptor), file)); err != nil {
-			os.Exit(1)
-		}
-	}
-	json.NewEncoder(os.Stdout).Encode(struct {
-		Args          []string
-		File          string
-		Descriptor    int
-		Device, Inode uint64
-		Read          string
-	}{args, file, descriptor, device, inode, string(read)})
-}
-`
 
 // A -F or -t path names a descriptor when it is /dev/stdin, /dev/stdout, /dev/stderr, or a path
 // under /dev/fd/ or /proc/self/fd/: as written, once cleaned, or through symbolic links, of the
@@ -505,7 +432,7 @@ func TestGitWrapperTrailerTakesTheSessionDispatchActsAs(t *testing.T) {
 	}{
 		{"LEGION_ROLE unset", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id"}, []string{"Omp-Session: dispatch-id"}},
 		{"LEGION_ROLE=Bogus, outside the role grammar", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=Bogus"}, []string{"Omp-Session: dispatch-id"}},
-		{"LEGION_ROLE=checker, a role a deployment defines", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=checker"},
+		{"LEGION_ROLE=checker, a role an issue's plan defines", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=checker"},
 			[]string{"Omp-Session: dispatch-id", "Legion-Role: checker"}},
 		{"LEGION_ROLE=controller", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=controller"},
 			[]string{"Omp-Session: dispatch-id", "Legion-Role: controller"}},

@@ -4,10 +4,10 @@
  *  server's, so it runs against a recording (packages/dispatch/e2e/stub/README.md, "The stubbed
  *  layer").
  */
+import { oklchToSrgb8 } from "@legion/design/checks/contrast";
 import { expect, type Locator } from "@playwright/test";
 
 import * as C from "../web/src/theme/classes";
-import { oklchToSrgb8 } from "../web/src/theme/contrast";
 import type { Swatch } from "../web/src/theme/palette";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { conversationThreadScope } from "./editor";
@@ -147,9 +147,7 @@ const test = stubbed(async () => {
 // changed palette becomes the new baseline and passes. It detects a change against a file
 // somebody committed; it cannot bind a rendered element to the swatch `web/src/theme/classes.ts`
 // names for that element's role, because it holds pixels and not that mapping. This row is that
-// binding - the registered tokens, in both schemes, read off the live elements - and it is
-// untagged, so the pass reaches every pull request, where the visual review, which is the
-// full lane's alone (.github/workflows/dispatch-browser.yaml), does not run at all.
+// binding - the registered tokens, in both schemes, read off the live elements.
 //
 // Every token it reads is what the browser draws from one fixed answer, so it runs against a
 // recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
@@ -157,7 +155,7 @@ const test = stubbed(async () => {
 // SLOW(>=2s): 7.5 s on replay - three pages read in both schemes, and two states no baseline
 // holds, an expanded thread and the phone margin sheet, opened and read in both schemes too.
 // Each scheme switch is a 150 ms ease this row polls through.
-test("the Inbox, an issue's spec and its Conversation render each palette token in light and in dark @pr", async ({
+test("the Inbox, an issue's spec and its Conversation render each palette token in light and in dark", async ({
   page,
   scene,
 }) => {

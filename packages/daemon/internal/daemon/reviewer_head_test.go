@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -106,7 +108,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
@@ -120,7 +122,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	ready := func() {
 		t.Helper()
@@ -194,14 +196,13 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
 	live := liveClaim(1, token, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "CAPTURE-1", "CAPTURE-1", claim.RoleReviewer, supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = first, live.Generation
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("re-adopt the reviewer past its step: %v", err)
 	}
@@ -214,7 +215,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 
 	handle(supervise.StreamTurnStart{Claim: token})
@@ -275,7 +276,7 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 // the one its record holds, the row publishes nothing and waits, the reviewer is started again at
 // the record's head, and the row publishes once that process is ready. The reviewer here is
 // re-adopted from a row that records no launch head, as an earlier release's launch leaves it
-// (supervise.Claim.ReviewLaunchHead), so it is started again too. A review role the deployment
+// (supervise.Claim.ReviewLaunchHead), so it is started again too. A review role the issue's plan
 // defines is held to the same rule: its process stands at the old head, and it is started again at
 // the record's head before the row publishes.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
@@ -283,25 +284,23 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
 }
 
-func TestHeldLandedMessagesWaitForCustomReviewRoleHeads(t *testing.T) {
+func TestHeldLandedMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
-			deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
-			deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
-			testHeldReviewMessageAtHead(t, role, deployment.CommitsOf(nil))
+			testHeldReviewMessageAtHead(t, role, roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{role: stepplan.TypeReview}, nil)))
 		})
 	}
 }
 
 // planRolesFixture is a deployment and the daemon's reader of a role of a plan (planRoleReader) for
-// a test of a role an issue's plan defines: the deployment is the one a configuration of deployed
-// defines (deployedRoles), Legion's roles and each role of deployed, of its type, and the plan of
-// issue defines each role of planned, of its type, which no other issue's plan defines. Where
-// unread is not nil and holds an error, every read fails with it.
-func planRolesFixture(issue string, deployed, planned map[claim.Role]stepplan.Type, unread *error) (stepplan.Deployment, planRoleReader) {
-	deployment := deployedRoles(deployed).Deployment()
+// a test of a role an issue's plan defines: the deployment is Legion's roles
+// (config.Config.Deployment), and the plan of issue defines each role of planned, of its type,
+// which no other issue's plan defines. Where unread is not nil and holds an error, every read
+// fails with it.
+func planRolesFixture(issue string, planned map[claim.Role]stepplan.Type, unread *error) (stepplan.Deployment, planRoleReader) {
+	deployment := config.Config{}.Deployment()
 	return deployment, func(_ context.Context, asked string, role claim.Role) (record.PlanRole, bool, error) {
 		if unread != nil && *unread != nil {
 			return record.PlanRole{}, false, *unread
@@ -315,10 +314,10 @@ func planRolesFixture(issue string, deployed, planned map[claim.Role]stepplan.Ty
 }
 
 // planCriticCommits is the daemon's reader of whether a role commits in its phase (roleCommits)
-// over a deployment that defines critic of the type deployed and the plan of the issue, which
-// defines critic of the type planned (planRolesFixture).
-func planCriticCommits(deployed, planned stepplan.Type) stepplan.RoleCommits {
-	return roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{"critic": deployed}, map[claim.Role]stepplan.Type{"critic": planned}, nil))
+// over Legion's roles and the plan of the issue, which defines critic of the type planned
+// (planRolesFixture).
+func planCriticCommits(planned stepplan.Type) stepplan.RoleCommits {
+	return roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{"critic": planned}, nil))
 }
 
 // reviewsOf is whether role is a review role on issue by the reader sup's machines read
@@ -339,19 +338,18 @@ func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) boo
 
 // A message the daemon holds for a role the issue's plan defines is fenced by the plan's type,
 // which the caller reads for the message's issue through the daemon's reader
-// (supervise.Deps.RoleCommits, heldMessage.reviews): the plan's critic of type review over the
-// deployment's critic of type testing is held as a review role is, its process at the old head
-// started again at the record's head before the row publishes, and the plan's critic of type
-// testing over the deployment's critic of type review is told at once, its process left as it is.
+// (supervise.Deps.RoleCommits, heldMessage.reviews): the plan's critic of type review is held as a
+// review role is, its process at the old head started again at the record's head before the row
+// publishes, and the plan's critic of type testing is told at once, its process left as it is.
 func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
-	t.Run("the plan's review role over the deployment's testing role", func(t *testing.T) {
+	t.Run("the plan's review role", func(t *testing.T) {
 		t.Parallel()
-		testHeldReviewMessageAtHead(t, "critic", planCriticCommits(stepplan.TypeTesting, stepplan.TypeReview))
+		testHeldReviewMessageAtHead(t, "critic", planCriticCommits(stepplan.TypeReview))
 	})
-	t.Run("the plan's testing role over the deployment's review role", func(t *testing.T) {
+	t.Run("the plan's testing role", func(t *testing.T) {
 		t.Parallel()
-		h := newHeldLanding(t, "critic", planCriticCommits(stepplan.TypeReview, stepplan.TypeTesting))
+		h := newHeldLanding(t, "critic", planCriticCommits(stepplan.TypeTesting))
 		if err := h.attempt(); err != nil {
 			t.Fatalf("the attempt to the plan's testing critic = %v, want the message published at once", err)
 		}
@@ -436,7 +434,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 		// built-in control keeps the earlier-release process with no launch record.
 		live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
 	}
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
 	}
@@ -444,7 +442,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 
 	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: at, PullRequest: 86}
-	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
+	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
 	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
 		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
@@ -453,7 +451,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 		attempt: func() error {
 			t.Helper()
 			err := runner.deliverHeld(ctx, row, held)
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			return err
 		}}
 }
@@ -489,7 +487,7 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	h.machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.machine.Wait)
 	if err := h.attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
 	}

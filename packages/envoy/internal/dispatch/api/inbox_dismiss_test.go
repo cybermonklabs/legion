@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,9 +40,9 @@ const seenReplyVersions = `
 	select t.thread_id::text, t.version from user_threads t
 	where t.login = $1 and t.thread_id = any($2::uuid[])`
 
-var seenAgentDrawn = myAgentMarks + `
+var seenAgentDrawn = inboxsql.MyAgentMarks + `
 	roots as (select $3::uuid as root_id)
-	select agent.reply_id::text, agent.unread_reply_ids` + myAgentRootsWithFacts
+	select agent.reply_id::text, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts
 
 // seenRepliesOf is the seen_replies a page would carry for the rows named: one entry per row,
 // read out of the state the test seeded rather than written down. A Reply row the caller has no
@@ -651,7 +652,7 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 // A page of a newer build may carry a member of its own in what it drew, and a release rolls
 // with that page's requests reaching this build, so a member a seen_replies entry's shape does
 // not declare is ignored, as the body around it ignores one (readInboxDismissSeenEntry, and
-// packages/envoy/cmd/dispatch/README.md, "Two builds at once"). Both kinds of row here carry
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). Both kinds of row here carry
 // such a member, and the dismissal lands on what this build read of each entry.
 func TestDismissIgnoresAMemberANewerPageAdds(t *testing.T) {
 	t.Parallel()

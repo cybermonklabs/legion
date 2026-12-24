@@ -32,9 +32,9 @@ type ReviewAssignRequest struct {
 	Head        string `json:"head"`
 }
 
-// reviewAssignCaller is the caller kind of reviewAssign's GitHub calls, which the daemon's rate
-// reading counts its calls on each installation by.
-const reviewAssignCaller = "review_assign"
+// ReviewAssignCaller is the caller kind of reviewAssign's GitHub calls, which the daemon's rate
+// reading and its github_rate messages count its calls on each installation by.
+const ReviewAssignCaller = "review_assign"
 
 // reviewAssign records the pull request and head an architect assigns the reviewer of an issue of
 // its tree (record.ReviewAssignment), which a launch of that reviewer reviews while the issue's own
@@ -308,7 +308,7 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return false
 	}
-	ctx := githubrate.WithCaller(r.Context(), reviewAssignCaller)
+	ctx := githubrate.WithCaller(r.Context(), ReviewAssignCaller)
 	serving := s.serving(repository)
 	unread := func(err error) bool {
 		s.logRequestFailure(r, err, "api: read a pull request a review is assigned", "repo", repository.String(), "pullRequest", number)
@@ -316,7 +316,7 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
 			"could not read %s#%d from GitHub (%v); nothing was recorded: assign it again", repository, number, err))
 		return false
 	}
-	lease, err := s.tokens.Token(ctx, appauth.Review, serving.Owner(), []string{serving.Name()})
+	lease, err := s.tokens.Token(ctx, appauth.Review, serving.Owner())
 	if err != nil {
 		return unread(fmt.Errorf("mint the review App token for %s: %w", serving, err))
 	}

@@ -29,12 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // priorityIDMax is the longest priority id, in characters (code points), which for the ASCII the
@@ -89,7 +89,7 @@ func priorityIDRefusal(id string) string {
 // cut to priorityIDMax apart (priorityIDFromTitle), so a title this allows never fails a create
 // for the length of the id it derives.
 func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) bool {
-	length := itemblocks.Units16(title)
+	length := text.Units16(title)
 	if length <= contracts.IssueTitleMax {
 		return false
 	}
@@ -139,6 +139,128 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 	reader.resolve()
 }
 
+// readPriorityReferences gives each listed row the references its description cites
+// (descriptionReferences), each as GET /api/v1/reference-targets answers it (referenceTargets),
+// for a caller that sent `Dispatch-Trees: 1`: the dashboard, which draws each reference of a
+// description as the title the description's editor draws over it (PriorityDescription), and so
+// draws that title from the read it already makes, with no read of its own. Every row's
+// references are resolved together, the distinct ones once, in one call of the resolver, which
+// costs a statement per kind of target however many rows and references the listing holds. The
+// resolver is handed a display-tree reader of its own, as that read's caller is, so each member
+// carries the trees that read answers under the header: a block's whole text as its text_tree,
+// and the name of a node of nameTreeKinds as its name_tree. The reader is resolved before the
+// members are copied into the rows, since it fills each tree where the resolver registered it.
+// The call takes at most one batch of the batched read (referenceTargetsMax), the first distinct
+// references the rows cite in the order the listing holds them; a reference past it is left out
+// of its row, and the page reads it as it reads any reference the listing does not name. A
+// failure to read the references costs the listing nothing but them: the rows keep no member, the
+// failure is logged, and the page reads each reference itself. A caller that sent no such header
+// is given none, and the listing then costs no statement for them. The listing of either version
+// calls it on the rows it answers.
+func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.PriorityRow) {
+	if !wantsDisplayTrees(r) {
+		return
+	}
+	cited := make([][]string, len(rows))
+	at := make(map[string]int)
+	var distinct []string
+	for index := range rows {
+		references, err := descriptionReferences(rows[index].Description, s.deps.Origins)
+		if err != nil {
+			s.log().Warn("dispatch: the priorities read names no reference of a description it could not read",
+				"priority", rows[index].ID, "error", err)
+			continue
+		}
+		cited[index] = references
+		for _, reference := range references {
+			if _, seen := at[reference]; !seen && len(distinct) < referenceTargetsMax {
+				at[reference] = len(distinct)
+				distinct = append(distinct, reference)
+			}
+		}
+	}
+	if len(distinct) == 0 {
+		return
+	}
+	var answers []displaymodel.ReferenceTarget
+	actor, _, err := s.optionalActor(r)
+	if err == nil {
+		trees := s.readDisplayTrees(r.Context(), true)
+		if answers, err = s.referenceTargets(r.Context(), actor, actor.Recorded(), distinct, trees); err == nil {
+			trees.resolve()
+		}
+	}
+	if err != nil {
+		s.log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
+		return
+	}
+	for index, references := range cited {
+		for _, reference := range references {
+			if place, resolved := at[reference]; resolved {
+				rows[index].DescriptionReferences = append(rows[index].DescriptionReferences, answers[place])
+			}
+		}
+	}
+}
+
+// descriptionReferences is each distinct reference description cites, in the order it first cites
+// each, read as the description's editor reads its references (the one reader, mentions.Mentions
+// here): each `dispatch://` address and dashboard address as the description writes it
+// (text.ReferenceAt), and each issue key written bare as the reference `dispatch://<KEY>`, whether
+// an issue holds it or not, which the resolver answers (everyKeyIsAnIssue). A reference written in
+// code is left out, since the editor draws no title over code, and so is every value the batched
+// read refuses (parseRequestRef): a party - a person, a session or a role, which the page names
+// from the people and the agent registry it holds - and an external URL, which names no target.
+func descriptionReferences(description string, origins text.Origins) ([]string, error) {
+	located, err := mentions.Mentions(description, origins, everyKeyIsAnIssue{})
+	if err != nil {
+		return nil, err
+	}
+	var references []string
+	seen := make(map[string]bool)
+	for _, mention := range located {
+		if mention.InCode {
+			continue
+		}
+		reference := text.ReferenceAt(description, mention.Offset)
+		if reference == "" {
+			if mention.Kind != "issue" {
+				continue
+			}
+			reference = "dispatch://" + mention.IssueKey
+		}
+		if seen[reference] {
+			continue
+		}
+		seen[reference] = true
+		if _, err := parseRequestRef(reference, origins); err != nil {
+			continue
+		}
+		references = append(references, reference)
+	}
+	return references, nil
+}
+
+// everyKeyIsAnIssue is the mentions.Resolver a priority's description is read with
+// (descriptionReferences). Every issue key it writes bare is read as the issue it would name, and
+// the resolver of the references' names answers one no issue holds as gone (refs.TargetNames), so
+// the keys cost no statement of their own. A description belongs to no document, so it holds no
+// `#id`; and the names read writes each short id whole itself (wholeReferences), so a short id
+// stays as the description writes it here.
+type everyKeyIsAnIssue struct{}
+
+func (everyKeyIsAnIssue) Issues(keys []string) (map[string]bool, error) {
+	issues := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		issues[key] = true
+	}
+	return issues, nil
+}
+
+func (everyKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, nil }
+
+func (everyKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
+
 // listPriorities is GET /api/v1/priorities: every live priority in rank order, the work that
 // advances each, and the two faults — work in flight under no priority, and priority work parked
 // in `backlog` or `icebox`. The reads are priority_queries.go's, which says what each one costs.
@@ -155,7 +277,8 @@ func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.Priority
 //
 // Every description carries its display tree for a caller that sent `Dispatch-Trees: 1`, and
 // whether Parse takes the description whole, which says whether a writer's editor may take the
-// markdown in (readPriorityTrees).
+// markdown in (readPriorityTrees), and each reference it cites as the batched read of references
+// answers it, which the page draws each reference's title from (readPriorityReferences).
 func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -173,6 +296,7 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.readPriorityTrees(r, body.Priorities)
+	s.readPriorityReferences(r, body.Priorities)
 	WriteJSON(w, http.StatusOK, body)
 }
 
@@ -677,28 +801,45 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapePriorityActs(reader, acts)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, acts)
 }
 
 // priorityActsOf is every act stated about the priority id, newest first (prioritystore.Timeline),
 // as both versions' history of one priority answers it.
-func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.PriorityAct, error) {
+func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaymodel.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
-	acts := make([]model.PriorityAct, 0, len(tuples))
+	acts := make([]displaymodel.PriorityAct, 0, len(tuples))
 	for _, tuple := range tuples {
 		acts = append(acts, priorityActFrom(tuple, id))
 	}
 	return acts, nil
 }
 
+// shapePriorityActs registers the description each `description` act states with reader, which
+// fills that act's own ValueTree. It is the one act whose value is a stored text - the
+// description a write of the priority stored the tree of (displaymodel.Priority.DescriptionTree) - so it
+// goes through the request's own reader, which copies the stored bytes where the table holds
+// them. Every other act states a title, an owner, a rank, a state, a visibility or an issue, none
+// of which any writer stores a tree of.
+func shapePriorityActs(reader *displayTreeReader, acts []displaymodel.PriorityAct) {
+	for index := range acts {
+		if acts[index].Field == prioritystore.AttributeDescription {
+			reader.text(&acts[index].ValueTree, acts[index].Value)
+		}
+	}
+}
+
 // priorityActFrom is one tuple of the log as the history answers it. An attribute tuple holds its
 // value in the far end itself (ToKind KindValue), and a relation names the node at the end that
 // is not this priority, which for `advances` is the issue that states it.
-func priorityActFrom(tuple prioritystore.Tuple, id string) model.PriorityAct {
-	act := model.PriorityAct{
+func priorityActFrom(tuple prioritystore.Tuple, id string) displaymodel.PriorityAct {
+	act := displaymodel.PriorityAct{
 		Field:    tuple.Kind,
 		Asserted: tuple.Asserted,
 		Actor:    tuple.Who,

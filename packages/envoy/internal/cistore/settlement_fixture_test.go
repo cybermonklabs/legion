@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -87,19 +88,20 @@ type fixtureConcludedRun struct {
 // runs and commit statuses on one head, and the settlement the listener publishes for them. Each
 // group is a list of check names. Passed is compared only where the fixture writes it, since
 // listener-rules.json leaves it out; an absent failed, cancelled or skipped group is an empty one,
-// and absent concluded_runs are none.
+// and absent concluded_runs or check_runs_by_app are none.
 type settlementFixture struct {
 	VerdictAppID string                       `json:"verdictAppId"`
 	CheckRuns    []map[string]json.RawMessage `json:"checkRuns"`
 	Statuses     []fixtureCommitStatus        `json:"statuses"`
 	Settlement   struct {
-		CheckRuns     []fixtureRun          `json:"check_runs"`
-		Failed        []fixtureName         `json:"failed"`
-		Cancelled     []fixtureName         `json:"cancelled"`
-		Skipped       []fixtureName         `json:"skipped"`
-		Passed        *[]fixtureName        `json:"passed"`
-		Statuses      []fixtureStatus       `json:"statuses"`
-		ConcludedRuns []fixtureConcludedRun `json:"concluded_runs"`
+		CheckRuns      []fixtureRun          `json:"check_runs"`
+		Failed         []fixtureName         `json:"failed"`
+		Cancelled      []fixtureName         `json:"cancelled"`
+		Skipped        []fixtureName         `json:"skipped"`
+		Passed         *[]fixtureName        `json:"passed"`
+		Statuses       []fixtureStatus       `json:"statuses"`
+		ConcludedRuns  []fixtureConcludedRun `json:"concluded_runs"`
+		CheckRunsByApp []fixtureRun          `json:"check_runs_by_app"`
 	} `json:"settlement"`
 }
 
@@ -176,6 +178,21 @@ func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing
 	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "43", sha: "1234567890abcdef1234567890abcdef12345678"}, nil)
 }
 
+// The listener settles a head where two Apps post runs of one check name as
+// packages/contracts/fixtures/checks-settlement/runs-of-two-apps.json says: a base branch's rules
+// can take a required check from one App alone, and another App's newer run of that name, which
+// arrives first, does not hide the named App's run, which arrives after it. check_runs and the
+// groups name each check once, by its newest run, as for every head, and check_runs_by_app names
+// the newest run of each name by each App, which an older run of an App's does not change.
+func TestTheListenerSettlesRunsOfTwoAppsAsItsFixtureSays(t *testing.T) {
+	fixture := readSettlementFixture(t, "runs-of-two-apps.json")
+	if len(fixture.Settlement.CheckRunsByApp) <= len(fixture.Settlement.CheckRuns) {
+		t.Fatalf("the fixture's settlement names %d runs by App and %d check runs; want a name run by two Apps",
+			len(fixture.Settlement.CheckRunsByApp), len(fixture.Settlement.CheckRuns))
+	}
+	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "44", sha: "fedcba0987654321fedcba0987654321fedcba09"}, nil)
+}
+
 // settlesAsTheFixtureSays delivers a fixture's check runs and statuses on head and fails unless
 // the listener settles them as the fixture says. Each run is delivered as its check_run webhook
 // through the real handler, configured with the fixture's verdict App, into the real CI store;
@@ -183,9 +200,9 @@ func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing
 // states of the statuses it keeps none of are wantUnrecorded. The store, the writer and the summary
 // loop run at cmd/listener's debounce and tick on one fake clock the test moves past the debounce
 // once every delivery is in the cache (loopClock), so the loop settles the head once, on all of
-// them. That settlement must name the fixture's check_runs entries, each with its name, its run's
+// them. That settlement must name the fixture's check_runs entries, each name once, with its run's
 // id and GitHub's conclusion word of that run, the fixture's failed, cancelled and skipped checks,
-// its passed ones where it writes them, its statuses and its concluded_runs.
+// its passed ones where it writes them, its statuses, its concluded_runs and its check_runs_by_app.
 func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead, wantUnrecorded []string) {
 	t.Helper()
 	names := func(list []fixtureName) []string {
@@ -196,6 +213,11 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		return out
 	}
 	wantRuns := fixture.Settlement.CheckRuns
+	for k := 1; k < len(wantRuns); k++ {
+		if wantRuns[k].Name == wantRuns[k-1].Name {
+			t.Fatalf("the fixture's check_runs name %s twice, which the Legion daemon's decoder refuses: %+v", wantRuns[k].Name, wantRuns)
+		}
+	}
 	wantFailed, wantCancelled := names(fixture.Settlement.Failed), names(fixture.Settlement.Cancelled)
 	wantSkipped := names(fixture.Settlement.Skipped)
 	var wantPassed []string
@@ -223,7 +245,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		t.Fatalf("open the reconcile's writer: %v", err)
 	}
 	const secret = "s"
-	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("fixture"))
@@ -296,25 +318,26 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	if err := json.Unmarshal([]byte(env.Payload), &last); err != nil {
 		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
-	// settled is the same payload's check runs, statuses and concluded runs, read apart from
-	// cistore.CheckRunRef, cistore.StatusRef and cistore.ConcludedRunRef (fixtureRun, fixtureStatus,
-	// fixtureConcludedRun).
+	// settled is the same payload's check runs, statuses, concluded runs and runs by App, read apart
+	// from cistore.CheckRunRef, cistore.StatusRef and cistore.ConcludedRunRef (fixtureRun,
+	// fixtureStatus, fixtureConcludedRun).
 	var settled struct {
-		CheckRuns     []fixtureRun          `json:"check_runs"`
-		Statuses      []fixtureStatus       `json:"statuses"`
-		ConcludedRuns []fixtureConcludedRun `json:"concluded_runs"`
+		CheckRuns      []fixtureRun          `json:"check_runs"`
+		Statuses       []fixtureStatus       `json:"statuses"`
+		ConcludedRuns  []fixtureConcludedRun `json:"concluded_runs"`
+		CheckRunsByApp []fixtureRun          `json:"check_runs_by_app"`
 	}
 	if err := json.Unmarshal([]byte(env.Payload), &settled); err != nil {
 		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
-	wantConcluded := fixture.Settlement.ConcludedRuns
+	wantConcluded, wantByApp := fixture.Settlement.ConcludedRuns, fixture.Settlement.CheckRunsByApp
 	passedDiffers := fixture.Settlement.Passed != nil && !slices.Equal(last.Passed.Checks, wantPassed)
 	if !slices.Equal(settled.CheckRuns, wantRuns) || !slices.Equal(last.Failed.Checks, wantFailed) || !slices.Equal(last.Cancelled.Checks, wantCancelled) ||
 		!slices.Equal(last.Skipped.Checks, wantSkipped) || passedDiffers || !slices.Equal(settled.Statuses, wantStatuses) ||
-		!slices.Equal(settled.ConcludedRuns, wantConcluded) {
-		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\n"+
-			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v",
-			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.ConcludedRuns,
-			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded)
+		!slices.Equal(settled.ConcludedRuns, wantConcluded) || !slices.Equal(settled.CheckRunsByApp, wantByApp) {
+		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\nruns by App %v\n"+
+			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v\nruns by App %v",
+			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.ConcludedRuns, settled.CheckRunsByApp,
+			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded, wantByApp)
 	}
 }

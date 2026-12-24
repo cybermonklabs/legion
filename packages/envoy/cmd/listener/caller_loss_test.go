@@ -38,7 +38,7 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			duplicate, err := rig.cfg.forwardAndWait(bus.CallerKeptLane, subject, handed.forwarded(), msgID, roleForwardBound(), bus.Keep{}, nil)
+			duplicate, err := rig.cfg.forwardAndWait(ctx, subject, handed.forwarded(), msgID, roleForwardBound(), bus.Keep{})
 			if err != nil || !duplicate.Duplicate || duplicate.Sequence != ack.Sequence {
 				t.Fatalf("the kept copy's forward = %+v, %v; want a duplicate of frame %d", duplicate, err, ack.Sequence)
 			}

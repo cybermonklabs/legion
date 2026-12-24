@@ -20,15 +20,11 @@ const (
 // copies: the normal clauses and events.unrelayed-population, which no other run requires.
 const VariantUnrelayedPlant = "unrelayed_plant"
 
-// The case variants of the split checks h-v-counters, h-v-recipients and h-v-traffic: each is a
-// run file of its own, the repair, census or gauge case whose record alone can pass the clauses
-// that name it, so a normal run of its check leaves those clauses out.
+// The case variants of the split checks h-v-counters and h-v-traffic: each is a run file of its
+// own, the repair or gauge case whose record alone can pass the clauses that name it, so a normal
+// run of its check leaves those clauses out.
 const (
 	VariantRepairWindow       = "repair_window"
-	VariantCensusEligibility  = "census_eligibility"
-	VariantCensusRecordLoss   = "census_record_loss"
-	VariantCensusFullErasure  = "census_full_erasure"
-	VariantCensusSameSequence = "census_same_sequence"
 	VariantGaugeTwoProcess    = "gauge_two_process"
 	VariantGaugeBindingExpiry = "gauge_binding_expiry"
 )
@@ -52,10 +48,6 @@ var variantKinds = map[string]variantKind{
 	VariantInvalidBuild:       caseVariant,
 	VariantUnrelayedPlant:     additionVariant,
 	VariantRepairWindow:       caseVariant,
-	VariantCensusEligibility:  caseVariant,
-	VariantCensusRecordLoss:   caseVariant,
-	VariantCensusFullErasure:  caseVariant,
-	VariantCensusSameSequence: caseVariant,
 	VariantGaugeTwoProcess:    caseVariant,
 	VariantGaugeBindingExpiry: caseVariant,
 }
@@ -327,19 +319,8 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-recipients",
 		Side:  SideB,
-		// The census cases' clauses: each is required only by the case runs that name it.
-		Clauses: slices.Concat(
-			clauseIDs(SideB, "recipients", "scripted", "maximum", "families", "webhook", "outbox", "other"),
-			[]ManifestClause{{ID: "recipients.eligibility", Side: SideB, Only: []string{VariantCensusEligibility}}},
-			clauseIDs(SideB, "recipients", "completion"),
-			[]ManifestClause{
-				{ID: "recipients.committed-uncounted", Side: SideB, Only: []string{VariantCensusRecordLoss}},
-				{ID: "recipients.record-loss", Side: SideB, Only: []string{VariantCensusRecordLoss}},
-				{ID: "recipients.full-erasure", Side: SideB, Only: []string{VariantCensusFullErasure, VariantCensusSameSequence}},
-				{ID: "recipients.baseline-clock", Side: SideB, Only: []string{VariantCensusSameSequence}},
-			},
-			clauseIDs(SideB, "recipients", "api-source-proof"),
-		),
+		Clauses: clauseIDs(SideB, "recipients", "scripted", "maximum", "families", "webhook", "outbox", "other", "completion",
+			"api-source-proof"),
 	},
 	{
 		Check:   "h-v-api-accounting",

@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -32,27 +31,23 @@ func operatorVolumePod(name string) Pod {
 }
 
 // An operator's pod volume may not take the name of a volume Legion gives the slot of a role a
-// launcher runs: one of Legion's six, a role the deployment defines, or the controller's. A name
-// of the form of a slot's volume, `<launcher, private, state, gh or agent-secrets-key>-<agent>`,
-// where the agent is a name an issue's plan can give beside its role's own, such as
-// `implementer-2`, collides with the slot of that agent wherever a plan names it, which no check
-// at the daemon's boot can see, since no plan is known then. Such an agent is named `<role>-<n>`,
-// from 2, the role cut so the name holds at most 32 bytes (claim.NumberedAgentName), for a role
-// that exists now, Legion's or one the deployment defines. A configuration may already hold such a
-// name, so the daemon takes it with a warning that names the volume, the form and the agent, and
-// says that Kubernetes refuses a pod with two volumes of one name (PodVolumeWarnings). A name no
-// agent can take, such as `gh-cache`, stays the operator's, with no warning.
+// launcher runs: one of Legion's six or the controller's. A name of the form of a slot's volume,
+// `<launcher, private, state, gh or agent-secrets-key>-<agent>`, where the agent is a name an
+// issue's plan can give beside its role's own, such as `implementer-2`, collides with the slot of
+// that agent wherever a plan names it, which no check at the daemon's boot can see, since no plan
+// is known then. Such an agent is named `<role>-<n>`, from 2 (claim.NumberedAgentName). A
+// configuration may already hold such a name, so the daemon takes it with a warning that names the
+// volume, the form and the agent, and says that Kubernetes refuses a pod with two volumes of one
+// name (PodVolumeWarnings). A name no agent can take, such as `gh-cache`, stays the operator's,
+// with no warning.
 func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing.T) {
 	t.Parallel()
-	// long is a role the deployment defines, of the grammar's full 32 bytes: its numbered agents
-	// take the role cut to fit.
-	long := strings.Repeat("r", 32)
-	issueRoles := append(slices.Clone(claim.Roles), claim.Role(long))
+	issueRoles := slices.Clone(claim.Roles)
 	roles := append(slices.Clone(issueRoles), claim.RoleController)
 	check := func(name string) error {
 		return CheckPod(operatorVolumePod(name), issueRoles, nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
 	}
-	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger", "gh-" + long} {
+	for _, name := range []string{"launcher-implementer", "private-tester", "state-controller", "gh-architect", "agent-secrets-key-merger"} {
 		want := "runtime.kubernetes.pod.volumes[0].name " + name + " is a volume Legion puts in every pod"
 		if err := check(name); err == nil || err.Error() != want {
 			t.Errorf("CheckPod of an operator volume %s = %v, want %q", name, err, want)
@@ -64,7 +59,6 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 	for name, slot := range map[string][2]string{
 		"state-implementer-2": {"state", "implementer-2"}, "private-tester-10": {"private", "tester-10"},
 		"agent-secrets-key-merger-3": {"agent-secrets-key", "merger-3"},
-		"gh-" + long[:30] + "-2":     {"gh", long[:30] + "-2"}, "launcher-" + long[:29] + "-10": {"launcher", long[:29] + "-10"},
 	} {
 		if err := check(name); err != nil {
 			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)
@@ -77,7 +71,7 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 	}
 	for _, name := range []string{
 		"gh-cache", "private-a", "launcher-security-reviewer", "agent-secrets-key-checker", "state-cache-2",
-		"state-implementer-1", "state-implementer-02", "state-controller-2", "gh-" + long[:31] + "-2",
+		"state-implementer-1", "state-implementer-02", "state-controller-2", "launcher-checker-2",
 		"operator-extra", "state", "statefile", "state-2", "gh-", "launchers-a",
 	} {
 		if got := PodVolumeWarnings(operatorVolumePod(name), roles); len(got) != 0 {
@@ -86,28 +80,6 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 		if err := check(name); err != nil {
 			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)
 		}
-	}
-}
-
-// The slot volume of a numbered agent of a role the deployment defines, `launcher-checker-2`, is
-// warned of while the deployment defines `checker`, and taken with no warning once it does not,
-// since no agent of a plan takes the name of a role that does not exist; the role's own name,
-// `launcher-checker`, is no numbered agent's and gets no warning either way.
-func TestAVolumeOfADeploymentRolesNumberedAgentIsWarnedOfWhileTheRoleExists(t *testing.T) {
-	t.Parallel()
-	legion := slices.Clone(claim.Roles)
-	withChecker := append(slices.Clone(legion), "checker")
-	for _, roles := range [][]claim.Role{legion, withChecker} {
-		if warnings := PodVolumeWarnings(operatorVolumePod("launcher-checker"), roles); len(warnings) != 0 {
-			t.Errorf("PodVolumeWarnings of launcher-checker among %v = %q, want none: no numbered agent takes the name checker", roles, warnings)
-		}
-	}
-	numbered := operatorVolumePod("launcher-checker-2")
-	if warnings := PodVolumeWarnings(numbered, withChecker); len(warnings) != 1 || !strings.HasPrefix(warnings[0], "runtime.kubernetes.pod.volumes[0].name launcher-checker-2 has the form launcher-<slot>") {
-		t.Errorf("PodVolumeWarnings of launcher-checker-2 with the checker among the roles = %q, want the one warning of launcher-checker-2", warnings)
-	}
-	if warnings := PodVolumeWarnings(numbered, legion); len(warnings) != 0 {
-		t.Errorf("PodVolumeWarnings of launcher-checker-2 with no checker among the roles = %q, want none: no agent takes the name checker-2", warnings)
 	}
 }
 
@@ -141,7 +113,7 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 	}
 	recordOf := func(slot claim.Role) string {
 		t.Helper()
-		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), earlier.dispatch.Bearer != "")
+		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,97 +217,6 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	rolesPod := roles.pod(roles.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name)
 	if !reflect.DeepEqual(plainPod.Spec, rolesPod.Spec) {
 		t.Errorf("a plan whose agents are all roles built the pod\n%+v\nwant the pod a plan of no agents builds\n%+v", rolesPod.Spec, plainPod.Spec)
-	}
-}
-
-// A real stored plan first gives checker to key k, then removes its original task and retains
-// that name on tester:k. The configured checker has no current role row or claim. The production
-// PlanAgents selector feeds the build and drift reads, not a precomputed fake map. Its checker
-// entry must not replace the checker's canonical slot/App; the tester uses its tester/review slot,
-// while a separate named implementer receives its own slot/implement App. Adding another keyed
-// implementer after the build must make that pod drift for its missing slot.
-//
-// Control: removing agentSlots' exact runtime-role filter appends checker as a named tester slot.
-// The emitted launcher list then duplicates checker and its credential becomes a review lease.
-func TestATestersCanonicalSlotKeepsItsAppWhenAnotherRoleNameIsRetained(t *testing.T) {
-	t.Parallel()
-	st := keptPodStore(t)
-	records := record.NewStore()
-	ctx := t.Context()
-	version, next := keyRetainedPlan(t, st, record.PlanStep{Role: "checker", Type: "testing"}, "test", "tester")
-	if next[0].Agent != "checker" || next[1].Agent != "implementer-2" {
-		t.Fatalf("retained/fresh names = %s/%s, want checker/implementer-2", next[0].Agent, next[1].Agent)
-	}
-	workName := next[1].Agent
-	var checkerRows, claims int
-	if err := st.Pool().QueryRow(ctx, `select
-		(select count(*) from plan_steps where issue = $1 and role = 'checker'),
-		(select count(*) from claims where issue = $1)`, testTree).Scan(&checkerRows, &claims); err != nil {
-		t.Fatal(err)
-	}
-	if checkerRows != 0 || claims != 0 {
-		t.Fatalf("premise: checker role rows/claims = %d/%d, want neither", checkerRows, claims)
-	}
-	agents, err := st.PlanAgents(ctx, testProject, testTree)
-	if want := map[claim.Agent]claim.Role{"checker": claim.RoleTester, workName: claim.RoleImplementer}; err != nil || !maps.Equal(agents, want) {
-		t.Fatalf("the stored plan's agents = %v (%v), want %v", agents, err, want)
-	}
-	source := &storedPlanSlots{plans: st}
-	g := newRig(t, nil,
-		withOptions(func(o *Options) {
-			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement}
-		}),
-		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}),
-		withOptions(func(o *Options) {
-			source.Store, o.Store = o.Store, source
-		}))
-	tester, err := claim.NewToken(testProject, testTree, claim.RoleTester)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loc := g.spawn(testSpec(t, tester, claim.RoleTester, testTree))
-	slots := append(slices.Clone(g.r.issueRoles), claim.Role(workName))
-	if got := builtRoles(g.pod(loc.Sandbox.Name).Spec); !slices.Equal(got, slots) {
-		t.Fatalf("the emitted launcher slots = %v, want %v; checker keeps its canonical slot", got, slots)
-	}
-	testCredential := slotHostsToken(t, g, loc.Sandbox.Name, claim.RoleTester)
-	checkerCredential := slotHostsToken(t, g, loc.Sandbox.Name, "checker")
-	workCredential := slotHostsToken(t, g, loc.Sandbox.Name, claim.Role(workName))
-	if !strings.HasPrefix(testCredential, "ghs_"+string(appauth.Review)+"_") ||
-		!strings.HasPrefix(checkerCredential, "ghs_"+string(appauth.Implement)+"_") ||
-		!strings.HasPrefix(workCredential, "ghs_"+string(appauth.Implement)+"_") ||
-		testCredential == checkerCredential {
-		t.Fatalf("tester/checker/worker slot credentials = %q/%q/%q; want review/implement/implement Apps",
-			testCredential, checkerCredential, workCredential)
-	}
-	if drift := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drift) != 0 {
-		t.Fatalf("the current pod's slot drift = %v, want none", drift)
-	}
-	var laterName claim.Agent
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		earlier, err := records.PlanStepsOf(ctx, tx, testTree)
-		if err != nil {
-			return err
-		}
-		held, err := records.KeyNames(ctx, tx, testTree)
-		if err != nil {
-			return err
-		}
-		later := record.PlanTask{Issue: testTree, Generation: 1, Task: "later", PlanVersion: 3,
-			BlockText: "More independent work.", State: record.TaskWaiting}
-		next := record.NameAgents(earlier, held, nil, []record.PlanStep{
-			{Issue: testTree, Generation: 1, Task: later.Task, Position: 1, Role: "implementer", Type: "implementation", AgentKey: "later"},
-		})
-		laterName = next[0].Agent
-		version.Version = 3
-		return records.PutPlan(ctx, tx, version, []record.PlanTask{later}, next)
-	}); err != nil {
-		t.Fatalf("add a later keyed agent: %v", err)
-	}
-	now := append(slices.Clone(slots), claim.Role(laterName))
-	wantDrift := "slots " + runtime.JoinRoles(slots) + ", now " + runtime.JoinRoles(now)
-	if drift := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); !slices.Equal(drift, []string{wantDrift}) {
-		t.Fatalf("the stored plan's new agent gives slot drift %v, want %q", drift, wantDrift)
 	}
 }
 

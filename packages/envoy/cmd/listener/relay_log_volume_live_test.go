@@ -92,6 +92,9 @@ func (w volumeWindow) close(t *testing.T) map[string]int {
 				continue
 			}
 			message := volumeMessage(t, line)
+			if message == "" {
+				continue
+			}
 			if message == legacySubjectsLogLine {
 				t.Error("volume fixture crossed the next one-minute legacy-subjects reading")
 			}
@@ -106,13 +109,17 @@ var volumeTextAttr = regexp.MustCompile(` [a-zA-Z_][a-zA-Z_0-9]*=`)
 
 // volumeMessage reads both the structured listener logger and the bus's standard logger. It
 // drops only timestamps and text attributes, never a message based on its name or level. A line
-// in an unrecognized shape fails the fixture instead of disappearing from the count.
+// in an unrecognized shape fails the fixture instead of disappearing from the count. A line of the
+// event Log (eventline), whose message is its event's name, is no log volume and reads as "".
 func volumeMessage(t *testing.T, line string) string {
 	t.Helper()
 	var record map[string]any
 	if json.Unmarshal([]byte(line), &record) == nil {
 		if message, ok := record["msg"].(string); ok {
 			return message
+		}
+		if event, ok := record["event"].(string); ok && record["message"] == event {
+			return ""
 		}
 		t.Fatalf("a structured log line has no message: %s", line)
 	}
@@ -204,13 +211,19 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	for _, s := range sessions {
 		publishSeq(t, publisher, s.id, s.second)
 		s.nextOf(t, s.second)
-		s.answerSecond.Store(true)
 	}
 	const paused = "session relay paused: the session answered no frame within the receipt wait; it sends again after the pause backoff, or at once at a registration of the session, or at the edge a role claim, heard after the frame it paused on went out"
+	const rewound = "session relay ends its pause probe and restarts at the ack floor"
+	// The reconnect is a registration of the same epoch that adds a topic: it wakes each paused
+	// run, whose probe finds the stored filter changed and takes the run into a new pass, which
+	// recreates the consumer and sends both messages again. The session answers no probe of the
+	// second message (splitSession.rule).
 	for _, s := range sessions {
 		awaitVolumeLines(t, a, paused, map[string]any{"session_id": s.id}, 1)
-		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2"))
+		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2", pauseFollowedTopic))
+		s.nextOf(t, s.first)
 		s.nextOf(t, s.second)
+		awaitVolumeLines(t, a, rewound, map[string]any{"session_id": s.id, "cause": relayRewindWakeFilterChanged.String()}, 1)
 	}
 	for _, s := range sessions {
 		awaitSessionConsumerStored(t, publisher.Conn, s.id)

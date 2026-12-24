@@ -6,6 +6,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -40,17 +41,16 @@ type HeldMessage struct {
 // bound the durable, on the run loop: its first creation, and every take-over after it by this
 // process. The subscription may have been delivered messages by then, so bound starts nothing
 // again. It should only queue work (Queue), since the run loop waits for it. The durable is timed
-// by production's tuning (newIntakeTuning): its stop's budget and its calls' waits. config names
-// the durable's whole config, its ack wait included, so the tuning's messageTimeout and
-// maxAckPending, which only the two intakes here read, play no part. counts is where each
-// acknowledgement the handler sends (HeldMessage.Ack) is counted; nil counts nothing.
+// by production's tuning (newIntakeTuning), with options applied (IntakeOption): its stop's budget,
+// its calls' waits and its tries to take the durable. config names the durable's whole config, its ack
+// wait included, so the tuning's messageTimeout and maxAckPending, which only the two intakes here
+// read, play no part.
 func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
-	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(), counts *IntakeCounts,
+	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
+	options ...IntakeOption,
 ) *HeldDurable {
 	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
-	tuning := newIntakeTuning()
-	tuning.counts = counts
-	held := &HeldDurable{heldDurable: newHeldDurable(tuning, natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
+	held := &HeldDurable{heldDurable: newHeldDurable(tunedBy(options), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
 		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
 	})}
 	held.subscribing, held.bound = subscribing, bound
@@ -113,7 +113,13 @@ func (m HeldMessage) Context() context.Context {
 // Ack acknowledges the message, and hands it back for redelivery when the acknowledgement does not
 // reach the server (intakeDelivery.acknowledge).
 func (m HeldMessage) Ack() {
-	m.delivery.acknowledge(m.Msg)
+	m.delivery.acknowledge(m.Msg, eventline.AckAck)
+}
+
+// GiveUp acknowledges the message as Ack does, for a message the handler stops trying without
+// handling it, so its line is a give-up rather than an acknowledgement (eventline.AckGiveUp).
+func (m HeldMessage) GiveUp() {
+	m.delivery.acknowledge(m.Msg, eventline.AckGiveUp)
 }
 
 // HandBack hands the message back for redelivery at once, while the hold still covers this

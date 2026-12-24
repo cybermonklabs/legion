@@ -53,7 +53,7 @@ func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
 
 func TestCopiedAndKeptBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
 	t.Parallel()
-	c := &Client{kept: []string{"extra"}}
+	c := &Client{keptBuckets: []string{"extra"}}
 	for subject, want := range map[string]bool{
 		"$JS.API.STREAM.INFO.KV_" + KnownSessionBucket:             true,
 		"$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + ".id": true,
@@ -79,7 +79,7 @@ func TestCopiedAndKeptBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
 
 func TestCopiedAndKeptBucketRefusalsAreBoundedByRequestKind(t *testing.T) {
 	t.Parallel()
-	c := &Client{kept: []string{"kept"}}
+	c := &Client{keptBuckets: []string{"kept"}}
 	for _, bucket := range []string{KnownSessionBucket, "kept"} {
 		for _, row := range []struct{ prefix, kind string }{
 			{"$KV." + bucket + ".", "KV"},
@@ -146,26 +146,6 @@ func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 	}, func() (struct{}, error) { return struct{}{}, nil })
 }
 
-func TestCopiedBucketWatchAnswerClearsLoggedConsumerCreate(t *testing.T) {
-	t.Parallel()
-	c := &Client{}
-	key := bucketRequestKey{KnownSessionBucket, "CONSUMER.CREATE"}
-	c.logBucketRefusal(key)
-	create := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
-	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), create, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
-		t.Fatal(err)
-	}
-	if c.hasBucketRefusalLog.Load() || !c.logBucketRefusal(key) {
-		t.Fatal("a successful watch did not clear the consumer create refusal")
-	}
-}
-
-// TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing catches a STREAM.INFO or
-// STREAM.UPDATE refusal that sets hasBucketRefusalLog, or keeps it set once the marks the flag
-// reads are cleared. Only the answer of that stream request clears its mark (refusedByRecord), so
-// for as long as a hub's grant lacks the bucket every key read and write the bus serves would
-// build its subjects and clear nothing (refusedAfter). A consumer create's refusal still sets the
-// flag, and the watch the server answers still clears it (watchRefused).
 func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) {
 	t.Parallel()
 	c := &Client{}

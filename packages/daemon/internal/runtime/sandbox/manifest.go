@@ -106,6 +106,7 @@ var runtimeOwned = func() map[string]bool {
 		// Owned in every pod so a spec or operator pod env cannot point tests at another server.
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
+		runtime.SystemPromptArmsVariable: true,
 	}
 	// Keep the published Git environment names reserved even when a launch no longer emits them.
 	// The shared configuration and the optional recorded-object reader own their inputs.
@@ -156,10 +157,9 @@ var runtimeOwnedComposedOrExchange = func() map[string]bool {
 	return names
 }()
 
-// Kept out of runtimeOwned so a deployment that sets neither dispatch_token_broker nor
-// controller_only_exchange leaves the variable to the operator's pod env and launch specs. It is
-// no handed address: a role started under another value holds its credential for its life and is
-// never relaunched for it.
+// Kept out of runtimeOwned so a deployment that does not set dispatch_token_broker leaves the
+// variable to the operator's pod env and launch specs. It is no handed address: a role started
+// under another value holds its credential for its life and is never relaunched for it.
 var brokerOwned = map[string]bool{shimwire.DispatchTokenBrokerVariable: true}
 
 var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
@@ -180,8 +180,8 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
 func (r *Runtime) specOwned() map[string]bool {
-	switch exchangeOf(r.agentSecrets, r.dispatch.Broker, r.controllerOnlyExchange) {
-	case ExchangeAndBroker, ControllerExchange:
+	switch exchangeOf(r.agentSecrets, r.dispatch.Broker) {
+	case ExchangeAndBroker:
 		return runtimeOwnedComposedExchangeOrBroker
 	case ExchangeIdentity:
 		return runtimeOwnedComposedOrExchange
@@ -230,7 +230,7 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
-		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume,
+		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -265,7 +265,7 @@ func legionMountPaths(exchange bool) []string {
 	paths := []string{
 		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
-		ControllerWorkloadIdentityDir, TestPGLogFile,
+		ControllerWorkloadIdentityDir, TestPGLogFile, VWSRoot,
 	}
 	if exchange {
 		paths = append(paths, AgentSecretsExchangeDir)
@@ -291,6 +291,9 @@ type launch struct {
 	kind podKind
 	// Nil for a gVisor pod; ignored when starting a role in a kept pod.
 	microVM *MicroVM
+	// Nil for a checkout pod: an issue pod that runs in a microVM where the virtual block names its
+	// issue or repository (SandboxConfig.VirtualWorkspace) is built to mount a virtual workspace.
+	virtual *Virtual
 	// The kind's roles and, for an issue pod, the slots issueSlots adds.
 	roles []claim.Role
 	// The role of each plan agent that gets a slot, by its name: it picks the App the slot holds
@@ -306,13 +309,18 @@ type launch struct {
 	// whatever the spec carries), and any Dispatch token the launch carries, which prepare and
 	// relaunch's dispatchCredential decide.
 	secrets map[string]string
-	// prompt is the launch's composed system prompt (runtime.ComposePrompt), which reaches the agent
+	// prompt is the launch's composed system prompt (runtime.ComposeLaunchPrompt), which reaches the agent
 	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
 	// (systemPromptPath says where the launcher writes it and who can read it).
-	prompt string
+	prompt     string
+	promptArms string
 	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
-	// pod but the controller's), which workspace-init is told.
+	// pod but the controller's and a virtual workspace's), which workspace-init is told.
 	cacheURL string
+	// gitCacheURL is the issue's repository's address on the git cache (gitCacheRepository), set by
+	// prepare for a pod that mounts a virtual workspace alone, which reads no repository cache: its
+	// vws sidecar and workspace-init read the repository from it.
+	gitCacheURL string
 	// Each role's own sorted owner directories of its gh bundle, which its gh volume projects;
 	// gitHubDefault is the owner whose directory every role holds and is every agent's
 	// GH_CONFIG_DIR.
@@ -326,16 +334,53 @@ type launch struct {
 	omp ompInputs
 	// Nil when this launch builds the pod itself.
 	kept *keptPod
+	// gatewayMark is the gateway-class mark and fencing counter the launch decided for its pod
+	// template: the create of its Sandbox's from a read of its target (readGatewayMark), and its
+	// own template's by decideMark's rule over a read of the Sandbox (writeLaunchTemplate),
+	// rendered by podTemplate on the template's metadata alone.
+	gatewayMark gatewayMark
+}
+
+// gatewayMark is the gateway-class label and fencing counter rendered on a pod template
+// (podTemplate): high adds labelGatewayClass=gatewayClassHigh, and seq is the decimal value of
+// gatewayClassSeqAnnotation (0 for an issue key with no record, 1 or more for a recorded issue, and
+// the running daemon's boot id for the project controller's pod).
+type gatewayMark struct {
+	high bool
+	seq  int64
 }
 
 // reviewRole is whether the launch's role is a review role on its issue: the reviewer, or a role of
-// type review the deployment or the issue's plan defines (the plan's type decides for a name both
-// define), by the spec's one answer of whether the role commits in its phase
-// (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
+// type review the issue's plan defines, by the spec's one answer of whether the role commits in its
+// phase (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
 // recorded commits it reviews (issuePod.agentEnv) and starts only in a pod whose role-init prepares
 // them (reviewRoleAwaitsCommits).
 func (l launch) reviewRole() bool {
 	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
+}
+
+// workingDir is the launchers' container's working directory: the workspace, but TreeRoot for a
+// pod that mounts a virtual workspace, where a launcher working in the overlay would hold it busy
+// for the pod's life.
+func (l launch) workingDir() string {
+	if l.virtual != nil {
+		return TreeRoot
+	}
+	return l.workspace
+}
+
+// keepWorkspace points a launch that keeps an issue pod at the workspace that pod was built with,
+// virtual or a checkout, which a change of the virtual block since then does not move.
+func (l *launch) keepWorkspace() error {
+	if _, issue := l.kind.(issuePod); !issue || l.kept.virtual == (l.virtual != nil) {
+		return nil
+	}
+	dir, err := issueWorkspaceDir(l.spec.Repository, l.spec.Issue, l.kept.virtual)
+	if err != nil {
+		return err
+	}
+	l.workspace = dir
+	return nil
 }
 
 // keptPod is what a live pod a launch keeps was built with, for the one role that launch starts in
@@ -359,6 +404,8 @@ type keptPod struct {
 	// recorded is whether the pod records a checker at all; a pod that records none was built
 	// under no setting, or by a daemon before the record.
 	recorded bool
+	// virtual is whether the pod mounts a virtual workspace, as its template's labelWorkspace says.
+	virtual bool
 }
 
 // Records the leak-check manifest digest a pod was built under. A pod's install is made once at
@@ -459,20 +506,17 @@ func (l launch) enrolls(r *Runtime) bool {
 	return r.enrollsIn(nil, l.spec.Role)
 }
 
-// One selection drives projections, mounts, launch credentials and drift detection.
-func (r *Runtime) exchangeIn(kind podKind) bool {
-	if r.agentSecrets == nil || r.agentSecrets.ExchangeAudience == "" {
-		return false
-	}
-	_, controller := kind.(controllerPod)
-	return controller || !r.controllerOnlyExchange
+// One selection drives projections, mounts, launch credentials and drift detection: every
+// enrolled pod carries the exchange identity where the deployment names an exchange audience.
+func (r *Runtime) exchangeIn() bool {
+	return r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != ""
 }
 
 // A nil pod means a new pod built from current config. A kept pod without the exchange token is
 // told no identity so broker clients keep their existing credential rather than failing on a
 // missing token file until the update round replaces the pod.
 func (r *Runtime) tradesIn(pod *corev1.PodSpec, role claim.Role) bool {
-	return r.enrollsIn(pod, role) && r.exchangeIn(podKindFor(role)) && (pod == nil || carriesExchangeIdentity(*pod, r.agentSecrets))
+	return r.enrollsIn(pod, role) && r.exchangeIn() && (pod == nil || carriesExchangeIdentity(*pod, r.agentSecrets))
 }
 
 func (l launch) trades(r *Runtime) bool {
@@ -482,21 +526,20 @@ func (l launch) trades(r *Runtime) bool {
 	return r.tradesIn(nil, l.spec.Role)
 }
 
-func (r *Runtime) dispatchBrokered(role claim.Role) bool {
-	return (r.dispatch.Broker || r.controllerOnlyExchange) && r.exchangeIn(podKindFor(role))
+func (r *Runtime) dispatchBrokered() bool {
+	return r.dispatch.Broker && r.exchangeIn()
 }
 
 func (l launch) brokersDispatch(r *Runtime) bool {
-	return r.dispatchBrokered(l.spec.Role) && l.trades(r)
+	return r.dispatchBrokered() && l.trades(r)
 }
 
 // For a kept pod, files is the whole PI_CONFIG_FILES including operator entries; for a new pod, it
 // is the role and variant overlays appended after the operator's. carried names the arms whose
 // every file is present, used in spend attributes so model calls record which arms actually ran.
 // A role the plan of the launch's issue defines takes none of the settings the deployment keys by
-// its name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays role_config_files
-// names for a deployment role of that name, whether the launch keeps a pod (keptOverlays) or builds
-// one.
+// a role's name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays
+// role_config_files names, whether the launch keeps a pod (keptOverlays) or builds one.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
 	if l.kept != nil {
 		return l.kept.told, l.kept.carried
@@ -605,6 +648,9 @@ func (l launch) slot() claim.Agent {
 // variables. The runtime holds no reader of its own, so a spec that carries no answer is refused:
 // read as a role that commits it would leave a review role untold its recorded commits, and read
 // as one that does not it would make every role but the architect and the controller a review role.
+// An issue pod reads its repository's repository cache, or, where it mounts a virtual workspace,
+// the git cache at its virtual block's base URL (Virtual.GitCache, gitCacheRepository) and no
+// repository cache.
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
@@ -620,12 +666,19 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
-	if spec.Role != claim.RoleController {
-		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
-	}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
+		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+			l.virtual = r.sandboxConfig.Virtual
+		}
+	}
+	switch {
+	case spec.Role == claim.RoleController:
+	case l.virtual != nil:
+		l.gitCacheURL = gitCacheRepository(l.virtual.GitCache, spec.Repository)
+	default:
+		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
@@ -655,6 +708,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		}
 		l.omp = omp
 	}
+	if r.captureSessionEvidence && !l.runsClaude() && l.omp.session == "" {
+		return launch{}, refuse("session evidence requires a named Oh My Pi session")
+	}
 	if err := l.kind.prepare(&l); err != nil {
 		return launch{}, refuse("%v", err)
 	}
@@ -666,7 +722,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
 	l.roles = named.roles(r.issueRoles)
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return launch{}, refuse("%w", err)
 	}
@@ -679,12 +735,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	for _, name := range r.providersSecrets {
 		delete(secrets, name)
 	}
-	// A brokered launch carries no shared bearer: relaunch supplies the transition token instead,
-	// only under dispatch_token_broker to a launch that keeps a pod without an exchange identity.
-	if r.dispatch.Bearer != "" && !r.dispatchBrokered(spec.Role) {
-		secrets[dispatchTokenKey] = r.dispatch.Bearer
-	}
-	l.secrets, l.prompt = secrets, prompt
+	// A launch carries no shared bearer: its role trades its pod's exchange identity at the secrets
+	// broker, and relaunch supplies the transition token to a launch that keeps a pod without one.
+	l.secrets, l.prompt, l.promptArms = secrets, prompt, promptArms
 	// Fail before touching the pod if the prompt overruns a launcher start frame; relaunch rechecks
 	// the final command.
 	if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
@@ -876,6 +929,11 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // here alone too, and no launch that keeps a pod writes it. A microVM pod's labels carry
 // labelSandbox on the template alone, so the Sandbox and its Secrets carry exactly the labels a
 // gVisor pod's do.
+//
+// Every issue pod and controller pod also carries gatewayClassSeqAnnotation with the fencing
+// counter the launch read (launch.gatewayMark), and labelGatewayClass=gatewayClassHigh when
+// high, on the pod template alone: never through podKind.labels, which also reach the Sandbox, its
+// Secrets and the controller's volume claim template.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -900,6 +958,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		InitContainers:    l.kind.initContainers(r, l),
 		Containers:        []corev1.Container{r.launcherContainer(l, providersMounts)},
 	}
+	if l.virtual != nil {
+		spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
+	}
 	for i := range spec.InitContainers {
 		kubeletLiteral(&spec.InitContainers[i])
 	}
@@ -907,17 +968,25 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		kubeletLiteral(&spec.Containers[i])
 	}
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true",
-		podShapeAnnotation:     r.podShapes[l.shapeKey()],
-		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation:    "true",
+		podShapeAnnotation:        r.podShapes[l.shapeKey()],
+		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
+		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"
 	}
 	labels := r.labels(l)
+	if l.gatewayMark.high {
+		labels[labelGatewayClass] = gatewayClassHigh
+	}
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
+	}
+	if l.virtual != nil {
+		labels[labelWorkspace] = workspaceVirtual
+		labels["theorem.dev/metadata"] = "denied"
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -1030,7 +1099,7 @@ func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1
 			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
 		}})
 	}
-	if r.exchangeIn(kind) {
+	if r.exchangeIn() {
 		volumes = append(volumes, corev1.Volume{Name: agentSecretsExchangeVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 			DefaultMode: new(int32(0o440)),
 			Sources:     []corev1.VolumeProjection{{ServiceAccountToken: exchangeTokenProjection(broker)}},
@@ -1112,14 +1181,14 @@ func agentSecretsMounts(broker *AgentSecrets, role claim.Role, exchange bool) []
 
 // The session writer token is under RolesDir, which no role's namespace shows. No init container
 // mounts any of these tokens.
-func (r *Runtime) podTokenMounts(kind podKind) []corev1.VolumeMount {
+func (r *Runtime) podTokenMounts() []corev1.VolumeMount {
 	var mounts []corev1.VolumeMount
 	if r.sessionWriterAudience() != "" {
 		mounts = append(mounts, corev1.VolumeMount{Name: sessionWriterTokenVolume, MountPath: SessionWriterDir, ReadOnly: true})
 	}
 	if r.agentSecrets != nil {
 		mounts = append(mounts, corev1.VolumeMount{Name: agentSecretsTokenVolume, MountPath: AgentSecretsTokenDir, ReadOnly: true})
-		mounts = append(mounts, exchangeTokenMounts(r.exchangeIn(kind))...)
+		mounts = append(mounts, exchangeTokenMounts(r.exchangeIn())...)
 	}
 	return mounts
 }
@@ -1408,15 +1477,27 @@ const (
 // workspace-init's PATH names no directory on the issue's disk, so the git and jj it resolves are
 // never ones an agent put there. Nothing here sizes a wait on another pod: each issue pod
 // provisions its own clone on the issue's own disk, which no other pod mounts at the same time.
-// The git origin comes last, and only where the deployment configures one (gitOriginEnvironment).
+// A pod that mounts a virtual workspace reads the git cache and no repository cache: it is told
+// the repository's address there (workspace.GitCacheURLVariable) and the file of the git cache's
+// CA its provisioning Secret holds (issuePod.provision), and no repository cache's address or
+// bearer. The git origin comes last, and only where the deployment configures one
+// (gitOriginEnvironment).
 func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
+	cache := []corev1.EnvVar{
+		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
+		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
+	}
+	if l.gitCacheURL != "" {
+		cache = []corev1.EnvVar{
+			{Name: workspace.GitCacheURLVariable, Value: l.gitCacheURL},
+			{Name: workspace.GitCacheCAFileVariable, Value: ProvisionDir + "/" + gitCacheCASecretKey},
+		}
+	}
 	return slices.Concat([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
-		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
-		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
-	}, xdgEnvironment(), r.gitOriginEnvironment())
+	}, cache, xdgEnvironment(), r.gitOriginEnvironment())
 }
 
 // ProvisionBound satisfies runtime.Runtime: the sum of the bounds of the provisioning steps whose

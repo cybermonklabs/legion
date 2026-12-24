@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -147,7 +148,7 @@ func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.O
 	}
 	release()
 
-	recorder := <-answered
+	recorder := testwait.Receive(t, "the compaction's answer", answered)
 	settled(h, token)
 	if observation.Kind == runtime.StaleAddress {
 		if recorder.Code != http.StatusOK {
@@ -271,7 +272,7 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 	if err := m.Handle(h.ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {
 		t.Fatalf("the sweep's post of %s's stale plugin: %v", token, err)
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("the turn %s's live process takes under the park: %v", token, err)
 	}
@@ -389,14 +390,6 @@ func unreadableProcessRefusal(token claim.Token, reaches string) string {
 		"the runtime did not answer, and nothing of the claim changed. " + reaches + ". " + wantAskAgainLater
 }
 
-// unrecordedProcessRefusal is the sentence both recoveries give a claim stored working that
-// records no process for a read to be made of: nothing says whether a turn of it is running,
-// so it is refused as the unanswered read is (api's refuseUnrecordedProcess).
-func unrecordedProcessRefusal(token claim.Token, reaches string) string {
-	return string(token) + " is stored working and records no process for the daemon to read, so nothing says " +
-		"whether a turn of it is running, and nothing of the claim changed. " + reaches + ". " + wantAskAgainLater
-}
-
 // movedClaimRefusal is the sentence the fresh session gives a claim whose suspension the machine
 // refused as working and whose process the read made again after that refusal found gone: the
 // claim moved under the request (api's refuseMovedClaim).
@@ -463,7 +456,7 @@ func workingAfterTheRelaunchWasRefused(t *testing.T, h *harness, cause refusedRe
 	}
 	release()
 
-	recorder := <-answered
+	recorder := testwait.Receive(t, "the compaction's answer", answered)
 	settled(h, token)
 	if cause.processGone {
 		if recorder.Code != http.StatusConflict {
@@ -1391,53 +1384,6 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
 	}
 }
 
-// A claim stored working that records no process has nothing for the runtime to be asked about,
-// so nothing says whether a turn of it is running, and both doors refuse it as an unanswered
-// read is refused: the code of a claim with no state the daemon can act on, the read that was
-// not made named, and nothing of the claim changed (api's refuseUnrecordedProcess,
-// supervise.ProcessNotRecorded). No fixture a door is driven through leaves such a claim —
-// every launch records the process it starts, and every step that lets a process go moves the
-// claim out of working (supervise's letGo) — so the shared step is called directly, with the
-// view of a claim stored working handed to it over a machine whose claim records no process,
-// as the park raised after the view is above.
-func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *testing.T) {
-	for _, door := range []struct {
-		name    string
-		op      agentAction
-		reaches string
-	}{
-		{"the fresh session", freshSessionOp, wantFreshSessionReaches},
-		{"the compaction", compactOp, wantCompactionReaches},
-	} {
-		t.Run(door.name, func(t *testing.T) {
-			h := compactHarness(t, nil)
-			token := suspendedImplementer(t, h, supervise.SuspendedByDaemon)
-			m, _ := h.supervisor.Machine(token)
-			view := m.View()
-			if view.Locator != nil {
-				t.Fatalf("the suspended claim records %+v, want no process", *view.Locator)
-			}
-			view.State = supervise.StateWorking
-			reads := processReads(h)
-			before := h.stored(token)
-			recorder := httptest.NewRecorder()
-
-			answered := routeServer(h).refuseWorkingClaim(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view, door.op)
-
-			if !answered {
-				t.Fatal("the read answered nothing, want the refusal of a claim that records no process")
-			}
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, unrecordedProcessRefusal(token, door.reaches))
-			if got := processReads(h) - reads; got != 0 {
-				t.Errorf("the runtime was asked %d times, want nothing asked of a claim that records no process", got)
-			}
-			if after := h.stored(token); !reflect.DeepEqual(after, before) {
-				t.Errorf("the refused claim is stored as %+v, want the claim the step found, untouched: %+v", after, before)
-			}
-		})
-	}
-}
-
 // A claim the machine refused as working whose view, read after that refusal, no longer shows it
 // working — its turn ended, or another request suspended it — moved under the request, and each
 // door says so with nothing of the claim changed and no process read (refuseMovedClaim): the
@@ -1596,7 +1542,7 @@ func suspensionHeldOverACompaction(t *testing.T, h *harness) claim.Token {
 	// fixture's is left outstanding; its end is what lands the suspension held here.
 	t.Cleanup(func() {
 		release()
-		<-answered
+		testwait.Receive(t, "the released compaction's answer", answered)
 	})
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
 	if recorder.Code != http.StatusAccepted {

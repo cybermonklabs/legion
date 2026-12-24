@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -230,6 +231,12 @@ type Sweeper struct {
 	// backoff at a rate-limited answer. Nil shares none: the sweep stops at GitHub's answer and
 	// nothing holds the next sweep (tests that are not about limits).
 	Limits *ratelimit.Store
+	// ReportHold is told of each hold a sweep writes on its backoff (a strike, or the hold until
+	// the App's budget resets), with the run of strikes it left, for the process's github_rate
+	// messages; Dispatch's is its App client's report of a hold on the App's webhook_redelivery
+	// calls alone (githubapp.Client.ReportCallerHold). A dry run writes, and so reports, nothing.
+	// Nil reports nothing.
+	ReportHold func(limit ratelimit.Limit, struck int)
 	// AppScope is the scope in Limits the App's own limit is held and recorded under, the scope of
 	// the GitHub client's App (githubapp.WithAppIDScope); empty is githubapp.AppScope, the
 	// process's primary App.
@@ -269,12 +276,8 @@ const webhookRedeliveryLease = "webhook-redelivery"
 // a test can fix the draw.
 var jittered = duty.JitteredWithin
 
-// Run sweeps now and then about every interval until ctx ends, logging each sweep's counts: the
-// failed attempts listed, the deliveries they belong to, and how many deliveries had each outcome.
-// After each sweep it waits on the sweeper's clock for the interval less up to a tenth of it
-// (duty.JitteredWithin), drawn afresh every time, so no wait is longer than the interval and two
-// processes started together drift apart rather than reaching the lease in step every interval
-// for the life of both. The first sweep is not delayed: a process that starts sweeps at once.
+// Run requests failed webhook redeliveries at startup and then waits duty.JitteredWithin
+// after each sweep. Each sweep logs the counts of failed attempts, deliveries and outcomes.
 //
 // Each sweep runs under webhookRedeliveryLease for one period of duty.LeasePeriod(interval), 0.9
 // of the interval, so one sweep's listings are what the installation's rate limit pays for that
@@ -521,11 +524,14 @@ func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *gith
 		if dryRun {
 			strike = s.Limits.PreviewStrike
 		}
-		struck, err := strike(ctx, s.backoffScope(), limited.Wait)
+		struck, err := strike(ctx, s.backoffScope(), limited.Wait, githubrate.CauseOwnBackoff)
 		if err != nil {
 			s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes", "until", next.Until.Format(time.RFC3339), "error", err)
 		} else {
 			next = struck
+			if !dryRun {
+				s.reportHold(struck, struck.Strikes)
+			}
 		}
 	}
 	report.Complete, report.RateLimitedUntil = false, next.Until
@@ -808,6 +814,13 @@ func (s *Sweeper) backoffScope() string {
 		return redeliveryScope
 	}
 	return redeliveryScope + "." + s.Hook
+}
+
+// reportHold hands a hold the sweep wrote on its backoff to ReportHold, where it is set.
+func (s *Sweeper) reportHold(limit ratelimit.Limit, struck int) {
+	if s.ReportHold != nil {
+		s.ReportHold(limit, struck)
+	}
 }
 
 // appScope is the scope its App's own limit is held and recorded under (Sweeper.AppScope).

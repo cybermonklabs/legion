@@ -23,5 +23,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":modeltoken"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/fixtureenv"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

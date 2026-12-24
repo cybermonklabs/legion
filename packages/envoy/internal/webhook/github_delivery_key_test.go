@@ -16,6 +16,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -96,7 +97,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			client := githubStream(t)
-			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			first := withInstallation(t, row.body, 1001)
 			second := withInstallation(t, row.body, 2002)
 			if bytes.Equal(first, second) {
@@ -126,7 +127,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 
 	t.Run("one body under two GUIDs", func(t *testing.T) {
 		client := githubStream(t)
-		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		body := withInstallation(t, githubFixture(t, "push"), 1001)
 		postDelivery(t, handler, "push", sharedDelivery, body, appDelivery("5341240"))
 		postDelivery(t, handler, "push", "9a0c5d8e-cc78-11e3-8c2f-1c5a2b7d3e41", body, appDelivery("5341240"))
@@ -136,10 +137,9 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 		}
 	})
 
-	// A check suite and a pull request's check runs are folded into the CI store and published
-	// only as its settlement (contracts.GithubEnvelopes), so the ci kind reaches the stream from no
-	// delivery.
-	covered := map[string]bool{"ci": true}
+	// Raw CI copies are off in these handlers and have their own delivery-key test. Event
+	// Streams come from cipher, not the webhook route.
+	covered := map[string]bool{contracts.GithubCIKind: true, contracts.GithubEventStreamsKind: true}
 	for _, topic := range published {
 		for _, token := range strings.Split(topic, ".")[4:] {
 			covered[token] = true

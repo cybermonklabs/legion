@@ -2,10 +2,6 @@ package metrics
 
 import (
 	"encoding/hex"
-	"fmt"
-	"math"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -94,34 +90,21 @@ func TestTheProcessIdentityIssuesEachRecordBeforeItIsWritten(t *testing.T) {
 	}
 }
 
-// The lifetime series serve the identity's id as four 32-bit parts that give it back exactly, and
-// its start in Unix seconds, each series once.
-func TestTheProcessLifetimeIsServedAsItsIDPartsAndStart(t *testing.T) {
+// A process identity made from a lifetime the process already has, as the listener makes it from
+// its eventline Log's stamp, names that lifetime's id and start, the start in UTC, and numbers its
+// records from 1 as a new identity does.
+func TestAProcessIdentityOfAGivenLifetimeNamesItAndNumbersFromOne(t *testing.T) {
 	t.Parallel()
-	process := NewProcessIdentity()
-	r := New()
-	RegisterProcessLifetime(r, process)
-	text := string(r.Text(LifetimeIDMetric, LifetimeStartMetric))
-	var id strings.Builder
-	for _, part := range LifetimeParts {
-		series := LifetimeIDMetric + `{part="` + part + `"} `
-		if strings.Count(text, "\n"+series) != 1 {
-			t.Fatalf("the series %s is served %d times, want once:\n%s", series, strings.Count(text, "\n"+series), text)
-		}
-		value, err := strconv.ParseUint(strings.Fields(text[strings.Index(text, "\n"+series)+len(series)+1:])[0], 10, 32)
-		if err != nil {
-			t.Fatalf("part %s is no unsigned 32-bit number: %v\n%s", part, err, text)
-		}
-		fmt.Fprintf(&id, "%08x", value)
+	const lifetime = "0123456789abcdef0123456789abcdef"
+	start := time.Date(2026, 12, 22, 11, 30, 5, 0, time.FixedZone("UTC+2", 2*60*60))
+	process := NewProcessIdentityOf(lifetime, start)
+	opened := process.Snapshot()
+	if opened.Lifetime() != lifetime || opened.Start().Location() != time.UTC || !opened.Start().Equal(start) || opened.Sequence() != 0 {
+		t.Fatalf("the identity serves %d of the lifetime %s started at %v; want 0 of %s started at %v in UTC",
+			opened.Sequence(), opened.Lifetime(), opened.Start(), lifetime, start.UTC())
 	}
-	if id.String() != process.Snapshot().Lifetime() {
-		t.Fatalf("the parts give back the id %s, want %s", id.String(), process.Snapshot().Lifetime())
-	}
-	if strings.Count(text, "\n"+LifetimeStartMetric+" ") != 1 {
-		t.Fatalf("the start is served %d times, want once:\n%s", strings.Count(text, "\n"+LifetimeStartMetric+" "), text)
-	}
-	start, err := strconv.ParseFloat(strings.Fields(text[strings.Index(text, "\n"+LifetimeStartMetric+" ")+len(LifetimeStartMetric)+2:])[0], 64)
-	if want := float64(process.Snapshot().Start().UnixNano()) / 1e9; err != nil || math.Abs(start-want) > 1e-6 {
-		t.Fatalf("the start is served as %v (%v), want %v", start, err, want)
+	if first := process.Issue(); first.Sequence() != 1 || first.Lifetime() != lifetime || first.Start() != start.UTC() {
+		t.Fatalf("the identity's first record is %d of the lifetime %s started at %v; want 1 of %s started at %v",
+			first.Sequence(), first.Lifetime(), first.Start(), lifetime, start.UTC())
 	}
 }

@@ -3,7 +3,7 @@ package main
 // edge_rig_test.go is the edge listener's test rig: the listener as an edge deployment runs it on
 // a real bus, with a stand-in for the broker's repository answer, and the helpers the edge rows
 // share (edge_mode_test.go, edge_roles_test.go, edge_repositories_test.go,
-// edge_repository_outage_test.go).
+// edge_notice_isolation_test.go, edge_repository_outage_test.go).
 
 import (
 	"context"
@@ -212,7 +212,15 @@ func newEdgeRigServing(t *testing.T, projects []string, configureRelay ...func(*
 // (newRelayRigUnownedWith).
 func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
-	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...)
+	return newEdgeRigServingOn(t, projects, newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...), configureRelay...)
+}
+
+// newEdgeRigServingOn adds the edge's real admission and repository reader to a relay rig whose
+// connections the caller opened: so its interest registry can use a proxy separate from its
+// client, its relay can start with an edge grant's receipt family, so a relay socket answers its
+// frames, or its session-consumer connection can take options of its own (relayRigOver).
+func newEdgeRigServingOn(t *testing.T, projects []string, rig *relayRig, configureRelay ...func(*sessionRelays)) *edgeRig {
+	t.Helper()
 	for _, configure := range configureRelay {
 		configure(rig.relays)
 	}
@@ -360,8 +368,15 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 // -1 for no series.
 func (r *edgeRig) withheld(t *testing.T, reason string) int64 {
 	t.Helper()
+	return withheldOn(t, r.met, reason)
+}
+
+// withheldOn is envoy_edge_github_withheld_total{reason=...} as met, an edge listener's registry,
+// renders it, -1 for no series.
+func withheldOn(t *testing.T, met *metrics.Registry, reason string) int64 {
+	t.Helper()
 	recorder := httptest.NewRecorder()
-	r.met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return counterValue(t, recorder.Body.String(), `envoy_edge_github_withheld_total{reason="`+reason+`"}`)
 }
 

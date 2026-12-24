@@ -52,11 +52,11 @@ import (
 // for NATS with no bound (callWait, which the tests' tuning holds at no bound: tuningFor), so a
 // loaded machine cannot have the stop withhold the hand-back, and the standby tries for the hold only
 // where the row moves its hold clock (holdTries). The holder's hold runs on a fake only the row
-// moves, as the other hand-back rows'
-// holders' do (startHolderAndStandby): it renews nothing, so the row keeps the hold's row live on the
-// database's clock as the renewals would (keepHoldRowLive), and a release that waits for a flush to
+// moves, as the other hand-back rows' holders' do (startHolderAndStandby), and its takes and renewals
+// give its row a day on the database's clock (dayLongHoldRows), so the row stays live through any
+// renewal a move brings and only the holder frees it. A release that waits for a flush to
 // confirm the hand-back flushes again only where the row moves that clock a tick on (moveTicks,
-// finalizeHandBacks), until the hold's row is gone (holdReleased). The negative controls: the code
+// finalizeHandBacks), until the holder has freed the hold (holdReleased). The negative controls: the code
 // before the seal, where the hand-back was counted after beforeHandBackPublish, and a stop that does
 // not seal, each fail the second subtest with the standby's consumer delivering the message twice.
 func TestACallbacksHandBackAsTheStopEndsLandsBeforeTheStandbyTakesOver(t *testing.T) {
@@ -87,7 +87,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
 	wanted := deliveryConsumerConfig(tuning)
-	durable := newHeldDurable(tuning, client, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
+	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, func(*intakeTuning) natsgo.ConsumerConfig { return wanted },
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
@@ -98,7 +98,6 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 	if durable.takeHold(ctx); !durable.holds() {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
 	}
-	keepHoldRowLive(t, pool, durable.holder)
 	if _, err := durable.subscribe(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder at %s: %v", wanted.DeliverSubject, err)
 	}
@@ -268,11 +267,9 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 // pending: the second subtest fails there, since no sever comes and the wait for its reset gives up.
 // A sever whose line is logged well before its reset (a sleep between the two) fails the row as it
 // was, which went on at the line, with a -NAK after the creation, and passes this one.
+//
+//nolint:paralleltest // the second subtest reads the process's sever hook (bus.AfterSeverResetForTest), which every Sever in the test binary calls, so the row runs in the serial phase, where no other test runs to sever while it reads the hook. Its two subtests run beside each other: the first severs nothing, its hold being released with its hand-back confirmed.
 func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *testing.T) {
-	// Not parallel: the second subtest reads the process's sever hook (bus.AfterSeverResetForTest),
-	// which every Sever in the test binary calls, so the row runs in the serial phase, where no
-	// other test runs to sever while it reads the hook. Its two subtests run beside each other: the
-	// first severs nothing, its hold being released with its hand-back confirmed.
 	for _, tc := range []struct {
 		name string
 		lose bool

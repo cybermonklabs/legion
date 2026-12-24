@@ -12,28 +12,53 @@ import (
 // natsModule is the module whose calls the census lists.
 const natsModule = "github.com/nats-io/nats.go"
 
+// seed is a method of nats.go that a set grows from: its package's path, the base type of its
+// receiver and its name.
+type seed struct{ pkg, recv, name string }
+
 // requestSeeds are the methods of nats.go's *Conn that send a request and wait for its reply:
 // the REQ set grows from them (requestSet).
-var requestSeeds = []string{"Request", "RequestWithContext", "RequestMsg", "RequestMsgWithContext"}
+var requestSeeds = []seed{
+	{natsModule, "Conn", "Request"},
+	{natsModule, "Conn", "RequestWithContext"},
+	{natsModule, "Conn", "RequestMsg"},
+	{natsModule, "Conn", "RequestMsgWithContext"},
+}
 
-// requestSet is the REQ set, each member's key to the callee its lines print. It type-checks the
-// packages of nats.go that go list names from their source, each package of the module imported
-// as checked, and grows the set from requestSeeds to a fixed point: a function or a method of
-// the module joins when its body, its function literals included, calls a member and waits for
-// that call (waitedCalls: the call a go statement starts runs on a goroutine of its own, as
-// Connect's read loop and Subscribe's delivery loop do, and makes nothing a member), and a method
-// of an interface of the module joins when a type of the module implements that interface with a
-// method of the same name that is a member.
+// requestSet is the REQ set, each member's key to the callee its lines print: natsCalls grown
+// from requestSeeds.
 func (c *census) requestSet() map[string]string {
+	calls := c.natsCalls()
+	if calls == nil {
+		return nil
+	}
+	return calls.grow(c, "REQ set", requestSeeds, nil)
+}
+
+// natsCalls is what a set of nats.go grows through: for each function or method of the module,
+// the functions and methods that make it a member (joins), the callee its lines print (names),
+// and whether the module declares it with a body (declared).
+type natsCalls struct {
+	joins    map[string][]string
+	names    map[string]string
+	declared map[string]bool
+}
+
+// natsCalls type-checks the packages of nats.go that go list names from their source, each
+// package of the module imported as checked, and reads how its sets grow: a function or a method
+// of the module joins a set when its body, its function literals included, calls a member and
+// waits for that call (waitedCalls: the call a go statement starts runs on a goroutine of its
+// own, as Connect's read loop and Subscribe's delivery loop do, and makes nothing a member), and
+// a method of an interface of the module joins when a type of the module implements that
+// interface with a method of the same name that is a member. It is nil when go list names no
+// package of nats.go.
+func (c *census) natsCalls() *natsCalls {
 	if len(c.nats) == 0 {
 		return nil
 	}
 	world := c.newWorld(token.NewFileSet(), nil)
 	sources := map[string]*types.Package{}
-	// joins holds, for each function or method of the module, the members that make it one.
-	joins := map[string][]string{}
-	names := map[string]string{}
-	declared := map[string]bool{}
+	calls := &natsCalls{joins: map[string][]string{}, names: map[string]string{}, declared: map[string]bool{}}
 	var declaredTypes []*types.Named
 	for _, p := range c.nats {
 		c.listErrors(p)
@@ -53,10 +78,10 @@ func (c *census) requestSet() map[string]string {
 					continue
 				}
 				k := funcKey(fn)
-				declared[k], names[k] = true, calleeName(fn)
+				calls.declared[k], calls.names[k] = true, calleeName(fn)
 				waitedCalls(decl.Body, func(call *ast.CallExpr) {
 					if callee, _ := calleeOf(checked.info, call); callee != nil && isNats(callee) {
-						joins[k] = append(joins[k], funcKey(callee))
+						calls.joins[k] = append(calls.joins[k], funcKey(callee))
 					}
 				})
 			}
@@ -94,36 +119,45 @@ func (c *census) requestSet() map[string]string {
 				object, _, _ := types.LookupFieldOrMethod(pointer, false, method.Pkg(), method.Name())
 				if implementation, ok := object.(*types.Func); ok {
 					k := funcKey(method)
-					joins[k], names[k] = append(joins[k], funcKey(implementation)), calleeName(method)
+					calls.joins[k], calls.names[k] = append(calls.joins[k], funcKey(implementation)), calleeName(method)
 				}
 			}
 		}
 	}
+	return calls
+}
+
+// grow is the set that grows from seeds to a fixed point, each member's key to the callee its
+// lines print, with no member of leftOut, through which nothing joins either. A seed whose package
+// go list names and that the package does not declare is UNKNOWN, since the set would miss all it
+// grows from it.
+func (n *natsCalls) grow(c *census, set string, seeds []seed, leftOut []string) map[string]string {
 	members := map[string]bool{}
-	if _, ok := c.exports[natsModule]; ok {
-		for _, name := range requestSeeds {
-			k := keyOf(natsModule, "Conn", name)
-			if !declared[k] {
-				c.unknownf("%s: declares no (*Conn).%s, from which the REQ set grows", natsModule, name)
-			}
-			members[k] = true
+	for _, s := range seeds {
+		if _, ok := c.exports[s.pkg]; !ok {
+			continue
 		}
+		k := keyOf(s.pkg, s.recv, s.name)
+		if !n.declared[k] {
+			c.unknownf("%s: declares no (*%s).%s, from which the %s grows", s.pkg, s.recv, s.name, set)
+		}
+		members[k] = true
 	}
 	for grew := true; grew; {
 		grew = false
-		for k, by := range joins {
-			if !members[k] && slices.ContainsFunc(by, func(member string) bool { return members[member] }) {
+		for k, by := range n.joins {
+			if !members[k] && !slices.Contains(leftOut, k) && slices.ContainsFunc(by, func(member string) bool { return members[member] }) {
 				members[k], grew = true, true
 			}
 		}
 	}
-	set := map[string]string{}
+	result := map[string]string{}
 	for k := range members {
-		if names[k] != "" {
-			set[k] = names[k]
+		if n.names[k] != "" {
+			result[k] = n.names[k]
 		}
 	}
-	return set
+	return result
 }
 
 // natsSites are the lines of checked's calls of nats.go, and of its methods taken as values, in
@@ -172,22 +206,32 @@ func (c *census) natsSites(checked *checked, requests map[string]string, prefix 
 	return sites
 }
 
-// waitedCalls calls visit for each call in node that the code holding it waits for: every call,
-// those of its function literals included, but the call a go statement starts, which runs on a
-// goroutine of its own; the calls of that call's arguments, which the go statement evaluates, are
-// waited for.
+// waitedCalls calls visit for each call in node that the code holding it waits for (waited).
 func waitedCalls(node ast.Node, visit func(*ast.CallExpr)) {
+	waited(node, func(node ast.Node) {
+		if call, ok := node.(*ast.CallExpr); ok {
+			visit(call)
+		}
+	})
+}
+
+// waited calls visit for each node in node that the code holding it waits for: every node, those
+// of its function literals included, but those of the call a go statement starts, which runs on
+// a goroutine of its own; that call's receiver and arguments, which the go statement evaluates,
+// are waited for.
+func waited(node ast.Node, visit func(ast.Node)) {
 	ast.Inspect(node, func(node ast.Node) bool {
 		switch node := node.(type) {
+		case nil:
 		case *ast.GoStmt:
 			if selector, ok := ast.Unparen(node.Call.Fun).(*ast.SelectorExpr); ok {
-				waitedCalls(selector.X, visit)
+				waited(selector.X, visit)
 			}
 			for _, arg := range node.Call.Args {
-				waitedCalls(arg, visit)
+				waited(arg, visit)
 			}
 			return false
-		case *ast.CallExpr:
+		default:
 			visit(node)
 		}
 		return true

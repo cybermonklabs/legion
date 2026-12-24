@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -47,7 +48,11 @@ func spPass(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 
 func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		// An admission pass runs under the project barrier held exclusive, as the daemon's does.
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, _, err := (&operation{Admission: admission}).promote(ctx, tx); err != nil {
 			return err
@@ -456,7 +461,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: role, Claim: "worker", HandoffCommit: "before", Summary: "before"})
 			// The counts of returns behind the parent, on its task, where the workflow keeps them for
 			// an issue with plan rows (record.Store.ReturnCounts).
-			pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 3, Rounds: 1})
+			pwSeedCounts(t, pool, spParent, record.ReturnCounts{Pass: 3})
 			seedEntryRun(t, pool, spParent, role, record.RunEntry{Entry: 2, Task: "before the wait"}, waited.Add(-time.Hour))
 
 			spPass(t, pool, admission)
@@ -488,8 +493,8 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 				row.HandoffCommit != "" || row.Summary != "" {
 				t.Fatalf("the %s's run = %+v and phases row = %+v, want entry 3 raised on this task and marked a move back out of awaiting_children, the handoff cleared", role, run.Entry, row)
 			}
-			if counts := pwCounts(t, pool, spParent); counts.Pass != 3 || counts.Rounds != 1 || len(counts.BackwardMoves) != 0 {
-				t.Fatalf("the task's counts after the return = %+v, want pass 3 and round 1 as they were, no move back counted", counts)
+			if counts := pwCounts(t, pool, spParent); counts.Pass != 3 || len(counts.BackwardMoves) != 0 {
+				t.Fatalf("the task's counts after the return = %+v, want pass 3 as it was, no move back counted", counts)
 			}
 			entry := spEntry(spLine(t, pool), spParent)
 			if entry == nil || entry.Kind != record.LineReturning || entry.Part != record.PartReturned {

@@ -102,8 +102,10 @@ func relatedOtherProjectsArguments(vector []float32, project, identity string, v
 // already made of that text, project is the project that asks, and identity is the embedder's own
 // identity (embed.Embedder.Identity), which keeps the rows to the vectors of the one model: a
 // vector another model wrote lives in another space, and its cosine distance to this one means
-// nothing. viewer is what the check's caller may read now (relatedInput.viewer): a question of a
-// project it may not read is no candidate.
+// nothing. viewer is the read the check made before it began (relatedInput.viewer), held to be a
+// resolved one (requireSearchViewer); the statement binds instead what the check's caller sees read
+// first in this leg's own transaction (snapshotViewerOf; beginSearchScan says why), so a question
+// of a project the caller may not read in the snapshot the leg reads is no candidate.
 //
 // It runs in a read transaction of its own (beginMeaningScan, rolled back at the end, since it
 // writes nothing), so it reads the index on the settings every other meaning query reads it on:
@@ -138,6 +140,9 @@ func (s *server) relatedOtherProjects(
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if ctx, viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer)...)
 	if err != nil {
 		return nil, fmt.Errorf("search the answered questions of other projects: %w", err)

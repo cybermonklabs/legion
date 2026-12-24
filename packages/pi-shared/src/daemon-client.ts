@@ -1,5 +1,6 @@
 import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
 import {
+  LEGION_POD_RELEASE_WARNING_HEADER,
   type LegionActivityRequest,
   LegionAgentActionResponse,
   LegionChildRequest,
@@ -57,6 +58,8 @@ import {
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
   LegionReviewAssignRequest,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -143,6 +146,13 @@ export interface StateReader {
   readonly secret: string;
 }
 
+/** A successful confirmation's validated HTTP records and optional response-header warning.
+ * This client result is not the daemon's JSON body. */
+export interface PodReleaseConfirmationResult {
+  readonly records: z.output<typeof LegionPodReleaseRecordsResponse>;
+  readonly warning: string | undefined;
+}
+
 export interface LegionDaemonClient {
   /** The daemon's whole state, read with `reader`. */
   readonly state: (reader: StateReader) => Promise<LegionState>;
@@ -224,6 +234,14 @@ export interface LegionDaemonClient {
   readonly handoffComplete: (
     input: z.input<typeof LegionHandoffCompleteRequest>
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
+  /** `submit_review` (the review-submission entry): the daemon posts the review as the review App
+   * on the pull request of the grant's task, or the one `pullRequest` names. A supplied `head`
+   * must still match the record. The answer is GitHub's review id and the reviewed head.
+   * A retry recovers a unique exact review, or waits two minutes before another create when an
+   * unknown attempt has no visible match. This is a best-effort policy, not strict at-most-once. */
+  readonly reviewSubmit: (
+    input: z.input<typeof LegionReviewSubmitRequest>
+  ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -330,13 +348,18 @@ export interface LegionDaemonClient {
    * records that the person `confirmedBy` confirmed, by the answer `source` names, that the
    * workspace of `issue`'s pod `podUid` may go, for `reason`. The daemon keeps such a pod because no
    * path can read its workspace, and refuses a pod that is not the issue's pod now, or that it does
-   * not keep for that cause. The answer is the issue's records: each observation of a pod that no
-   * path could read with its two notices, and each confirmation, the one this request recorded or
-   * the one on file for the same pod and fence among them. A daemon before the entry answers 404
-   * with no code. */
+   * not keep for that cause. A recorded pause stop that covers the pod while the workflow or a
+   * retro keeps it live adds a warning, not a refusal. Owed-only stops add no warning; neither
+   * kind lets idle release, an update round or a launch use the confirmation. Only a later
+   * left-pod close may use it once the issue has left the workflow and no retro holds the pod.
+   * To preserve work, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md,
+   * "Carrying unpushed work out of an issue's pod".
+   * Valid repeats return the original record for the same pod and fence with any applicable
+   * warning again. `records` holds the unchanged, validated HTTP body; `warning` holds the complete
+   * response header. A daemon before the operation answers 404 with no code. */
   readonly podReleaseConfirmation: (
     input: z.input<typeof LegionPodReleaseConfirmationRequest>
-  ) => Promise<z.output<typeof LegionPodReleaseRecordsResponse>>;
+  ) => Promise<PodReleaseConfirmationResult>;
   /** The controller's `pause`: the daemon pauses its own project for `reason`, the effect
    * `legion project pause` runs for an operator. Every role but the controller stops, one in a
    * turn when that turn ends, and every start waits for the resume. The answer is the pause it
@@ -574,6 +597,7 @@ function isNetworkOrTimeoutError(error: unknown): boolean {
   return (
     code === "ConnectionRefused" ||
     code === "ConnectionTimeout" ||
+    code === "FailedToOpenSocket" ||
     code === "EAI_AGAIN" ||
     code === "ECONNREFUSED" ||
     code === "ECONNRESET" ||
@@ -681,7 +705,15 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
   }
   if (!(error instanceof Error)) return undefined;
   const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code === "ConnectionRefused" || code === "ECONNREFUSED") return "refused";
+  if (
+    code === "ConnectionRefused" ||
+    code === "FailedToOpenSocket" ||
+    code === "ECONNREFUSED" ||
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN"
+  ) {
+    return "refused";
+  }
   if (code === "ConnectionClosed" || code === "ECONNRESET" || code === "EPIPE") return "dropped";
   return error instanceof TypeError &&
     (error.message === "Failed to fetch" || error.message === "fetch failed")
@@ -699,7 +731,8 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * nothing), `register_gate` (its fact is keyed by the gate's issue, generation, document,
  * version and Dispatch sequence, and by its basis's document and version where it names one; a
  * repeat after the sequence moved is a new fact, which the gate takes as a re-registration of the
- * same document and tells no one again), `register_plan` (the daemon judges every give against its
+ * same document and tells no one again), `submit_review` (the daemon posts no second review for a
+ * submission it already took), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
  * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
@@ -915,7 +948,7 @@ export function createLegionDaemonClient(
   const pluginContract = options.pluginContract;
   const fetchFn = options.fetch ?? fetch;
 
-  /** The response's status, body and stated contract once the daemon answered success; a
+  /** The response's status, body, headers and stated contract once the daemon answered success; a
    * refusal throws. Every request carries this build's contract, a GET as much as a POST: the
    * daemon serves each caller the shape that contract describes, and a caller that states none
    * is served the shape of the pod the daemon places it in. A state or record read carries its
@@ -931,6 +964,7 @@ export function createLegionDaemonClient(
   ): Promise<{
     readonly status: number;
     readonly text: string;
+    readonly headers: Headers;
     readonly daemonContract: number | undefined;
   }> => {
     const credential: Record<string, string> =
@@ -949,7 +983,8 @@ export function createLegionDaemonClient(
     });
     const text = await response.text();
     const daemonContract = statedContract(response.headers);
-    if (response.ok) return { status: response.status, text, daemonContract };
+    if (response.ok)
+      return { status: response.status, text, headers: response.headers, daemonContract };
     const asked = retryAfterMs(response.headers);
     const refusal = parseBody(LegionErrorResponse, text);
     if ("value" in refusal) {
@@ -976,7 +1011,7 @@ export function createLegionDaemonClient(
     );
   };
 
-  const read = async <T>(
+  const readWithHeaders = async <T>(
     method: "GET" | "POST",
     path: string,
     schema: z.ZodType<T>,
@@ -984,8 +1019,15 @@ export function createLegionDaemonClient(
     signal?: AbortSignal,
     reader?: StateReader,
     query = ""
-  ): Promise<T> => {
-    const { status, text, daemonContract } = await call(method, path, body, signal, reader, query);
+  ): Promise<{ readonly value: T; readonly headers: Headers }> => {
+    const { status, text, headers, daemonContract } = await call(
+      method,
+      path,
+      body,
+      signal,
+      reader,
+      query
+    );
     const parsed = parseBody(schema, text);
     if ("problem" in parsed) {
       throw new LegionDaemonContractError(
@@ -997,8 +1039,18 @@ export function createLegionDaemonClient(
         parsed.problem
       );
     }
-    return parsed.value;
+    return { value: parsed.value, headers };
   };
+
+  const read = async <T>(
+    method: "GET" | "POST",
+    path: string,
+    schema: z.ZodType<T>,
+    body?: object,
+    signal?: AbortSignal,
+    reader?: StateReader,
+    query = ""
+  ): Promise<T> => (await readWithHeaders(method, path, schema, body, signal, reader, query)).value;
 
   /** Parses the request before it leaves the pane, then reads the route's success body. `signal`
    * aborts the request, its answer's body included. */
@@ -1118,6 +1170,13 @@ export function createLegionDaemonClient(
         LegionHandoffCompleteResponse,
         input
       ),
+    reviewSubmit: (input) =>
+      post(
+        "/legion/v1/reviews/submit",
+        LegionReviewSubmitRequest,
+        LegionReviewSubmitResponse,
+        input
+      ),
     issueStatus: (input) =>
       post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),
     freshSession: (input) =>
@@ -1146,13 +1205,18 @@ export function createLegionDaemonClient(
         LegionControllerNoticeResponse,
         input
       ),
-    podReleaseConfirmation: (input) =>
-      post(
+    podReleaseConfirmation: async (input) => {
+      const { value: records, headers } = await readWithHeaders(
+        "POST",
         "/legion/v1/issues/pod-release-confirmation",
-        LegionPodReleaseConfirmationRequest,
         LegionPodReleaseRecordsResponse,
-        input
-      ),
+        LegionPodReleaseConfirmationRequest.parse(input)
+      );
+      return {
+        records,
+        warning: headers.get(LEGION_POD_RELEASE_WARNING_HEADER) ?? undefined,
+      };
+    },
     projectPause: (input) =>
       post(
         "/legion/v1/project/pause",

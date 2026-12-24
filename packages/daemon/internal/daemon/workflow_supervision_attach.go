@@ -6,17 +6,22 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // wakeOutbox is the records' wake (projectRecords.wake): it reaches the outbox attach stored, and
-// nothing before attach.
+// nothing before attach, but for a row of the gateway-class lane, which reaches the boot's own
+// runner of that lane where the boot started one (startGatewayClassLane), from its start on.
 func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
+	if r := w.gatewayClassLane.Load(); r != nil && record.LaneOf(kind) == record.LaneGatewayClass {
+		r.wake(issue, kind)
+		return
+	}
 	if r := w.outboxWake.Load(); r != nil {
 		r.wake(issue, kind)
 	}
@@ -37,16 +42,6 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 // nothing and answers false, and each caller says what it did instead; the store's refusal of
 // such a key (projectRecords.ownsKey) is never reached from here.
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, "", payloads)
-}
-
-// enqueueOutboxOnce records the event and queues the notice in the same transaction.
-// Another daemon using the same event ID cannot queue a second notice.
-func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
-}
-
-func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
 	}
@@ -58,31 +53,34 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 		}
 		rows = append(rows, row)
 	}
-	written := false
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if eventID != "" {
-			fresh, err := w.records.MarkProcessed(ctx, tx, terminalSource, eventID)
-			if err != nil || !fresh {
-				return err
-			}
-		}
 		for _, row := range rows {
 			if err := w.records.Enqueue(ctx, tx, row); err != nil {
 				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
 			}
 		}
-		written = true
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	return written, nil
+	return true, nil
 }
 
+// newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow
+// core's doors (owedTaskDelivered, deliverCorePoint) on the daemon's one clock (clockNow), which the
+// engine and the core's runner read: a point's row is due at the point's runner time, so the
+// core-point lane that lists and claims it reads the same clock, a test's moved clock included
+// (outbox.coreNow). Every other lane reads the wall clock, as the store writes those rows due at
+// the database's now(), and so do its timers (outbox.timers), since a test's clock fires none of
+// its own.
 func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
-	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
+	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
+	runner.closeReadClock = w.clockNow
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	if w.stateRun != "" {
+		runner.queueWorkerEvent = w.queueWorkerEvent
+	}
 	return runner
 }
 
@@ -106,8 +104,17 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // which also drops that repository (podEndsOn). The outbox judges each queued merge-forward
 // message by the deployment this runtime's running engine holds (workflow.Engine.Deployment),
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
-// zero deployment.
+// zero deployment. Where the boot started its own runner of the gateway-class lane
+// (startGatewayClassLane), the outbox leaves that lane to it, so the lane keeps one runner; under
+// a runtime that writes no mark the outbox runs the lane, and each of its rows finishes with no
+// act (outbox.gatewayClass).
+// Before any machine exists, supervision reads the claims that a project release stopped.
 func (w *workflowRuntime) attach(supervision *supervision) {
+	if pods, ok := supervision.runtime.(interface {
+		VirtualWorkspaceOf(runtime.Locator) (bool, error)
+	}); ok {
+		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
+	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
@@ -121,6 +128,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.followHead = w.followHead
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
+	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
+	w.releaseStopped = supervision.releaseStopped
+	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
@@ -131,10 +141,12 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
 	if w.engine != nil {
-		w.outbox.deployment = w.engine.Deployment()
 		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
+	if w.gatewayClassLane.Load() != nil {
+		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
+	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
 	supervision.supervisor.OnDurableState(w.claimDurableState)
@@ -170,6 +182,14 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
 // never left reading an issue whose record nothing can answer for.
 //
+// The release passes and a release's teardown read the claims' machines through the outbox's one
+// reading of them (outbox.stopViewsOf, supervision.issueStopViews), the update round's reader of
+// every supervised machine, including retired claims (claimStopViews). The passes merge the owed
+// pause stops it reads with the store's stopped rows (pods.IdleView.PauseStops); the teardown
+// reads it again, for owed stops and a decision in flight, just before the transaction that
+// commits the release reads the store's stopped rows itself (outbox.releaseIssue,
+// store.Store.CommitIssueRelease).
+//
 // The idle view's record half — what the record holds of each claim's role, which the reminder
 // hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
 // read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
@@ -194,4 +214,5 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
 	// before the start's role (outbox.idleReleases).
 	w.outbox.idleReleases = true
+	w.outbox.pauseStopViews = supervision.issueStopViews
 }

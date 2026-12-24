@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -39,7 +40,7 @@ const numberedIssue = "LEGION-2610"
 // the step's agent's, the start reaches `…-implementer` and the launch resumes key a's session.
 func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	keyA := r.token(numberedIssue, claim.RoleImplementer) // key a holds the name implementer
 	numbered := secondAgentToken(t, numberedIssue, claim.RoleImplementer)
 	architect := r.token(numberedIssue, claim.RoleArchitect)
@@ -47,7 +48,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 
 	// The stopped root, held from implementing for its stopped task, its gate approved.
 	issue := record.Issue{Key: numberedIssue, Tree: numberedIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "numbered", Generation: 1, Rank: "N",
+		GitHubRepo: "acme/widgets", Project: builderProject, Title: "numbered", Generation: 1, Rank: "N",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1,
 		Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &now}}
 
@@ -135,11 +136,11 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	}
 }
 
-// completion applies a handoff completion through the engine and admission in a fact of its own,
-// and answers the refusal it met, nil for one taken.
-func (r *adoptionRig) completion(fact intake.HandoffComplete) *intake.Refusal {
+// completion applies a handoff completion as the completion route does (complete), then
+// admission, in a fact of its own, and answers the refusal it met, nil for one taken.
+func (r *builderRig) completion(fact intake.HandoffComplete) *intake.Refusal {
 	r.t.Helper()
-	result, err := intake.ApplyFact(r.ctx, r.pool, "test", "complete-"+string(fact.Claim), fact, r.engine, r.admission)
+	result, err := complete(r.t, r.ctx, r.pool, "complete-"+string(fact.Claim), fact, r.engine, r.admission)
 	if err != nil {
 		r.t.Fatalf("apply the completion of %s: %v", fact.Claim, err)
 	}
@@ -149,7 +150,7 @@ func (r *adoptionRig) completion(fact intake.HandoffComplete) *intake.Refusal {
 
 // moveBack applies a backward move through the engine and admission in a fact of its own, and
 // answers the refusal it met, nil for one taken.
-func (r *adoptionRig) moveBack(fact intake.BackwardMove) *intake.Refusal {
+func (r *builderRig) moveBack(fact intake.BackwardMove) *intake.Refusal {
 	r.t.Helper()
 	result, err := intake.ApplyFact(r.ctx, r.pool, "test", "backward-"+string(fact.By), fact, r.engine, r.admission)
 	if err != nil {
@@ -169,13 +170,13 @@ const crossRoleIssue = "LEGION-2611"
 // agent's claim would reach `…-implementer`, abandoning the tester's claim for key a's.
 func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	keyA := r.token(crossRoleIssue, claim.RoleImplementer) // key a holds the name implementer
 	tester := r.token(crossRoleIssue, claim.RoleTester)
 	architect := r.token(crossRoleIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 	issue := record.Issue{Key: crossRoleIssue, Tree: crossRoleIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "cross-role", Generation: 1, Rank: "R",
+		GitHubRepo: "acme/widgets", Project: builderProject, Title: "cross-role", Generation: 1, Rank: "R",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Testing}
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
@@ -212,7 +213,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	r.restoreClaims()
 
 	// Enter the tester's step, as the promotion of a mid-phase member does, which queues its start.
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.ctx, r.pool, "the promotion's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		fctx := r.engine.OpenFact(ctx)
 		issue := *readIssue(t, r.pool, crossRoleIssue)
 		scope, err := r.engine.PromotedScope(fctx, tx, issue, claim.RoleTester)
@@ -246,13 +247,13 @@ const carriedIssue = "LEGION-2612"
 // keeps `…-implementer-2` and the start reaches it, a claim no step of this version works.
 func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	own := r.token(carriedIssue, claim.RoleImplementer)
 	numbered := secondAgentToken(t, carriedIssue, claim.RoleImplementer)
 	architect := r.token(carriedIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 	issue := record.Issue{Key: carriedIssue, Tree: carriedIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "carried", Generation: 1, Rank: "C",
+		GitHubRepo: "acme/widgets", Project: builderProject, Title: "carried", Generation: 1, Rank: "C",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1,
 		Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &now}}
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
@@ -304,10 +305,9 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 const ownStepIssue = "LEGION-2613"
 
 // A numbered agent of a role is refused the completion and the move back of a step the role's own
-// claim works. Its completion is of no task of the plan: the task of a completion is the task of
-// its claim's stored run (Engine.completionScope, record.Store.RunOfClaim), and implementer-2 has
-// no run. Its report of the task that merges is refused HANDOFF_NOT_CURRENT_PHASE
-// (intake.NoStepOfPlan): the completion's task is judged before the step-worker fence is reached.
+// claim works. implementer-2 has no run, so the route names the task that merges as its
+// completion's task (api's completingTask), and the workflow core's step-worker fence refuses it
+// HANDOFF_NOT_THE_STEPS_WORKER: that task's implementing step is the role's own claim's.
 // The implementer's entry run names its own token (record.Run.Claim), so the step-worker fence
 // refuses any other claim of the role its move back (Engine.backward, BACKWARD_REFUSED).
 // The plan carries a planner, so implementing moves back to planning and the move reaches that
@@ -315,13 +315,13 @@ const ownStepIssue = "LEGION-2613"
 // the refusal is the fence's. A fence that reads no worker would let a numbered claim through.
 func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.T) {
 	t.Parallel()
-	r := newAdoptionRig(t)
+	r := newBuilderRig(t)
 	own := r.token(ownStepIssue, claim.RoleImplementer)
 	numbered := secondAgentToken(t, ownStepIssue, claim.RoleImplementer)
 	architect := r.token(ownStepIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
 	issue := record.Issue{Key: ownStepIssue, Tree: ownStepIssue, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "own-step", Generation: 1, Rank: "O",
+		GitHubRepo: "acme/widgets", Project: builderProject, Title: "own-step", Generation: 1, Rank: "O",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Implementing}
 	planType := record.BuiltinDeployment.Roles[string(claim.RolePlanner)].Type
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
@@ -356,11 +356,9 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 	}
 	r.openTree(ownStepIssue)
 
-	// implementer-2's agent runs no step of the plan, so its completion is refused as of no task
-	// (HANDOFF_NOT_CURRENT_PHASE) before the step-worker fence judges its claim.
 	if refusal := r.completion(intake.HandoffComplete{Issue: ownStepIssue, Role: claim.RoleImplementer, Claim: numbered,
-		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"}); refusal == nil || refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("implementer-2's completion of the implementer's step = %+v, want HANDOFF_NOT_CURRENT_PHASE: its agent runs no step of the plan", refusal)
+		Generation: 1, Summary: "implemented", Commit: "c2", HandoffRecord: "impl-2"}); refusal == nil || refusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" {
+		t.Fatalf("implementer-2's completion of the implementer's step = %+v, want HANDOFF_NOT_THE_STEPS_WORKER: the role's own claim works it", refusal)
 	}
 	if refusal := r.moveBack(intake.BackwardMove{Issue: ownStepIssue, Requester: claim.RoleImplementer, By: numbered,
 		To: phase.Planning, Reason: "the plan missed a case"}); refusal == nil || refusal.Code != "BACKWARD_REFUSED" {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -20,11 +21,11 @@ import (
 // The offered load of a run, measured from the harness's own record and never from a metric of a
 // program under test (README.md, "The axes and their measures"): every message the stream stored,
 // read by the harness's own ordered consumer whether or not any session received it, each subject
-// given its family by bus.SubjectFamily; the 10-second counts of the simulated sessions and of the
-// roles they hold; and each start, end, registration, keep-alive, role send, webhook delivery and
-// question-map request the harness made, with the eligible recipients it computed for each stored
-// message (recipients.go). MeasureSteadyWindow turns them into the eleven axes of OfferedMeasures
-// over a phase's steady window, and the sessions' own keep-alives apart from them.
+// given its family by eventline.SubjectFamily; the 10-second counts of the simulated sessions and
+// of the roles they hold; and each start, end, registration, keep-alive, role send, webhook
+// delivery and question-map request the harness made, with the eligible recipients it computed for
+// each stored message (recipients.go). MeasureSteadyWindow turns them into the eleven axes of
+// OfferedMeasures over a phase's steady window, and the sessions' own keep-alives apart from them.
 
 // StoredMessage is one message the stream stored, as the harness's ordered consumer read it.
 type StoredMessage struct {
@@ -32,7 +33,7 @@ type StoredMessage struct {
 	StreamSeq uint64
 	// Subject is the subject the stream stored it on.
 	Subject string
-	// Family is Subject's family, bus.SubjectFamily of the harness's build; the tracker sets it.
+	// Family is Subject's family, eventline.SubjectFamily of the harness's build; the tracker sets it.
 	Family string
 	// StoredAt is when the stream stored it.
 	StoredAt time.Time
@@ -148,11 +149,11 @@ func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 	t.RecordStored(stored)
 }
 
-// RecordStored records m, giving it its family by bus.SubjectFamily, and reports whether it was
-// new: a message at or below the last sequence recorded is one the ordered ledger already holds,
-// and is recorded no second time.
+// RecordStored records m, giving it its family by eventline.SubjectFamily, and reports whether it
+// was new: a message at or below the last sequence recorded is one the ordered ledger already
+// holds, and is recorded no second time.
 func (t *OfferedTracker) RecordStored(m StoredMessage) bool {
-	m.Family = bus.SubjectFamily(m.Subject)
+	m.Family = eventline.SubjectFamily(m.Subject)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if m.StreamSeq <= t.lastSeq {

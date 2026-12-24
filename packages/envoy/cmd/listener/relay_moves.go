@@ -183,8 +183,9 @@ func (m *relayMoveMarks) departed(sessionID string) {
 // which a 200 leaves for the relay's first start to take, and which any other answer clears where
 // no relay took it and no later mark replaced it. subscribeHandler makes one for each registration
 // and settles it once, as it settles the registration's gap mark (registrationGap):
-// answerRegistration where it writes the 200, and the handler's deferred settle on every other
-// answer. From its making to its settle the registration is under way for the relay's start causes
+// answerRegistration where it writes the full path's 200, subscribeHandler itself where it writes
+// the unchanged path's 200, and the handler's deferred settle on every other answer. From its
+// making to its settle the registration is under way for the relay's start causes
 // (relayRegistrations).
 type registrationMove struct {
 	marks         *relayMoveMarks
@@ -196,11 +197,11 @@ type registrationMove struct {
 
 // registrationMove is the part of sessionID's registration in the session's machine mark, on the
 // marks of m's relay (sessionDelivery.moves), and the registration under way on its registrations
-// (sessionDelivery.registrations); a delivery with no relay keeps none.
+// (sessionDelivery.registrationsUnderWay); a delivery with no relay keeps none.
 func (m *sessionDelivery) registrationMove(sessionID string) *registrationMove {
 	r := &registrationMove{sessionID: sessionID}
 	if m != nil {
-		r.marks, r.registrations = m.moves, m.registrations
+		r.marks, r.registrations = m.moves, m.registrationsUnderWay
 	}
 	r.registrations.begin(sessionID)
 	return r
@@ -373,8 +374,6 @@ type bindEvidenceHolder struct {
 	bound bool
 	// latest is the evidence of the latest successful bind, nil before the first.
 	latest *bindEvidence
-	// metric is freshness metadata only; immutable bind evidence above never changes.
-	metric bindingMetricEvidence
 }
 
 // started records at, the time the server wrote on the stream info answer the listener read after
@@ -488,7 +487,6 @@ func (a *bindAcquisition) bound(own string) {
 	}
 	evidence := &bindEvidence{bindID: nuid.Next(), acquisition: a.ordinal, heldBefore: h.bound, holder: a.held, read: read, deliverSubject: own, processStart: h.processStart}
 	h.latest = evidence
-	h.metric.positive = h.metricNowLocked()
 	h.bound = true
 	h.acquiring = nil
 	h.mu.Unlock()

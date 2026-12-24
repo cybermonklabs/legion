@@ -21,12 +21,12 @@ import (
 // compare it. Their commands name the test with -run, so each writes its own file:
 // TestRecipientCountsEqualMainsOverOneThousandPublishes writes testdata/recipient-counts-at-main.json,
 // run at the baseline commit testdata/README.md names with the files it names copied in, since the
-// file holds main's counts; TestTheProjectWakeFixtureIsTheListenersEnvelope writes
-// packages/contracts/fixtures/legion-wake-envelopes.json, run at this tree, as the README beside
-// that file says; and TestTheListenerServesEverySeriesOfItsList writes testdata/served-series.txt
-// from what the listener serves now (go test -run '^TestTheListenerServesEverySeriesOfItsList$'
-// ./cmd/listener/ -update). Each README has its command.
-var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json, at the baseline commit testdata/README.md names, packages/contracts/fixtures/legion-wake-envelopes.json, as legion-wake-envelopes.README.md beside it says, or testdata/served-series.txt, from what the listener serves now")
+// file holds main's counts; TestTheListenerServesEverySeriesOfItsList writes
+// testdata/served-series.txt from what the listener serves now (go test -run
+// '^TestTheListenerServesEverySeriesOfItsList$' ./cmd/listener/ -update); and
+// TestTheTooLargeNoticeFixtureIsTheBuildersOwn writes packages/contracts/fixtures/relay-too-large-notice.json
+// at this tree, as its test's command says.
+var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json, at the baseline commit testdata/README.md names, testdata/served-series.txt, from what the listener serves now, or packages/contracts/fixtures/relay-too-large-notice.json at this tree")
 
 // recipientCountsAtMain holds the recipient counts the listener's main branch answered, at the
 // commit testdata/README.md names, for the publishes of recipientCountCases.

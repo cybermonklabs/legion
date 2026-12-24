@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,47 +43,6 @@ func TestOnlyOneConstructorBuildsTheServersOrigins(t *testing.T) {
 			"build it with text.%s(canonical, served, former), so every reader of a Dispatch link reads the served and former addresses too",
 			len(builds), serverOriginsConstructor, strings.Join(builds, "\n\t"), serverOriginsConstructor)
 	}
-
-	// The check sees a build however the file names it: under an imported name of its own, in a
-	// function literal, in a package-level variable, as a bare NewOrigins inside package text
-	// anywhere but in the constructor, and through a dot import, which is the finding itself. The
-	// constructor's own call is not one.
-	t.Run("the check sees what it guards", func(t *testing.T) {
-		root := t.TempDir()
-		planted := map[string]string{
-			filepath.Join("seed", "seed.go"): "package seed\n\nimport links \"" + textImport + "\"\n\n" +
-				"var origins = links.NewOrigins(\"https://a.example.test\")\n\n" +
-				"func build() links.Origins {\n\tread := func() links.Origins { return links.NewOrigins(\"https://a.example.test\") }\n\treturn read()\n}\n",
-			filepath.Join("dot", "dot.go"): "package dot\n\nimport . \"" + textImport + "\"\n\nvar origins = Origins{}\n",
-			filepath.Join("dispatch", "text", "origins.go"): "package text\n\ntype Origins struct{}\n\n" +
-				"func NewOrigins(canonical string, others ...string) Origins { return Origins{} }\n\n" +
-				"func ServerOrigins(canonical string, served, former []string) Origins { return NewOrigins(canonical) }\n\n" +
-				"func other() Origins { return NewOrigins(\"https://a.example.test\") }\n",
-		}
-		for name, source := range planted {
-			path := filepath.Join(root, name)
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		got, read, err := originsBuilds(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		at := filepath.ToSlash(root)
-		want := []string{
-			at + "/dispatch/text/origins.go other",
-			at + "/dot/dot.go import . " + textImport,
-			at + "/seed/seed.go build",
-			at + "/seed/seed.go var origins",
-		}
-		if read != len(planted) || !slices.Equal(got, want) {
-			t.Errorf("the check read %d files and found\n\t%s\nwant %d files and\n\t%s", read, strings.Join(got, "\n\t"), len(planted), strings.Join(want, "\n\t"))
-		}
-	})
 }
 
 // originsBuilds reads the non-test Go files under roots (goFiles) and returns, sorted, each

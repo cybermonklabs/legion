@@ -124,7 +124,7 @@ func TestWriteClaudeMCPConfig(t *testing.T) {
 //
 // No clock decides the row. The fifo carries a held reader (testfifo.Plant), so an open of it for
 // writing returns at once and is shown to that reader, and the write's answer is waited for with
-// no span of its own (testwait.Receive).
+// testwait.Receive.
 func TestWriteClaudeMCPConfigReplacesAFifoOrALinkAtItsPath(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -299,7 +299,8 @@ func TestClaudeLauncherLaunch(t *testing.T) {
 	host := Host{StateDir: t.TempDir(), Legion: "/opt/legion/legion"}
 	launcher := NewClaudeLauncher(testClaude)
 	spec.ResumeSessionFile = "/state/trees/x/.omp/session.jsonl"
-	if _, _, err := launcher.Launch(spec, host, "/state/p.md"); err == nil || !strings.Contains(err.Error(), "the role's backend changed") {
+	if _, _, err := launcher.Launch(spec, host, "/state/p.md"); err == nil || !strings.Contains(err.Error(), spec.ResumeSessionFile) ||
+		!strings.Contains(err.Error(), "not a Claude Code transcript under") {
 		t.Errorf("an Oh My Pi session: %v", err)
 	}
 	spec.ResumeSessionFile = ""

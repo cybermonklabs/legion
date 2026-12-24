@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -87,9 +86,9 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 // for one that is: an issue's document is 400 ARTIFACT_LINKED naming its issue, and a file of an
 // agent's conversation 400 ARTIFACT_AGENT_OWNED naming its session. documentOwnerFromRequest asks it
 // of the artifact it loads, and the subscriber lists and removals of the artifact they read
-// (pathDocument). Each of those reads answers a document hidden from its caller as one that does not
-// exist (withinSeenDocument), so an issue's key reaches no caller there that does not see the
-// issue's project.
+// (pathDocument). Every one of those routes is sightPath on the artifact, so the sight gate has held
+// its caller to the artifact's project before its handler runs (holdToSight), and an issue's key
+// reaches no caller there that does not see the issue's project.
 func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 	if artifact.IssueKey != nil {
 		return errorf(
@@ -120,10 +119,7 @@ func refuseNoProjectDocument(r *http.Request, artifact model.Artifact) error {
 func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.Project, error) {
 	var project model.Project
 	if err := q.QueryRow(ctx, `
-		select p.key, p.name, p.gated_steps, p.default_repo, p.proven_sessions, p.created_at,
-			`+deliveryrank.SettingColumn+`
-		from projects p`+deliveryrank.SettingJoin+`
-		where p.key = $1
+		select key, name, gated_steps, default_repo, proven_sessions, created_at from projects where key = $1
 	`, key).Scan(
 		&project.Key,
 		&project.Name,
@@ -131,7 +127,6 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 		&project.DefaultRepo,
 		&project.ProvenSessions,
 		&project.CreatedAt,
-		&project.RankOrder,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return model.Project{}, errorf(apicode.ProjectNotFound, "project not found")
@@ -270,13 +265,13 @@ func refuseMissingArtifact(err error) error {
 
 // refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
 // owner check will make (lockCommentOwner, requireOpenOwnerStatus). A comment that mentions
-// anyone resolves every mention against the Envoy listener before its transaction opens, and an
-// owner that does not exist - or, for a write a closed issue refuses, is already closed, or a
-// project document that is deleted - refuses the write whatever the listener says, so a request
-// that cannot be written costs no listener call at all; an upload to an issue is refused so
-// before its body is spooled (refuseUploadToAClosedIssue). The locked check still decides; this
-// one only spares the work, and takes no lock of its own so a write on a busy owner waits for
-// that lock once rather than twice.
+// anyone reads its owner's delivery routes before its transaction opens (resolveCommentDeliveries),
+// and an owner that does not exist - or, for a write a closed issue refuses, is already closed, or
+// a project document that is deleted - refuses the write whatever those reads say, so a request
+// that cannot be written makes none of them; an upload to an issue is refused so before its body
+// is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
+// the work, and takes no lock of its own so a write on a busy owner waits for that lock once
+// rather than twice.
 func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, write closedWrite) error {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return errorf(apicode.DatabaseUnavailable, "database unavailable")

@@ -37,7 +37,7 @@ import (
 // an authorization request one of them sends before then reaches no replica, and the hub refuses
 // its client at its own timeout. Right after Ready, 25 of 40 rigs had a member without it, for 1 to
 // 3 ms, so the wait reads each member's interest (testnats.Cluster.WithoutInterest).
-func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide decideFunc) *Service {
+func startReplica(t *testing.T, cluster *testnats.Cluster, keys testnats.CalloutKeys, services []config.NATSService, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	urls := cluster.URLs()
 	settings := serviceSettings(t, urls[0], keys)
@@ -157,7 +157,7 @@ type decisionLog struct {
 func newDecisionLog() *decisionLog { return &decisionLog{byName: map[string][]decided{}} }
 
 // wrap is decide, keeping each decision it admits.
-func (l *decisionLog) wrap(decide decideFunc) decideFunc {
+func (l *decisionLog) wrap(decide DecideFunc) DecideFunc {
 	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := decide(ctx, deps, services, req)
 		if err == nil {
@@ -174,23 +174,6 @@ func (l *decisionLog) count(name string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.byName[name])
-}
-
-// since is every decision admitting name past the first n.
-func (l *decisionLog) since(name string, n int) []decided {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.byName[name][n:])
-}
-
-// latest is the last decision admitting name, the zero decided when there is none.
-func (l *decisionLog) latest(name string) decided {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if decisions := l.byName[name]; len(decisions) > 0 {
-		return decisions[len(decisions)-1]
-	}
-	return decided{}
 }
 
 // after waits for a decision admitting name past the first n, and returns the latest.
@@ -211,11 +194,7 @@ func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPh
 		"the operator's user expires %s after its decision, past 10 minutes", d.Expires.Sub(d.done))
 }
 
-// The names a decision answers the operator, a listener and the probe with.
-var (
-	operatorName = "operator/" + operatorAccount
-	listenerName = "listener/example-hub"
-)
+var operatorName = "operator/" + operatorAccount
 
 // operatorRig is the clustered hub each phase's grant is exercised on: three members of
 // testnats.StartClusterWithCallout, one auth service replica deciding with Decide and keeping its
@@ -528,8 +507,6 @@ func succeeds(t *testing.T, nc *nats.Conn, subject string, body any) apiAnswer {
 	return answer
 }
 
-type streamRequester func(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error)
-
 // createsStream creates config's named stream with a raw create on subject, sent on nc until the
 // cluster answers it (testnats.SendCreate). A create can land while its reply is lost, and the
 // same create sent again is answered with the stream it made. Any refusal fails the test at once
@@ -539,15 +516,8 @@ type streamRequester func(t *testing.T, nc *nats.Conn, subject string, body any)
 // answer alone decides.
 func createsStream(t *testing.T, nc *nats.Conn, subject string, config map[string]any) {
 	t.Helper()
-	createsStreamWith(t, nc, subject, config, requestAnswer)
-}
-
-// createsStreamWith is createsStream with the request function the test uses. Its caller can make
-// a reply unavailable after the server created the stream, the loss the send again recovers.
-func createsStreamWith(t *testing.T, nc *nats.Conn, subject string, config map[string]any, ask streamRequester) {
-	t.Helper()
 	err := testnats.SendCreate(t, nc, subject, answerWait, []string{subject}, func() error {
-		answer, err := ask(t, nc, subject, config)
+		answer, err := requestAnswer(t, nc, subject, config)
 		if err != nil {
 			return err
 		}
@@ -701,19 +671,6 @@ func (k protectedKey) checkUnchanged(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// staticUserEntry is one nkey user of a lone server's configuration, holding exactly grant.
-func staticUserEntry(nkey string, grant natsgrant.Permissions) string {
-	quoted := func(subjects []string) string {
-		out := make([]string, len(subjects))
-		for index, subject := range subjects {
-			out[index] = fmt.Sprintf("%q", subject)
-		}
-		return strings.Join(out, ", ")
-	}
-	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }",
-		nkey, quoted(grant.Publish), quoted(grant.Subscribe))
-}
-
 // storedMessage is one message as the server stores it, read back with STREAM.MSG.GET.
 type storedMessage struct {
 	Subject string    `json:"subject"`
@@ -769,9 +726,6 @@ func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey strin
 		if !t.Failed() {
 			return
 		}
-		// A JetStream answer that names a stream missing which exists comes from a meta leader that
-		// has not applied the stream's assignment yet: each member's leader changes say whether one
-		// came during the test.
 		for i, server := range cluster.Servers {
 			for _, line := range strings.Split(server.Log(), "\n") {
 				if strings.Contains(line, "leader") {

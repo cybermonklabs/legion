@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -135,11 +136,51 @@ type requestRecord struct {
 	// refused for the rate, and no other line of the listener carries it.
 	charge  *senderCharge
 	refused *senderRefusal
-	// publication is the request's logical publish (bus.Publishes.BeginReadBack), handed to every
-	// native send of its envelope. published is set where the request first calls its producer's
-	// publish with its envelope (publishing), and only then does finishPublication count it.
-	publication *bus.LogicalPublish
-	published   bool
+	// roleSend is the line of the role send this request is, from the moment the publish route
+	// read a role's topic (enterRoleSend) until it is written, once, where the send entered: the
+	// role path (sendToRole), or the route's refusal before it (write). roleSendOwed says it is
+	// still to write.
+	roleSend     eventline.RoleSend
+	roleSendOwed bool
+}
+
+// enterRoleSend makes this request the role send to role on path by r's caller (roleSendCaller),
+// whose line is owed until writeRoleSend.
+func (rec *requestRecord) enterRoleSend(r *http.Request, dispatchPrincipal string, path eventline.RoleSendPath, role, sourceSession string) {
+	class, caller := roleSendCaller(r, dispatchPrincipal, sourceSession)
+	rec.roleSend, rec.roleSendOwed = eventline.NewRoleSend(path, role, class, caller), true
+}
+
+// writeRoleSend writes the role send's line where one is owed, once.
+func (rec *requestRecord) writeRoleSend() {
+	if rec.roleSendOwed {
+		rec.roleSendOwed = false
+		rec.roleSend.Write()
+	}
+}
+
+// roleSendCaller is the class and the caller of a role send r makes, as its credential proves
+// them: a Legion daemon's own broker token (daemonCaller) and any other broker token name their
+// session; a verified principal names itself, Dispatch's (dispatchPrincipal) as dispatch and any
+// other as a service. The shared token and every other credential prove no caller, so the caller
+// is sourceSession, the envelope's own unverified word for its sender.
+func roleSendCaller(r *http.Request, dispatchPrincipal, sourceSession string) (eventline.CallerClass, string) {
+	if caller, ok := brokerCaller(r); ok {
+		if daemonCaller(r) {
+			return eventline.CallerDaemon, caller.Session
+		}
+		return eventline.CallerSession, caller.Session
+	}
+	if principal := verifiedPrincipal(r); principal != "" {
+		if principal == dispatchPrincipal {
+			return eventline.CallerDispatch, principal
+		}
+		return eventline.CallerService, principal
+	}
+	if record := requestRecordOf(r); record != nil && record.credential == credentialSharedToken {
+		return eventline.CallerSharedToken, sourceSession
+	}
+	return eventline.CallerOther, sourceSession
 }
 
 type requestRecordKey struct{}
@@ -170,22 +211,6 @@ func beginMessageRoute(w http.ResponseWriter, r *http.Request, logger *logging.L
 		rec.start(r, logger, route)
 	}
 	return rec, w
-}
-
-// publishing marks that the request reached its producer's publish with its envelope: the send
-// or topic publish (publishHeld), a role forward (sendToRole), a hand-off's publish
-// (handOffForRequest) or a keep for a role's next holder (keepRoleSend, roleSend.noHolder). From
-// there the request counts its one logical publish, whether that publish stored anything, was
-// refused, sent nothing or went unanswered. A request a route answers before such a call, for its
-// method, its body or any refusal of its own, counts none.
-func (rec *requestRecord) publishing() { rec.published = true }
-
-// finishPublication counts the request's logical publish once, where it reached its producer's
-// publish (publishing). Each route defers it once it hands the request its publication.
-func (rec *requestRecord) finishPublication() {
-	if rec.published {
-		rec.publication.Finish()
-	}
 }
 
 // recordMessageRequests sees answers before the route is reached without reading the body.
@@ -378,8 +403,10 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 }
 
 // write emits the one line, INFO for a request this listener took and WARN for one it refused.
-// A repeat records the stored copy's event_id but names the sender who made this request.
+// A repeat records the stored copy's event_id but names the sender who made this request. A role
+// send's line still owed, one the route refused before its role path, is written first.
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
+	rec.writeRoleSend()
 	rec.logged = true
 	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession
 	if rec.item != nil {

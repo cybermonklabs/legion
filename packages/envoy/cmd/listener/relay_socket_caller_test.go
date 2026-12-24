@@ -174,9 +174,9 @@ func TestAFrameTheReplicaRefusesLeavesNothingOnItsPerson(t *testing.T) {
 // nothing. Control: release run as soon as the reader returns (read waiting for no pump); the
 // replica gives the socket's place back while the person's record still counts the frame, and the
 // row fails naming it.
+//
+//nolint:paralleltest // it requires the replica to keep the socket's place through a 1 s quiet window (testwait.Holds(time.Second)) after the client closes.
 func TestARelaySocketGivesItsPlaceBackOnlyAfterItsPumpsLastFrame(t *testing.T) {
-	// Not parallel: it requires the replica to keep the socket's place through a 1 s quiet window
-	// (testwait.Holds(time.Second)) after the client closes.
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session = "ses_edge_pump_last"
 	client, _ := rig.open(t, session)
@@ -223,7 +223,7 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 	// frame, so the frame rule passes them and only the receipt check (relayReceiptOf) keeps them
 	// from the client: without it the strays would be withheld by the frame rule whether or not
 	// their receipt named another session, and the control below could not fail.
-	strayHeader := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
+	strayHeader := natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for _, reply := range []string{
 		relayFrameReceipt(other),
 		bus.RelayReplyPrefix + "edge-rows.rows." + session,
@@ -234,7 +234,7 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 		}
 	}
 	own := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Data: []byte(`{"own":true}`),
-		Header: natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
+		Header: natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
 	if err := publisher.PublishMsg(own); err != nil {
 		t.Fatalf("publish the session's own frame: %v", err)
 	}

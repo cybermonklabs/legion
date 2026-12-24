@@ -32,18 +32,19 @@ import (
 const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
-// client's (Phase 5, connectListenerBus), an owning client's or, on an edge listener, the client
-// bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer connection's
-// (startSessionDelivery), each on a connection of its own and each ending the start when it fails.
-// wait is the credential wait of the whole start, counted from began, the first connect's first
-// try (options), and refusal the last refusal of the credential a connect is waiting out: nil
-// before the first refusal and from the moment that connect gets in (admitted), whatever the step
-// it belongs to does after. clock is the clock the start counts its bound by, and on which an edge
-// listener's read of the stream arms its deadline (edgeStreamPresent), and extra the options each
-// of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
-// of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
-// hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait
-// the start asks for, and the read's deadline.
+// client's (Phase 5, connectListenerBus), an owning client's or, on an edge or a host's listener,
+// the client bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer
+// connection's (startSessionDelivery), each on a connection of its own and each ending the start
+// when it fails. wait is the credential wait of the whole start, counted from began, the first
+// connect's first try (options), and refusal the last refusal of the credential a connect is
+// waiting out: nil before the first refusal and from the moment that connect gets in (admitted),
+// whatever the step it belongs to does after. clock is the clock the start counts its bound by, and
+// on which an edge or a host's listener's read of the stream arms its deadline
+// (streamReader.present), and extra the options each of its connects takes after its wait:
+// clock.Real and none in main's start (newNATSStart). A test of the start gives it a
+// clocktest.Fake and the environment its nkey seed is in (heldStart), and hands the same fake to
+// each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for, and
+// the read's deadline.
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once
@@ -131,11 +132,12 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 // openListenerBus is main's Phase 5 step, the start's first connect (connectListenerBus, its main
 // client named after instance), with the whole of its failure path: a start that failed writes the
 // line that ends it (startFailureLine, naming environment's credential when the start met a refusal
-// of it) to lines, and calls exit with 1. main passes the log package's logger and os.Exit, so the
-// line is the process's last, as log.Fatal wrote it, and the process ends 1 at it. A failed connect
-// leaves no connection to close: each of its tries closed its own client before it returned. The
-// error returns only when exit does, as a test's exit does, so a test runs the step's whole failure
-// on the start's held clock (heldStart) without ending its process.
+// of it) to lines, and calls exit with 1. main passes the log package's logger and exitListener,
+// so the line is the last the start writes, as log.Fatal wrote it, and the process ends 1 after it
+// at once. A failed connect leaves no connection to close: each
+// of its tries closed its own client before it returned. The error returns only when exit does, as
+// a test's exit does, so a test runs the step's whole failure on the start's held clock
+// (heldStart) without ending its process.
 func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
 	client, err := connectListenerBus(cfg, edge, instance, start)
 	if err != nil {

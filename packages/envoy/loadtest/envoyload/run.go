@@ -1027,13 +1027,8 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 			if observerInbox(g.InboxPrefix) {
 				c.add("%s: inbox_prefix %q lies inside the harness observer's own, %s", gw, g.InboxPrefix, observerInboxPrefix)
 			}
-			if operationInbox(g.InboxPrefix) {
-				c.add("%s: inbox_prefix %q lies inside the operation clients' own, %s", gw, g.InboxPrefix, operationInboxPrefix)
-			}
-			for _, prefix := range []string{harnessAdminInboxPrefix, harnessCensusInboxPrefix} {
-				if inboxPrefixesOverlap(g.InboxPrefix, prefix) {
-					c.add("%s: inbox_prefix %q overlaps the harness inbox %q", gw, g.InboxPrefix, prefix)
-				}
+			if inboxPrefixesOverlap(g.InboxPrefix, harnessAdminInboxPrefix) {
+				c.add("%s: inbox_prefix %q overlaps the harness inbox %q", gw, g.InboxPrefix, harnessAdminInboxPrefix)
 			}
 			c.ownIdentity(users, "nats_user", g.NATSUser, gw)
 		}

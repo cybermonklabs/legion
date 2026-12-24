@@ -38,7 +38,6 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 	const slug = "unseen"
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
-	// Rows of every other kind the census reads, so the census can pass only on agreement.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -55,14 +54,10 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 	drainBlockIndex(t, service, "the backfill's mark")
 	requireCensusReadsZero(t, database, "after this build drained the backfill's mark")
 
-	// This build serving alone: its tick reads no event, and it has joined the log.
 	if tick := awaitedBlockIndexTick(t, service); tick.AnotherBuild || tick.Events != 0 {
 		t.Fatalf("the tick with this build serving alone read %d event(s) and found another build %t, want neither", tick.Events, tick.AnotherBuild)
 	}
 
-	// A process of the release before joins and takes every period of the lease: it edits the
-	// document, creates one and creates an issue, and leaves, and no tick of this build runs
-	// meanwhile.
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 	added := moveLinkAsThePreviousRelease(t, database, service, document, slug)
@@ -75,7 +70,6 @@ func TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore(t *
 	}
 	previousLeaves()
 
-	// This build's next ticks, serving alone again.
 	tick := awaitedBlockIndexTick(t, service)
 	t.Logf("the first tick after the previous release left read %d event(s), marked %d document(s), indexed %d, another build %t",
 		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)
@@ -123,20 +117,15 @@ func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheSt
 	}
 	drainBlockIndex(t, seeder, "seed")
 	takeTheStoreOff(t, database)
-	// The seed stands for a build before this code, which keeps no event cursor: no build of this
-	// code has run on this database.
 	if _, err := database.Pool.Exec(ctx, `delete from block_index_event_cursors`); err != nil {
 		t.Fatalf("take the seed's event cursor off: %v", err)
 	}
 
-	// The roll: this build's process boots while the release before serves and holds the lease.
 	const firstBuild = "3333333333333333333333333333333333333333"
 	booted := blockIndexProcess(t, database, firstBuild)
 	registerProcess(t, database, firstBuild)
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 
-	// The backfill runs during the roll; the release before then edits the backfilled document
-	// and creates one.
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill the store: %v", err)
 	}
@@ -147,7 +136,6 @@ func TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheSt
 	}
 	previousLeaves()
 
-	// This build's first tick, after the release before has left, and its drain.
 	tick := awaitedBlockIndexTick(t, booted)
 	t.Logf("this build's first tick read %d event(s), marked %d document(s), indexed %d, another build %t",
 		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)

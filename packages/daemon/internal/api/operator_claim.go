@@ -57,7 +57,8 @@ type OperatorClaim struct {
 	// Pending is the task the claim holds, until the turn it started ends.
 	Pending *DeliveryView `json:"pending,omitempty"`
 	// SuspendedBy is who suspended the agent while its claim is suspended: operator, controller,
-	// daemon, exit, released (its idle pod was released), or unknown (a suspension recorded before
+	// daemon, exit, released (its idle pod was released), project_release (the project release
+	// stopped it, and the daemon's next boot starts it), or unknown (a suspension recorded before
 	// migration 0038), supervise.SuspendSource's values; absent otherwise. These routes are the one
 	// surface that serves it: a session parses every body it reads with the schema of its own
 	// contract, so a key an older contract does not know refuses the whole body at a plugin whose
@@ -329,7 +330,7 @@ const lookIDWithheld = "<look id withheld>"
 // id its delivery holds (supervise.Delivery.LookID) replaced by lookIDWithheld, and the id that
 // each look-id line of the text gives too (withheldLookIDLines). The second covers a look's task
 // whose delivery holds no look id, or another look's, while its text gives the look's id: a
-// delivery the release before wrote after a rollback (docs/kubernetes.md, "Rolling back the
+// delivery the release before wrote after a rollback (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the
 // release whose look report gives its look id"). A task that names no look has no such line and
 // stays as it is. The rest of the text stays, so an operator still reads which check, which look
 // and which wake the task is of.

@@ -3,6 +3,7 @@ package api
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -21,7 +22,7 @@ func TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	rows, err := database.Pool.Query(t.Context(), `
-		select a.label, `+approvalMoved+` as moved, `+approvalMovedTwoPaths+` as was
+		select a.label, `+inboxsql.ApprovalMoved+` as moved, `+approvalMovedTwoPaths+` as was
 		from (values
 			('SQL null', 'approval', null::jsonb),
 			('JSON null', 'approval', 'null'::jsonb),

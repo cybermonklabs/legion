@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // Requester sends one request of the JetStream API and returns its answer, as *nats.Conn's
@@ -25,29 +23,6 @@ import (
 // under its connection's inbox prefix (nats.CustomInboxPrefix).
 type Requester interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
-}
-
-// CountedIn is conn as the Requester Apply and Check send through, with each request they send
-// counted in bank (docs/architecture.md, "JetStream API requests"): a raw request of the caller
-// topology, counted at its send and its answer, whose returned error is one operation of that
-// caller. Each request goes through conn as it would uncounted. A nil bank counts nothing.
-func CountedIn(bank *bus.JetStreamAPIBank, conn Requester) Requester {
-	return counted{Requester: conn, bank: bank}
-}
-
-// counted is a Requester whose requests count in bank (CountedIn).
-type counted struct {
-	Requester
-	bank *bus.JetStreamAPIBank
-}
-
-// apiBankOf is the bank conn counts in: CountedIn's, and nil for any other Requester, which counts
-// nothing.
-func apiBankOf(conn Requester) *bus.JetStreamAPIBank {
-	if c, ok := conn.(counted); ok {
-		return c.bank
-	}
-	return nil
 }
 
 // jsAPI is the prefix of every JetStream API subject.
@@ -97,6 +72,65 @@ func isAPIError(err error, code uint16) bool {
 	return errors.As(err, &answer) && answer.ErrCode == code
 }
 
+// answerCode is the error code of the JetStream API answer err holds, wrapped or not, and 0 where
+// it holds none: what a line of the answer (eventline.APIErrorCode) carries.
+func answerCode(err error) int {
+	var answer *APIError
+	if errors.As(err, &answer) {
+		return int(answer.ErrCode)
+	}
+	return 0
+}
+
+// peerOfflineDescription is the description of nats-server v2.15.4's ErrCodeNoSuitablePeers
+// answer whose one reason is a peer offline (selectPeerError.Error,
+// server/jetstream_cluster.go:11076-11122).
+const peerOfflineDescription = "no suitable peers for placement, peer offline"
+
+// IsMomentary reports whether err is an answer that a later request can find changed, wrapped or
+// not, and where err joins errors, as Apply joins its refusals, whether each of them is. Three
+// are:
+//
+//   - ErrCodeNoSuitablePeers whose one reason is a peer offline. nats-server v2.15.4 gives it to a
+//     stream create, and to an update that raises a stream's replicas
+//     (server/jetstream_cluster.go:11982-11986), while the meta leader holds no statistics of a
+//     server it may place on, or while too few of those servers are online (selectPeerGroup,
+//     server/jetstream_cluster.go:11299-11303 and 11404-11414). A member resets its record of a
+//     peer to one with no statistics when it registers the first route of the peer's route pool,
+//     and holds it so until the peer's next STATSZ (addRoute, server/route.go:2397-2414).
+//   - ErrCodeTemporarilyUnavailable, which a member gives while the store it is asked about, the
+//     meta group's among them, has no leader, until the hub chooses one. A member that comes back
+//     after more than one election timeout calls an election as it comes back (runAsFollower and
+//     processVoteRequest, server/raft.go of v2.15.4).
+//   - An UnansweredRead, which the same election can leave.
+//
+// Every other reason of ErrCodeNoSuitablePeers, such as insufficient storage, a tag no server holds
+// or JetStream not enabled, is not momentary, and neither is any other error beside these answers.
+func IsMomentary(err error) bool {
+	for err != nil {
+		switch held := err.(type) {
+		case *UnansweredRead:
+			return true
+		case *APIError:
+			return held.ErrCode == ErrCodeTemporarilyUnavailable ||
+				held.ErrCode == ErrCodeNoSuitablePeers && held.Description == peerOfflineDescription
+		case interface{ Unwrap() []error }:
+			joined := held.Unwrap()
+			for _, each := range joined {
+				if !IsMomentary(each) {
+					return false
+				}
+			}
+			return len(joined) > 0
+		case interface{ Unwrap() error }:
+			err = held.Unwrap()
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
 // nats.go v1.55.0's jetstream client bounds each of its own (defaultAPITimeout,
 // jetstream/jetstream.go:461): a read whose answer is lost fails after it, though the caller's
@@ -111,19 +145,12 @@ const requestTimeout = 5 * time.Second
 // request sends body on subject through conn within ctx and decodes the answer into answer, unless
 // answer is nil. An answer that holds an error object returns it as an *APIError. Only ctx or a
 // closed connection ends a request that is never answered: envoy-infra topology's create or update
-// ends at the command's interrupt or SIGTERM. It is the one sender of Apply's and Check's
-// requests, so a Requester that counts (CountedIn) counts each at this send and its answer, and
-// what it returns as one operation.
-func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) (err error) {
-	bank := apiBankOf(conn)
-	defer func() { countOperation(bank, err) }()
-	attempt := bank.RawAttempt(bus.CallerTopology, subject)
+// ends at the command's interrupt or SIGTERM.
+func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
 	msg, err := conn.RequestWithContext(ctx, subject, body)
 	if err != nil {
-		attempt.Refused(err)
 		return err
 	}
-	attempt.Answered(msg.Data, msg.Header)
 	var failed struct {
 		Error *APIError `json:"error"`
 	}
@@ -142,47 +169,57 @@ func request(ctx context.Context, conn Requester, subject string, body []byte, a
 	return nil
 }
 
-// countOperation counts err, what request returned, as one operation of the caller topology in
-// bank: an *APIError a coded error by its error code, or by its status where it has none, any other
-// error a returned error, and none a success.
-func countOperation(bank *bus.JetStreamAPIBank, err error) {
-	var answer *APIError
-	switch {
-	case err == nil:
-		bank.OperationSucceeded(bus.CallerTopology, bus.OperationAPI)
-	case errors.As(err, &answer) && answer.ErrCode != 0:
-		bank.OperationCodedError(bus.CallerTopology, bus.OperationAPI, int(answer.ErrCode))
-	case answer != nil && answer.Code != 0:
-		bank.OperationCodedError(bus.CallerTopology, bus.OperationAPI, answer.Code)
-	default:
-		bank.OperationReturnedError(bus.CallerTopology, bus.OperationAPI)
-	}
-}
-
 // rawConfig is a stream's or a consumer's configuration as nats-server returns it: each JSON key
 // with its value, every key the server reports among them.
 type rawConfig map[string]json.RawMessage
 
+// UnansweredRead is a read that no member answered within requestTimeout while the caller's context
+// still lasted. During a meta leader election a member that still knows a leader leaves a read of a
+// stream it holds no assignment of to that leader, and answers ErrCodeTemporarilyUnavailable only
+// once it sees the group as leaderless (jsStreamInfoRequest and isLeaderless,
+// server/jetstream_api.go:2092-2098 and server/jetstream_cluster.go:1535-1551 of v2.15.4), so a
+// read that comes during the change can get no answer at all while a later one is answered.
+type UnansweredRead struct {
+	Err error
+}
+
+func (e *UnansweredRead) Error() string {
+	return fmt.Sprintf("no answer within %s: %v", requestTimeout, e.Err)
+}
+
+func (e *UnansweredRead) Unwrap() error { return e.Err }
+
+// errReadBound is the cause readConfig gives its own bound, which tells that bound's end from an
+// end of the caller's context.
+var errReadBound = errors.New("the read's bound passed")
+
 // readConfig reads the config object of the info answer on subject, a stream's or a consumer's,
 // bounded by requestTimeout within ctx, and reports false, with no error, where the answer is the
-// error code missing: a stream or a consumer the hub lacks.
-func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+// error code missing: a stream or a consumer the hub lacks. It also returns the answer's error
+// code, missing among them and 0 for an answer with none, which the caller's line of the answer
+// carries (eventline.APIErrorCode). A read that bound ends while ctx lasts returns an
+// UnansweredRead.
+func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, int, error) {
+	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
 	defer cancel()
 	var answer struct {
 		Config rawConfig `json:"config"`
 	}
-	err := request(ctx, conn, subject, nil, &answer)
-	if isAPIError(err, missing) {
-		return nil, false, nil
+	err := request(bounded, conn, subject, nil, &answer)
+	code := answerCode(err)
+	if code == int(missing) {
+		return nil, false, code, nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && context.Cause(bounded) == errReadBound {
+		return nil, false, code, &UnansweredRead{Err: err}
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, code, err
 	}
 	if answer.Config == nil {
-		return nil, false, fmt.Errorf("the answer on %s holds no config", subject)
+		return nil, false, code, fmt.Errorf("the answer on %s holds no config", subject)
 	}
-	return answer.Config, true, nil
+	return answer.Config, true, code, nil
 }
 
 // legacyConfig is held decoded as nats.go's legacy configuration type C, the type streamFields,

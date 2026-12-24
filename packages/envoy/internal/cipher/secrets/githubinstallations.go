@@ -398,7 +398,8 @@ type GitHubInstallations struct {
 // on, and none at all being refused (ErrMintNoInstallation). The release is GitHubApp.Mint's: for a
 // value-token profile, the one account's bare token; for every other, the JSON object of
 // installations, each the installation's id, token and expiry under the login as stored, with no
-// permissions and no repository selection, which no client of that release reads.
+// permissions and no repository selection, which no client of that release reads. Either form
+// names, by account, the stored installation_id of each token it hands over (Minted.Scopes).
 //
 // Each token is held to the profile's permissions before anything is handed over. One holding a
 // permission past the profile's, by name or by level, is refused (ErrMintStoredWider): no token
@@ -445,9 +446,9 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 		now = m.Now
 	}
 	served := make([]StoredInstallation, 0, len(scope.Accounts))
-	// accounts is the account of each token served, and leftOut what each one's cut left out.
 	var accounts []string
 	var leftOut map[string][]string
+	scopes := make(map[string]TokenScope, len(scope.Accounts))
 	var expires time.Time
 	for _, account := range scope.Accounts {
 		stored, held := parsed.GitHubInstallations.Installations[account]
@@ -479,16 +480,12 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 		}
 		served = append(served, stored)
 		accounts = append(accounts, account)
+		scopes[account] = TokenScope{Account: account, InstallationID: stored.InstallationID}
 	}
 	if len(served) == 0 {
-		// ErrMintNoInstallation's words, "has no installation on", are the ones a released client
-		// matches in the broker's answer (packages/daemon's appauth), as for a github-app secret.
 		return Minted{}, fmt.Errorf("%w: github installations %s has no installation on %s: its minter stored no token of it", ErrMintNoInstallation, req.named(), strings.Join(scope.Accounts, " or "))
 	}
 	if scope.Value == githubname.ValueToken && len(served) > 1 {
-		// requests' gitHubScope holds a value-token scope to one account, and the decoder holds
-		// each account to one entry, so no release reaches this; one built some other way is
-		// refused rather than handed one of several tokens.
 		return Minted{}, fmt.Errorf("%w: github installations %s: a bare token of %d accounts", ErrMintSeveralInstallations, req.named(), len(served))
 	}
 	if req.Check {
@@ -497,15 +494,14 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	slices.Sort(accounts)
 	accounts = slices.Compact(accounts)
 	if scope.Value == githubname.ValueToken {
-		return Minted{Value: served[0].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+		return Minted{Value: served[0].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Scopes: scopes}, nil
 	}
 	release := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(served))}
 	for _, stored := range served {
 		release.Installations[stored.Account] = githubMintedInstallation{InstallationID: stored.InstallationID, Token: stored.Token, ExpiresAt: stored.ExpiresAt}
 	}
-	// Marshalling a map of strings, numbers and times cannot fail.
 	encoded, _ := json.Marshal(release)
-	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut, Scopes: scopes}, nil
 }
 
 // repositoriesMismatch says how the repositories the token stored for account reaches differ from

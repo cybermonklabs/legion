@@ -60,7 +60,7 @@ func newWaitRigOn(t *testing.T, pool *pgxpool.Pool, role claim.Role) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: pool, now: waitMergedAt.Add(time.Minute)}
 	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil)
+		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
 }
@@ -298,7 +298,7 @@ func (r *waitRig) enteredVerifying(issue string, number int, merge, head string)
 // entryStands fails the test unless issue stands in verifying as an entry into it leaves it,
 // whatever testing writes it queued: the status testing on the record, no done written, the merge
 // snapshot on its row, the stored wait with the moment of the entry, one row for close-wait.md, one
-// read of its checks, one close-waits notice and no Dispatch message.
+// read of its checks, and no close-waits notice or Dispatch message.
 func (r *waitRig) entryStands(issue string, number int, merge, head string) {
 	r.t.Helper()
 	r.stands(issue, phase.Verifying, "testing")
@@ -320,8 +320,8 @@ func (r *waitRig) entryStands(issue string, number int, merge, head string) {
 			r.t.Fatalf("%s's %s rows = %d, want %d", issue, kind, got, want)
 		}
 	}
-	if got := noticesOfKind(r.t, r.pool, issue, "close-waits"); len(got) != 1 {
-		r.t.Fatalf("%s's close-waits notices = %+v, want one", issue, got)
+	if got := noticesOfKind(r.t, r.pool, issue, "close-waits"); len(got) != 0 {
+		r.t.Fatalf("%s's close-waits notices = %+v, want none on entry", issue, got)
 	}
 }
 
@@ -336,9 +336,9 @@ func recordMergeOf(issue record.Issue) recordMerge {
 }
 
 // A merge in merging writes no done while a check has no pass. The issue stands in verifying with
-// the status testing, on no slot, with its merge on its own row, one close-waits notice, its stored
-// wait and the one row that writes it to close-wait.md, and a read of its checks, and no message
-// on Dispatch. The read's answer of an after_merge check with no result keeps it there.
+// the status testing, on no slot, with its merge on its own row, its stored wait and the one row
+// that writes it to close-wait.md, and a read of its checks. The read's answer of an after_merge
+// check with no result keeps it there.
 func TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -371,14 +371,14 @@ func TestAMergeInRetroWaitsWhenTheIssueReachesMerging(t *testing.T) {
 	rig := newWaitRig(t, claim.RoleTester)
 	rig.seedRoot(phase.Retro, "retro")
 	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer)})
 	rig.mergeRoot()
 	rig.stands(waitRoot, phase.Retro, "retro")
 	if got := noticesOfKind(t, rig.pool, waitRoot, "pr-merged"); len(got) != 1 {
 		t.Fatalf("pr-merged notices = %+v, want one", got)
 	}
 
-	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: waitGeneration,
+	if result := rig.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, waitRoot, claim.RoleImplementer), Generation: waitGeneration,
 		Summary: "retro done", Commit: headOne}); result.Refusal != nil {
 		t.Fatalf("the retro's completion = %+v, want it taken", result.Refusal)
 	}
@@ -498,8 +498,8 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 }
 
 // A merge in merging with an issue beneath it in the workflow enters verifying: the issue beneath
-// is a term of what the close waits for (F01), named in the stored wait and in the close-waits
-// notice. The child's leave judges the root again, and the read it queues closes it.
+// is a term of what the close waits for. The child's leave judges the root again, and the read it
+// queues closes it.
 func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -509,9 +509,6 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	rig.enteredVerifying(waitRoot, waitRootNumber, waitRootMerge, headOne)
 	if stored := rig.stored(waitRoot); len(stored.Beneath) != 1 || stored.Beneath[0].Key != waitChild || stored.Beneath[0].Status != "in_progress" {
 		t.Fatalf("the stored wait's issues beneath = %+v, want %s in progress", stored.Beneath, waitChild)
-	}
-	if got := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); !strings.Contains(got[0].Reason, waitChild) {
-		t.Fatalf("the close-waits notice = %q, want it to name %s", got[0].Reason, waitChild)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
 	rig.stands(waitRoot, phase.Verifying, "testing")

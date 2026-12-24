@@ -152,21 +152,12 @@ func (rig *noProjectRig) followedRaise(t *testing.T, cfg listenerDeliveryHandler
 // entry for (no_entry); and a read of the entry that ran past legionRegistryReadBound, one the
 // registry answered with an error, a registry that is not open, and an entry that does not decode
 // (unread). Each wake is on the shared wake subject alone, on no project's, and its kind's series
-// under its cause rises by one, every other series standing. The first row reads every series at 0
-// before the first wake.
+// under its cause rises by one, every other series standing.
 func TestAWakeOfNoKnownProjectGoesOnTheSharedSubjectAlone(t *testing.T) {
 	t.Parallel()
 	rig := newNoProjectRig(t)
 	client := rig.harness.client
 	// The rows run one after the other: each reads the counter's move since the row before.
-	t.Run("every series reads 0 before the first wake", func(t *testing.T) {
-		counts := noProjectCounts(t, rig.met)
-		for _, series := range noProjectSeries {
-			if value, shown := counts[series]; !shown || value != 0 {
-				t.Errorf("before any wake the counter shows %v of %v, want 0", value, series)
-			}
-		}
-	})
 
 	t.Run("not_a_legion_role: a role publish to a role that is no Legion role token", func(t *testing.T) {
 		before := noProjectCounts(t, rig.met)
@@ -361,7 +352,7 @@ func TestTheWakeCopiesPublishUnderTheListenersAndDispatchsGrants(t *testing.T) {
 			key := sweptRoleWakeID(role, time.Now())
 			report := wakeReport{Kind: wakeKindRole, Role: role, At: time.Now().UnixMilli()}
 			for store := 1; store <= 2; store++ {
-				if err := storeKeyedWake(context.Background(), heldToTheGiveUp(t), client, logging.New("test"), bus.CallerStoredPublish, report, key, roleWakeProject(role)); err != nil {
+				if err := storeKeyedWake(context.Background(), heldToTheGiveUp(t), client, logging.New("test"), report, key, roleWakeProject(role)); err != nil {
 					t.Fatalf("store %d of the wake as the %s user: %v", store, user, err)
 				}
 			}

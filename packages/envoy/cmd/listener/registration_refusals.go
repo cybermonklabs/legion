@@ -23,9 +23,12 @@ type registrationRefusal string
 
 // The causes of a refused registration, one for each refusal site of the route, in the order the
 // route reaches them: the startup gate, the API auth middleware (apiAuth), subscribeHandler and
-// its body read, the edge's hold of its topics and release of its roles, the session consumer's
-// call (sessionDelivery.consumerFor), the registration's store work (registerSession,
-// registerPass) and the known-session record's write (answerRegistration).
+// its body read, the edge's hold of its topics and release of its roles, and the private rule's
+// on a listener that is not an edge with its repair of a refused registration's stored interests
+// (dropRefusedStored), the unchanged path's wait for the session's lock and its entry write
+// (listenerDeps.registerUnchanged), the session consumer's call (sessionDelivery.consumerFor), the
+// registration's store work (registerSession, registerPass) and the known-session record's write
+// (answerRegistration).
 const (
 	refusedNotReady                  registrationRefusal = "not_ready"
 	refusedHostNotAllowed            registrationRefusal = "host_not_allowed"
@@ -40,23 +43,28 @@ const (
 	refusedTokenRefused              registrationRefusal = "token_refused"
 	refusedMembershipHeld            registrationRefusal = "membership_held"
 	refusedMembershipLapsed          registrationRefusal = "membership_lapsed"
+	refusedDelegationOnly            registrationRefusal = "delegation_only"
 	refusedTokenNotAdmitted          registrationRefusal = edgeTokenNotAdmitted
 	refusedEdgeCredential            registrationRefusal = "edge_credential_refused"
 	refusedIdentityIssuerUnavailable registrationRefusal = "identity_issuer_unavailable"
 	refusedIdentityToken             registrationRefusal = "identity_token_refused"
+	refusedBrokerTokenRequired       registrationRefusal = "broker_token_required"
 	refusedUnauthorized              registrationRefusal = "unauthorized"
 	refusedMethod                    registrationRefusal = "method"
 	refusedBodyTooLarge              registrationRefusal = "body_too_large"
 	refusedInvalidJSON               registrationRefusal = "invalid_json"
 	refusedSessionIDMissing          registrationRefusal = "session_id_missing"
+	refusedSessionIDReserved         registrationRefusal = "session_id_reserved"
 	refusedSessionNotBound           registrationRefusal = "session_not_bound"
 	refusedPort                      registrationRefusal = "port"
 	refusedTopicNotInProject         registrationRefusal = edgeTopicNotInProject
 	refusedRepositoryNotInProject    registrationRefusal = edgeRepositoryNotInProject
 	refusedRepositoriesUnknown       registrationRefusal = edgeRepositoriesUnknown
+	refusedPrivateProjectsUnknown    registrationRefusal = privateProjectsUnknown
 	refusedKnownRecordUnreadable     registrationRefusal = "known_record_unreadable"
 	refusedEdgeBusUnavailable        registrationRefusal = "edge_bus_unavailable"
 	refusedEdgeReleaseFailed         registrationRefusal = "edge_release_failed"
+	refusedRegistrationRepairFailed  registrationRefusal = registrationRepairFailed
 	// The six a delivery refusal names (deliveryRefusal.Reason), the reasons its answer has
 	// carried since before this counter: short and machine-readable, which a plugin reads.
 	//
@@ -102,23 +110,28 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedTokenRefused,
 	refusedMembershipHeld,
 	refusedMembershipLapsed,
+	refusedDelegationOnly,
 	refusedTokenNotAdmitted,
 	refusedEdgeCredential,
 	refusedIdentityIssuerUnavailable,
 	refusedIdentityToken,
+	refusedBrokerTokenRequired,
 	refusedUnauthorized,
 	refusedMethod,
 	refusedBodyTooLarge,
 	refusedInvalidJSON,
 	refusedSessionIDMissing,
+	refusedSessionIDReserved,
 	refusedSessionNotBound,
 	refusedPort,
 	refusedTopicNotInProject,
 	refusedRepositoryNotInProject,
 	refusedRepositoriesUnknown,
+	refusedPrivateProjectsUnknown,
 	refusedKnownRecordUnreadable,
 	refusedEdgeBusUnavailable,
 	refusedEdgeReleaseFailed,
+	refusedRegistrationRepairFailed,
 	refusedNotRequested,
 	refusedInvalidSessionID,
 	refusedConsumerError,
@@ -135,12 +148,25 @@ var registrationRefusalCauses = []registrationRefusal{
 // faultOnlyRefusals are the causes no listener process makes without a fault of its store, its
 // connection or its start: a broker token presented before the spent-proof bucket opens (main
 // opens the bucket before the /v1 gate, which answers first), an edge release the bus did not
-// answer, a listener without its session-consumer connection (whose start ends), a stream at its
-// consumer cap (which a shared listener's start raises), and the store failures of the
-// registration's own writes. The docs mark each "fault-only".
+// answer, a listener that is not an edge holding no list of private projects it may act on, a
+// refused registration's repair of the session's stored interests that failed, a listener without
+// its session-consumer connection (whose start ends), a stream at its consumer cap (which a shared
+// listener's start raises), and the store failures of the registration's own writes. The docs mark
+// each "fault-only".
+//
+// A listener holds a list of private projects from before its /v1 gate opens (main reads it
+// first): a missing or unsynced bucket before its first synced listing is a list naming none, a
+// static NATS user reads none, and every other listener's grant reads the bucket. It holds none
+// only after reads that failed, or after the bucket or its completion marker, which Dispatch's
+// writer never deletes, went missing after a synced listing. The repair fails only where a store
+// read or write fails, a filter write waits past its budget for a session lock another call holds,
+// or the grant denies a filter update, which the grant of every listener that reads the private
+// projects allows.
 var faultOnlyRefusals = []registrationRefusal{
 	refusedTokensOpening,
+	refusedPrivateProjectsUnknown,
 	refusedEdgeBusUnavailable,
+	refusedRegistrationRepairFailed,
 	refusedConsumerError,
 	refusedConsumerLimit,
 	refusedRegistryUnavailable,

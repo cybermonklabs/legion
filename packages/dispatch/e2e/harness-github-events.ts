@@ -86,3 +86,28 @@ export function listenerBinary(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 if (githubEventsRun) listenerBinary();
+
+/** `DISPATCH_E2E_GITHUB_BODIES=1` has an events run's listener carry GitHub's body on each non-CI
+ *  envelope (`ENVOY_GITHUB_BODIES=on`, set by `e2e/run-github-listener.sh`), for the rows of
+ *  `e2e/github-bodies.multiprocess.e2e.ts`: with it they hold each envelope to its body, and
+ *  without it to none. Unset or empty leaves the bodies off. Any other value is refused, and so is
+ *  1 outside an events run, which starts no listener to turn them on. */
+export const githubBodiesVariable = "DISPATCH_E2E_GITHUB_BODIES";
+
+function resolveGithubBodies(): boolean {
+  const requested = process.env[githubBodiesVariable];
+  if (requested === undefined || requested === "") return false;
+  if (requested !== "1") {
+    throw new Error(
+      `${githubBodiesVariable} must be "1" or unset, not ${JSON.stringify(requested)}`
+    );
+  }
+  if (!githubEventsRun) {
+    throw new Error(
+      `${githubBodiesVariable}=1 needs ${githubEventsVariable}=1, which starts the listener it turns on`
+    );
+  }
+  return true;
+}
+
+export const githubBodiesRun = resolveGithubBodies();

@@ -16,6 +16,8 @@ import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
+import { showReferenceEllipsis } from "./reference-punctuation";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
   buildDispatchReference,
@@ -73,8 +75,7 @@ export interface ReferenceAnchor {
    *  under a mark inside the anchor (`collectReferenceAnchors`); none where the anchor's words
    *  held no mark. */
   readonly marked: readonly WordStretch[];
-  /** Whether the anchor keeps the words the paint drew, with their formatting and search marks,
-   *  so the portal draws none of them: words formatted in part (`portalHost`). */
+  /** Whether the anchor keeps its authored words, formatting and search marks (`portalHost`). */
   readonly wordsKept: boolean;
 }
 
@@ -131,7 +132,10 @@ export interface ReferenceLinking {
  * version the server does not serve) is dropped, leaving the title alone, so a stale or
  * hand-written reference never shows a broken-image glyph. When its element (`anchor`) is a
  * link, its href follows `useReferenceHref`, which a pinned block of a spec resolves only once
- * its issue's summary is read. */
+ * its issue's summary is read. Where its drawn words end in "…" - a title cut to fit, as a long
+ * question's is - and the text right after it starts with a full stop, the sentence draws one
+ * stop, the "…": the "." is taken out of that text while the words end so, and put back once
+ * they no longer do. */
 export function RefLink({
   address,
   anchor,
@@ -152,11 +156,10 @@ export function RefLink({
   /** The words the anchor showed as the paint drew it: the reference as the author wrote it, or
    *  a Markdown link's own text. */
   text: string;
-  /** Whether the anchor keeps the words the paint drew (`ReferenceAnchor.wordsKept`), so this
-   *  draws none of them, only a picture's thumbnail before them; false by default. Only words
-   *  formatted in part are kept, and they read as `words`, so no name is drawn beside them. */
+  /** Whether the paint owns the link's words, so the portal adds only decorations before them. */
   wordsKept?: boolean;
 }): ReactNode {
+  const held = useContext(ReferenceReadsHeld);
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture, status, title } = target;
   // Worded links keep their author's words and make no citation reads. A block of a deleted
@@ -181,9 +184,6 @@ export function RefLink({
     }
     return unlinkMissingReference(anchor);
   }, [anchor, missing]);
-  // The address that failed, not a flag: a plain reference names the latest version, so a version
-  // uploaded since gets its own load instead of inheriting the last one's failure.
-  const [failedPicture, setFailedPicture] = useState<string>();
   // Until the target answers, for an issue the reader cannot read, for a target that does not
   // exist and for a link whose words its author wrote, the words the author wrote stand. An
   // issue is the issue's own address or a tab of its page (`issueOfRoute`); a link to it whose
@@ -204,11 +204,30 @@ export function RefLink({
           label: reads === "words" ? undefined : issueReferenceName(issueKey, status, title),
           status,
         };
+  const drawnText =
+    reads === "words" || missing
+      ? text
+      : reads === "mention"
+        ? mentionDrawn({ known, title: label.text }, shortForm(route))
+        : issueKey !== undefined
+          ? (issue?.key ?? text)
+          : (label.text ?? text);
+  const endsInEllipsis = (drawnText ?? text).endsWith("…");
+  useLayoutEffect(() => {
+    if (anchor === undefined || !endsInEllipsis) return;
+    return () => showReferenceEllipsis(anchor, false);
+  }, [anchor, endsInEllipsis]);
+  useLayoutEffect(() => {
+    if (anchor !== undefined && endsInEllipsis) showReferenceEllipsis(anchor, true);
+  });
+  // The address that failed, not a flag: a plain reference names the latest version, so a version
+  // uploaded since gets its own load instead of inheriting the last one's failure.
+  const [failedPicture, setFailedPicture] = useState<string>();
   const named =
     reads === "words" || missing
       ? undefined
       : reads === "mention"
-        ? mentionDrawn({ known, title: label.text }, shortForm(route))
+        ? drawnText
         : issueKey !== undefined
           ? issue?.key
           : label.text === undefined
@@ -224,7 +243,7 @@ export function RefLink({
   }, [anchor, issueLabel]);
   return (
     <>
-      {picture === undefined || picture === failedPicture ? null : (
+      {held || picture === undefined || picture === failedPicture ? null : (
         <>
           <img
             alt=""
@@ -700,18 +719,14 @@ function anchorFormatting(anchor: HTMLAnchorElement, root: HTMLElement): WordsFo
 }
 
 /**
- * Where the `RefLink` portal of the reference whose link is `link` draws, and whether the words
- * the paint drew stay (`ReferenceAnchor.host`, `ReferenceAnchor.wordsKept`). Proof's schema draws
- * emphasis, strong, strikethrough and code inside a link, so `link` holds all of its words with
- * their formatting. Words that are plain, or all under one formatting (each formatting element
- * the one child of the one around it), are what the portal draws - the words while the target
- * loads, or the name drawn in their place - so the innermost formatting is emptied for it, and a
- * name keeps the formatting the words had. Words formatted in part are their author's
- * (`referenceReading`), so no name is drawn in their place: they stay as the paint drew them, each
- * formatting and search mark over its own words, and the portal draws into an empty span that
- * opens `link`, which puts a picture's thumbnail before the words.
+ * The portal owns replaceable names. It draws into the deepest shared formatting so a resolved
+ * name keeps the formatting its source had. Authored words stay in their original nodes:
+ * an empty opening span hosts decorations without disturbing their formatting or selection.
  */
-function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean } {
+function portalHost(
+  link: HTMLElement,
+  keepWords: boolean
+): { host: HTMLElement; wordsKept: boolean } {
   let reached = link;
   while (reached.childNodes.length === 1) {
     const only = reached.firstChild;
@@ -720,12 +735,13 @@ function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean 
     }
     reached = only;
   }
-  if (reached.querySelector(WORD_FORMATTING_OR_CODE) === null) {
+  const mixed = reached.querySelector(WORD_FORMATTING_OR_CODE) !== null;
+  if (!keepWords && !mixed) {
     reached.replaceChildren();
     return { host: reached, wordsKept: false };
   }
   const opening = document.createElement("span");
-  link.prepend(opening);
+  (mixed ? link : reached).prepend(opening);
   return { host: opening, wordsKept: true };
 }
 
@@ -756,9 +772,7 @@ function portalHost(link: HTMLElement): { host: HTMLElement; wordsKept: boolean 
  *
  * Before it empties an anchor's words for the portal, it notes which of them a search mark inside
  * it covers (`ReferenceAnchor.marked`, `markedStretches`), so `RefLink` can draw the server's
- * marks again wherever it draws those words. An anchor that becomes its words, and one whose
- * words are formatted in part and stay as the paint drew them (`portalHost`), keep their own
- * nodes, and with them the marks inside them.
+ * marks again wherever it draws those words. Authored words keep their original nodes and marks.
  *
  * `@legion/proof-editor`'s Markdown link serializer sanitizes a `dispatch://` href to `""`
  * (Milkdown's link sanitizer only allows http/https/mailto/tel/ftp — a document strangers can
@@ -844,7 +858,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       anchor.setAttribute("href", path);
       anchor.setAttribute("data-dispatch-ref", reference);
     }
-    const { host, wordsKept } = portalHost(link);
+    const { host, wordsKept } = portalHost(link, reads === "words");
     targets.push({
       address: bare === null || bare === "address",
       anchor: link,

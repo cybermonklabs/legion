@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -11,7 +11,8 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { AddressRedirect, usePageAddress } from "../../lib/page-address";
+import { pressNow } from "../../lib/first-load";
+import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
   surfaceMutedStrongBg,
   textMutedOnCanvas,
@@ -27,7 +28,9 @@ import {
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
-import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildProjectPath, type ProjectTab, parseProjectPath } from "../refs/page-routes";
+import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -35,13 +38,15 @@ import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { IssuesTable } from "./IssuesTable";
-
-type ProjectTab = "architecture" | "issues" | "documents";
+import { ProjectDeliveryTab } from "./ProjectDeliveryTab";
+import { ProjectPipelineTab } from "./ProjectPipelineTab";
 
 const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: "Architecture" };
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
+  { id: "delivery", label: "Delivery" },
+  { id: "pipeline", label: "Pipeline" },
 ];
 
 type IssueView = "list" | "board";
@@ -63,6 +68,14 @@ export function ProjectPage(): ReactNode {
     (stored) => (stored === "board" ? "board" : "list"),
     (view) => view
   );
+  // The press that opened the Board from the List, if one did: the Board's first load starts at
+  // it, as it moved the view and not the address (`IssueBoard`). Every other pick clears it, so a
+  // Board that a preference set in another browser tab opens takes no earlier press.
+  const [boardPress, setBoardPress] = useState<number | undefined>(undefined);
+  const pickView = (view: IssueView) => {
+    setBoardPress(view === "board" && issueView !== "board" ? pressNow() : undefined);
+    setIssueView(view);
+  };
   const [showEdges, setShowEdges] = useUserPreference(
     "project.board-edges",
     (stored) => stored === "shown",
@@ -89,6 +102,20 @@ export function ProjectPage(): ReactNode {
     enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
+  // The Architecture view draws Markdown on its first screen where the address names a component,
+  // or one of its lists other than `no-work`, which draws none unless a component is named too
+  // (`ArchitecturePage`). Its engine load starts here rather than in that page, which mounts only
+  // once the sources read above answers: here it starts with this page's first reads, from the
+  // project's own chunk, so neither the bare project page nor any other page's first load
+  // carries it.
+  const params = useAddressParams();
+  const view = params.get("view");
+  const architectureMarkdown =
+    route?.kind === "architecture" &&
+    (!!params.get(ARCHITECTURE_COMPONENT_PARAM) || (!!view && view !== "no-work"));
+  useEffect(() => {
+    if (architectureMarkdown) void warmMarkdownRenderer().catch(() => undefined);
+  }, [architectureMarkdown]);
   useKeymapScope("project");
   useKeymap("project", [
     {
@@ -97,7 +124,7 @@ export function ProjectPage(): ReactNode {
       id: "toggle-view",
       keys: "v",
       label: "Toggle List / Board",
-      run: () => setIssueView(issueView === "list" ? "board" : "list"),
+      run: () => pickView(issueView === "list" ? "board" : "list"),
       when: () => route?.kind === "issues",
     },
   ]);
@@ -233,7 +260,7 @@ export function ProjectPage(): ReactNode {
                     issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
                   } ${textSecondaryOnCanvas}`}
                   key={view}
-                  onClick={() => setIssueView(view)}
+                  onClick={() => pickView(view)}
                   type="button"
                 >
                   {view === "list" ? "List" : "Board"}
@@ -249,7 +276,7 @@ export function ProjectPage(): ReactNode {
                 onClick={() => setShowEdges(!showEdges)}
                 type="button"
               >
-                {showEdges ? "Hide Icebox & Done" : "Show Icebox & Done"}
+                {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
               </button>
             ) : null}
             {issueView === "board" ? (
@@ -297,6 +324,7 @@ export function ProjectPage(): ReactNode {
             <IssueBoard
               key={route.project}
               lanes={lanes}
+              openedBy={boardPress}
               project={route.project}
               showEdges={showEdges}
             />
@@ -311,6 +339,28 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "documents" ? <DocumentList project={route.project} /> : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "delivery"}
+        aria-labelledby="project-delivery-tab"
+        className="mt-3"
+        hidden={activeTab !== "delivery"}
+        id="project-delivery-panel"
+        role="tabpanel"
+      >
+        {activeTab === "delivery" ? (
+          <ProjectDeliveryTab key={route.project} project={route.project} />
+        ) : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "pipeline"}
+        aria-labelledby="project-pipeline-tab"
+        className="mt-3"
+        hidden={activeTab !== "pipeline"}
+        id="project-pipeline-panel"
+        role="tabpanel"
+      >
+        {activeTab === "pipeline" ? <ProjectPipelineTab project={route.project} /> : null}
       </div>
     </section>
   );

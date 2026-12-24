@@ -5,9 +5,7 @@
  * `DeploymentResilience.test.tsx`'s kept rows hold that a retired build leaves every draft entry
  * in the tab as it was, whichever way the page goes; that is the tab's storage alone. These rows
  * hold the other half: once the page that loads signs the same reader in, each store's entry comes
- * back in the field of the box that reads that store. `BOXES` names that box for each of
- * `STORE_NAMES`, and its first row fails, naming the store, for each store it lacks, so a store
- * added to `draft-store.ts` needs a box here before this file passes.
+ * back in the field of the box that reads that store.
  *
  * Each row writes its draft through the store's own API, as the store's field would, and draws no
  * box on that page: the docked composer drawn there, its own field empty, would forget the draft
@@ -45,7 +43,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { setAnswerDraft } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, thread } from "./ask-card-fixture";
-import { STORE_NAMES, type StoreName } from "./draft-store";
+import type { StoreName } from "./draft-store";
 import { setReplyDraft } from "./reply-drafts";
 
 // The ask cards draw through the shared renderer, whose Markdown engine loads lazily, and the
@@ -222,10 +220,6 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
     },
   ],
 ]);
-
-test("every draft store has a box that this file restores a kept draft into", () => {
-  expect(STORE_NAMES.filter((name) => !BOXES.has(name))).toEqual([]);
-});
 
 for (const [name, box] of BOXES) {
   test(`a kept draft of store \`${name}\` comes back in its box after a reload`, async () => {

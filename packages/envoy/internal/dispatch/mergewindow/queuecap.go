@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // QueueCaps is each repository's queue cap, by the repository's name as the window's repository
@@ -19,6 +22,22 @@ type QueueCaps map[string]int
 // repos and named once, and each cap a whole number of at least 1. A blank raw names no cap. Any
 // other entry is refused, naming it.
 func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
+	return parseQueueCaps(raw, repos, true)
+}
+
+// CheckQueueCaps refuses the caps' setting, raw, where ParseQueueCaps refuses it whatever the
+// window's repository list: an entry that is not owner/name=<cap>, a cap that is not a whole
+// number of at least 1, an entry whose repository is not a GitHub owner/name (conflicts.CheckRepo,
+// which every repository of the list passes), or a repository named twice. It holds no entry to a
+// repository list, for a caller whose list was itself refused.
+func CheckQueueCaps(raw string) error {
+	_, err := parseQueueCaps(raw, nil, false)
+	return err
+}
+
+// parseQueueCaps is ParseQueueCaps, holding each entry's repository to be one of repos only where
+// listed is true, and to be a GitHub owner/name, as each of repos is, where it is false.
+func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
@@ -34,7 +53,9 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 		switch {
 		case err != nil || limit < 1:
 			return nil, fmt.Errorf("entry %q: the cap must be a whole number of at least 1", entry)
-		case !slices.Contains(repos, repo):
+		case !listed && conflicts.CheckRepo(repo) != nil:
+			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
+		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
 		}
 		if _, named := caps[repo]; named {
@@ -45,11 +66,11 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	return caps, nil
 }
 
-// Apply is s with its repository's cap only while its required checks name CheckRunName. It is
+// Apply is s with its repository's cap only while its required checks name merge-window. It is
 // the one place a cap enters a snapshot, so the evaluator and tail removal read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	s.QueueCap = 0
-	if slices.Contains(s.RequiredChecks, CheckRunName) {
+	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) {
 		s.QueueCap = caps[s.Repo]
 	}
 	return s
@@ -84,7 +105,7 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			return capCandidate{}, false
 		case Free:
 			c.subjects = append(c.subjects, h.members[m])
-			c.ready = c.ready || w.readiness[h.members[m]].Ready
+			c.ready = c.ready || w.rankReady(h.members[m])
 		}
 	}
 	for _, i := range c.subjects {
@@ -93,15 +114,16 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 				c.below = append(c.below, x)
 			}
 		}
-		if c.ready && !w.readiness[i].Ready {
+		ready := w.rankReady(i)
+		if c.ready && !ready {
 			continue
 		}
-		for _, s := range w.sources[i] {
+		for _, s := range w.sources[i].holds {
 			if !slices.Contains(c.sources, s) {
 				c.sources = append(c.sources, s)
 			}
 		}
-		if since := w.readiness[i].Since; !since.IsZero() && (c.since.IsZero() || since.Before(c.since)) {
+		if since := w.readiness[i].Since; ready && !since.IsZero() && (c.since.IsZero() || since.Before(c.since)) {
 			c.since = since
 		}
 	}
@@ -262,7 +284,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: []string{w.s.QueueUnread}}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	blocked := w.blocked(candidates, freed)
 	needed := 0
@@ -330,7 +352,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		var f facts
 		w.addUnreadRanks(&f, c.sources)
 		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
-		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f, "; ")+" not read")
+		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f.names, "; ")+" not read")
 	}
 	return admissions
 }
@@ -418,9 +440,13 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 // capOrder is candidates in the order the cap gives them places. A candidate comes after every
 // candidate that holds a layer below it (capCandidate.below), since a layer enters only after the
 // layers below it; among the others, ready ones come first; among those, a candidate comes before
-// every candidate whose effective rank its own is above (ranksAbove), and among those no candidate
-// is above, the one that became ready first comes first (readyBefore). Two projects' issues at one
-// priority have no order of rank, so readiness orders them.
+// every candidate whose rank its own is above by the total order (ranksAbove with CompareRank),
+// and among those no candidate is above, the one that became ready first comes first
+// (readyBefore). The rank is the one delivery order across every project, with no priority: board
+// rank as bytes, then creation time, then key (CompareRank), with each unfinished start
+// prerequisite at least as high as each issue it blocks, and a stack's lower layer at its ready
+// upper layer's rank where that is higher. Two different issues always have an order, so
+// readiness orders only candidates whose highest ranks are of one issue, or of no issue.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	left := slices.Clone(candidates)
 	order := make([]capCandidate, 0, len(left))
@@ -440,7 +466,7 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
 		next := -1
 		for k, c := range eligible {
-			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources) }) {
+			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources, CompareRank) }) {
 				continue
 			}
 			if next < 0 || readyBefore(c, eligible[next]) {

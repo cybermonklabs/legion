@@ -132,12 +132,11 @@ func confStrings(t *testing.T, v any) []string {
 // TestTheAuthorizationFileGivesEachUserItsGrant: the files WriteAuthDir writes, included in the
 // server config RenderServerConfig renders, parse with nats-server's own parser into each
 // account's users, each with its password and exactly its grant: in ENVOY each measured
-// generation's user and each session's, and the harness's, which reads the census bucket and
-// writes none of it; harness-audit in AUDIT, harness-sys in SYS and harness-nojs in NOJS. Each
-// generation has a user of its own, the listener's two holding one grant and the edge's two each
-// its fresh machine's, under that machine's inbox prefix. A spec no server should take is refused
-// with nothing written, and each refusal maker narrows only the user it names, only by a subject
-// that user was granted.
+// generation's user, each session's and harness-admin; harness-audit in AUDIT, harness-sys in SYS
+// and harness-nojs in NOJS. Each generation has a user of its own, the listener's two holding one
+// grant and the edge's two each its fresh machine's, under that machine's inbox prefix. A spec no
+// server should take is refused with nothing written, and each refusal maker narrows only the user
+// it names, only by a subject that user was granted.
 func TestTheAuthorizationFileGivesEachUserItsGrant(t *testing.T) {
 	t.Parallel()
 	spec := authTestSpec(t)
@@ -161,7 +160,7 @@ func TestTheAuthorizationFileGivesEachUserItsGrant(t *testing.T) {
 
 	// A row for each account: exactly its users, each with its password and its grant.
 	for account, want := range map[string][]string{
-		AccountENVOY: {authListenerG0, authListenerG1, authEdgeG0, authEdgeG1, authDispatchG0, authSessionA, authSessionB, HarnessUser, HarnessAdminUser},
+		AccountENVOY: {authListenerG0, authListenerG1, authEdgeG0, authEdgeG1, authDispatchG0, authSessionA, authSessionB, HarnessAdminUser},
 		AccountAUDIT: {HarnessAuditUser},
 		AccountSYS:   {HarnessSysUser},
 		AccountNOJS:  {HarnessNOJSUser},
@@ -187,21 +186,6 @@ func TestTheAuthorizationFileGivesEachUserItsGrant(t *testing.T) {
 			if !sameGrant(user.grant, specUser.Permissions) {
 				t.Errorf("user %s of %s has grant\n%+v\nwant\n%+v", name, account, user.grant, specUser.Permissions)
 			}
-		}
-	}
-
-	// The harness's user reads the census bucket for the settle's read of census/frontier, and
-	// writes none of it.
-	harness := authUser(t, spec, HarnessUser)
-	censusStream := authKVStream + bus.CensusBucket
-	for _, subject := range []string{authJSAPI + "STREAM.INFO." + censusStream, authJSAPI + "DIRECT.GET." + censusStream + ".>", authJSAPI + "STREAM.MSG.GET." + censusStream} {
-		if !slices.Contains(harness.Permissions.Publish, subject) {
-			t.Errorf("the harness's user cannot publish %s, a read of %s", subject, bus.CensusBucket)
-		}
-	}
-	for _, write := range []string{authKVKeys + bus.CensusBucket + ".>", authJSAPI + "STREAM.CREATE." + authKVStream + bus.CensusBucket} {
-		if slices.Contains(harness.Permissions.Publish, write) {
-			t.Errorf("the harness's user may publish %s, a write of %s", write, bus.CensusBucket)
 		}
 	}
 	if audit := authUser(t, spec, HarnessAuditUser); !slices.Equal(audit.Permissions.Subscribe, []string{">"}) || !slices.Equal(audit.Permissions.Publish, []string{advisorySubject}) {

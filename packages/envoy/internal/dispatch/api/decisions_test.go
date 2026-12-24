@@ -384,8 +384,9 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 // refused. Once the document is retired, its heading is 404 TARGET_NOT_FOUND. A heading's node is
 // a plain block and no decision, so the Keep's read of a decision node leaves it out without
 // logging it as a decision whose stored value does not parse.
+//
+//nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault).
 func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	logs := captureLogs(t)
 	ctx := context.Background()

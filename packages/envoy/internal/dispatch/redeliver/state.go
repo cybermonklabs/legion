@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -188,6 +189,7 @@ func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 func readState[T any](kv bus.KeyValue, key, what string) (T, uint64, error) {
 	var value T
 	entry, err := kv.Get(key)
+	eventline.APIError("readState", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return value, 0, nil
 	}

@@ -30,9 +30,11 @@ import (
 var errStoredCopyUnread = errors.New("no stored copy read")
 
 // storedPublish is the publish of an envelope on its own topic that returns the stream's
-// acknowledgement: bus.Client.PublishAckWithinKeptFor for the send route, bus.Client.PublishAckOn bound
-// to the transport the publish route decided for that route, and a function of the test's own
-// where a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
+// acknowledgement: for the send route bus.Client.PublishAckWithinKeptFor, or
+// PublishAckByKeyWithinKeptFor for a send that names its idempotency_key; for the publish route
+// bus.Client.PublishAckOn bound to the transport that route decided, or PublishAckByKeyOn for a
+// publish that names its idempotency_key; and a function of the test's own where a
+// test stands in for an answer of the stream's, as keptRolePublish is for a keep.
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
 // storedReader reads the message the stream holds on a subject at a sequence or after it:
@@ -150,15 +152,7 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
-//
-// Its call is where the request reaches its producer's publish (requestRecord.publishing), so the
-// request counts its logical publish whatever the publish answers. The read of the copy a
-// duplicate verdict names decides the verdict's record: a copy whose event_id is the request's
-// own, as the route built it (requestSender's eventID), is a record this request stored
-// (bus.LogicalPublish.StoredCopy), another request's copy is none, and a read that failed reports
-// nothing, so the send stays unresolved. The verdict itself, a resend's included, is no record.
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
-	record.publishing()
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
@@ -166,13 +160,11 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 	}
 	held, _, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
 	if err != nil {
-		record.publication.ReadBackFailed(item.Topic, ack.Sequence)
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
 		}
 		return false, err
 	}
-	record.publication.StoredCopy(item.Topic, ack.Sequence, held.EventID, sender.eventID)
 	return record.answerStored(item, held, sender), nil
 }
 
@@ -202,7 +194,8 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 // storedCopy reads, through reader, the copy a duplicate verdict on item's publish to subject
 // named at seq: the message the stream holds at seq on subject, item's own topic for a send or a
 // topic publish and the holder's agent subject for a role forward (roleSend.heldCopy). Its
-// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID, or the
+// message id is made of its dedupe key (with a hash of a Legion daemon outbox key's content,
+// bus.MsgIDKey) and the subject it was stored on (bus.ForwardMsgID, or the
 // id a role forward takes past a withdrawn frame, withdrawnForwardMsgID), and
 // the read is of that subject alone, so the message is that copy only when it is at seq itself and
 // carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a

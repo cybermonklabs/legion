@@ -121,8 +121,9 @@ var closedSupertags = []string{
 // nothing but a migration writes one. A type that exists only in the file, or only in the
 // store, fails here. A pointer is listed by its target's type as that type stands at each read,
 // and a pointer whose rows name its node by the targets its attribute node holds at that read.
+//
+//nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema.
 	database := storetest.Open(t)
 	ctx := context.Background()
 	pool := database.Pool
@@ -715,7 +716,8 @@ var storeOnlyAttribute = regexp.MustCompile(`\('attribute', '([a-z_ ]+)/([a-z_]+
 // position the migration gives it, and each attribute a migration declares is a node of the store.
 // The declarations are read from every migration of the store (storeMigrationsDir), since a type
 // migration written after the backfill is listed nowhere: typeMigrations holds only the ones
-// before it. A node no migration declares fails, naming the node.
+// before it. A baseline declares nothing of its own: its rows are pg_dump's of the rows the files
+// it covers wrote, so it is not read. A node no migration declares fails, naming the node.
 // A row the scan matches whose supertag is a block type of file is passed over: that attribute is
 // the file's to declare (requireAttributeNodesMatchTheFile), so the scan does not depend on how a
 // migration writes the rows of a block type's attributes.
@@ -728,6 +730,9 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, ctx context.Co
 	declared := map[string]declaration{}
 	migrations := loadStoreMigrations(t)
 	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			continue
+		}
 		for _, match := range storeOnlyAttribute.FindAllStringSubmatch(migration.SQL, -1) {
 			if servedType(file, match[1]) {
 				continue

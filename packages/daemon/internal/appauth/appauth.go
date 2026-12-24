@@ -19,11 +19,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherappops"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -133,23 +133,11 @@ func refusalBody(response *http.Response) []byte {
 	return body
 }
 
-// responseBound caps what the daemon reads of every GitHub answer but a token exchange's, which
-// has a bound of its own (exchangeAnswerBound): the installation discovery, the grant read, the
-// two identity lookups, token mode's viewer and App reads (viewerLogin, checkAppID) and one page
-// of an installation's repositories. GitHub has already acted by the time the answer arrives, so
-// the bound is above any answer it makes rather than a limit the daemon expects to meet. The
-// longest of them is a page of the listing (listInstallation, 100 repositories a page at most,
-// one for its read lease of one repository): about 530 KB at the size exchangeAnswerBound cites,
-// half this bound.
+// responseBound caps a non-exchange GitHub response, including one page of repositories.
 const responseBound = 1 << 20
 
-// exchangeAnswerBound caps what a token exchange reads of GitHub's answer: GitHub lists one
-// object for each repository the token reaches, which is at most the repositories the request
-// names (accessTokensBody, heldTo). Those objects measure 4.9 to 5.3 KB each, which is what the
-// secrets broker bounds one of them at 64 KB on (packages/envoy/internal/cipher/secrets/githubapp.go,
-// githubRepositoryAnswerBound). 16 MiB holds about 3,000 repositories at the measured size, far
-// above the repositories of any one task, and an answer past it is refused rather than read into
-// the daemon's memory.
+// exchangeAnswerBound caps a token exchange response, which may describe an installation's
+// repositories as well as its permissions.
 const exchangeAnswerBound = 16 << 20
 
 // readBody reads a successful response's body whole, up to limit: a read that fails is a
@@ -169,38 +157,10 @@ func readBody(response *http.Response, what string, limit int64) ([]byte, error)
 	return body, nil
 }
 
-// Tokens mints a GitHub installation token for an App on one owner account, naming the
-// repositories of that account the token reaches: the repositories of the task it serves, never
-// the whole installation. The owner and those repositories key its lease, its command run and its
-// refusal memory.
+// Tokens mints installation-wide GitHub tokens at the App role's permissions.
 type Tokens interface {
-	// Token is the write token for repositories, names of owner's repositories: the App role's
-	// installation token on that account, holding the write permissions the App's roles use
-	// (writePermissions), and reaching those repositories alone. An owner with no name, a request
-	// naming no repository and a name no repository can have are refused before anything is
-	// minted: a token request naming no repository reaches every repository the installation
-	// holds.
-	Token(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error)
-	// ReadToken is the App's installation token for repositories of owner narrowed to reading:
-	// readPermissions, which is contents, metadata, pull requests, issues, Actions, checks, commit
-	// statuses and attestations, each at read. No role's bundle asks for it. A controller does,
-	// which works no repository and holds one for the project's repositories of each owner its
-	// App is installed on (ControllerCredential), and so do the reads that write nothing: this
-	// package's installation listing (listInstallation), and in internal/daemon the Kubernetes
-	// runtime's provisioning token, one of the implement App for the issue's own repository, which
-	// every issue pod's workspace-init and every repository cache clone with (implementTokens),
-	// the review-object fetch (ensureReviewObjects), the role-file read (repositoryRoles.fetch),
-	// the shared repository-visibility read (projectVisibility.fetch), the leak check's read
-	// (leakCheckToken) and the rate reading (readCounters). A workflow role's directories hold the
-	// lease at the role's permissions instead (Token, GitHubCredential). An App on token_command
-	// gets what its command's release of the read profile holds instead, which the deployment's
-	// profiles file decides and the broker cuts to what the installation holds; the read profile
-	// docs/deployment.md gives names readPermissions. With a key of its own the mint asks for what
-	// the installation is granted of readPermissions and leaves the rest out (exchangeGranted), so
-	// an installation whose account has not granted the App issues, Actions, checks, commit
-	// statuses or attestations gets a token without the ones it is not granted rather than nothing.
-	// It refuses what Token refuses, before anything is minted.
-	ReadToken(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error)
+	Token(ctx context.Context, role AppRole, owner string) (Lease, error)
+	ReadToken(ctx context.Context, role AppRole, owner string) (Lease, error)
 }
 
 // Options makes a token manager testable. The zero value uses api.github.com (BaseURL as
@@ -213,6 +173,12 @@ type Tokens interface {
 // answers it, so the calls made with it count on that installation wherever they go through the
 // counter's transport. The daemon's boot sets it beside an HTTPClient on that transport; nil
 // registers nothing.
+//
+// Released, when set, is told each token_command release the manager reads, every installation
+// the release names with its App's id, its account and when the manager read it (Release), before
+// any caller is handed a token of it: the daemon writes them where its github_rate messages read
+// a token_command App's installations from (internal/daemon's recordRateReleases). It runs on the
+// command's own run, under the run's context; nil is told nothing.
 type Options struct {
 	BaseURL    string
 	HTTPClient *http.Client
@@ -220,6 +186,15 @@ type Options struct {
 	Stderr     io.Writer
 	Log        *slog.Logger
 	Counter    *githubrate.Counter
+	Released   func(context.Context, []Release)
+}
+
+// Release is one installation a token_command's release named (Options.Released): the configured
+// id of the App whose command released it, the installation's id and the account it is installed
+// on as the release names them, and when the manager read the release.
+type Release struct {
+	AppID, Installation, Account string
+	At                           time.Time
 }
 
 // Manager caches installation tokens by App, owner and the repositories they name, and bot
@@ -232,11 +207,13 @@ type Manager struct {
 	client  *http.Client
 	// noRedirect is client following no redirect, so a 3xx is the answer the caller reads
 	// (InstalledUnder).
-	noRedirect *http.Client
-	now        func() time.Time
-	stderr     io.Writer
-	log        *slog.Logger
-	counter    *githubrate.Counter
+	noRedirect    *http.Client
+	now           func() time.Time
+	stderr        io.Writer
+	log           *slog.Logger
+	counter       *githubrate.Counter
+	released      func(context.Context, []Release)
+	appOperations map[AppRole]*cipherappops.Client
 
 	mu                sync.Mutex
 	leases            map[scope]Lease
@@ -251,7 +228,10 @@ type Manager struct {
 	// (credential.go's GitHubCredential). An App in token mode has no entry: its read is the
 	// token_command's run, which runTokenCommand shares.
 	pendingInstallations map[AppRole]*pendingInstallations
-	commands             map[scope]*commandRun
+	// joinedInstallations, when set (a test sets it before any call), is called each time a
+	// caller of InstalledOwners joins the installation read already in flight for its role.
+	joinedInstallations func(AppRole)
+	commands            map[scope]*commandRun
 	// loginReleases holds, per App role in token mode, the installation AppLogin took from the
 	// command's release of every installation and has not yet read the App's login under
 	// (loginRelease): a later AppLogin of the role reads under it while it is fresh, so a login
@@ -346,6 +326,18 @@ func New(apps config.GitHubApps, options Options) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
+	var appOperations map[AppRole]*cipherappops.Client
+	for i, app := range [2]config.GitHubApp{apps.Implement, apps.Review} {
+		if i == 1 && apps.OneAppForBothRoles {
+			break
+		}
+		if app.TokenCommand != "" && app.AppOperationsURL != "" {
+			if appOperations == nil {
+				appOperations = make(map[AppRole]*cipherappops.Client, 2)
+			}
+			appOperations[Roles[i]] = newAppOperationsClient(app)
+		}
+	}
 	root, stop := context.WithCancel(context.Background())
 	return &Manager{
 		root:                 root,
@@ -358,6 +350,8 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		stderr:               stderr,
 		log:                  log,
 		counter:              options.Counter,
+		released:             options.Released,
+		appOperations:        appOperations,
 		leases:               map[scope]Lease{},
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
@@ -381,19 +375,15 @@ func (m *Manager) register(token, installation string) {
 	}
 }
 
-// Token returns the cached write lease for repositories of owner until fewer than twenty minutes
-// remain (refreshWindow), otherwise minting a fresh installation token on owner's installation
-// with the App role's write permissions (writePermissions), naming those repositories. Concurrent
-// requests for the same App, owner and repositories share that one exchange. An owner with no
-// name is no account to mint on, and a request naming no repository would reach every repository
-// the installation holds: each is refused, and nothing is minted.
+// Token returns the owner's cached write lease or mints one at the App role's permissions.
+// The token reaches every repository the installation holds.
 //
 // In token mode a role's lease is the role's own: a role's bundle names the role in ctx
 // (withLeaseRole), the command is told it (TokenCommandRole) and the lease is cached and shared
 // under it, so no role is served another role's release. With a key the role changes nothing a
 // mint asks for, so it is not read, and every role of the App shares the App's lease.
-func (m *Manager) Token(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error) {
-	request := mintRequest{role: role, owner: owner, repositories: repositories, permissions: writePermissions[role]}
+func (m *Manager) Token(ctx context.Context, role AppRole, owner string) (Lease, error) {
+	request := mintRequest{role: role, owner: owner, permissions: writePermissions[role]}
 	if m.namesRole(role) {
 		request.leaseRole = leaseRoleOf(ctx)
 	}
@@ -408,8 +398,8 @@ func (m *Manager) Token(ctx context.Context, role AppRole, owner string, reposit
 // profile docs/deployment.md gives names this same set. A write request of the same owner is a
 // run of its own either way: it asks for no read-only release, so the two never stand in for
 // each other. It refuses what Token refuses, and nothing is minted.
-func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string, repositories []string) (Lease, error) {
-	return m.lease(ctx, mintRequest{role: role, owner: owner, repositories: repositories, read: true, permissions: readPermissions})
+func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Lease, error) {
+	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
 }
 
 // Forgetter drops the leases a token source holds for an App role and owner, so the next one is
@@ -456,71 +446,38 @@ func (m *Manager) KnownIdentity(role AppRole) (GitIdentity, bool) {
 	return identity, known
 }
 
-// forgetNarrowingRefusal drops the narrowing refusal remembered for role's read lease of
-// repositories on owner (lease, narrowingRefusalWindow), and nothing else: no lease, and no other
-// scope's refusal. It is for the caller that knows that one memory is stale — the token-mode
-// installation check of a repository's preparation, which asks whether the App's installation
-// holds a repository and must have GitHub's answer rather than the memory of a refusal met before
-// an operator fixed the grant (listInstallation) — where Forget, which drops every lease and every
-// refusal of the owner, would throw away a token that is good and make the owner's other scopes
-// mint again.
-func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string, repositories []string) {
+// forgetNarrowingRefusal drops an owner's cached read-permission refusal before an installation check.
+func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.refusals, leaseScope(true, role, owner, repositories))
+	delete(m.refusals, leaseScope(true, role, owner))
 }
 
-// scope is one lease's identity, and the key every lease is cached, awaited and warned under:
-// which kind of token it is, the App role it is minted as, the owner whose installation mints it,
-// the repositories it names, as repositoryNames writes them joined by single spaces, and in token
-// mode the role whose lease it is (leaseRole, Token). Those are the whole of what a lease may do:
-// a read lease must never be served to a caller that asked for a write one, no owner's token may
-// stand in for another owner's, a token naming one set of repositories may stand in for a request
-// of no other set, and a role's release, which its token_command chose for that role, for no other
-// role's.
+// scope identifies a lease by App, owner, read/write permissions and, in token mode, role.
 type scope struct {
-	read         bool
-	role         AppRole
-	owner        string
-	repositories string
-	leaseRole    string
+	read      bool
+	role      AppRole
+	owner     string
+	leaseRole string
 }
 
-// leaseScope is the scope of role's lease of repositories on owner, read or write. The owner and
-// the repositories are compared trimmed and lowercased, as GitHub matches an account's name and a
-// repository's, and the repositories in sorted order, each once, so two callers that spell or
-// order one request differently share the one lease rather than mint twice.
-func leaseScope(read bool, role AppRole, owner string, repositories []string) scope {
-	return scope{read: read, role: role, owner: strings.ToLower(strings.TrimSpace(owner)),
-		repositories: strings.Join(repositoryNames(repositories), " ")}
+// leaseScope normalizes the account name as GitHub compares it.
+func leaseScope(read bool, role AppRole, owner string) scope {
+	return scope{read: read, role: role, owner: strings.ToLower(strings.TrimSpace(owner))}
 }
 
-func repositoryNames(names []string) []string {
-	named := make([]string, 0, len(names))
-	for _, name := range names {
-		named = append(named, strings.ToLower(strings.TrimSpace(name)))
-	}
-	slices.Sort(named)
-	return slices.Compact(named)
-}
-
-// mintRequest is one ask for a lease, built by Token and ReadToken and carried whole through
-// the mint: the App role the token is minted as, the owner whose installation mints it, the
-// repositories of that owner it names (repositoryNames, once lease has read them), whether it is
-// the read token, the permissions GitHub is asked for, and in token mode the role whose lease it
-// is ("" for a call that is no role's), which the command is told (TokenCommandRole).
+// mintRequest carries the App, owner, permission set and token-command role of a lease.
 type mintRequest struct {
-	role         AppRole
-	owner        string
-	repositories []string
-	read         bool
-	permissions  map[string]string
-	leaseRole    string
+	role        AppRole
+	owner       string
+	read        bool
+	permissions map[string]string
+	leaseRole   string
 }
 
 // scope is the key the request's lease is cached and awaited under (leaseScope), with its role.
 func (r mintRequest) scope() scope {
-	key := leaseScope(r.read, r.role, r.owner, r.repositories)
+	key := leaseScope(r.read, r.role, r.owner)
 	key.leaseRole = r.leaseRole
 	return key
 }
@@ -570,24 +527,11 @@ func (r mintRequest) scope() scope {
 // under change over its life and leave entries no caller asks for again, and an expired one can
 // never be served: a lease is served only while more than refreshWindow remains.
 //
-// The request is refused before anything else where it names no owner, where it names no
-// repository, which GitHub and the secrets broker would read as every repository the
-// installation holds, and where a name is no repository GitHub can hold under that owner
-// (ghrepo.Parse): such a name, one holding an owner among them, would corrupt the scope and the
-// token_command's LEGION_GITHUB_REPOSITORY.
+// An empty owner is refused before anything is minted.
 func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error) {
 	request.owner = strings.TrimSpace(request.owner)
 	if request.owner == "" {
 		return Lease{}, fmt.Errorf("the %s App's token names no owner account to mint on", request.role)
-	}
-	request.repositories = repositoryNames(request.repositories)
-	if len(request.repositories) == 0 {
-		return Lease{}, fmt.Errorf("the %s App's token on %s names no repository, and a token naming none would reach every repository the installation holds", request.role, request.owner)
-	}
-	for _, name := range request.repositories {
-		if _, err := ghrepo.Parse(fmt.Sprintf("a repository the %s App's token on %s names", request.role, request.owner), request.owner+"/"+name); err != nil {
-			return Lease{}, err
-		}
 	}
 	cacheKey := request.scope()
 	retried := false
@@ -694,13 +638,13 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 	if err != nil {
 		return Lease{}, err
 	}
-	lease, err := m.exchangeGranted(ctx, jwt, installation, request)
+	lease, err := m.exchangeGranted(ctx, app.AppID, jwt, installation, request)
 	if errors.Is(err, errInstallationGone) && configuredInstallation(app, request.owner) == "" {
 		m.forgetInstallation(request.role, request.owner)
 		if installation, err = m.installation(ctx, request.role, app, request.owner); err != nil {
 			return Lease{}, err
 		}
-		lease, err = m.exchangeGranted(ctx, jwt, installation, request)
+		lease, err = m.exchangeGranted(ctx, app.AppID, jwt, installation, request)
 	}
 	if errors.Is(err, errInstallationGone) {
 		m.forgetInstallation(request.role, request.owner)
@@ -710,7 +654,7 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		return Lease{}, err
 	}
 	identity, err := m.identity(ctx, app.AppID, func(ctx context.Context) (GitIdentity, error) {
-		return m.fetchIdentity(ctx, jwt, lease.Token)
+		return m.fetchIdentity(ctx, app.AppID, jwt, lease.Token)
 	})
 	if err != nil {
 		return Lease{}, err
@@ -798,13 +742,8 @@ func (m *Manager) forgetInstallation(role AppRole, owner string) {
 // installation is no longer there.
 var errInstallationGone = errors.New("the installation is gone")
 
-// ErrNarrowingRefused is a token exchange GitHub answers 422, every one of them that is not a
-// rate limit: a repository the request names that the installation does not hold, or a permission
-// the installation is not granted at the access the request asked for, which GitHub refuses whole
-// rather than leaving that one out. A mint asks only for what the installation was granted a
-// moment before (exchangeGranted), so a refusal of a permission is a grant that changed between
-// those two calls. In token mode it is the secrets broker refusing the narrowing its own release
-// names (brokerNarrowingRefused).
+// ErrNarrowingRefused means GitHub or the broker refused the requested permissions, rather than
+// reporting a rate limit. The installation's grant may have changed since it was read.
 //
 // It is exported because its callers read it rather than fail on it: a controller's gh bundle
 // that cannot mint its own default owner's lease fails wrapping it, which the API's controller
@@ -816,31 +755,18 @@ var errInstallationGone = errors.New("the installation is gone")
 // is read any of these ways. The daemon's provisioning adapter once fell back on it, serving
 // the owner's own write token where the reading lease was refused; it does so no longer, and
 // returns every error of its mint as it came (implementTokens in internal/daemon).
-var ErrNarrowingRefused = errors.New("the installation does not hold the repositories or the permissions asked for")
+var ErrNarrowingRefused = errors.New("the installation does not hold the permissions asked for")
 
 // ErrNotInstalled is a mint refused because the App has no installation on the owner: an answer
 // about the owner, not GitHub's trouble, which a retry would only repeat.
 var ErrNotInstalled = errors.New("github_app_not_installed")
 
-// OwnerInstallations reads the owner accounts an App is installed on. It bounds the directories
-// of a role's gh bundle (credential.go's GitHubCredential and ControllerCredential): a lease is
-// minted on one account's installation, so the accounts the App is installed on are the owners a
-// bundle can hold a directory for, each where a repository its lease names is of that account. It
-// is an interface of its own, as Tokens is, so that a test fake answers one of the two and a
-// Source is put together from the pair.
+// OwnerInstallations reads the owner accounts an App is installed on.
 type OwnerInstallations interface {
 	InstalledOwners(ctx context.Context, role AppRole) ([]string, error)
 }
 
-// Source is a daemon's GitHub App token source whole: the leases it mints (Tokens) and the
-// owner accounts each App is installed on (OwnerInstallations). A gh bundle is built from both,
-// one directory per installed owner of a repository it names, holding that owner's lease of them,
-// so the two credentials and
-// every place the daemon hands its token source on take a Source (GitHubCredential,
-// ControllerCredential, internal/daemon's runtime factories, internal/api's Options.Tokens).
-// The type is what says a token source answers its installations: a value that does not is
-// refused by the build, where a type assertion at each of those places would find it only as
-// the daemon ran. The Manager is the daemon's one Source.
+// Source supplies installation-wide leases and their installed owners to the daemon.
 type Source interface {
 	Tokens
 	OwnerInstallations
@@ -887,8 +813,8 @@ type Source interface {
 // In token mode each call waits for the command's run under its own context for at most
 // installationReadLimit, and runTokenCommand's doc holds every rule of that run.
 //
-// AppLogin in token mode reads the same scope, so a login read and a call here share one run and
-// what is kept of it; anyInstallation says what that means for the boot's key proof.
+// Without an App operations endpoint, AppLogin in token mode reads the same scope, so a login
+// read and a call here can join the same command run.
 func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, error) {
 	role = m.entryRole(role)
 	app, err := m.app(role)
@@ -908,12 +834,35 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 		go m.readSharedInstallations(context.WithoutCancel(ctx), role, app, read)
 	}
 	m.mu.Unlock()
+	if joined && m.joinedInstallations != nil {
+		m.joinedInstallations(role)
+	}
 	select {
 	case <-read.done:
 		return slices.Clone(read.owners), read.err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// BootInstalledOwners proves App-level discovery without asking for a grant of every
+// installation token. Runtime bundles still use InstalledOwners, where the release's scope
+// rather than the list of all installations decides which owners the role can serve.
+func (m *Manager) BootInstalledOwners(ctx context.Context, role AppRole) ([]string, error) {
+	role = m.entryRole(role)
+	client := m.appOperations[role]
+	if client == nil {
+		return m.InstalledOwners(ctx, role)
+	}
+	app, err := m.app(role)
+	if err != nil {
+		return nil, err
+	}
+	listed, err := listCipherInstallations(ctx, client, app.AppID)
+	if err != nil {
+		return nil, err
+	}
+	return m.holdInstallations(role, standing(listed.Installations)), nil
 }
 
 // installationReadLimit bounds the one installation read every overlapping caller of an App
@@ -1008,7 +957,7 @@ func (m *Manager) discoverInstallations(ctx context.Context, app config.GitHubAp
 	if err != nil {
 		return nil, err
 	}
-	listed, _, err := m.listInstallations(ctx, jwt)
+	listed, _, err := m.listInstallations(ctx, app.AppID, jwt)
 	if err != nil {
 		return nil, err
 	}
@@ -1047,21 +996,25 @@ type AppInstallations struct {
 	Installations []ListedInstallation
 }
 
-// ListInstallations is role's App as its own JWT reads it, for a reader that must account for
-// every installation GitHub lists whatever the project serves: the daemon's rate reading
-// (internal/daemon), which writes a line for each. Unlike InstalledOwners it keeps a suspended
-// installation, marked so, since GitHub lists it, and it names each installation's id. What it
-// read replaces the ids held for every role of this App and drops leases of replaced
-// installations (holdInstallations), so the next ReadToken reaches the installation GitHub lists
-// now. An App on token_command holds no key to sign the JWT with, and is refused.
-//
-// The slug is the one GitHub lists the installations with (app_slug), read at every call rather
-// than kept, so an App renamed while the daemon runs is named by its new slug at the next list;
-// GET /app is read for it only when the list names none, an empty list among them.
+// ListInstallations reads the full App-level list for the rate reader, including suspended
+// installations. The list's slug follows an App rename; if absent, GET /app supplies it.
 func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInstallations, error) {
 	app, err := m.app(role)
 	if err != nil {
 		return AppInstallations{}, err
+	}
+	if client := m.appOperations[m.entryRole(role)]; client != nil {
+		listed, err := listCipherInstallations(ctx, client, app.AppID)
+		if err != nil {
+			return AppInstallations{}, err
+		}
+		if listed.Slug == "" {
+			if listed.Slug, err = cipherAppSlug(ctx, client, app.AppID); err != nil {
+				return AppInstallations{}, err
+			}
+		}
+		m.holdInstallations(role, standing(listed.Installations))
+		return listed, nil
 	}
 	if app.TokenCommand != "" {
 		return AppInstallations{}, fmt.Errorf("the %s App is on %s and holds no key to list its installations under", role, m.tokenCommandField(role))
@@ -1070,12 +1023,12 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 	if err != nil {
 		return AppInstallations{}, err
 	}
-	listed, slug, err := m.listInstallations(ctx, jwt)
+	listed, slug, err := m.listInstallations(ctx, app.AppID, jwt)
 	if err != nil {
 		return AppInstallations{}, err
 	}
 	if slug == "" {
-		if slug, err = m.appSlug(ctx, jwt); err != nil {
+		if slug, err = m.appSlug(ctx, app.AppID, jwt); err != nil {
 			return AppInstallations{}, err
 		}
 	}
@@ -1083,10 +1036,12 @@ func (m *Manager) ListInstallations(ctx context.Context, role AppRole) (AppInsta
 	return AppInstallations{Slug: slug, Installations: listed}, nil
 }
 
-// listInstallations is every installation GET /app/installations lists under jwt, every page of
-// it, in GitHub's order, and the App's slug as the first installation that names one lists it
-// (app_slug): every installation of one App names that App's slug, "" where none names one.
-func (m *Manager) listInstallations(ctx context.Context, jwt string) (listed []ListedInstallation, slug string, _ error) {
+// listInstallations is every installation GET /app/installations lists under jwt, the JWT of App
+// appID, every page of it, in GitHub's order, and the App's slug as the first installation that
+// names one lists it (app_slug): every installation of one App names that App's slug, "" where none
+// names one.
+func (m *Manager) listInstallations(ctx context.Context, appID, jwt string) ([]ListedInstallation, string, error) {
+	var list AppInstallations
 	for page := 1; ; page++ {
 		endpoint, err := url.Parse(m.baseURL + "/app/installations")
 		if err != nil {
@@ -1096,11 +1051,10 @@ func (m *Manager) listInstallations(ctx context.Context, jwt string) (listed []L
 		query.Set("per_page", "100")
 		query.Set("page", strconv.Itoa(page))
 		endpoint.RawQuery = query.Encode()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+		request, err := m.appRequest(ctx, appID, jwt, http.MethodGet, endpoint.String(), nil)
 		if err != nil {
 			return nil, "", err
 		}
-		m.appHeaders(request, jwt)
 		response, err := m.client.Do(request)
 		if err != nil {
 			return nil, "", &TransientError{Err: fmt.Errorf("GitHub App installation discovery: %w", err)}
@@ -1112,42 +1066,54 @@ func (m *Manager) listInstallations(ctx context.Context, jwt string) (listed []L
 		if err != nil {
 			return nil, "", err
 		}
-		var payload []struct {
-			ID      json.RawMessage `json:"id"`
-			AppSlug string          `json:"app_slug"`
-			Account struct {
-				Login string `json:"login"`
-			} `json:"account"`
-			Permissions map[string]any `json:"permissions"`
-			SuspendedAt *string        `json:"suspended_at"`
+		count, err := appendInstallations(&list, body, "")
+		if err != nil {
+			return nil, "", err
 		}
-		if err := json.Unmarshal(body, &payload); err != nil {
-			return nil, "", fmt.Errorf("GitHub App installation discovery returned an invalid response")
-		}
-		for _, installation := range payload {
-			id, err := installationID(installation.ID)
-			if installation.SuspendedAt != nil {
-				// A suspended installation serves nothing, so nothing GitHub lists of it fails the
-				// listing, as discovery skipped it before reading it: one with an id is listed,
-				// its account possibly empty, for the rate reading's line, and one with none,
-				// which no line could name, is left out.
-				if err == nil {
-					listed = append(listed, ListedInstallation{ID: id, Owner: installation.Account.Login, Suspended: true, Permissions: accessNamed(installation.Permissions)})
-				}
-				continue
-			}
-			if err != nil || installation.Account.Login == "" {
-				return nil, "", fmt.Errorf("GitHub App installation discovery returned an invalid installation account")
-			}
-			if slug == "" {
-				slug = installation.AppSlug
-			}
-			listed = append(listed, ListedInstallation{ID: id, Owner: installation.Account.Login, Permissions: accessNamed(installation.Permissions)})
-		}
-		if len(payload) < 100 {
-			return listed, slug, nil
+		if count < 100 {
+			return list.Installations, list.Slug, nil
 		}
 	}
+}
+
+func appendInstallations(list *AppInstallations, body []byte, appID string) (int, error) {
+	var payload []struct {
+		ID      json.RawMessage `json:"id"`
+		AppID   json.RawMessage `json:"app_id"`
+		AppSlug string          `json:"app_slug"`
+		Account struct {
+			Login string `json:"login"`
+		} `json:"account"`
+		Permissions map[string]any `json:"permissions"`
+		SuspendedAt *string        `json:"suspended_at"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || (appID != "" && payload == nil) {
+		return 0, errors.New("GitHub App installation discovery returned an invalid response")
+	}
+	for _, installation := range payload {
+		if appID != "" {
+			listedApp, err := installationID(installation.AppID)
+			if err != nil || listedApp != appID {
+				return 0, fmt.Errorf("GitHub App installation discovery returned an installation not of configured app_id %s", appID)
+			}
+		}
+		id, err := installationID(installation.ID)
+		suspended := installation.SuspendedAt != nil
+		// A suspended installation that has no id cannot be named in a rate reading.
+		if suspended && err != nil {
+			continue
+		}
+		if !suspended && (err != nil || installation.Account.Login == "") {
+			return 0, errors.New("GitHub App installation discovery returned an invalid installation account")
+		}
+		if !suspended && list.Slug == "" {
+			list.Slug = installation.AppSlug
+		}
+		list.Installations = append(list.Installations, ListedInstallation{
+			ID: id, Owner: installation.Account.Login, Suspended: suspended, Permissions: accessNamed(installation.Permissions),
+		})
+	}
+	return len(payload), nil
 }
 
 // accessNamed is each permission of listed whose value is an access GitHub names as text ("read",
@@ -1211,8 +1177,8 @@ func (m *Manager) identity(ctx context.Context, appID string, fetch func(context
 	return identity, err
 }
 
-func (m *Manager) fetchIdentity(ctx context.Context, jwt, installationToken string) (GitIdentity, error) {
-	slug, err := m.appSlug(ctx, jwt)
+func (m *Manager) fetchIdentity(ctx context.Context, appID, jwt, installationToken string) (GitIdentity, error) {
+	slug, err := m.appSlug(ctx, appID, jwt)
 	if err != nil {
 		return GitIdentity{}, err
 	}
@@ -1256,14 +1222,13 @@ func (m *Manager) botIdentity(ctx context.Context, login, installationToken stri
 	}, nil
 }
 
-// appSlug is the slug of the App jwt signs for, read from GET /app: its bot login is the slug's,
-// "<slug>[bot]".
-func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/app", nil)
+// appSlug is the slug of App appID, whose JWT jwt is, read from GET /app: its bot login is the
+// slug's, "<slug>[bot]".
+func (m *Manager) appSlug(ctx context.Context, appID, jwt string) (string, error) {
+	request, err := m.appRequest(ctx, appID, jwt, http.MethodGet, m.baseURL+"/app", nil)
 	if err != nil {
 		return "", err
 	}
-	m.appHeaders(request, jwt)
 	response, err := m.client.Do(request)
 	if err != nil {
 		return "", &TransientError{Err: fmt.Errorf("GitHub App identity lookup: %w", err)}
@@ -1284,9 +1249,19 @@ func (m *Manager) appSlug(ctx context.Context, jwt string) (string, error) {
 	return app.Slug, nil
 }
 
-func (m *Manager) appHeaders(request *http.Request, jwt string) {
+// appRequest is a request of method for target, with body, under jwt, the JWT of App appID: its
+// context marks its call as the App's (githubrate.WithApp), so the daemon's counter counts GitHub's
+// answer among that App's calls, which the App's github_rate message carries, under the caller kind
+// ctx names; and its headers present the JWT, which the counter knows for an App's JWT rather than
+// an installation token (githubrate.Counter.RegisterApp).
+func (m *Manager) appRequest(ctx context.Context, appID, jwt, method, target string, body io.Reader) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(githubrate.WithApp(ctx, strings.TrimSpace(appID)), method, target, body)
+	if err != nil {
+		return nil, err
+	}
 	m.counter.RegisterApp(jwt)
 	request.Header.Set("Authorization", "Bearer "+jwt)
 	request.Header.Set("Accept", "application/vnd.github+json")
 	request.Header.Set("User-Agent", "legion-daemon")
+	return request, nil
 }

@@ -1062,5 +1062,3 @@ func (acceptingPublisher) PublishStoredAsync(string, contracts.Envelope, string)
 }
 
 func (acceptingPublisher) Probe(time.Duration) error { return nil }
-
-func (acceptingPublisher) ObservePublishes(bus.PublishObserver) {}

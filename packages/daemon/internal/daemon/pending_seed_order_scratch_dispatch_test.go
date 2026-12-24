@@ -55,8 +55,9 @@ import (
 //
 // The "after" and boot verdicts are read once the held seeds have run, not by a wait on the state:
 // a seed's fact and the wait it ends are one transaction, so once the outbox holds none of R's
-// seeds the outcome is decided, and a wait that did not end is said at once rather than at the
-// test's deadline. The "before" verdict is the wait's end, read while P's status write is held.
+// seeds the outcome is decided, and a wait that did not end is said at once rather than when a
+// wait on the state gives up (testwait.Eventually). The "before" verdict is the wait's end, read
+// while P's status write is held.
 //
 // These three reach P's status write through the move to awaiting_children, whose waits on P
 // awaitChildren ends before that write (awaiting_children.go's endsAcceptedBases), so they hold
@@ -171,8 +172,9 @@ func (r *personHandoverRig) waitEndedAfterTheSeed(run pendingRun, shown string) 
 
 // A person's retro ends the wait when R's pending-basis seed runs after P's status write: the
 // outbox holds the seed until P's status rows are done.
+//
+//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Compost bay thermometer", "Allotment soil stewardship"})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
@@ -190,8 +192,9 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T)
 
 // A person's retro ends the wait when R's pending-basis seed runs before P's status write: the
 // outbox holds P's status write until the wait ended.
+//
+//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Beehive scale logger", "Rooftop pollinator gardens"})
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
@@ -226,8 +229,9 @@ func (r *personHandoverRig) bootFacts() int {
 
 // A person's retro given while no daemon runs ends the wait after the boot, with R's pending-basis
 // seeds held through the boot until P's hold has cleared and P's status rows are done.
+//
+//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Lighthouse lamp rotator", "Coastal navigation heritage"})
 	booted := r.bootFacts()
@@ -312,8 +316,9 @@ func (r *personHandoverRig) retroOnAWaitingParent(held *outboxHold, run pendingR
 // echo is applied. With the end at the event and the repair's wait on a queued seed taken out (the
 // control named above) R stays waiting: the seed reads P back in in_progress, what the
 // registration's seed read.
+//
+//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Weir gauge logger", "River flow survey"})
 	r.retroOnAWaitingParent(held, run)
@@ -327,8 +332,9 @@ func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *t
 // correctStatuses) writes the parent's phase status over the retro, while R's seeds are still held
 // in the outbox. With the end at the event and the repair's wait on a queued seed taken out R stays
 // waiting: on boot the repair's row and R's seed are in the outbox together in no fixed order.
+//
+//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair(t *testing.T) {
-	// Not parallel: the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Sluice gate timer", "Canal lock renewal"})
 	r.retroOnAWaitingParent(held, run)

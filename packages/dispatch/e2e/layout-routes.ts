@@ -9,12 +9,11 @@
  *  the width beside navigation (`fillsWidth`).
  *
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
- *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
+ *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), in every merge group.
  *
- *  Data and locators only, as `e2e/review-routes.ts` is, so `e2e/__tests__/layout-routes.test.ts`
- *  reads it without a browser or a harness: it imports Playwright, a key builder of the app's
- *  own, and modules of data, locators and the waits built from them, none of which starts a
- *  server or reaches `./psql`. */
+ *  Data and locators only, as `e2e/review-routes.ts` is: it imports Playwright, a key builder of
+ *  the app's own, and modules of data, locators and the waits built from them, none of which
+ *  starts a server or reaches `./psql`. */
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
@@ -131,11 +130,19 @@ export async function openCappedGroups(
 
 /** What the page draws once the reader has acted on it: a drawer open, rows selected, a group
  *  expanded. `act` runs on the settled page, with the seed the row read it from, and returns once
- *  what it opened is drawn. */
+ *  what it opened is drawn.
+ *
+ *  A state may continue the state just before it in its route's list (`after`): `checkLayout`
+ *  (`e2e/layout-check.ts`) then runs its `act` on the page the earlier state's reading has just
+ *  read, in place of a fresh load. A route's first state acts on the page its plain reading has
+ *  just read, and every other state acts on a page loaded fresh. */
 export interface LayoutState {
   /** The state's own name, which a failing reading names it by. */
   readonly name: string;
   readonly act: (page: Page, seed: LayoutSeed) => Promise<void>;
+  /** The name of the state just before this one in its route's list, whose reading left the page
+   *  this state's `act` runs on. `checkLayout` refuses a state whose `after` names any other. */
+  readonly after?: string;
   /** The `data-layout-group` names the page must mark in this state beyond its route's own: a
    *  state draws on the page its route loads, so a state reading requires the route's groups
    *  (`LayoutRoute.requiredGroups`) and these (`requiredGroupsOf` in `e2e/layout-check.ts`). */
@@ -269,13 +276,13 @@ const sessionGroupsEdited: LayoutState = {
 
 /** That editor with every group's sessions opened by its "+N". */
 const sessionGroupsOpened: LayoutState = {
-  act: async (page, seed) => {
-    await sessionGroupsEdited.act(page, seed);
+  act: async (page) => {
     await openCappedGroups(page.getByRole("dialog", { name: "Session groups" }), {
       atLeast: 1,
       group: "group-sessions",
     });
   },
+  after: sessionGroupsEdited.name,
   name: "session-groups-opened",
   requiredGroups: ["group-sessions"],
 };
@@ -360,8 +367,7 @@ const doneAnsweredOpened: LayoutState = {
  *  list back at the row: below the wide layout alone, where the list gave way to the view; from
  *  it up the list never left, so this reads the opened row beside it. */
 const inboxBackToList: LayoutState = {
-  act: async (page, seed) => {
-    await inboxItemOpened.act(page, seed);
+  act: async (page) => {
     if (hasReadingPane(page)) return;
     await page
       .getByTestId("inbox-reading-view")
@@ -370,6 +376,7 @@ const inboxBackToList: LayoutState = {
     await page.getByTestId("inbox-reading-view").waitFor({ state: "detached" });
     await page.getByTestId("inbox-list").waitFor();
   },
+  after: inboxItemOpened.name,
   name: "back-to-list",
 };
 
@@ -408,9 +415,9 @@ const issueDetailsOpen: LayoutState = {
  *  entry by the reader's own choice (`data-layout-open`). */
 const issueGroupsExpanded: LayoutState = {
   act: async (page) => {
-    await openIssueHeaderDetails(page);
     await openCappedGroups(page, { atLeast: 1 });
   },
+  after: issueDetailsOpen.name,
   name: "groups-expanded",
   requiredGroups: ISSUE_DETAILS_GROUPS,
 };
@@ -496,7 +503,11 @@ const additions: Readonly<
   "credentials-machine": { fillsWidth: true, minElements: shortPage(24), reuseWide: true },
   // The editor that holds the session-group chips draws only once "Edit groups" opens it, so
   // the group is required of those states and not of the plain page.
-  delivery: { fillsWidth: true, states: [sessionGroupsEdited, sessionGroupsOpened] },
+  delivery: {
+    fillsWidth: true,
+    minElements: shortPage(86),
+    states: [sessionGroupsEdited, sessionGroupsOpened],
+  },
   // Done's answered ask opened, whose record draws the chosen option of 160 characters. Its own
   // region drew 111 elements at 360 px on the stress seed, and 108 at 900 px, close to
   // MIN_ELEMENTS (measured: builds Job infra-8121-done-e2e-measure-done-floor-979vk).
@@ -517,7 +528,6 @@ const additions: Readonly<
   machines: { minElements: shortPage(15), reuseWide: true },
   "not-found": { minElements: shortPage(4), reuseWide: true },
   person: { minElements: shortPage(27), reuseWide: true },
-  pipeline: { fillsWidth: true, reuseWide: true },
   // The priority page's issues table opens with Labels hidden, so the page as it loads draws no
   // labels list; the reader who ticks Labels under Columns gets one.
   priority: { states: [priorityLabelsShown] },
@@ -542,22 +552,6 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
       : {}),
     ...additions[name],
   }));
-
-/** The routes the review table excludes that this layer does not read either, each with why.
- *  Every other excluded route is read below; `e2e/__tests__/layout-routes.test.ts` holds the two
- *  lists to the table. */
-export const layoutUnread: Readonly<Record<string, string>> = {
-  "answers-redirect":
-    "It sends its reader on to Done (`/?show=done`, ROUTES, web/src/route-data.ts), which the done route reads.",
-  credentials:
-    "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
-  "replies-redirect":
-    "It sends its reader on to the Inbox's Reply rows (ROUTES, web/src/route-data.ts), InboxPage, which the inbox route reads.",
-  "unsent-edits":
-    "It lists only the edits this browser saved and could not send, which a layout browser starts with none of, so it would read the empty state alone; e2e/kept-edits.e2e.ts reads the page with rows in it.",
-  "unsent-edits-document":
-    "The same page narrowed to one document's saved edits, which a layout browser holds none of (e2e/kept-edits.e2e.ts).",
-};
 
 export const layoutRoutes: readonly LayoutRoute[] = [
   ...reviewed,

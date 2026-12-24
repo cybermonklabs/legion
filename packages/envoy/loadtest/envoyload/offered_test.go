@@ -51,7 +51,7 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 		families = append(families, m.Family)
 	}
 	if !slices.Equal(families, wantFamilies) {
-		t.Fatalf("the stored families are %v, want %v (bus.SubjectFamily of each subject)", families, wantFamilies)
+		t.Fatalf("the stored families are %v, want %v (eventline.SubjectFamily of each subject)", families, wantFamilies)
 	}
 
 	// Subject selection excludes the boundary sequence and returns an independent snapshot.

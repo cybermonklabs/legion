@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,22 +21,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper>"
+const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]]"
 
 // provisionTokenFileEnv points `workspace-init provision` at the mounted provisioning token.
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
 
 // cacheURLEnv names the ready repository cache that provision streams before fetching its issue
-// delta from GitHub.
+// delta from GitHub. A --virtual provision reads the git cache instead (workspace.GitCacheURLVariable).
 const cacheURLEnv = "LEGION_REPOSITORY_CACHE_URL"
 
 // commandBudget is the slow-command budget of the runners workspace-init's provision and cache
-// run their commands under: workspace.CommandTimeout, 5 min. It is a variable so that this
-// package's tests can give it their own deadline (programbound): a stand-in jj that a loaded machine
-// made slower than the budget would be killed, and the row would read the kill.
+// and `legion working-copy` run their commands under: workspace.CommandTimeout, 5 min. It is a
+// variable so that this package's tests can give it their own deadline (programbound): a stand-in
+// jj that a loaded machine made slower than the budget would be killed, and the row would read the
+// kill.
 var commandBudget = workspace.CommandTimeout
 
 func init() {
@@ -86,9 +90,12 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	defaultBranch := cmd.Flags().String("default-branch", "", "the repository's default branch as GitHub names it, where an issue with no branch starts (required)")
 	root := cmd.Flags().String("root", "/legion", "issue volume root directory")
 	credentialHelper := cmd.Flags().String("credential-helper", "", "git credential helper written into the clone's config (required)")
+	virtual := cmd.Flags().Bool("virtual", false, "have vwsd mount the issue's workspace as a virtual working copy, checking it out instead where vwsd cannot")
+	listing := cmd.Flags().String("listing", "", "how vwsd lists the mounted commit's tree with --virtual: whole (the default) or lazy")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
-		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, stdout), stderr)
+		mode := provisionMode{virtual: *virtual, listing: *listing}
+		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, mode, stdout), stderr)
 	})
 	return cmd
 }
@@ -127,11 +134,15 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 // provisionInputs: a refusal there ends no step and leaves stdout empty. A later failure logs
 // `workspace-init: step <name> failed after <seconds>s` for the step it ended, ahead of the error
 // its caller writes last; a run that succeeds logs `workspace-init: steps took <seconds>s` and then
-// its last line, `workspace-init: <dir> on <bookmark> from <default branch>`.
-func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, stdout io.Writer) error {
+// its last line, `workspace-init: <dir> on <bookmark> from <default branch>`. mode picks the
+// checkout or, with --virtual, vwsd's mount (provisionMode).
+func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, mode provisionMode, stdout io.Writer) error {
 	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
 	steps := workspace.NewSteps(ws.clock, log)
-	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper)
+	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper, mode.virtual)
+	if err == nil {
+		err = mode.check()
+	}
 	if err != nil {
 		// Every check before the first write to the volume is provisionInputs', so this one mark
 		// covers each of them, and a check added there later too (issuePodInitExit).
@@ -149,9 +160,13 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
 	// The fill's downloads from the cache's bucket start the curl of their record of a TLS
 	// handshake timeout through procgroup.NoReaper: workspace-init reaps no child it did not start.
-	provisioned, err := workspace.Provision(ctx, run, workspace.Request{
+	source := workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log)
+	if inputs.gitCache.URL != "" {
+		source = workspace.ForIssuePodFromGitCache(inputs.token, ws.tempDir(), inputs.gitCache, ws.clock, ws.fetchBound, log)
+	}
+	provisioned, err := mode.provisioner(ws)(ctx, run, workspace.Request{
 		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
-		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log), Log: log,
+		Source: source, Log: log,
 		Origin: inputs.origin,
 		Steps:  steps,
 	})
@@ -159,14 +174,62 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 		steps.Fail()
 		return err
 	}
+	// The pod's watchman, which its launcher runs once this container has ended, becomes jj's file
+	// monitor for the issue's clone, after every jj command of the provision has run without it. A
+	// failure here fails no start: jj without the setting walks the tree, as it did before watchman.
+	// A --virtual provision, its fallback checkout included, sets none: a virtual workspace's working
+	// copy runs no file monitor, and the launcher of a virtual-mode pod serves no watchman.
+	if !mode.virtual {
+		steps.Begin("jj-fsmonitor")
+		if err := workspace.UseWatchman(ctx, run, provisioned.Clone); err != nil {
+			log("jj-fsmonitor did not make watchman jj's file monitor (" + strings.Join(workspace.OutputLines(err.Error()), "; ") + "); jj in the workspace walks the whole tree, as it does with no watchman")
+		}
+	}
 	steps.End()
 	fmt.Fprintf(stdout, "workspace-init: %s on %s from %s\n", provisioned.Dir, provisioned.Bookmark, provisioned.DefaultBranch)
 	return nil
 }
 
+// provisionMode is how `provision` makes the issue's workspace: a checkout (workspace.Provision),
+// or with --virtual vwsd's mount of it (workspace.ProvisionVirtual), whose tree vwsd lists as
+// --listing says.
+type provisionMode struct {
+	virtual bool
+	listing string
+}
+
+// check refuses a --listing that is neither whole nor lazy and a --listing without --virtual.
+// --virtual's git cache is provisionInputs' to check (gitCacheInputs).
+func (m provisionMode) check() error {
+	switch {
+	case m.listing != "" && m.listing != "whole" && m.listing != "lazy":
+		return fmt.Errorf("--listing must be whole or lazy (got %q)", m.listing)
+	case m.listing != "" && !m.virtual:
+		return errors.New("--listing is --virtual's alone")
+	}
+	return nil
+}
+
+// provisioner is workspace.Provision, or for --virtual workspace.ProvisionVirtual through vwsd's
+// client in ws's vwsd run directory, mounting under ws's virtual root with the mode's listing.
+func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, workspace.Runner, workspace.Request) (workspace.Workspace, error) {
+	if !m.virtual {
+		return workspace.Provision
+	}
+	return func(ctx context.Context, run workspace.Runner, request workspace.Request) (workspace.Workspace, error) {
+		request.WorkspaceRoot = cmp.Or(ws.virtualRoot, workspace.VirtualRoot)
+		request.Listing = vwsv1.Listing_WHOLE
+		if m.listing == "lazy" {
+			request.Listing = vwsv1.Listing_LAZY
+		}
+		return workspace.ProvisionVirtual(ctx, run, request, vwsclient.New(cmp.Or(ws.vwsRun, vwsclient.RunDir)))
+	}
+}
+
 // provisionInput is what `provision` reads before it touches the volume: the repository, the
-// credentials, the tools it runs, the issue's workspace on the volume and the git origin the clone
-// reaches (workspace.GitOriginFrom over its environment).
+// credentials, the repository cache's address and token or the git cache's address and CA, the
+// tools it runs, the issue's workspace on the volume and the git origin the clone reaches
+// (workspace.GitOriginFrom over its environment).
 type provisionInput struct {
 	repository ghrepo.Repository
 	tools      map[string]string
@@ -174,15 +237,16 @@ type provisionInput struct {
 	token      func() (string, error)
 	cacheURL   string
 	cacheToken string
+	gitCache   workspace.GitCache
 	origin     workspace.GitOrigin
 }
 
 // provisionInputs is every check `provision` makes before it touches the volume, --repo first,
-// then the cache inputs, the git origin (workspace.GitBaseURLVariable and the CA bundle's file,
-// workspace.GitOriginCAFileVariable, which must read and not be blank, as the token must:
-// config.ReadSecretPointer), the readable provisioning token and the provisioner's tools. It
+// then the cache inputs (cacheInputs), the git origin (workspace.GitBaseURLVariable and the CA
+// bundle's file, workspace.GitOriginCAFileVariable, which must read and not be blank, as the token
+// must: config.ReadSecretPointer), the readable provisioning token and the provisioner's tools. It
 // writes nothing, so no refusal of it has a cause on the volume.
-func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string) (provisionInput, error) {
+func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, virtual bool) (provisionInput, error) {
 	repository, err := ghrepo.Parse("--repo", repo)
 	if err != nil {
 		return provisionInput{}, err
@@ -200,17 +264,8 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 		return provisionInput{}, fmt.Errorf("--default-branch is required: %s", workspaceProvisionUsage)
 	}
 	inputs := provisionInput{repository: repository, cacheURL: ws.getenv(cacheURLEnv)}
-	if inputs.cacheURL != "" {
-		if parsed, err := url.Parse(inputs.cacheURL); err != nil || parsed.Scheme != "http" || parsed.Host == "" {
-			return provisionInput{}, fmt.Errorf("%s must be an http:// URL (got %q)", cacheURLEnv, inputs.cacheURL)
-		}
-		tokenFile, set := ws.lookup(repocache.CacheTokenFileEnv)
-		if !set {
-			return provisionInput{}, errors.New(repocache.CacheTokenFileEnv + " is not set: a repository cache needs its token")
-		}
-		if inputs.cacheToken, err = config.ReadSecretPointer(repocache.CacheTokenFileEnv, tokenFile); err != nil {
-			return provisionInput{}, err
-		}
+	if err := inputs.cacheInputs(ws, virtual); err != nil {
+		return provisionInput{}, err
 	}
 	if inputs.origin, err = workspace.GitOriginFrom(ws.lookup); err != nil {
 		return provisionInput{}, err
@@ -234,6 +289,67 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 	}
 	inputs.located = located
 	return inputs, nil
+}
+
+// cacheInputs reads the cache the pod is told. A --virtual provision reads the git cache
+// (gitCacheInputs) and is refused one told no git cache or told a repository cache beside it.
+// Any other provision reads the repository cache cacheURLEnv names, where it names one: an
+// http:// URL and its bearer's file (repocache.CacheTokenFileEnv). A refusal quotes an address
+// with its user information, which can be a credential, withheld (redact.URLCredentials).
+func (inputs *provisionInput) cacheInputs(ws workspaceProcess, virtual bool) error {
+	if virtual {
+		if inputs.cacheURL != "" {
+			return fmt.Errorf("%s is set: a virtual workspace reads the git cache (%s), and no repository cache", cacheURLEnv, workspace.GitCacheURLVariable)
+		}
+		return inputs.gitCacheInputs(ws)
+	}
+	if inputs.cacheURL == "" {
+		return nil
+	}
+	if parsed, err := url.Parse(inputs.cacheURL); err != nil || parsed.Scheme != "http" || parsed.Host == "" {
+		return fmt.Errorf("%s must be an http:// URL (got %q)", cacheURLEnv, redact.URLCredentials(inputs.cacheURL))
+	}
+	tokenFile, set := ws.lookup(repocache.CacheTokenFileEnv)
+	if !set {
+		return errors.New(repocache.CacheTokenFileEnv + " is not set: a repository cache needs its token")
+	}
+	var err error
+	inputs.cacheToken, err = config.ReadSecretPointer(repocache.CacheTokenFileEnv, tokenFile)
+	return err
+}
+
+// gitCacheInputs reads the git cache's address (workspace.GitCacheURLVariable) and the file of its
+// CA (workspace.GitCacheCAFileVariable) (cacheInputs). The address is held to the character rule
+// the loader holds the virtual block's git_cache to (config.GitCacheAddress), and its path must end
+// with the repository exactly as --repo names it: https://HOST[:PORT][/PATH]/<owner>/<name>. The
+// host is left free within the rule, so a test's git cache on a loopback address serves the same
+// check. The CA file is an absolute path holding one PEM CA certificate
+// (workspace.CheckGitCacheCA). The git cache checks the provisioning token, so no bearer is read.
+func (inputs *provisionInput) gitCacheInputs(ws workspaceProcess) error {
+	address := ws.getenv(workspace.GitCacheURLVariable)
+	if address == "" {
+		return errors.New(workspace.GitCacheURLVariable + " is not set: a virtual workspace reads the git cache")
+	}
+	if path, ok := config.GitCacheAddress(address); !ok || !strings.HasSuffix(path, "/"+inputs.repository.String()) {
+		return fmt.Errorf("%s %q is not the address of %s on a git cache: https://HOST[/PATH]/%s, https:// in lowercase, a host of letters, digits, . and - with an optional :port, and path segments of A-Z a-z 0-9 - . _ ~ alone",
+			workspace.GitCacheURLVariable, redact.URLCredentials(address), inputs.repository, inputs.repository)
+	}
+	caFile, set := ws.lookup(workspace.GitCacheCAFileVariable)
+	if !set {
+		return errors.New(workspace.GitCacheCAFileVariable + " is not set: a git cache needs the CA its certificate chains to")
+	}
+	if !filepath.IsAbs(caFile) {
+		return fmt.Errorf("%s must be an absolute path (got %q)", workspace.GitCacheCAFileVariable, caFile)
+	}
+	ca, err := config.ReadSecretPointer(workspace.GitCacheCAFileVariable, caFile)
+	if err != nil {
+		return err
+	}
+	if err := workspace.CheckGitCacheCA([]byte(ca)); err != nil {
+		return fmt.Errorf("%s names %s: %w", workspace.GitCacheCAFileVariable, caFile, err)
+	}
+	inputs.gitCache = workspace.GitCache{URL: address, CAFile: caFile}
+	return nil
 }
 
 // tools resolves the named tools a provisioning step runs on the environment's PATH — in an init

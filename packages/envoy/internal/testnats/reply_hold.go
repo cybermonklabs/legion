@@ -22,27 +22,26 @@ import (
 // reconnect until Restore, as Proxy.Cut does, so a test can see what the client does while it is
 // disconnected, however long the box takes. It can hold a flush's PONG the same way (HoldFlush), so
 // a flush waits on a PONG that never comes, which is what it sees of a flush whose PONG the drop
-// lost. Holds apply across every connection until Release, Drop or Cut ends them. Release leaves
-// the connections as they are. Every other protocol line is relayed as it is, so the connection is
-// a real one on a real server.
+// lost. It can also hold nothing and report when it has forwarded a request's reply (WatchReply).
+// Holds and the watch apply across every connection until Release, Drop or Cut ends them. Release
+// leaves the connections as they are. Every other protocol line is relayed as it is, so the
+// connection is a real one on a real server.
 type ReplyHold struct {
 	listener net.Listener
 	target   string
 	url      string
 
-	mu     sync.Mutex
-	prefix string
-	// replies are the reply subjects of the held requests, whose answers the hold drops.
-	replies map[string]struct{}
-	// held is what the hold reports of the replies it holds now; nil while it holds none.
-	held *HeldReplies
-	// flushPrefix and flush are HoldFlush's: the subject prefix of the publishes whose flush's
-	// PONG the hold keeps, and what it reports of it; flush is nil while it holds none.
+	mu          sync.Mutex
+	prefix      string
+	replies     map[string]struct{}
+	held        *HeldReplies
 	flushPrefix string
 	flush       *HeldFlush
+	watchPrefix string
+	watched     map[string]struct{}
+	forwarded   chan struct{}
 	conns       map[net.Conn]struct{}
-	// cut is set from Cut until Restore: every connection the hold accepts is closed at once.
-	cut bool
+	cut         bool
 }
 
 // HeldFlush is what a flush hold (ReplyHold.HoldFlush) reports: the PONG of a publish's flush
@@ -129,6 +128,19 @@ func (h *ReplyHold) HoldFlush(prefix string) *HeldFlush {
 	return h.flush
 }
 
+// WatchReply holds nothing: it reports, by closing the channel it returns, when the hold has
+// forwarded to the client the first reply to a request the client sends from now on whose subject
+// starts with prefix. A reply forwarded is written to the client's connection before anything the
+// server sends after it on that connection, so the PONG of a flush the client sends on that
+// connection once the channel is closed reaches the client behind that reply. Release, Drop and
+// Cut end the watch.
+func (h *ReplyHold) WatchReply(prefix string) <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.watchPrefix, h.watched, h.forwarded = prefix, map[string]struct{}{}, make(chan struct{})
+	return h.forwarded
+}
+
 // Release holds nothing more, and leaves every connection the hold is relaying as it is: a client
 // whose held request its own connection's close already answered goes on through the hold on the
 // connection it has made since, which a Drop would end as well.
@@ -164,14 +176,12 @@ func (h *ReplyHold) Restore() {
 	h.cut = false
 }
 
-// releaseLocked holds nothing more; the caller holds h.mu.
 func (h *ReplyHold) releaseLocked() {
 	h.prefix, h.replies, h.held = "", nil, nil
 	h.flushPrefix, h.flush = "", nil
+	h.watchPrefix, h.watched, h.forwarded = "", nil, nil
 }
 
-// dropLocked holds nothing more and closes every connection the hold is relaying; the caller holds
-// h.mu.
 func (h *ReplyHold) dropLocked() {
 	h.releaseLocked()
 	for conn := range h.conns {
@@ -180,27 +190,20 @@ func (h *ReplyHold) dropLocked() {
 	}
 }
 
-// flushes is one relayed connection's count of the PINGs the client sent and the PONGs forwarded
-// to it, under ReplyHold.mu, the PONG a held request's flush waits for, and the PONG a flush hold
-// keeps from the client.
 type flushes struct {
 	pings, pongs int
-	// due is the PONG, by its count on this connection, that answers the first PING the client
-	// sent after a held request, and 0 while none is due; held is the hold it belongs to.
-	due  int
-	held *HeldReplies
-	// kept is the PONG, by its count on this connection, that answers the first PING the client
-	// sent after a publish a flush hold names, which the hold keeps from the client, and 0 while
-	// none is; keptFor is the flush hold it belongs to.
-	kept    int
-	keptFor *HeldFlush
+	due          int
+	held         *HeldReplies
+	kept         int
+	keptFor      *HeldFlush
 }
 
-// request notes the reply subject of a request the client sent on subject when its reply is to be
-// held, and that the next PING the client sends on the connection is that request's flush.
 func (h *ReplyHold) request(conn *flushes, subject, reply string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.watched != nil && reply != "" && strings.HasPrefix(subject, h.watchPrefix) {
+		h.watched[reply] = struct{}{}
+	}
 	if h.replies != nil && reply != "" && strings.HasPrefix(subject, h.prefix) {
 		h.replies[reply] = struct{}{}
 		if conn.due == 0 {
@@ -209,8 +212,14 @@ func (h *ReplyHold) request(conn *flushes, subject, reply string) {
 	}
 }
 
-// published notes that the next PING the client sends on the connection is the flush of a publish
-// it sent on subject, when a flush hold names that subject.
+func (h *ReplyHold) sentReply(subject string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.watched[subject]; ok && h.forwarded != nil {
+		closeOnce(h.forwarded)
+	}
+}
+
 func (h *ReplyHold) published(conn *flushes, subject string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -219,15 +228,12 @@ func (h *ReplyHold) published(conn *flushes, subject string) {
 	}
 }
 
-// pinged counts a PING the client sent on conn.
 func (h *ReplyHold) pinged(conn *flushes) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	conn.pings++
 }
 
-// withhold reports whether the server's message on subject is a reply the hold drops, and when it
-// is, reports it withheld.
 func (h *ReplyHold) withhold(subject string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -238,9 +244,6 @@ func (h *ReplyHold) withhold(subject string) bool {
 	return true
 }
 
-// keepPong reports whether the PONG the server sent next on conn is the one a flush hold keeps
-// from the client, and when it is, counts it and reports it withheld. A PONG answers the PINGs of
-// its connection in order, so its count says which PING it answers.
 func (h *ReplyHold) keepPong(conn *flushes) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -253,8 +256,6 @@ func (h *ReplyHold) keepPong(conn *flushes) bool {
 	return true
 }
 
-// ponged counts a PONG forwarded to the client on conn, and reports the held request's flush
-// answered when it is the PONG that flush waits for.
 func (h *ReplyHold) ponged(conn *flushes) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -265,7 +266,6 @@ func (h *ReplyHold) ponged(conn *flushes) {
 	}
 }
 
-// closeOnce closes ch unless it is closed already; the caller holds h.mu.
 func closeOnce(ch chan struct{}) {
 	select {
 	case <-ch:
@@ -284,10 +284,6 @@ func (h *ReplyHold) serve() {
 	}
 }
 
-// relay joins client to the server, a protocol line at a time each way: what the client sends is
-// relayed as it is, noting the replies of the requests to hold, the publishes whose flush to hold
-// and counting its PINGs, and what the server sends is relayed but for each held reply and its
-// payload and each held flush's PONG. Both ends are out of the hold's map once the relay ends.
 func (h *ReplyHold) relay(client net.Conn) {
 	h.mu.Lock()
 	cut := h.cut
@@ -303,7 +299,6 @@ func (h *ReplyHold) relay(client net.Conn) {
 	}
 	h.mu.Lock()
 	if h.cut {
-		// Cut while this connection was being dialled: it is refused as one accepted after the Cut.
 		h.mu.Unlock()
 		_ = client.Close()
 		_ = server.Close()
@@ -323,17 +318,15 @@ func (h *ReplyHold) relay(client net.Conn) {
 	go h.down(conn, server, client)
 	lines := bufio.NewReader(client)
 	for {
-		line, payload, fields, err := readMessage(lines, "PUB", "HPUB")
+		line, payload, fields, err := ReadMessage(lines, "PUB", "HPUB")
 		if err != nil {
 			return
 		}
 		isPub := strings.EqualFold(fields[0], "PUB") || strings.EqualFold(fields[0], "HPUB")
 		if isPub && len(fields) >= 3 {
-			// `PUB <subject> [reply] <bytes>` and `HPUB <subject> [reply] <header bytes> <bytes>`.
 			h.published(conn, fields[1])
 		}
 		switch {
-		// `PUB <subject> <reply> <bytes>` and `HPUB <subject> <reply> <header bytes> <bytes>`.
 		case (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5):
 			h.request(conn, fields[1], fields[2])
 		case len(fields) == 1 && strings.EqualFold(fields[0], "PING"):
@@ -345,8 +338,6 @@ func (h *ReplyHold) relay(client net.Conn) {
 	}
 }
 
-// down relays what the server sends to client, leaving out each held reply and each PONG a flush
-// hold keeps (keepPong), and counts the PONGs it forwards (HeldReplies.Flushed).
 func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 	defer func() {
 		_ = client.Close()
@@ -354,11 +345,12 @@ func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 	}()
 	lines := bufio.NewReader(server)
 	for {
-		line, payload, fields, err := readMessage(lines, "MSG", "HMSG")
+		line, payload, fields, err := ReadMessage(lines, "MSG", "HMSG")
 		if err != nil {
 			return
 		}
-		if len(fields) >= 4 && (strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG")) && h.withhold(fields[1]) {
+		isMsg := len(fields) >= 4 && (strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG"))
+		if isMsg && h.withhold(fields[1]) {
 			continue
 		}
 		pong := len(fields) == 1 && strings.EqualFold(fields[0], "PONG")
@@ -368,15 +360,20 @@ func (h *ReplyHold) down(conn *flushes, server, client net.Conn) {
 		if _, err := client.Write(append(line, payload...)); err != nil {
 			return
 		}
+		if isMsg {
+			h.sentReply(fields[1])
+		}
 		if pong {
 			h.ponged(conn)
 		}
 	}
 }
 
-// readMessage reads one protocol line from lines and, when its verb is one of withPayload, the
-// payload its last field counts and the CRLF after it.
-func readMessage(lines *bufio.Reader, withPayload ...string) (line, payload []byte, fields []string, err error) {
+// ReadMessage reads one NATS protocol line from lines, skipping blank ones, and, when its verb is
+// one of withPayload (in any case), the payload its last field counts and the CRLF after it. A relay
+// between a client and a server reads each direction with it: "PUB" and "HPUB" from the client,
+// "MSG" and "HMSG" from the server.
+func ReadMessage(lines *bufio.Reader, withPayload ...string) (line, payload []byte, fields []string, err error) {
 	for {
 		if line, err = lines.ReadBytes('\n'); err != nil {
 			return nil, nil, nil, err

@@ -31,8 +31,8 @@ func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispat
 func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {
 	t.Helper()
 	opts := testOptions()
-	opts.DispatchURL, opts.Dispatch = testDispatchURL, DispatchCredential{Bearer: "dispatch-bearer"}
-	opts.AgentSecrets = &AgentSecrets{URL: testBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour}
+	opts.AgentSecrets = &AgentSecrets{URL: testBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	if edit != nil {
 		edit(&opts)
 	}
@@ -50,7 +50,7 @@ func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {
 func movedSince(t *testing.T, launched, now *Runtime) []movedAddress {
 	t.Helper()
 	pod := &corev1.Pod{Spec: podOf(t, launched, workerSpec(t))}
-	record, err := launched.recordFor(claim.RoleTester, 1, launched.enrollsIn(&pod.Spec, claim.RoleTester), launched.dispatch.Bearer != "")
+	record, err := launched.recordFor(claim.RoleTester, 1, launched.enrollsIn(&pod.Spec, claim.RoleTester), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,9 +109,13 @@ func TestEachAddressARoleIsHandedIsComparedAlone(t *testing.T) {
 			launched: func(o *Options) { o.DispatchURL, o.Dispatch = "", DispatchCredential{} },
 			want:     &movedAddress{"DISPATCH_URL", "(unset)", testDispatchURL},
 		},
+		// Dispatch needs the broker, which needs the agent-secrets block: a daemon without the
+		// block configures no Dispatch, so both sides leave it out and the broker's address is the
+		// one compared.
 		"the secrets broker no longer configured": {
-			now:  func(o *Options) { o.AgentSecrets = nil },
-			want: &movedAddress{"AGENT_SECRETS_URL", testBrokerURL, "(unset)"},
+			launched: func(o *Options) { o.DispatchURL, o.Dispatch = "", DispatchCredential{} },
+			now:      func(o *Options) { o.AgentSecrets, o.DispatchURL, o.Dispatch = nil, "", DispatchCredential{} },
+			want:     &movedAddress{"AGENT_SECRETS_URL", testBrokerURL, "(unset)"},
 		},
 		"a path change is stale though both names are the same": {
 			launched: func(o *Options) { o.EnvoyURL = "http://192.0.2.9:9020/tenant/old" },
@@ -187,7 +191,7 @@ func TestANamedAddressShowsOnlyItsSchemeHostAndPort(t *testing.T) {
 }
 
 // An observation's detail names each moved address as `<variable> <held>, now <handed>`, one after
-// another (docs/kubernetes.md, "A pod whose address moved").
+// another (docs/kubernetes/a-pod-whose-address-moved.md, "A pod whose address moved").
 func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	t.Parallel()
 	moved := []movedAddress{{connectFlag, "tcp://192.0.2.5:13371", "tcp://192.0.2.7:13371"}, {"ENVOY_URL", "(unset)", "https://envoy.internal.example"}}
@@ -197,28 +201,24 @@ func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	}
 }
 
-// The Apps a pod holds a bundle of are the Apps its roles act as, each named once, a role of the
-// deployment's acting as the App its setting names (appauth.AppRoleFor). A role that neither
-// Legion, the deployment nor the issue's plan defines is an error, never a pod read as holding
-// fewer Apps than its roles act as.
+// The Apps a pod holds a bundle of are the Apps its roles act as, each named once
+// (appauth.AppRoleFor). A role that neither Legion nor the issue's plan defines is an error, never a
+// pod read as holding fewer Apps than its roles act as.
 func TestAPodsAppsAreItsRolesAppsAndARoleNobodyDefinesIsAnError(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		roles    []claim.Role
-		deployed appauth.DeploymentApps
-		want     []appauth.AppRole
+		name  string
+		roles []claim.Role
+		want  []appauth.AppRole
 	}{
-		{"an issue pod", claim.Roles, nil, []appauth.AppRole{appauth.Review, appauth.Implement}},
-		{"the controller's pod", []claim.Role{claim.RoleController}, nil, []appauth.AppRole{appauth.Review}},
-		{"a pod of a review role and a deployment role set to implement", []claim.Role{claim.RoleArchitect, "checker"},
-			appauth.DeploymentApps{"checker": appauth.Implement}, []appauth.AppRole{appauth.Review, appauth.Implement}},
+		{"an issue pod", claim.Roles, []appauth.AppRole{appauth.Review, appauth.Implement}},
+		{"the controller's pod", []claim.Role{claim.RoleController}, []appauth.AppRole{appauth.Review}},
 	} {
-		if apps, err := podAppRoles(tc.deployed, tc.roles); err != nil || !slices.Equal(apps, tc.want) {
+		if apps, err := podAppRoles(tc.roles); err != nil || !slices.Equal(apps, tc.want) {
 			t.Errorf("%s: podAppRoles = %v, %v; want %v", tc.name, apps, err, tc.want)
 		}
 	}
-	apps, err := podAppRoles(nil, []claim.Role{claim.RoleArchitect, "checker"})
+	apps, err := podAppRoles([]claim.Role{claim.RoleArchitect, "checker"})
 	if !errors.Is(err, appauth.ErrRoleNotDefined) || apps != nil {
 		t.Errorf("podAppRoles of a pod holding checker, which nothing defines = %v, %v; want no Apps and an error that is appauth.ErrRoleNotDefined", apps, err)
 	}

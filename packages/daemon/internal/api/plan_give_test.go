@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -134,7 +136,7 @@ func (w planWorld) leaves(t *testing.T, key string) {
 func (w planWorld) firstStep(t *testing.T) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		issue, err := record.NewStore().Issue(ctx, tx, "LEGION-209")
@@ -236,18 +238,19 @@ func (w planWorld) notTaken(t *testing.T) []string {
 
 // A version that a first step passed over is no duplicate of the give that was passed over, though
 // a give of it again has that give's id: the store no longer holds the version, so the give is
-// judged as any version is and stored, with its task a in place of the default steps' task. Here
-// the sub-architect gives version 1 for LEGION-209, its own issue then stands in a tree of its own,
-// so LEGION-209's first step passes the version over and runs the default steps, and the default
-// task is stopped; then version 1 is given again at the same generation by the root's architect, or
-// by the sub-architect once its issue is in the tree again.
+// judged as any version is. Here the sub-architect gives version 1 for LEGION-209, its own issue
+// then stands in a tree of its own, so LEGION-209's first step passes the version over and runs the
+// default steps, and the default task is stopped; then version 1 is given again at the same
+// generation by the root's architect, or by the sub-architect once its issue is in the tree again.
+// Its task a would replace the default task, whose branch and run are implementation work, so the
+// judgement refuses it and the default task stays.
 //
-// The fault it catches is a give answered as taken for its id alone, which stores nothing (its
+// The fault it catches is a give answered as taken for its id alone, which judges nothing (its
 // control: intake.ApplyFact answering a PlanGiven whose id is marked as a duplicate, under which the
-// default steps stay). The second row's fault is an id that names the giver (its control: the
+// give is answered 200). The second row's fault is an id that names the giver (its control: the
 // route's id naming the giver's claim, with intake.ApplyFact answering a marked id as a duplicate,
-// under which the first row passes and the second stores nothing).
-func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
+// under which the first row passes and the second is answered 200).
+func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		giver func(w planWorld) liveClaim
@@ -272,12 +275,14 @@ func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
 				t.Fatalf("stop the default steps = %d %s, want 200", stopped.Code, stopped.Body)
 			}
 
-			w.takenRunning(t, giver, 1, "the version passed over is judged again and stored")
-			if got, want := w.versionsOf(t, 1), []versionRow{defaultVersion, ownersVersion(1, giver)}; !reflect.DeepEqual(got, want) {
-				t.Errorf("LEGION-209 holds %+v at generation 1, want %+v", got, want)
+			refused := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, 1)
+			work := intake.TaskWorkRemoved(plan.DefaultTask, []string{"the branch legion/LEGION-209", "a run of step 1"})
+			assertPlanRefused(t, refused, PlanReason{Task: work.Task, Reason: work.Reason})
+			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, []versionRow{defaultVersion}) {
+				t.Errorf("LEGION-209 holds %+v at generation 1 after the refusal, want the default steps alone", got)
 			}
-			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
-				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [a]: the version's task, and the default steps' task gone", got)
+			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{plan.DefaultTask}) {
+				t.Errorf("LEGION-209 holds the tasks %q at generation 1, want [default]: its work stays", got)
 			}
 		})
 	}
@@ -594,9 +599,8 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 // reached it, no outbox row, no message on the issue and no row changed in place, which every
 // table's rows, read whole before and after (testdb.TableRows), hold. Its id stays marked, so a
 // daemon of the release before, after a way back, reads it as a give already applied. The give is
-// the root's architect's version 1, after LEGION-209's first step ran the default steps and the
-// default task was stopped, so its first delivery stores the version and starts its task again,
-// which writes rows and tells its worker.
+// the root's architect's version 1, which changes only the text of the default task that
+// LEGION-209's first step started, so its first delivery stores the version and the new text.
 //
 // The faults it catches: a second delivery applied as a first one (its control: planGiven writing
 // a give of the version in force as a later version, under which the second delivery's write is
@@ -607,12 +611,9 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.firstStep(t)
-	if stopped := stopTask(w.h, w.root.grant(t), "LEGION-209", plan.DefaultTask); stopped.Code != http.StatusOK {
-		t.Fatalf("stop the default steps = %d %s, want 200", stopped.Code, stopped.Body)
-	}
 	const id = "plan:LEGION-209:1:" + childDoc + ":1"
 	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Plan: plan.Plan{ArtifactID: childDoc, Version: 1,
-		Tasks: []plan.Task{{ID: "a", Steps: implementerReviewer, Text: "Do the change."}}}}
+		Tasks: []plan.Task{{ID: plan.DefaultTask, Text: "Do the change."}}}}
 	deliver := func(what string) map[string]string {
 		t.Helper()
 		result, err := intake.ApplyFact(context.Background(), w.h.store.Pool(), "api", id, fact, daemonHandlers(w.engine)...)
@@ -630,4 +631,158 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 		t.Errorf("the second delivery changed the rows of %q, want no table changed", changed)
 	}
 	assertProcessedEvent(t, w.h, id)
+}
+
+// The plan in force of LEGION-209 is version 1 of childDoc, its task a with the one step
+// implementer, as a release before the check of attestation took it from the root's architect. A
+// later version given through register_plan, which the daemon's workflow decides, is judged
+// against it (workflow's compareVersion, plan.UnattestedSince): one that leaves a as it was is
+// taken and stored as version 2; one that changes a's steps and leaves it unattested is refused
+// naming a, and the workflow stores nothing. The control is a version that attests a, taken and
+// stored. The workflow's own tests read the line each give logs.
+func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.T) {
+	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
+		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
+	for _, tc := range []struct {
+		name    string
+		steps   string // the steps of task a in version 2
+		refused bool
+	}{
+		{name: "a version that leaves a as it was", steps: "implementer"},
+		{name: "a version that changes a's steps and leaves it unattested", steps: "implementer planner", refused: true},
+		{name: "a version that attests a", steps: "implementer reviewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc, Source: record.PlanSourceOwner,
+					GivenBy: w.root.token, GivenAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)}
+				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
+				step := record.PlanStep{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}
+				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, []record.PlanStep{step})
+			}); err != nil {
+				t.Fatalf("record version 1 of the plan of LEGION-209: %v", err)
+			}
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer"))
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps))
+
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
+			want := []versionRow{ownersVersion(1, w.root), ownersVersion(2, w.root)}
+			if tc.refused {
+				assertPlanRefused(t, answer, reason)
+				want = want[:1]
+			} else if answer.Code != http.StatusOK {
+				t.Fatalf("register version 2 = %d %s, want 200", answer.Code, answer.Body)
+			}
+			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the versions of LEGION-209 = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A later version taken on a closed child starts the task it adds, and the end of the child's
+// retro stops nothing of the issue, since the version takes it back into its work.
+func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing(t *testing.T) {
+	const key, tree = "LEGION-209", "LEGION-208"
+	for _, tc := range []struct {
+		name     string
+		hasRetro bool
+	}{
+		{"no open retro", false},
+		{"an open retro", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.taken(t, w.root, 1, "the first plan")
+			ctx := context.Background()
+			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				issue, err := records.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				issue.Status = "done"
+				_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Done)
+				return err
+			}); err != nil {
+				t.Fatalf("close the child on its first plan: %v", err)
+			}
+			if tc.hasRetro {
+				worker := newLiveClaimIn(t, w.h, tree, key, claim.RoleImplementer)
+				at := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
+				if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					records := record.NewStore()
+					if err := records.MarkRunStarted(ctx, tx, key, 1, tree, at.Add(-time.Hour), true); err != nil {
+						return err
+					}
+					if err := records.MarkRetroStarted(ctx, tx, key, 1, at); err != nil {
+						return err
+					}
+					if err := records.OpenRetroAfterClose(ctx, tx, key, 1, tree, at, at.Add(24*time.Hour), worker.token, 0); err != nil {
+						return err
+					}
+					_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+						record.RunStart{Claim: worker.token, StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(worker.token), Generation: ref.Generation(), StartedAt: &at}
+						}})
+					return err
+				}); err != nil {
+					t.Fatalf("open the closed child's retro: %v", err)
+				}
+			}
+			if issue := recordedChild(t, w.h, key); issue == nil || issue.Phase != phase.Done {
+				t.Fatalf("the child before its new plan = %+v, want it closed", issue)
+			}
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
+			answer := registerPlan(w.h, w.root.grant(t), key, childDoc, 2)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("the closed child's plan version = %d %s, want 200:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
+			}
+			var state string
+			if err := w.h.store.Pool().QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'b'`, key).Scan(&state); err != nil {
+				t.Fatalf("read the new task after the plan: %v", err)
+			}
+			if state != string(record.TaskRunning) {
+				t.Fatalf("task b = %s, want running", state)
+			}
+			issue := recordedChild(t, w.h, key)
+			if issue.Phase != phase.Implementing {
+				t.Fatalf("issue phase = %s, want implementing", issue.Phase)
+			}
+			var stops int
+			if err := w.h.store.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and
+				(kind = 'issue_suspend' or kind = 'supervise' and payload->>'op' = 'issue_close')`, key).Scan(&stops); err != nil {
+				t.Fatalf("read the child's queued stops: %v", err)
+			}
+			if stops != 0 {
+				t.Fatalf("queued stops = %d, want 0", stops)
+			}
+			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				retro, err := record.NewStore().RunRetro(ctx, tx, key, 1)
+				if err != nil {
+					return err
+				}
+				if tc.hasRetro {
+					if retro == nil {
+						t.Fatal("the retro row is missing")
+					} else {
+						if retro.Open() {
+							t.Fatal("the retro is still open, want ended")
+						}
+						if retro.EndedBy != record.RetroEndMergeMoved {
+							t.Fatalf("the retro ended by %s, want merge_moved", retro.EndedBy)
+						}
+					}
+				} else {
+					if retro != nil && retro.EndedBy != "" {
+						t.Fatalf("no retro was open, but a retro end was written: ended by %s", retro.EndedBy)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("read the retro: %v", err)
+			}
+		})
+	}
 }

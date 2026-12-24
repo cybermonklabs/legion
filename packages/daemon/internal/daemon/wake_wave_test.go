@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -444,7 +446,7 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -944,7 +946,7 @@ func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t 
 	engine := wakeEngine(records, testCatchUpPacing(t, pool, pacedWakes(), clock), now)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now}
+		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 
 	// The wave: each re-admission's start row finds its architect already running and writes the
 	// catch-up that wakes it in place of a launch.
@@ -1007,7 +1009,7 @@ func TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce(t *testing.T) {
 	engine := wakeEngine(records, nil, now)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now}
+		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}, now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 
 	for i := 1; i <= waveSize; i++ {
 		key := fmt.Sprintf("LEGION-%d", i)
@@ -1636,10 +1638,10 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 	}
 }
 
-// staleController stores the project controller's own claim as a daemon of the release before
-// this one left it: live, idle, on a plugin contract this daemon does not speak, and on no tree
-// and no issue, which is what makes it the controller (claim.IsController, ControllerToken). It
-// is seeded beside a wave so that the stale-plugin pass meets it with the gate already full.
+// staleController stores a live, idle project controller with a stale plugin contract but the
+// current role profile. The keeper can independently replace a legacy-profile controller; if
+// that relaunch wins, the stale-plugin post need not launch it again. Seed the current profile
+// so this fixture tests the refresh gate, not which relaunch gets to the controller first.
 func staleController(t *testing.T, cfg config.Config) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -1649,6 +1651,7 @@ func staleController(t *testing.T, cfg config.Config) claim.Token {
 	token := claim.ControllerToken(project)
 	c := liveClaim(0, token, supervise.PodUpdateContract-1)
 	c.State, c.Token, c.Project, c.Role = supervise.StateIdle, token, project, claim.RoleController
+	c.LaunchProfile = runtime.RebuiltRoleProfile
 	putClaim(t, cfg, c)
 	return token
 }
@@ -1735,8 +1738,8 @@ func claimsOfWakes(waiting []api.WakeWaiting) map[claim.Token]bool {
 // rate, rather than two wakes and a model turn for each session.
 //
 // The project controller's claim is posted whatever the gate holds, and it takes no credit: its
-// relaunch is exempt from the pacing (supervise's reserveWake, claim.IsController), so it goes in
-// the instant the boot pass reads it and says in its own line that the pacing did not hold it.
+// relaunch is exempt from the pacing (supervise's reserveWake, claim.IsController). Its
+// plugin-refresh wake runs without advancing the pacing clock and reports that it was unpaced.
 // Without that the one session an operator reads a running wave through would queue behind the
 // wave it is reading.
 //
@@ -1793,8 +1796,7 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 		t.Fatalf("%d processes were relaunched while the first refreshes still wait, want at most the rate and the controller's own", got)
 	}
 
-	// The controller's claim went in the instant the pass read it, unpaced and holding none of
-	// what the gate counts.
+	// The controller's plugin-refresh wake ran without advancing the pacing clock.
 	testwait.Eventually(t, "the controller's own relaunch", func() bool { return rt.launchesOf(controller) == 1 })
 	line, wrote := wakeLineOf(t, logged, controller)
 	if !wrote || line["kind"] != string(supervise.WakePluginRefresh) || line["paced"] != false {
@@ -2416,7 +2418,7 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		notices: publisher, trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		handlers: []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())},
-		now:      clock.Now, catchUps: pacing}
+		now:      clock.Now, catchUps: pacing, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 
 	for i := 1; i <= waveSize; i++ {
 		key := fmt.Sprintf("LEGION-%d", i)

@@ -7,15 +7,10 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/inputidentity"
 )
 
-// BrowserLanes are the lanes a Dispatch browser shard runs.
-var BrowserLanes = [...]string{"full", "pull-request"}
-
 // PostgreSQLServerBinaries is the directory of the CI image's PostgreSQL server, which every
 // stack of a browser leg starts.
 const PostgreSQLServerBinaries = "/usr/lib/postgresql/18/bin"
 
-// browserTools are the programs a browser leg must find on PATH; a missing one is an error.
-// LEGION_RUNNER_TOOLS hashes every one of them as well.
 var browserTools = [...]string{
 	"node", "openssl", "weed", "wget", "timeout", "setsid", "env",
 	"tee", "mkfifo", "awk", "tail", "cat", "tr", "cut", "basename",
@@ -25,16 +20,10 @@ var browserTools = [...]string{
 // Browser is what a Dispatch browser shard's targets run that the shard job supplies outside the
 // repository.
 type Browser struct {
-	// Lane is the shard's lane, one of BrowserLanes.
-	Lane string
-	// Root is the checkout, whose prepared contracts are read.
-	Root string
-	// Path is the list of directories searched for each tool, as PATH.
-	Path string
-	// Image is the shard job's container image, and ContainerOptions its container options.
+	Root                    string
+	Path                    string
 	Image, ContainerOptions string
-	// PostgreSQLBin is the PostgreSQL server's directory, PostgreSQLServerBinaries in CI.
-	PostgreSQLBin string
+	PostgreSQLBin           string
 }
 
 // BrowserService returns the images and the settings of the service "dispatch-browser", the
@@ -46,13 +35,6 @@ type Browser struct {
 // returns are Services' extraImages and extraSettings, so they enter LEGION_SERVICE_IMAGES and
 // LEGION_SERVICE_SETTINGS. A missing or empty input is an error.
 func BrowserService(b Browser) (images, settings map[string]any, err error) {
-	known := false
-	for _, lane := range BrowserLanes {
-		known = known || b.Lane == lane
-	}
-	if !known {
-		return nil, nil, fmt.Errorf("unknown browser lane %q: want full or pull-request", b.Lane)
-	}
 	r := newRunner(Host{Path: b.Path})
 	at := func(name string) string { return filepath.Join(b.Root, name) }
 	requiredTree := func(path, name string) (any, error) {
@@ -66,7 +48,6 @@ func BrowserService(b Browser) (images, settings map[string]any, err error) {
 		return files, nil
 	}
 
-	// In the order Python's encoder read them, so the first missing input is the one named.
 	artifacts := map[string]any{}
 	if artifacts["contracts"], err = requiredTree(at("packages/contracts/dist"), "packages/contracts/dist"); err != nil {
 		return nil, nil, err

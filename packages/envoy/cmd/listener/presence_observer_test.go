@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
 	"testing"
@@ -370,4 +371,80 @@ func TestANewStreamRetiresTheOldStreamsIdentities(t *testing.T) {
 		t.Fatalf("after the new stream the relay owes %v, want nothing", owed)
 	}
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 0, owedSeries(recipientUnresponsive): 0})
+}
+
+// TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration runs the listener's presence observer
+// on a clocktest.Fake over the listener's own reads of the stream (streamPresenceReads), and
+// registers no session at all. The observer's first cycle, one presenceInterval in, leaves the
+// listener holding the stream's identity and first sequence. A purge then raises the stream's first
+// sequence: the held value stands until the clock moves one more presenceInterval, and the cycle at
+// that tick holds the new first sequence, so the listener holds it within 60 seconds of the change
+// on the observer's clock with no registration to read it. Last, the stream is made again under a
+// fresh identity (recreateStream), and the cycle at the next tick holds that identity with the new
+// stream's first sequence.
+func TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.team.presence-held"
+	rig := newRelayRig(t)
+	fake := clocktest.New(time.Now())
+	ctx, cancel := context.WithCancel(context.Background())
+	reads := streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}
+	done := startPresenceObserver(ctx, rig.relays, reads, fake, presenceInterval, logging.NewWithWriter("test", io.Discard))
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the presence observer to return", done)
+	})
+	held := func() heldStreamFront {
+		if front := rig.deps.consumers.heldStream.Load(); front != nil {
+			return *front
+		}
+		return heldStreamFront{}
+	}
+	// cycle moves the clock to the observer's next tick and returns once that tick's cycle has
+	// ended, which the observer marks by arming the tick after it.
+	cycle := func(what string) {
+		next := fake.Now().Add(presenceInterval)
+		fake.AwaitArmedAt(t, what+" to be armed", next)
+		fake.Advance(presenceInterval)
+		fake.AwaitArmedAt(t, what+" to end", next.Add(presenceInterval))
+	}
+	stream := rig.streamID(t)
+	stored := rig.store(t, subject)
+	if front := held(); front != (heldStreamFront{}) {
+		t.Fatalf("the listener holds %+v before the observer's first cycle, want nothing", front)
+	}
+	cycle("the presence observer's first cycle")
+	before := held()
+	if before.streamID != stream || before.firstSeq == 0 || before.firstSeq > stored {
+		t.Fatalf("after the observer's first cycle the listener holds %+v, want stream %s at a first sequence from 1 to %d", before, stream, stored)
+	}
+
+	rig.store(t, subject)
+	kept := rig.store(t, subject)
+	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: kept}); err != nil {
+		t.Fatalf("purge the stream below %d: %v", kept, err)
+	}
+	if front := held(); front != before {
+		t.Fatalf("the listener holds %+v after the purge and before the observer's next cycle, want %+v", front, before)
+	}
+	cycle("the presence observer's cycle after the purge")
+	if front := held(); front.streamID != stream || front.firstSeq != kept {
+		t.Fatalf("the observer's cycle one presenceInterval after the purge left the listener holding %+v, want stream %s at first sequence %d", front, stream, kept)
+	}
+
+	recreateStream(t, rig.harness.client, false)
+	remade := rig.streamID(t)
+	restarted := rig.store(t, subject)
+	cycle("the presence observer's cycle after the stream was made again")
+	info, err := rig.harness.client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the remade stream's state: %v", err)
+	}
+	first := info.State.FirstSeq
+	if first == 0 || first > restarted {
+		t.Fatalf("the remade stream holds first sequence %d, want one from 1 to %d, the sequence the row stored at", first, restarted)
+	}
+	if front := held(); front.streamID != remade || front.firstSeq != first {
+		t.Errorf("the observer's cycle one presenceInterval after the stream was made again under %s left the listener holding %+v, want that identity at the stream's first sequence %d", remade, front, first)
+	}
 }

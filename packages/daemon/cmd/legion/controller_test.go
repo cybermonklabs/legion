@@ -188,12 +188,9 @@ func newControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *control
 		repos: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}})
 }
 
-// controllerDaemonOptions configures newControllerDaemonWithOptions: the design-gate steps the
-// project gates, the workflows it watches, the repositories the project's live records name (for
-// the state route), and, for the tests of the controller's GitHub credential route, a Tokens fake,
-// the repositories the daemon serves, which are also the project's repositories the controller's
-// bundle names (api.Options.ProjectRepositories), and the deployment's configured renames, which
-// decide the directories its bundle holds of the owners the fake says the App is installed on.
+// controllerDaemonOptions configures the design-gate steps, live state repositories and, for
+// credential-route tests, the token source, served repositories and configured renames.
+// Installed owners come from the token source, independently of the served repositories.
 type controllerDaemonOptions struct {
 	steps        []record.DesignStep
 	tokens       appauth.Source
@@ -309,8 +306,7 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 		Steps: opts.steps, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ControllerRepository: opts.controllerRepository,
 		Tokens:               opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
-		ProjectRepositories: func() []ghrepo.Repository { return opts.repos },
-		State:               fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
+		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
 	}).Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -730,8 +726,9 @@ func modeOf(t *testing.T, path string) os.FileMode {
 // operator token as a bearer, which every state read presents (contract entry 20261130025255), then the
 // one call that mints it, POST /legion/v1/controller/secret with the same bearer and the contract
 // the probe held the plugin to as the body, then the github-credential fetch.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -756,8 +753,9 @@ func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 // Under the default state directory: the minted capability 0600 in a 0700 secrets directory, the
 // gh shim, the legion launcher, the deployment instructions, and the controller's working
 // directory.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirectory(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -793,8 +791,9 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 // The interactive launch gives Oh My Pi its temporary system prompt file and the
 // start command. The start message travels in the environment. Credential values
 // stay in their files, and the prompt file is private and removed after launch.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	baseline := map[string]string{}
@@ -974,7 +973,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 		code, _, _ := c.run()
 		held <- code
 	}()
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, "the held run's Oh My Pi to start and wait", func() bool {
+	testwait.Eventually(t, "the held run's Oh My Pi to start and wait", func() bool {
 		_, err := os.Stat(filepath.Join(c.record, "held"))
 		return err == nil
 	})
@@ -1010,8 +1009,9 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 // one that gates several it names each. `legion controller start`
 // accepts every answer the route gives, so each deployment launches. The sentence after the
 // steps is the reach of the controller's gh, which this daemon, having no GitHub App, gives none.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep
@@ -1043,8 +1043,9 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 // a repository's, each reference file beside its SKILL.md and a script git holds executable left
 // executable, and a skill an earlier start wrote that the repository no longer holds is gone. An
 // answer that carries none, including one from before the field, adds no repository part.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	steps := config.DesignGateRootIssues.Steps()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -1128,32 +1129,30 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 	})
 }
 
-// The operator-launched controller's addressing gains the reach its GitHub App gives it after
-// its design gate steps, as a sentence of its own: the owner accounts the daemon read the review
-// App installed on as it built the gh bundle it has just answered, each one a directory of that
-// bundle (controllerReach). They are not the owners of the repositories the state route answers
-// (GET /legion/v1/state): here the state answers acme/widgets alone, while the project the
-// bundle names works example-org/deploy too and the review App is installed on example-org, so
-// the controller's gh holds both directories and its prompt names both. It names no repository:
-// the repositories of its work are the project's, which move as its issues do.
+// The controller's addressing names the review App's installed owners with tokens in its bundle,
+// not the owners of the state route's live repositories or only the repositories the daemon serves.
+// Here the state and served set both name acme/widgets alone, but the review App is also installed
+// on example-org. Its token and the prompt must include that owner.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("acme", "example-org")
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{
 		steps: config.DesignGateOff.Steps(), tokens: tokens,
-		repos: []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("example-org/deploy")}, repositories: []string{"acme/widgets"},
+		repos: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, repositories: []string{"acme/widgets"},
 	})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
 	for _, owner := range []string{"acme", "example-org"} {
-		if _, err := os.Stat(filepath.Join(c.defaultDir, "gh", owner, ghconfig.HostsFile)); err != nil {
-			t.Fatalf("the controller's gh holds no token for %s (%v), so this case proves nothing", owner, err)
+		hosts, err := os.ReadFile(filepath.Join(c.defaultDir, "gh", owner, ghconfig.HostsFile))
+		if err != nil || string(hosts) != ghconfig.Hosts("ghs_first-read") {
+			t.Fatalf("the controller's gh token for %s = %q, %v; want the review App's read-only token", owner, hosts, err)
 		}
 	}
-	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"acme", "example-org"}); !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on the owners acme, example-org, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of acme and example-org, %q", prompt, want)
 	}
 }
@@ -1170,8 +1169,9 @@ func TestControllerStartsAddressingGainsTheReachItsAppGives(t *testing.T) {
 // hold an owner with no token: the App is installed on acme and GitHub refuses its reading
 // lease there, so the bundle holds no acme directory. A sentence built from the installations
 // alone says the controller's token reaches every repository of acme.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsNoTokenOf(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("acme", "cybermonklabs")
 	tokens.refuse("acme")
@@ -1216,20 +1216,20 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 		t.Fatalf("Oh My Pi's argv = %q, want three words", argv)
 	}
 	prompt := c.systemPrompt()
-	if want := daemon.RepositoriesSentence([]string{"cybermonklabs"}); !strings.Contains(prompt, want) {
+	if want := "Your role's GitHub App is installed on the owner cybermonklabs, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
 		t.Errorf("Oh My Pi's system prompt = %q; want it to carry the reach of cybermonklabs alone, %q", prompt, want)
 	}
 	// The negative controls: the sentence each source alone would have written is not the
 	// controller's, and each of them names the owner the other half is false of.
 	for _, control := range []struct {
-		source string
-		owners []string
-		names  string
+		source   string
+		sentence string
+		names    string
 	}{
-		{"the bundle's directories", dirs, "sjawhar"},
-		{"the installations alone", answer.Installed, "acme"},
+		{"the bundle's directories", "Your role's GitHub App is installed on the owners cybermonklabs, sjawhar, and its token reaches every repository its installation holds there.", "sjawhar"},
+		{"the installations alone", "Your role's GitHub App is installed on the owners acme, cybermonklabs, and its token reaches every repository its installation holds there.", "acme"},
 	} {
-		sentence := daemon.RepositoriesSentence(control.owners)
+		sentence := control.sentence
 		if !strings.Contains(sentence, control.names) {
 			t.Fatalf("the sentence built from %s is %q, want it to name %s: the control proves nothing otherwise", control.source, sentence, control.names)
 		}
@@ -1244,8 +1244,9 @@ func TestControllerStartsAddressingNamesNeitherARenameAliasNorAnOwnerItsGhHoldsN
 // empty `live`, or one whose every repository a role App is missing from, is never refused here
 // (the two tests below): the daemon boots and keeps running exactly this way on purpose, and the
 // controller is what drives recovery by admitting work once an App is installed.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartRefusesAnUnusableRepositoriesBlock(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	for _, tc := range []struct {
 		name string
 		opts controllerDaemonOptions
@@ -1271,22 +1272,17 @@ func TestControllerStartRefusesAnUnusableRepositoriesBlock(t *testing.T) {
 	}
 }
 
-// A `live` whose every repository a role App is missing from (a real, fully-booted state) launches
-// on both paths, rather than refusing and burning a launch budget the App install cannot recover
-// from on its own. The controller is told the owners its gh holds a token of, which the
-// repositories the state route answers do not decide: here the review App is installed on
-// example-org and not on acme, so acme/widgets reads the review App missing, and the project's
-// example-org/deploy gives the controller's gh example-org's directory still. A prompt built from
-// the state's repositories said the App was installed on no owner while the gh directory held that
-// token. The repositories are named in the state and never in the addressing.
+// A live repository missing a role App does not stop the controller. The review App is installed
+// on example-org, not acme, so the controller's bundle and prompt still include example-org even
+// though no served or live repository belongs to it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.installOn("example-org")
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{
 		steps:        config.DesignGateOff.Steps(),
 		tokens:       tokens,
-		repos:        []ghrepo.Repository{ghrepo.MustParse("example-org/deploy")},
 		rawStateBody: `{"repositories":{"live":[{"repo":"acme/widgets","apps":{"implement":true,"review":false}}],"caches":[]}}`,
 	})
 	c := newControllerStart(t, d, controllerOptions{})
@@ -1296,21 +1292,22 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(c.defaultDir, "gh", "example-org", ghconfig.HostsFile)); err != nil {
 		t.Fatalf("the controller's gh holds no token for example-org (%v), so this case proves nothing", err)
 	}
-	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence([]string{"example-org"}); !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on the owner example-org, and its token reaches every repository its installation holds there."; !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of example-org, %q", prompt, want)
 	}
 }
 
 // An empty `live` (no workflow reached, or no record live) also launches. This daemon has no
 // GitHub App, so the controller is told the reach of no owner, as the issue pods' addressing is.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: config.DesignGateOff.Steps(), repositories: []string{}})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	if prompt, want := c.systemPrompt(), daemon.RepositoriesSentence(nil); !strings.Contains(prompt, want) {
+	if prompt, want := c.systemPrompt(), "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; !strings.Contains(prompt, want) {
 		t.Fatalf("Oh My Pi's system prompt = %q; want it to carry the reach of no owner, %q", prompt, want)
 	}
 }
@@ -1319,8 +1316,9 @@ func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 // assumed empty block: "read failed" and "read succeeded with no live repository" are different
 // outcomes of checkControllerRepositories, and only the former refuses. This is what keeps a
 // running controller from being revoked for a replacement that never starts.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartNeverMintsWhenTheRepositoryReadFails(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemonWithOptions(t, controllerDaemonOptions{stateStatus: http.StatusServiceUnavailable})
 	c := newControllerStart(t, d, controllerOptions{})
 	c.refused("/legion/v1/state")
@@ -1364,8 +1362,8 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: demo", "daemon_url: " + d.url, "operator_token_file: ./operator-token",
@@ -1386,8 +1384,8 @@ func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) 
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartExitsWithOhMyPisCode(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{exitCode: 3})
 	if code, _, _ := c.run(); code != 3 {
@@ -1396,8 +1394,9 @@ func TestControllerStartExitsWithOhMyPisCode(t *testing.T) {
 }
 
 // --daemon-url replaces the file's daemon_url for the secret request and for LEGION_DAEMON_URL.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: demo", "daemon_url: http://127.0.0.1:1", "operator_token_file: ./operator-token",
@@ -1417,8 +1416,9 @@ func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
 // A wrong operator token is refused at the first request it reaches, the state read that comes
 // before the mint: a 403 that names the URL and the credential the state read takes, since every
 // state read presents one (contract entry 20261130025255). Nothing is minted, written or launched.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{tokenContents: "not-the-operator-token\n"})
 	code, _, errb := c.run()
@@ -1434,8 +1434,9 @@ func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 // A daemon from before contract 12 decodes the secret request strictly into an empty body, so it
 // refuses the contract field with a 400 naming it as unknown. That refusal says which side to
 // upgrade instead of quoting the daemon, and nothing is launched or written.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartAgainstADaemonBeforeContract12NamesTheSideToUpgrade(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/legion/v1/state" {
 			// A contract-11 daemon still serves state with a repositories object, in the shape
@@ -1473,8 +1474,9 @@ func TestControllerStartAgainstADaemonBeforeContract12NamesTheSideToUpgrade(t *t
 }
 
 // An unreachable daemon is named, and no other address is tried.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartUnreachableDaemonIsNamedAndNoOtherAddressTried(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	unreachable := "http://127.0.0.1:1"
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
@@ -1490,8 +1492,9 @@ func TestControllerStartUnreachableDaemonIsNamedAndNoOtherAddressTried(t *testin
 // A daemon_url with a made-up user name and password in its userinfo: the starting line names the
 // daemon without them, and so does the refusal when the daemon cannot be reached (printRefusal), whose
 // *url.Error masks only the password.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartNamesTheDaemonWithoutItsUserinfo(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	const credential = "madeUpDaemonUser0123:madeUpDaemonPassword0123"
 	holdsNone := func(t *testing.T, errb string) {
 		t.Helper()
@@ -1714,8 +1717,9 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 // The plugin held to the contract is the one Oh My Pi reports loading, launched as the controller
 // launches it: no resolution of its own decides which copy that is. Each row installs a copy of
 // this binary's contract and one of another at two roots, and has Oh My Pi load one of them.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	t.Run("the loaded copy speaks the contract; the profile's own does not", func(t *testing.T) {
 		d := newControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
@@ -1740,8 +1744,9 @@ func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
 // The load probe's Oh My Pi reads the operator's stdin, as the controller does: a launch prefix
 // such as `secrets` scopes a human-tier grant by the terminal it is run from, and refuses on a
 // stdin that is not one.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart); it replaces os.Stdin of the whole process.
 func TestControllerStartProbesOnTheOperatorsStdin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart); it replaces os.Stdin of the whole process.
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	terminal, err := os.Create(filepath.Join(t.TempDir(), "operator-terminal"))
@@ -1771,8 +1776,9 @@ func TestControllerStartProbesOnTheOperatorsStdin(t *testing.T) {
 
 // The load probe's Oh My Pi runs in the controller's own directory, which exists for it, under the
 // environment the controller is then launched with.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartProbesUnderTheControllersEnvironment(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -1954,8 +1960,9 @@ func TestControllerStartTurnsThePersonTradeOffAndLeavesAgentSecretsAsTheOperator
 
 // `project: sjawhar/Legion`, copied from the daemon's legion.yaml, names the daemon's own token in
 // the state directory, the secret file and LEGION_PROJECT.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartSanitizesTheProjectAsTheDaemonDoes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: sjawhar/Legion", "daemon_url: " + d.url, "operator_token_file: ./operator-token",
@@ -2078,20 +2085,24 @@ func (c *controllerCredentialTokens) failWith(err error) {
 	c.err = err
 }
 
-func (c *controllerCredentialTokens) Token(_ context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	return c.lease(owner)
+func (c *controllerCredentialTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return appauth.Lease{}, fmt.Errorf("unexpected write token for %s on %s", role, owner)
 }
 
-func (c *controllerCredentialTokens) ReadToken(_ context.Context, _ appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (c *controllerCredentialTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	if role != appauth.Review {
+		return appauth.Lease{}, fmt.Errorf("unexpected read token App %s", role)
+	}
 	lease, err := c.lease(owner)
 	lease.Token += "-read"
 	return lease, err
 }
 
-// InstalledOwners is the owner accounts the review App is installed on (installOn), which the
-// controller's bundle reads at every build (appauth.OwnerInstallations) and holds a directory for
-// each of.
-func (c *controllerCredentialTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
+// InstalledOwners is the review App's installed accounts, read at every bundle build.
+func (c *controllerCredentialTokens) InstalledOwners(_ context.Context, role appauth.AppRole) ([]string, error) {
+	if role != appauth.Review {
+		return nil, fmt.Errorf("unexpected installation App %s", role)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.installed), nil
@@ -2140,12 +2151,12 @@ func credentialRequests(t *testing.T, d *controllerDaemon) []api.ControllerCrede
 	return bodies
 }
 
-// The controller's gh directory holds the review App's read-only token for every owner of the
-// project, as the daemon's credential route rendered them, one directory per owner, written before
-// Oh My Pi starts, whose GH_CONFIG_DIR names the first owner's directory and LEGION_GH_OWNERS_DIR
-// the bundle's root, with one request made before the loop, naming no default yet.
+// The controller's gh directory holds the review App's read-only token for every installed owner,
+// one directory per owner, before Oh My Pi starts. GH_CONFIG_DIR names the first owner's directory
+// and LEGION_GH_OWNERS_DIR the bundle's root. The first request names no default.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWritesTheControllersGitHubCredentialUnderGh(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	tokens := newControllerCredentialTokens("ghs_first")
 	d := newControllerDaemonWithTokens(t, tokens)
 	c := newControllerStart(t, d, controllerOptions{})
@@ -2198,8 +2209,9 @@ func TestControllerStartWritesTheControllersGitHubCredentialUnderGh(t *testing.T
 // and the log records the refresh, naming the owner. The recording Oh My Pi runs until the test
 // releases it, once it has seen the second token land, so the proof does not depend on the
 // machine's speed.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variables controllerGitHubRefreshInterval and stdinIsTerminal (newControllerStart).
 func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variables controllerGitHubRefreshInterval and stdinIsTerminal (newControllerStart).
 	old := controllerGitHubRefreshInterval
 	controllerGitHubRefreshInterval = 50 * time.Millisecond
 	t.Cleanup(func() { controllerGitHubRefreshInterval = old })
@@ -2222,7 +2234,7 @@ func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T
 	acme, sjawhar := filepath.Join(ghDir, "acme", "hosts.yml"), filepath.Join(ghDir, "sjawhar", "hosts.yml")
 	// The first write holds the first token; only then does sjawhar's lease turn, so the loop,
 	// not the first fetch, is what carries the second token into the file.
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, sjawhar+" to hold ghs_first", func() bool {
+	testwait.Eventually(t, sjawhar+" to hold ghs_first", func() bool {
 		body, err := os.ReadFile(sjawhar)
 		return err == nil && strings.Contains(string(body), "ghs_first")
 	})
@@ -2231,7 +2243,7 @@ func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T
 		t.Fatal(err)
 	}
 	tokens.setOwner("sjawhar", "ghs_second")
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, sjawhar+" to hold ghs_second", func() bool {
+	testwait.Eventually(t, sjawhar+" to hold ghs_second", func() bool {
 		body, err := os.ReadFile(sjawhar)
 		return err == nil && strings.Contains(string(body), "ghs_second")
 	})
@@ -2264,12 +2276,9 @@ func TestControllerStartRefreshesTheGitHubCredentialWhileOhMyPiRuns(t *testing.T
 	}
 }
 
-// A refresh answered with another default — the controller's recorded default owner has no live
-// repository left, so the daemon answers the owners the project's live repositories are still of
-// (appauth.ControllerCredential) — writes those owners' directories, and the default's directory
-// goes, as every directory the bundle no longer holds does (ghconfig.WriteBundle). Refused instead,
-// every token of the controller's gh would expire within the hour.
-func TestControllerRefreshWritesTheOtherOwnersOnceItsDefaultLeftTheProject(t *testing.T) {
+// A controller refresh keeps the recorded default when a malformed answer names another one.
+// Otherwise it would replace the files GH_CONFIG_DIR still points at.
+func TestControllerRefreshRefusesAnAnswerWithAnotherDefault(t *testing.T) {
 	t.Parallel()
 	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2296,14 +2305,14 @@ func TestControllerRefreshWritesTheOtherOwnersOnceItsDefaultLeftTheProject(t *te
 	if !refreshControllerGitHubCredential(context.Background(), server.URL, "secret", dir, "alpha", slog.New(slog.NewTextHandler(&logs, nil))) {
 		t.Fatal("the refresh stopped the loop, want it to go on")
 	}
-	if hosts, err := os.ReadFile(filepath.Join(dir, "zeta", ghconfig.HostsFile)); err != nil || string(hosts) != ghconfig.Hosts("ghs_zeta_fresh") {
-		t.Errorf("zeta's hosts.yml = %q, %v; want the fresh token", hosts, err)
+	if _, err := os.Stat(filepath.Join(dir, "zeta", ghconfig.HostsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("zeta's hosts.yml = %v, want no file from the refused answer", err)
 	}
-	if _, err := os.Stat(alpha); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("alpha's hosts.yml = %v, want it gone with the owner the bundle no longer holds", err)
+	if hosts, err := os.ReadFile(alpha); err != nil || string(hosts) != ghconfig.Hosts("ghs_alpha_old") {
+		t.Errorf("alpha's hosts.yml = %q, %v; want its previous token kept", hosts, err)
 	}
-	if strings.Contains(logs.String(), "refresh failed") {
-		t.Errorf("the refresh logged %q, want no failure", logs.String())
+	if !strings.Contains(logs.String(), "refresh failed") {
+		t.Errorf("the refresh logged %q, want a failure naming the mismatched default", logs.String())
 	}
 }
 
@@ -2311,8 +2320,9 @@ func TestControllerRefreshWritesTheOtherOwnersOnceItsDefaultLeftTheProject(t *te
 // directory keeps the first tokens, the log records the stop, and no further request reaches the
 // daemon. The recording Oh My Pi runs until the test releases it, once it has seen the stop logged
 // and the requests settle.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variables controllerGitHubRefreshInterval and stdinIsTerminal (newControllerStart).
 func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variables controllerGitHubRefreshInterval and stdinIsTerminal (newControllerStart).
 	old := controllerGitHubRefreshInterval
 	controllerGitHubRefreshInterval = 50 * time.Millisecond
 	t.Cleanup(func() { controllerGitHubRefreshInterval = old })
@@ -2328,7 +2338,7 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 		close(done)
 	}()
 	hostsFile := filepath.Join(c.defaultDir, "gh", "acme", "hosts.yml")
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, hostsFile+" to exist", func() bool {
+	testwait.Eventually(t, hostsFile+" to exist", func() bool {
 		_, err := os.Stat(hostsFile)
 		return err == nil
 	})
@@ -2339,7 +2349,7 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 		t.Fatalf("mint a second capability: status %d, err %v", status, err)
 	}
 	logFile := filepath.Join(c.defaultDir, "github-credential.log")
-	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, logFile+" to hold \"github credential refresh stopped\"", func() bool {
+	testwait.Eventually(t, logFile+" to hold \"github credential refresh stopped\"", func() bool {
 		body, err := os.ReadFile(logFile)
 		return err == nil && strings.Contains(string(body), "github credential refresh stopped")
 	})
@@ -2360,8 +2370,9 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 
 // A daemon with no GitHub App for the project writes an empty gh directory and runs no loop,
 // stating so, and Oh My Pi still starts, its GH_CONFIG_DIR the empty directory.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWithNoGitHubAppWritesAnEmptyGhDirectory(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	code, _, errb := c.run()
@@ -2394,8 +2405,9 @@ func TestControllerStartWithNoGitHubAppWritesAnEmptyGhDirectory(t *testing.T) {
 // hosts.yml a start wrote before bundles. A start against a daemon with no GitHub App says the
 // controller's gh acts as nobody, so it must leave no token for gh to act with: every stale file
 // goes (LEGION-668, found by the tester).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWithNoGitHubAppRemovesAStaleHostsFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	ghDir := filepath.Join(c.defaultDir, "gh")
@@ -2427,10 +2439,11 @@ func TestControllerStartWithNoGitHubAppRemovesAStaleHostsFile(t *testing.T) {
 // account (GITHUB_OWNER_UNCONFIGURED) has the App and no GitHub owner, so the first line would be
 // false of it (dispatch://INFRA-4401 A3). Each start still empties the gh directory and launches.
 // Control: with the first line printed for both codes, the review App's case fails.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartSaysWhyTheControllersGhActsAsNobodyForEachCode(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	noApp := "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody\n"
-	noOwner := "[legion] the review App is installed on no account a repository of the project is of, so the controller has no GitHub owner; the controller's gh acts as nobody\n"
+	noOwner := "[legion] the review App is installed on no account, so the controller has no GitHub owner; the controller's gh acts as nobody\n"
 	for _, tc := range []struct {
 		name      string
 		daemon    func(*testing.T) *controllerDaemon
@@ -2560,8 +2573,9 @@ func TestControllerStartResolvesTheRealGh(t *testing.T) {
 
 // A failed GitHub credential fetch after the mint exits 1, naming the route and the daemon's
 // sentence; Oh My Pi never ran, and the secret file stays written.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartExitsWhenTheGitHubCredentialFetchFails(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	tokens := newControllerCredentialTokens("ghs_first")
 	tokens.failWith(errors.New("github is down"))
 	d := newControllerDaemonWithTokens(t, tokens)

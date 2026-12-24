@@ -1,5 +1,6 @@
 // The delete of a session's consumer: the one body every delete this listener makes goes
-// through (deleteConsumer, tryDelete), the goroutine a deregistration hands its own delete to
+// through (deleteConsumer, tryDelete), the rewrite of the session's entry after its repair created
+// the consumer again (rewriteAfterDelete), the goroutine a deregistration hands its own delete to
 // (deleteAfterAnswer), the shutdown's wait for those goroutines (awaitDeletes), and the names of
 // the consumers the next interval deletes by name (failedDeletes, retryFailedDeletes). Two kinds
 // of name are kept: one whose delete failed, on every listener (tryDelete), and, on a listener
@@ -20,7 +21,9 @@
 // Each delete confirms under the session's lock that the session bucket holds no record of the
 // session, records the consumer's resume floor and removes the consumer in one bus call
 // (bus.SessionConsumers.Delete), and gives the consumer back at that floor to a session that
-// registered meanwhile (repairRegistered, session_delivery.go).
+// registered meanwhile (repairRegistered, session_delivery.go). One whose delete the server
+// accepted writes the session's end line, how lapsed, where that confirming read found no message
+// at all for the session's key (tryDelete).
 
 package main
 
@@ -33,8 +36,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // consumerDelete is what one delete of a session's consumer came to (tryDelete).
@@ -249,7 +254,7 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // listener's, and neither half carries it alone. The lock: the subscribe path holds it from its
 // consumer call through the write of its entry (register, api.go), so a registration in flight
 // is either not started here, or finished by the time this reads. The read: it is the leader
-// of the session bucket's stream that answers it (session.SessionRegistry.RefreshFromLeader),
+// of the session bucket's stream that answers it (session.SessionRegistry.RefreshNewestFromLeader),
 // not the direct get every other read of that bucket makes, because on a replicated bucket a
 // direct get is answered by whichever copy is near enough to current, and a copy that has not
 // applied the registration's own write answers not found for a session that is live. Without
@@ -296,8 +301,15 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // nothing, and the registration's own read, which is after that entry write and so after this
 // delete took the consumer, finds the consumer gone and creates it again itself.
 //
+// A repair that created the consumer again created it at a new start, and the listener that
+// answers the session's heartbeats, which may be another, hears of that only where a pull of its
+// relay meets the delete; so this delete then writes the session's entry back unchanged
+// (rewriteAfterDelete), which sends that listener to the full path through the revision it
+// compares. The rest of the repair's ends that leave the consumer other than that listener last
+// saw it ask for the same rewrite themselves (repairRegistered).
+//
 // One budget on the delivery's clock covers the record read, the delete and the resume record it
-// writes first, and the record read and create that may follow them. A record read, a delete or a
+// writes first, the record read and create that may follow them, and that rewrite. A record read, a delete or a
 // repair whose connection was lost (bus.ErrRequestLostWithConnection) is made again once the
 // connection is back, inside that budget, with the session's lock released while it waits
 // (relockAfterReconnect), so a registration or a relay restart of the session is not held behind
@@ -314,7 +326,9 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 // pass, which arms its next list on a consumer it left standing, and for the retry by name, which
 // keeps the names it could not try. It keeps the name of a consumer whose delete failed and drops
 // the name of one it deleted, of one whose session's record stands, and of one the server refused
-// to delete for want of a grant.
+// to delete for want of a grant. Whichever caller's delete it is, on whichever listener, one the
+// server accepted writes the session's end line, how lapsed, where its read of the session's key
+// found no message at all.
 func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) consumerDelete {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
@@ -335,9 +349,19 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	// for the connection with the lock held, and the wait for it is made with the lock released
 	// (relockAfterReconnect), under the unmarked ctx.
 	locked := bus.WithLockHeld(ctx)
+	// A create of the session's consumer in flight (consumerCreate) is waited for, within its own
+	// bound, before the bucket is read: a delete that read the bucket first could find the record
+	// gone, delete nothing, and leave the consumer the create then lands behind it. The create
+	// signals its end before its landing needs the session's lock (awaitCreate), and that landing,
+	// which takes the lock after this delete, finds the session gone and does nothing (land).
+	m.awaitCreate(ctx, sessionID)
 	for {
-		switch _, err := d.sessions.RefreshFromLeader(locked, sessionID); {
+		_, absent, err := d.sessions.RefreshNewestFromLeader(locked, sessionID)
+		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
+			// The session is gone, so no registration of it is left to make the create a start
+			// is kept for (keptCreate).
+			m.forgetKept(sessionID)
 		case m.relockAfterReconnect(ctx, sessionID, &unlock, err):
 			continue
 		case err != nil:
@@ -351,6 +375,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			m.failed.forget(sessionID)
 			return consumerHeld
 		}
+		if m.beforeConsumerDelete != nil {
+			m.beforeConsumerDelete(sessionID)
+		}
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
 		// The messages the consumer still owed are expired, session_gone, counted here where the
 		// delete took them: the clean stop's, the reaper's, the sweep's and the retry's deletes all
@@ -359,7 +386,14 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		// within the stream's age receives the messages again from the recorded floor, after a
 		// hand-over.
 		if deleted.Deleted {
-			m.outcomes.expired(expirySessionGone, deleted.Owed)
+			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
+			// The bucket's maximum age leaves a lapsed record's key with no message, where a stop's
+			// or the reaper's delete leaves a marker until that age and wrote the session's end line
+			// itself (internal/session). The server accepts one delete of a consumer, so the line is
+			// written once, wherever that delete was sent from.
+			if absent {
+				eventline.NewSessionEnd(sessionID, eventline.SessionEndLapsed).Write()
+			}
 		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
 			continue
@@ -382,12 +416,58 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		// registration was answered 200 with consumer delivery, so the consumer comes back on the
 		// filter and the start the record and the bucket's newest row ask for (registeredTarget),
 		// at the floor the delete recorded. A repair whose connection was lost is made again on
-		// the new connection, and the delete is not: the consumer is gone already.
+		// the new connection, and the delete is not: the consumer is gone already. A repair that
+		// created the consumer on any of its tries leaves the rewrite of the entry to this delete.
+		if m.beforeDeleteRepair != nil {
+			m.beforeDeleteRepair(sessionID)
+		}
+		created := false
 		for {
-			lost := m.repairRegistered(locked, d, sessionID, deleted.Floor, repairAfterDelete)
-			if !m.relockAfterReconnect(ctx, sessionID, &unlock, lost) {
-				return consumerDeleted
+			repair := m.repairRegistered(locked, d, sessionID, deleted.Floor, repairAfterDelete)
+			created = created || repair.created
+			if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
+				break
 			}
 		}
+		if m.afterDeleteRepairFence != nil {
+			m.afterDeleteRepairFence(sessionID)
+		}
+		if created {
+			m.rewriteAfterDelete(ctx, d, sessionID)
+		}
+		return consumerDeleted
 	}
+}
+
+// rewriteAfterDelete writes sessionID's entry back unchanged once this listener's repair after a
+// delete created its consumer again, so the listener that answers the session, whose
+// compare-and-swap at the revision it keeps is then lost, registers it in full and names the
+// consumer's new start (session.SessionRegistry.RewriteUnchanged, each compare-and-swap counted
+// on envoy_session_consumer_repair_rewrites_total as it is sent). It runs after the repair's
+// fence has ended, so a fence that ended settled has read the row again before the first attempt.
+//
+// A refusal means another write of the entry landed between the attempt's read and its write,
+// which may be that listener's own write at the revision it kept, and a lost answer cannot show
+// whether the unchanged bytes landed, so each is read and written again at once; an attempt
+// whose read failed is made again too. It ends when a write lands with its answer, when the entry
+// is gone, since nothing then keeps the session, or when ctx, the delete's own budget, ends, each
+// failed attempt writing its line. A rewrite that has not landed when ctx ends, at its deadline
+// or at the stop's cancel of the key-value loops' context, goes to the listener's pending
+// rewrites (sessionRewrites), which go on trying it on a context of their own, and which the
+// ordered stop waits for before the main client's drain. So does one whose attempt failed
+// because the connection is closed (nats.ErrConnectionClosed): no attempt on it can land, and
+// trying again at once would spin until ctx ends, a line for each attempt, where the pending
+// rewrites try again on their backoff.
+func (m *sessionDelivery) rewriteAfterDelete(ctx context.Context, d *listenerDeps, sessionID string) {
+	for ctx.Err() == nil {
+		_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
+		if outcome == session.RewriteLanded || outcome == session.RewriteEntryGone {
+			return
+		}
+		logRewriteFailed(m.logger, sessionID, outcome, err)
+		if errors.Is(err, nats.ErrConnectionClosed) {
+			break
+		}
+	}
+	m.rewrites.ask(sessionID)
 }

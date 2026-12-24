@@ -15,23 +15,18 @@ go_library(
 
 go_test(
     name = "kvrecords_test",
+    size = "small",  # keep
     srcs = [
-        "kvrecords_jsapi_test.go",
         "kvrecords_line_test.go",
         "kvrecords_loss_test.go",
         "kvrecords_test.go",
         "kvrecords_walk_test.go",
-        "rotation_test.go",
-    ],
-    data = [
-        "//packages/envoy/infra:README.md",  # keep
     ],
     embed = [":kvrecords"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",

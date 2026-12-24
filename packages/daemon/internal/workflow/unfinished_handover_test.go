@@ -18,26 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A member held at admitted is handed over whatever becomes, during the linger, of the ancestor
-// that held it. The tree is the spec's own: a root R waiting for its children, a child C whose
-// head the daemon has accepted, and a grandchild G a person moved to todo under C,
-// which the daemon recorded at admitted and held there while C stood in retro or merging
-// (record.HeldUnderAccepted). A person closes R by hand, and the tree lingers.
-//
-// An ancestor below the root need not keep its phase through the linger: C's pull request can
-// merge, or a person can move C to done or backlog. The hand-over reads G's own state — in the
-// workflow and never started — rather than whether an accepted ancestor still holds it.
-//
-// When C merges, its close counts G: C is entering verifying and is no longer accepted. The
-// successful read has no checks and began a second after the engine's fixed now, so it counts at
-// that entry even though it was stored before the merge fact. With production checks off, only G
-// holds the close. Previewing C still in merging would hide G and queue done instead of testing,
-// even though the wait stored after the move counts G.
-func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *testing.T) {
+// Linger expiry hands over an unstarted grandchild even if its parent leaves during the
+// linger. If the parent merges first, its close still waits for that grandchild.
+func TestLingerExpiryHandsOverAnUnstartedGrandchildWhetherItsParentLeavesOrStays(t *testing.T) {
 	t.Parallel()
-	root, child, held := "LEGION-208", "LEGION-209", "LEGION-210"
+	root, child, grandchild := "LEGION-208", "LEGION-209", "LEGION-210"
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	for _, during := range []struct {
 		name  string
@@ -57,11 +45,11 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 				if at := issueAt(t, pool, child); at != phase.Verifying {
 					t.Fatalf("%s stands at %s after its merge inside the linger, want verifying: a member of a lingering tree still takes its merge", child, at)
 				}
-				if wait, err := storedWaitOf(*issueRecord(t, pool, child)); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != held {
-					t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it alone", child, wait, err, held)
+				if wait, err := storedWaitOf(*issueRecord(t, pool, child)); err != nil || len(wait.Beneath) != 1 || wait.Beneath[0].Key != grandchild {
+					t.Fatalf("%s's stored wait = %+v, %v; want it to wait for %s beneath it alone", child, wait, err, grandchild)
 				}
 				if writes := statusWrites(t, pool, child); slices.ContainsFunc(writes, func(write record.StatusWrite) bool { return write.Status == "done" }) {
-					t.Fatalf("%s's status writes = %+v, want no done: its close waits for %s", child, writes, held)
+					t.Fatalf("%s's status writes = %+v, want no done: its close waits for %s", child, writes, grandchild)
 				}
 			},
 		},
@@ -87,7 +75,7 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 		t.Run(during.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-				Clock: func() time.Time { return now }}, nil)
+				Clock: func() time.Time { return now }}, nil, testCore)
 			rootKey, childKey := root, child
 			// The root's own first phase waits for the child beneath it, so it stands at admitted.
 			seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -96,8 +84,8 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 7,
 				Status: "retro", DispatchStatus: "retro", Rank: "V1", LastDispatchSeq: 1}, phase.Merging)
-			seedIssue(t, pool, record.Issue{Key: held, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: root, Parent: &childKey, Project: "LEGION", Title: "held", Phase: phase.Admitted, Generation: 7,
+			seedIssue(t, pool, record.Issue{Key: grandchild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Parent: &childKey, Project: "LEGION", Title: "unstarted grandchild", Phase: phase.Admitted, Generation: 7,
 				Status: "todo", DispatchStatus: "todo", Rank: "V2", LastDispatchSeq: 1})
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: "sjawhar/legion", Number: 44,
 				Branch: "legion/LEGION-209", HeadSHA: "head", Failing: []string{}})
@@ -117,7 +105,7 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 
 			apply("linger", intake.LingerExpired{Issue: root, Generation: 7})
 
-			assertHandedOver(t, pool, held, root, 7)
+			assertHandedOver(t, pool, grandchild, root, 7)
 		})
 	}
 }
@@ -145,7 +133,7 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	seedMirror(t, pool, parent, "todo")
 	seedMirrorChild(t, pool, openChild, "todo", parent)
 
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "timer", "linger:LEGION-208:4",
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "timer", "linger:LEGION-208:4",
 		intake.LingerExpired{Issue: root, Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
@@ -165,7 +153,7 @@ func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, testCore)
 	root, member, parked, unreleased := "LEGION-208", "LEGION-210", "LEGION-211", "LEGION-212"
 	rootKey := root
 	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -333,7 +321,7 @@ func TestLingerHandsOver(t *testing.T) {
 		pool := migratedPool(t)
 		now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 		engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, testCore)
 		rootKey := handsOverRoot
 		seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
@@ -380,7 +368,7 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
 	logged := &bytes.Buffer{}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
-		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)))
+		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	rootKey := handsOverRoot
 	seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,

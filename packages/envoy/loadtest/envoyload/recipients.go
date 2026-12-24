@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -116,7 +117,6 @@ const (
 	exclusionInactive       = "inactive"
 	exclusionEphemeral      = "ephemeral"
 	exclusionSessionDurable = "session_consumer"
-	exclusionCensus         = "census"
 	exclusionPassedOver     = "passed_over_consumer"
 )
 
@@ -194,7 +194,7 @@ func (l *RecipientLedger) ExcludeSubjects(pattern, reason string) {
 // whose own agent subject it is in either form, except on the listener's own lanes (kept, resume,
 // takeover), which no session follows, and on a declared excluded subject. A session reached
 // receives when it is not the sender and its row is valid and within its lifetime. Every message
-// reaches each active service durable whose filter takes it, and no session consumer, census or
+// reaches each active service durable whose filter takes it, and no session consumer or
 // passed-over consumer, nor one without a durable name.
 func (l *RecipientLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
 	result := EligibleResult{ByKind: make(map[string]int, len(recipientKinds))}
@@ -215,7 +215,7 @@ func (l *RecipientLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
 // sessionRecipients adds msg's session recipients and exclusions to result. Under mu.
 func (l *RecipientLedger) sessionRecipients(msg StoredMessage, result *EligibleResult) {
 	reason := ""
-	switch bus.SubjectFamily(msg.Subject) {
+	switch eventline.SubjectFamily(msg.Subject) {
 	case "envoy_kept", "envoy_resume", "envoy_takeover":
 		reason = exclusionPrivateLane
 	}
@@ -301,8 +301,6 @@ func (l *RecipientLedger) durableRecipients(msg StoredMessage, result *EligibleR
 			result.exclude(RecipientServiceDurable, name, exclusionEphemeral)
 		case strings.HasPrefix(name, sessionConsumerNamePrefix):
 			result.exclude(RecipientServiceDurable, name, exclusionSessionDurable)
-		case name == bus.CensusDurable:
-			result.exclude(RecipientServiceDurable, name, exclusionCensus)
 		case strings.HasPrefix(name, passedOverConsumerNamePrefix):
 			result.exclude(RecipientServiceDurable, name, exclusionPassedOver)
 		default:

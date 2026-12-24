@@ -4,13 +4,11 @@
 # `timeout-minutes`, which leaves the same outcome behind.
 #
 # Who runs it: the step "Check all nine installs with nowhere to go failed, and failed in their
-# own time" of .github/workflows/tool-fallback.yaml's tool-fallback job;
-# .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well says
-# why the clock is read here at all. It takes no argument and reads the eighteen variables the
-# step's `env:` map sets: CRANE, CHANGIE, GOTESTSUM, JJ, BUN, ELAN, UV, PULUMI_DOCKER and
-# PULUMI_CLI, the `outcome` of each install with nowhere to go, and the same names with `_AT`
-# appended, the whole number of seconds each mark step wrote. The job checks out this repository
-# in its first step, so this script and the rig it reads the bound from are
+# own time" of .github/workflows/tool-fallback.yaml's tool-fallback job. It takes no argument and
+# reads the eighteen variables the step's `env:` map sets: CRANE, CHANGIE, GOTESTSUM, JJ, BUN,
+# ELAN, UV, PULUMI_DOCKER and PULUMI_CLI, the `outcome` of each install with nowhere to go, and the
+# same names with `_AT` appended, the whole number of seconds each mark step wrote. The job checks
+# out this repository in its first step, so this script and the rig it reads the bound from are
 # both in the checkout when the step runs.
 #
 # Run from the repository root: .github/scripts/tool-fallback-nowhere-controls.sh
@@ -33,7 +31,7 @@ fi
 # and for the last of them to this step's own time. No install here may reach the
 # seconds .github/scripts/ci-tools-proof.sh holds every timed install to, which
 # this step reads from that script rather than writing the number again: the rig holds
-# the twenty-two corrupted cases below to that same bound, and a bound written in two
+# the twenty corrupted cases below to that same bound, and a bound written in two
 # places is a bound that drifts, with the job then refusing two different things.
 # INSTALL_BOUND in that script is where the number lives, and the comment on it says
 # why it is the number it is. A window also names the install that hung.

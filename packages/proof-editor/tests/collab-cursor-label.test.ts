@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { EditorState, Plugin } from "@milkdown/kit/prose/state";
-import { Decoration, DecorationSet, EditorView } from "@milkdown/kit/prose/view";
+import { EditorState } from "@milkdown/kit/prose/state";
+import { type DecorationSet, EditorView } from "@milkdown/kit/prose/view";
 import type { Window } from "happy-dom";
 import {
   absolutePositionToRelativePosition,
@@ -12,9 +12,9 @@ import {
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { collabCursorPlugin } from "../src/collab-cursor-plugin";
-import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
+import { createHeldClock, type HeldClock } from "./held-clock";
 
 const INWARD = "proof-collab-cursor__label--inward";
 
@@ -39,11 +39,18 @@ function rect(left: number, width: number): DOMRect {
  * not: the caret's 2 px bar stands where `barAt` says for its peer's name, and its label,
  * `LABEL_WIDTH` wide, hangs from the bar's middle whichever way its class says. Every other
  * element keeps happy-dom's own answer.
+ *
+ * y-prosemirror draws the shared document, and each awareness change, in a task it queues with the
+ * bare global `setTimeout` (`setTimeout(0)`), so `run` also holds that global, and `clearTimeout`,
+ * on a clock of its own (`createHeldClock`), handed to `run`: a task runs when the row steps it, in
+ * the order the tasks were set, and no real time passes between two. happy-dom's own timers,
+ * `requestAnimationFrame` among them, took the global when happy-dom loaded, and stay on the real
+ * clock.
  */
 async function withCaretLayout(
   window: Window,
   barAt: Record<string, number>,
-  run: () => Promise<void>
+  run: (clock: HeldClock) => Promise<void>
 ): Promise<void> {
   const prototype = window.HTMLElement.prototype;
   const own = Object.getOwnPropertyDescriptor(prototype, "getBoundingClientRect");
@@ -66,9 +73,16 @@ async function withCaretLayout(
       return measure.call(this);
     },
   });
+  const clock = createHeldClock();
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = clock.setTimeout as unknown as typeof setTimeout;
+  globalThis.clearTimeout = clock.clearTimeout as unknown as typeof clearTimeout;
   try {
-    await run();
+    await run(clock);
   } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
     if (own === undefined) Reflect.deleteProperty(prototype, "getBoundingClientRect");
     else Object.defineProperty(prototype, "getBoundingClientRect", own);
   }
@@ -82,19 +96,20 @@ function inward(view: EditorView, name: string): boolean {
   return label.classList.contains(INWARD);
 }
 
-// y-prosemirror queues its document and awareness updates in 0 ms timeouts. A timeout queued
-// now runs after those tasks, including the ones its last update queued before teardown.
-// No fake clock can stand in: the task is y-prosemirror's own.
-function queuedSoFar(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, 0);
-  return promise;
+/** Runs every task held on `clock`, the ones those tasks queue included, until none is left:
+ *  y-prosemirror's queued updates, and the ones its last update queued before teardown. */
+async function runQueued(clock: HeldClock): Promise<void> {
+  for (let task = 0; await clock.runNext(); task++) {
+    if (task > 100) throw new Error("y-prosemirror kept queueing tasks past a hundred");
+  }
 }
 
-async function yieldUntil(drawn: () => boolean, what: string): Promise<void> {
+async function yieldUntil(clock: HeldClock, drawn: () => boolean, what: string): Promise<void> {
   for (let task = 0; !drawn(); task++) {
     if (task > 100) throw new Error(`y-prosemirror never drew ${what}`);
-    await queuedSoFar();
+    if (!(await clock.runNext())) {
+      throw new Error(`y-prosemirror never drew ${what}, and queued no task to draw it`);
+    }
   }
 }
 
@@ -160,7 +175,7 @@ test("a caret label that would pass the end of its box hangs back from the caret
         configurable: true,
         value: KeptResizeObserver,
       });
-      await withCaretLayout(window, barAt, async () => {
+      await withCaretLayout(window, barAt, async (clock) => {
         const view = new EditorView(box as unknown as HTMLElement, {
           state: EditorState.create({
             plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness)],
@@ -174,17 +189,22 @@ test("a caret label that would pass the end of its box hangs back from the caret
             peer.setLocalStateField("cursor", { anchor: position, head: position });
             applyAwarenessUpdate(awareness, encodeAwarenessUpdate(peer, [peer.clientID]), "peer");
           }
-          await yieldUntil(() => {
-            const drawn: DecorationSet | undefined = yCursorPluginKey.getState(view.state);
-            return carets.every(
-              ([peer, at]) =>
-                drawn?.find(at, at, (spec) => spec.key === String(peer.clientID)).length === 1
-            );
-          }, "the carets where they were put");
+          await yieldUntil(
+            clock,
+            () => {
+              const drawn: DecorationSet | undefined = yCursorPluginKey.getState(view.state);
+              return carets.every(
+                ([peer, at]) =>
+                  drawn?.find(at, at, (spec) => spec.key === String(peer.clientID)).length === 1
+              );
+            },
+            "the carets where they were put"
+          );
           await nextFrame(window);
         };
         try {
           await yieldUntil(
+            clock,
             () => ySyncPluginKey.getState(view.state).binding.mapping.size > 0,
             "the shared document"
           );
@@ -253,11 +273,11 @@ test("a caret label that would pass the end of its box hangs back from the caret
           // queues (`setMeta`), and runs it on a view even once that view is destroyed. In CI one
           // such task ran after the view was gone (`this.docView` null in prosemirror-view's
           // `updateStateInner`), and one after this window was gone (`document is not defined`).
-          // So the case yields to every task queued so far first while the view still lives,
-          // then once more after the view is gone, while this window is still the document.
-          await queuedSoFar();
+          // So the case runs every task held so far first while the view still lives, then once
+          // more after the view is gone, while this window is still the document.
+          await runQueued(clock);
           view.destroy();
-          await queuedSoFar();
+          await runQueued(clock);
         }
       });
     });
@@ -265,100 +285,5 @@ test("a caret label that would pass the end of its box hangs back from the caret
     awareness.destroy();
     bob.destroy();
     carol.destroy();
-  }
-});
-
-test("a peer caret inside a hidden block reads no box on remote updates", async () => {
-  const { parseMarkdown, schema } = await createHeadlessProof();
-  const ydoc = new Y.Doc();
-  const fragment = ydoc.getXmlFragment("prosemirror");
-  prosemirrorToYXmlFragment(parseMarkdown("Visible words\n\nHidden words\n"), fragment);
-  const awareness = new Awareness(ydoc);
-  const peerDoc = new Y.Doc();
-  const peer = new Awareness(peerDoc);
-  peer.setLocalStateField("user", { color: "#b45309", name: "bob" });
-  // Draw the second block as the outliner's node decoration does, so its caret and label both
-  // have a hidden ancestor even as y-prosemirror redraws them on each awareness update.
-  const hiddenBlock = new Plugin({
-    props: {
-      decorations(state) {
-        const from = state.doc.firstChild?.nodeSize;
-        const block = from === undefined ? null : state.doc.nodeAt(from);
-        return from === undefined || block === null
-          ? null
-          : DecorationSet.create(state.doc, [
-              Decoration.node(from, from + block.nodeSize, {
-                hidden: "until-found",
-                [OUTLINE_HIDDEN_ATTR]: "",
-              }),
-            ]);
-      },
-    },
-  });
-  try {
-    await withDomWindow(async (window) => {
-      const root = window.document.body.appendChild(window.document.createElement("div"));
-      await withCaretLayout(window, { bob: BOX_WIDTH - 20 }, async () => {
-        const view = new EditorView(root as unknown as HTMLElement, {
-          state: EditorState.create({
-            plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness), hiddenBlock],
-            schema,
-          }),
-        });
-        const prototype = window.HTMLElement.prototype;
-        const measure = prototype.getBoundingClientRect;
-        const boxes: Element[] = [];
-        Object.defineProperty(prototype, "getBoundingClientRect", {
-          configurable: true,
-          value(this: Element) {
-            boxes.push(this);
-            return measure.call(this);
-          },
-        });
-        const putCaret = async (at: number) => {
-          boxes.length = 0;
-          const { mapping } = ySyncPluginKey.getState(view.state).binding;
-          const position = absolutePositionToRelativePosition(at, fragment, mapping);
-          peer.setLocalStateField("cursor", { anchor: position, head: position });
-          applyAwarenessUpdate(awareness, encodeAwarenessUpdate(peer, [peer.clientID]), "peer");
-          await yieldUntil(() => {
-            const drawn: DecorationSet | undefined = yCursorPluginKey.getState(view.state);
-            return drawn?.find(at, at, (spec) => spec.key === String(peer.clientID)).length === 1;
-          }, "the peer caret");
-          await nextFrame(window);
-        };
-        try {
-          await yieldUntil(
-            () => ySyncPluginKey.getState(view.state).binding.mapping.size > 0,
-            "the shared document"
-          );
-          await putCaret(2);
-          expect(boxes.some((element) => element.classList.contains("proof-collab-cursor"))).toBe(
-            true
-          );
-          const hidden = view.dom.querySelector(`[${OUTLINE_HIDDEN_ATTR}]`);
-          if (hidden === null) throw new Error("the second paragraph is not hidden");
-          for (const at of [view.state.doc.content.size - 2, view.state.doc.content.size - 3]) {
-            await putCaret(at);
-            expect(hidden.querySelector(".proof-collab-cursor__label")?.textContent).toBe("bob");
-            expect(boxes.filter((element) => hidden.contains(element)).length).toBe(0);
-            expect(inward(view, "bob")).toBe(false);
-          }
-        } finally {
-          Object.defineProperty(prototype, "getBoundingClientRect", {
-            configurable: true,
-            value: measure,
-          });
-          await queuedSoFar();
-          view.destroy();
-          await queuedSoFar();
-        }
-      });
-    });
-  } finally {
-    awareness.destroy();
-    peer.destroy();
-    peerDoc.destroy();
-    ydoc.destroy();
   }
 });

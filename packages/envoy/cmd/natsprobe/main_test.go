@@ -35,8 +35,6 @@ import (
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
 
-// armedAtCall records what fake held armed at a stub's last call, which the auth service makes
-// while a decision is under way: the trade broker's introspection, and the service token's read.
 type armedAtCall struct {
 	fake    *clocktest.Fake
 	mu      sync.Mutex
@@ -52,15 +50,12 @@ func (a *armedAtCall) record() {
 	a.decided = a.fake.Armed()
 }
 
-// lastDecision is what the auth service's clock held armed at the stub's last call.
 func (a *armedAtCall) lastDecision() []time.Time {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.decided
 }
 
-// introspection is the trade broker's introspection that records what fake held armed at each
-// call (armedAtCall).
 type introspection struct {
 	armedAtCall
 	broker *ciphertokentest.TradeBroker
@@ -71,8 +66,6 @@ func (i *introspection) introspect(ctx context.Context, token string) (oauthwire
 	return i.broker.Introspect(ctx, token)
 }
 
-// platformToken is an unsigned JWT naming account, issued at and living life, which the stub
-// ServiceToken reads unverified.
 func platformToken(account string, at time.Time, life time.Duration) string {
 	encode := func(v any) string {
 		raw, _ := json.Marshal(v)
@@ -82,8 +75,6 @@ func platformToken(account string, at time.Time, life time.Duration) string {
 		encode(map[string]any{"sub": account, "iat": at.Unix(), "exp": at.Add(life).Unix()}) + ".unsigned"
 }
 
-// serviceTokens is a stub ServiceToken that reads a platformToken unverified, and records what
-// fake held armed at each call (armedAtCall).
 type serviceTokens struct{ armedAtCall }
 
 func (s *serviceTokens) read(ctx context.Context, raw string) (identity.Caller, error) {
@@ -91,8 +82,6 @@ func (s *serviceTokens) read(ctx context.Context, raw string) (identity.Caller, 
 	return serviceToken(ctx, raw)
 }
 
-// serviceToken is a stub ServiceToken: the account, issue and expiry raw names, unverified, the
-// account read as BROKER_NATS_SERVICES writes one (config.ParseAccount).
 func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
 	parts := strings.Split(raw, ".")
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -178,12 +167,10 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 	serviceFile := write("service-token", platformToken(daemonAccount, at, time.Hour))
 	const wait = time.Second
 	for _, row := range []struct {
-		name   string
-		args   []string
-		exit   int
-		output []string
-		// decided is the stub that reads what the service fake held armed during the row's
-		// decision, for a row whose budget it checks.
+		name    string
+		args    []string
+		exit    int
+		output  []string
 		decided func() []time.Time
 	}{
 		{"a session's own channel", []string{"--subscribe", "notifications.envoy.deliver.ses_a"}, exitServed,
@@ -216,8 +203,6 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 					}()
 					exit, exited := 0, false
 					if row.exit == exitServed {
-						// --wait armed on the probe fake, or the probe's exit before it, as a probe
-						// the hub did not admit makes.
 						waitAt := start.Add(wait)
 						testwait.Until(t, "the probe's --wait armed for "+waitAt.Format(time.RFC3339Nano)+", or its exit", func() (string, bool) {
 							select {
@@ -250,7 +235,6 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 					}
 					require.NotContains(t, stdout.String()+stderr.String(), "tok-")
 					if row.decided != nil {
-						// decideBudget, 1.5 s, armed on the service's clock as the decision began.
 						budget := start.Add(1500 * time.Millisecond)
 						require.True(t, slices.ContainsFunc(row.decided(), budget.Equal),
 							"the auth service's clock held %v during the decision, want the request's budget armed at %s", row.decided(), budget)
@@ -311,8 +295,6 @@ func TestAnUnreachableHubIsNoRefusal(t *testing.T) {
 // stopping the run, so the control reaches the run that prints them.
 func TestAnUnreachableHubsErrorPrintsNoPieceOfASplitCredential(t *testing.T) {
 	const digits = "8472915603918274"
-	// The URL is built here, so no source line holds a URL with a password. Its user is an IP
-	// address, so the head's host is one nats.go dials without a lookup.
 	split := "nats://127.0.0.1:" + digits + ",nats://madeUpProbeTail@" + "127.0.0.1:99999"
 	for range 10 {
 		var stdout, stderr bytes.Buffer

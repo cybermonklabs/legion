@@ -53,10 +53,8 @@ import (
 // With PRODUCTION_RENDER_OUT set, TestProductionRender writes the document to that file. Without
 // it, the test compares the document against testdata/production-render.golden and fails on
 // any byte of difference, printing testify's whole diff of the two and the command that writes the
-// golden again (prodRenderRegenerate), and under Bazel it keeps the document it rendered as
-// production-render.golden among the test's outputs (keepGoldenCandidate).
-// TestProductionRenderSeesAOneInputChange is the instrument's control: one input changed must
-// change the document, and the comparison must report it.
+// golden again (prodRenderRegenerate). TestProductionRenderSeesAOneInputChange is the instrument's
+// control: one input changed must change the document, and the comparison must report it.
 // TestProductionRenderHarnessMatchesPulumitest holds the construct path the document takes to
 // pulumitest.Construct's, which cannot serve the PriorityClass reads production's shapes make.
 
@@ -257,7 +255,7 @@ func prodRenderDispatch(shape string, inputs map[string]property.Value) prodRend
 
 // prodRenderDispatchInputs are every input production's gcp:Dispatch call sets: the tailnet front
 // door, Google sign-in, the in-cluster hub, the database and the pods' sizes, the secrets
-// broker's relay, the Azure embedder and answerer, and the GitHub App.
+// broker's relay, the Azure embedder, and the GitHub App.
 func prodRenderDispatchInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"region":         prodRenderString("us-central1"),
@@ -306,11 +304,6 @@ func prodRenderDispatchInputs() map[string]property.Value {
 		"azureEmbedTokensPerMinute": prodRenderInt(500000),
 		"azureTenantId":             prodRenderString("00000000-0000-4000-8000-000000000001"),
 		"azureClientId":             prodRenderString("00000000-0000-4000-8000-000000000002"),
-		"azureChatEndpoint":         prodRenderString("https://example-models.services.ai.azure.com/models"),
-		"azureChatDeployment":       prodRenderString("example-chat"),
-		"azureChatApiVersion":       prodRenderString("2024-05-01-preview"),
-		"azureChatScope":            prodRenderString("https://cognitiveservices.azure.com/.default"),
-		"azureChatTokensPerMinute":  prodRenderInt(500000),
 		"appId":                     prodRenderString("123456"),
 		"appClientId":               prodRenderString("Iv23example0000000000"),
 		"appPrivateKeySecretName":   prodRenderString("example-dispatch-github-app-key"),
@@ -517,6 +510,8 @@ func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.Property
 		out["connectionName"] = resource.NewProperty("example-project:us-central1:example-dispatch")
 	case "random:index/randomPassword:RandomPassword":
 		out["result"] = resource.NewProperty(args.Name + "-result")
+	case dispatchVAPIDKeyType:
+		out["base64"] = resource.MakeSecret(resource.NewProperty(dispatchVAPIDFixtureBase64))
 	case "kubernetes:core/v1:Secret":
 		out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "resourceVersion", args.Name+"-resource-version"))
 	case "kubernetes:core/v1:ServiceAccount":
@@ -570,7 +565,11 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 	require.NoError(t, err, "serve the fake engine")
 	host, err := comProvider.NewHostClient(engineAddr)
 	require.NoError(t, err, "dial the fake engine")
-	defer host.Close()
+	defer func() {
+		if err := host.Close(); err != nil {
+			t.Errorf("close the fake engine's client: %v", err)
+		}
+	}()
 	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks}
 	monitorAddr, _, err := fake.StartMonitorServer(ctx, monitor)
 	require.NoError(t, err, "serve the monitor")
@@ -863,8 +862,7 @@ func prodRenderKey(t *testing.T, v any) string {
 
 // TestProductionRender renders production's calls twice in one process, requires the two
 // documents to be the same bytes, and then writes the document to PRODUCTION_RENDER_OUT or, with
-// that unset, requires it to be testdata/production-render.golden byte for byte, keeping the
-// document among the test's outputs when it is not.
+// that unset, requires it to be testdata/production-render.golden byte for byte.
 func TestProductionRender(t *testing.T) {
 	t.Parallel()
 	got := prodRenderDocument(t, prodRenderShapes())
@@ -878,7 +876,6 @@ func TestProductionRender(t *testing.T) {
 	want, err := os.ReadFile(golden)
 	require.NoError(t, err, "read the golden; run %s from packages/envoy/infra to write it", prodRenderRegenerate)
 	if !prodRenderCompare(t, golden, want, got) {
-		keepGoldenCandidate(t, prodRenderGolden, bytes.NewReader(got))
 		t.FailNow()
 	}
 }

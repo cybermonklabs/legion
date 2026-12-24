@@ -16,8 +16,8 @@ import (
 // message get, `$JS.API.STREAM.MSG.GET.KV_<role bucket>`, on the registry's handle, which is
 // opened on the connection of the client that dialled through the relay; the relay drops that
 // request, and the cut comes once the request is out. The read waits until the test's give-up, so
-// only the connection's loss ends it (requireLostAtTheReconnect); the read made again on the
-// connection that came back answers the claim. It is internal/bus's
+// only the connection's loss ends it, at the drop (testnats' RequireLost); the read made again on
+// the connection that came back answers the claim. It is internal/bus's
 // TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound for the registry's read.
 // Control: without bus.BoundedOn, the read waits for an answer nothing sends and the row fails.
 func TestARoleClaimFromTheLeaderLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
@@ -27,10 +27,10 @@ func TestARoleClaimFromTheLeaderLostWithItsConnectionFailsAtTheDropNotAtItsBound
 		role   = "reviewer"
 	)
 	relay, conn, registry := relayedRegistry(t, "$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket)
-	if _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
-	requireLostAtTheReconnect(t, relay, conn, "the leader read of "+role+"'s claim", func(ctx context.Context) error {
+	relay.RequireLost(t, conn, "the leader read of "+role+"'s claim", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {
 		_, err := registry.RoleClaimFromLeader(ctx, role)
 		return err
 	})

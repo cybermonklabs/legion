@@ -104,21 +104,21 @@ func TestRecordingADeployTakesNoIssueOwnerLock(t *testing.T) {
 	issue := seedLiveCheck(t, ctx, pool, 900, "")
 	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatal(err)
 	}
 	seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
 	holder := holdIssueOwnerLock(t, ctx, pool, issue)
 
 	finishesWithoutWaiting(t, ctx, pool, "the route's deploy write", func() error {
-		_, created, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1))
+		_, created, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1))
 		if err == nil && !created {
 			err = fmt.Errorf("the deploy was not recorded")
 		}
 		return err
 	})
 	finishesWithoutWaiting(t, ctx, pool, "the delivery timeline's deploy write", func() error {
-		recorded, err := RecordProductionDeploys(ctx, pool, settings)
+		recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
 		if err == nil && recorded != 1 {
 			err = fmt.Errorf("recorded %d deploys, want 1", recorded)
 		}
@@ -146,7 +146,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	for number := range DeployFanOutBatch + 10 {
 		issues = append(issues, seedLiveCheck(t, ctx, pool, 1000+number, ""))
 	}
-	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
 	holder := holdIssueOwnerLock(t, ctx, pool, issues[0])
@@ -161,7 +161,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 
 	recorded := make(chan error, 1)
 	go func() {
-		_, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 2))
+		_, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 2))
 		recorded <- err
 	}()
 	if err := testwait.Receive(t, "the deploy write beside the fan-out", recorded); err != nil {
@@ -210,12 +210,12 @@ func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 	}
 
 	finishesWithoutWaiting(t, ctx, pool, "a deploy of the other program", func() error {
-		_, _, err := RecordDeploy(ctx, pool, routeDeploy("worker", 1))
+		_, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("worker", 1))
 		return err
 	})
 	same := make(chan error, 1)
 	go func() {
-		_, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 2))
+		_, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 2))
 		same <- err
 	}()
 	testwait.Eventually(t, "a deploy of the held program to wait on its lock", func() bool {

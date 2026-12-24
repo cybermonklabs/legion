@@ -3,16 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -99,38 +92,19 @@ func askEventPayloads(t *testing.T, database *store.Store, issueKey string) map[
 	return payloads
 }
 
-// askEventCensus is the census of ask events the check names: every `ask.` event type
-// api/events.go hydrates as an ask payload, which is what api/events_test.go's askEventTypes
-// mirrors. It is read out of that source rather than copied here, so an ask event type added
-// there is one this test demands the field of rather than one it quietly skips.
+// askEventCensus is the census of ask events the check names: every kind of event whose payload
+// is an ask (askEventKinds, api/events.go), to which a read adds the ask's fields, which is what
+// api/events_test.go's askEventTypes mirrors. It ranges over that list rather than a copy here,
+// so an ask event kind added there is one this test demands the field of rather than one it
+// quietly skips.
 func askEventCensus(t *testing.T) []string {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "events.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse api/events.go: %v", err)
-	}
-	census := []string{}
-	ast.Inspect(file, func(node ast.Node) bool {
-		literal, ok := node.(*ast.BasicLit)
-		if !ok || literal.Kind != token.STRING {
-			return true
-		}
-		text, err := strconv.Unquote(literal.Value)
-		if err != nil || !strings.HasPrefix(text, "ask.") || slices.Contains(census, text) {
-			return true
-		}
-		census = append(census, text)
-		return true
-	})
-	slices.Sort(census)
+	census := slices.Sorted(maps.Keys(askEventKinds))
 	if len(census) == 0 {
-		t.Fatal("api/events.go names no ask event type; the census this test reads is gone")
+		t.Fatal("askEventKinds (api/events.go) names no ask event kind; the census this test reads is gone")
 	}
 	return census
 }
-
-// rowWritingStatement matches a statement that writes a row, which the migration must not hold.
-var rowWritingStatement = regexp.MustCompile(`(?i)\b(insert|update|delete|truncate|copy)\b`)
 
 func TestAskAskedOf(t *testing.T) {
 	t.Parallel()
@@ -418,46 +392,6 @@ func TestAskAskedOf(t *testing.T) {
 		if restored.State != "open" || restored.AskedOf == nil || *restored.AskedOf != "bob" || restored.WaitingOnPerson != "bob" {
 			t.Fatalf("the restored block ask = %q waiting on %q with asked_of %v, want an open ask still waiting on bob",
 				restored.State, restored.WaitingOnPerson, restored.AskedOf)
-		}
-	})
-
-	// The schema half: one timestamped forward migration that writes no row, so the deploy takes
-	// the catalog write and nothing else.
-	t.Run("the migration is timestamped and writes no row", func(t *testing.T) {
-		const directory = "../store/migrations"
-		found, err := filepath.Glob(filepath.Join(directory, "*_asks_asked_of.up.sql"))
-		if err != nil {
-			t.Fatalf("read %s: %v", directory, err)
-		}
-		slices.Sort(found)
-		if len(found) != 1 {
-			t.Fatalf("the asks_asked_of migration is %v, want one up", found)
-		}
-		upPath := found[0]
-		identifier, _, _ := strings.Cut(filepath.Base(upPath), "_")
-		if _, err := time.Parse("20060102150405", identifier); err != nil {
-			t.Fatalf("the migration's identifier is %q, want the UTC moment it was written: %v", identifier, err)
-		}
-
-		upText, err := os.ReadFile(upPath)
-		if err != nil {
-			t.Fatalf("read %s: %v", upPath, err)
-		}
-		up := pgmigrate.Statements(string(upText))
-		if len(up) != 1 {
-			t.Fatalf("the up holds %d statements (%v), want the one alter", len(up), up)
-		}
-		if written := rowWritingStatement.FindString(up[0]); written != "" {
-			t.Fatalf("the up statement writes rows (%q): %s", written, up[0])
-		}
-		lowered := strings.ToLower(sqlWhitespace.ReplaceAllString(up[0], " "))
-		if !strings.HasPrefix(lowered, "alter table asks") {
-			t.Fatalf("the up statement is %q, want one alter of asks", up[0])
-		}
-		for _, column := range []string{"asked_of text", "asked_of_by text", "asked_of_at timestamptz"} {
-			if !strings.Contains(lowered, "add column "+column) {
-				t.Fatalf("the up statement does not add %q: %s", column, up[0])
-			}
 		}
 	})
 

@@ -21,7 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -215,13 +217,14 @@ func supplementGeneratorTestCorpus(t *testing.T, dir string, rows ...generatorTe
 // The replay reads the generator's corpus as the generator writes it: each line of
 // deliveries.jsonl is sent on its listener route with its headers and its body byte for byte,
 // signed again with the run's secrets and never with the manifest's test secret, and the real
-// handlers answer each one 2xx. The handlers also count each delivery in their own series under
-// the route, event and action its line names, a GitHub action and a Slack kind as each handler
-// reads it from the body and not from the line, so a route that answers 2xx and reads nothing
-// counts nothing. The push, the Slack message and the Slack mention of the captured mix are each
-// in the corpus, and the handlers publish each one.
+// handlers answer each one 2xx. The handlers also write an envoy.webhook line for each delivery,
+// naming the route, event, action and hook its deliveries.jsonl line gives, a GitHub action and a
+// Slack kind as each handler reads it from the body and not from that line, so a route that answers
+// 2xx and reads nothing writes a line the corpus does not name. The push, the Slack message and the
+// Slack mention of the captured mix are each in the corpus, and the handlers publish each one.
+//
+//nolint:paralleltest // eventlinetest.Install sets the process's one eventline Log, which every webhook handler in the test binary writes to.
 func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
-	t.Parallel()
 	lines := readGeneratorTestLines(t, generatorTestCorpus)
 	raw, err := os.ReadFile(filepath.Join(generatorTestCorpus, "manifest.json"))
 	if err != nil {
@@ -243,12 +246,11 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 
 	githubSecret, slackSecret := "run-github-secret", "run-slack-secret"
 	sink := &replayTestSink{}
-	budget := webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)
-	registry := metrics.New()
-	series := webhook.WithSeries(webhook.NewSeries(registry))
+	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	webhookLines := eventlinetest.Install(t, eventline.Listener, "corpus-replay", time.Hour)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/webhook/github", webhook.GitHubHandler(githubSecret, "@legion", "", sink, sink, budget, series))
-	mux.HandleFunc("/webhook/slack", webhook.SlackHandler(slackSecret, sink, budget, series))
+	mux.HandleFunc("/webhook/github", webhook.GitHubHandler(githubSecret, "@legion", "", sink, sink, budget))
+	mux.HandleFunc("/webhook/slack", webhook.SlackHandler(slackSecret, sink, budget))
 	type received struct {
 		path    string
 		headers http.Header
@@ -360,27 +362,36 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 		}
 	}
 
-	// envoy_webhook_deliveries_total as the handlers serve it: each series they counted in, by the
-	// labels they read and the result they came to. A GitHub delivery's hook is its
-	// X-GitHub-Hook-ID, which the replay sends as its line gives it; a Slack delivery's is none.
-	exp, err := parseExposition(registry.Text("envoy_webhook_deliveries_total"))
-	if err != nil {
-		t.Fatalf("the handlers' metrics: %v", err)
-	}
+	// The envoy.webhook line of each delivery, as the handlers write it: the labels they read and
+	// the result they came to. A GitHub delivery's hook is its X-GitHub-Hook-ID, which the replay
+	// sends as its line gives it; a Slack delivery's line names no hook, and a delivery whose payload
+	// carries no action, which the corpus writes as none, names no action.
 	type handled struct{ route, event, action, hook, result string }
 	counts := map[handled]int{}
-	for _, s := range exp.samples {
-		if s.value > 0 {
-			counts[handled{s.labels["route"], s.labels["event"], s.labels["action"], s.labels["hook"], s.labels["result"]}] += int(s.value)
+	observed := 0
+	for _, entry := range webhookLines.Entries(t) {
+		if entry["event"] != "envoy.webhook" {
+			continue
+		}
+		field := func(key string) string {
+			value, _ := entry[key].(string)
+			return value
+		}
+		counts[handled{field("route"), field("webhook_event"), field("action"), field("hook"), field("result")}]++
+		if field("observation") != "" {
+			observed++
 		}
 	}
 	want := map[handled]int{}
 	for _, line := range lines {
-		hook := "none"
+		action, hook := line.Action, ""
+		if action == "none" {
+			action = ""
+		}
 		if line.Route == "github" {
 			hook = line.Headers["X-GitHub-Hook-ID"]
 		}
-		want[handled{route: line.Route, event: line.Event, action: line.Action, hook: hook}]++
+		want[handled{route: line.Route, event: line.Event, action: action, hook: hook}]++
 	}
 	labelled, byResult := map[handled]int{}, map[string]int{}
 	for key, n := range counts {
@@ -389,18 +400,22 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 		labelled[key] += n
 	}
 	if !maps.Equal(labelled, want) {
-		t.Errorf("the handlers counted deliveries by route, event, action and hook as %v, and the lines give %v", labelled, want)
+		t.Errorf("the handlers wrote deliveries by route, event, action and hook as %v, and the lines give %v", labelled, want)
 	}
-	if published, checks := sink.published.Load(), sink.checks.Load(); published < int64(byResult["published"]) || checks < int64(byResult["ci_recorded"]) {
-		t.Errorf("the handlers counted %d deliveries published and %d recorded as CI, and the publisher took %d envelopes and the CI record %d observations",
-			byResult["published"], byResult["ci_recorded"], published, checks)
+	// A line's stored result is either a publish the stream stored or an observation the CI
+	// record took, so the two together bound it; a check run's line names what the record made of
+	// its observation.
+	stored := byResult[string(eventline.WebhookStored)]
+	if published, checks := sink.published.Load(), sink.checks.Load(); published+checks < int64(stored) || checks < int64(observed) {
+		t.Errorf("the handlers wrote %d deliveries stored and %d check runs observed, and the publisher took %d envelopes and the CI record %d observations",
+			stored, observed, published, checks)
 	}
 	// The captured mix brings a push, which carries no action, a Slack message and a Slack
 	// mention: the reduction keeps a line of each, and the real handlers publish each one.
 	for _, pair := range []handled{
-		{route: "github", event: "push", action: "none"},
-		{route: "slack", event: "message", action: "none"},
-		{route: "slack", event: "mention", action: "none"},
+		{route: "github", event: "push"},
+		{route: "slack", event: "message"},
+		{route: "slack", event: "mention"},
 	} {
 		lined, published := 0, 0
 		for key, n := range want {
@@ -409,12 +424,12 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 			}
 		}
 		for key, n := range counts {
-			if key.route == pair.route && key.event == pair.event && key.action == pair.action && key.result == "published" {
+			if key.route == pair.route && key.event == pair.event && key.action == pair.action && key.result == string(eventline.WebhookStored) {
 				published += n
 			}
 		}
 		if lined == 0 || published != lined {
-			t.Errorf("%s/%s/%s: %d lines, of which the real handler published %d; want at least one line, each published", pair.route, pair.event, pair.action, lined, published)
+			t.Errorf("%s/%s with no action: %d lines, of which the real handler published %d; want at least one line, each published", pair.route, pair.event, lined, published)
 		}
 	}
 }

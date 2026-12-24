@@ -11,19 +11,20 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
-// The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from
-// (.github/ci-notes/release.md), for each target the release builds
-// (.github/go-release-targets.json's legion list, with CGO_ENABLED=0 as release-build-legion.sh
-// builds): every envoy package it links, as `go list -deps ./cmd/legion` names them, and the
-// module files that decide what those packages compile with, which are the workspace's go.work
-// (`go env GOWORK`) and the go.mod of each first-party module it links. The release finds no
-// commit in the listed paths when one it misses alone changes (release-push.sh version), so no
-// legion carries that change, and an envoy package it names that no target links releases a
-// legion for nothing. A package one target alone links, by a file with a build constraint, counts
-// as linked. The list is written by hand, so this row names each package found on one side only,
-// and each module file the build reads that no listed path covers.
+// The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from,
+// for each target the release builds (.github/go-release-targets.json's legion list, with
+// CGO_ENABLED=0 as release-build-legion.sh builds): every envoy package it links, as `go list
+// -deps ./cmd/legion` names them, and the module files that decide what those packages compile
+// with, which are the workspace's go.work (`go env GOWORK`) and the go.mod of each first-party
+// module it links. The release finds no commit in the listed paths when one it misses alone
+// changes (release-push.sh version), so no legion carries that change, and an envoy package it
+// names that no target links releases a legion for nothing. A package one target alone links, by
+// a file with a build constraint, counts as linked. The list is written by hand, so this row names
+// each package found on one side only, and each module file the build reads that no listed path
+// covers.
 func TestTheReleaseListNamesWhatLegionIsBuiltFrom(t *testing.T) {
 	t.Parallel()
 	root := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
@@ -154,7 +155,7 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 		list := exec.Command(gocmd, "list", "-deps", "-f", format, ".")
 		list.Dir = dir
 		list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=")
-		out, err := list.Output()
+		out, err := testgo.Output(list)
 		if err != nil {
 			t.Fatalf("go list -deps ./cmd/legion for %s: %v", target, err)
 		}
@@ -182,7 +183,7 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 	env := exec.Command(gocmd, "env", "GOWORK")
 	env.Dir = dir
 	env.Env = append(os.Environ(), "GOWORK=")
-	out, err := env.Output()
+	out, err := testgo.Output(env)
 	if err != nil {
 		t.Fatalf("go env GOWORK: %v", err)
 	}

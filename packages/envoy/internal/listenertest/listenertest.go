@@ -1,14 +1,12 @@
 // Package listenertest is what a test of the Envoy listener process takes rather than copies: the
 // listener's test build (Binary), its start on a port the test holds (Start), on a server provisioned
 // with the buckets a listener copies (Provision), a session's stand-in that answers each relay frame
-// by a rule the test gives (StartStandIn), a client of the observation build's control server
-// (Control), which holds the listener at its named barriers and reads its ordered stream of events,
-// and the reads, holds and stops of a listener's stream census that the census's process tests
-// share (census.go). It is an ordinary package rather than a _test.go file because cmd/listener is
-// package main, whose test helpers no other package can import, and the tests of cmd/listener, of
-// cmd/dispatch and of the programs beside it (the probe) start the same listener. It also opens the
-// listener's buckets for tests that run without a listener (OpenCIStore, OpenRoleRegistry,
-// OpenSessionRegistry).
+// by a rule the test gives (StartStandIn), and a client of the observation build's control server
+// (Control), which holds the listener at its named barriers and reads its ordered stream of events.
+// It is an ordinary package rather than a _test.go file because cmd/listener is package main, whose
+// test helpers no other package can import, and the tests of cmd/listener and of the programs beside
+// it (the probe) start the same listener. It also opens the listener's buckets for tests that run
+// without a listener (OpenCIStore, OpenRoleRegistry, OpenSessionRegistry).
 //
 // A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
 // makes and removes the directory the binary is built into.
@@ -18,7 +16,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -106,19 +103,11 @@ type Options struct {
 	Env []string
 	// Observe serves the observation build's control server on a loopback address of the
 	// listener's choosing (ENVOY_OBSERVATION_ADDR) and hands the listener's Control a client of it;
-	// the binary must be of the observation build. Holds names process barriers held from the start
-	// (ENVOY_OBSERVATION_HOLD), each until the test releases it through Control.
+	// the binary must be of the observation build. Holds names process barriers, and
+	// EventLogWriterHold, held from the start (ENVOY_OBSERVATION_HOLD), each until the test releases
+	// it through Control.
 	Observe bool
 	Holds   []string
-	// OwnProcessGroup starts the listener in a process group of its own, so a test can stop it with
-	// SIGSTOP and resume it without the stop reaching the test's own process group: a kernel that
-	// hangs up an orphaned process group holding a stopped process (gVisor does) would otherwise end
-	// the test with it.
-	OwnProcessGroup bool
-	// Stdin is the listener's standard input; nil is the null device. A test build that reads
-	// commands there, as the census records' holds do, is given the read end of an os.Pipe, which
-	// the test closes once Start returns and writes its commands to the other end.
-	Stdin *os.File
 	// Unprovisioned starts the listener on the server as the test left it. Without it Start
 	// provisions the server first (Provision), since no listener creates a bucket it copies: a test
 	// sets it when it provisions the server itself, because the listener's own grant does not let
@@ -136,8 +125,6 @@ type Listener struct {
 	URL  string
 	// Control is the client of the observation build's control server, nil unless Options.Observe.
 	Control *Control
-	// token is the shared /v1 bearer Options.Token, which Call names.
-	token string
 }
 
 // Start starts a listener as options say, on a loopback port the test holds from that moment,
@@ -177,18 +164,11 @@ func Start(t testing.TB, options Options) *Listener {
 		cmd.Env = append(cmd.Env, "ENVOY_OBSERVATION_HOLD="+strings.Join(options.Holds, ","))
 	}
 	cmd.Env = append(cmd.Env, options.Env...)
-	if options.OwnProcessGroup {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	}
-	if options.Stdin != nil {
-		cmd.Stdin = options.Stdin
-	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &Listener{
 		Process: cmdtest.Start(t, "the listener "+options.MachineID, cmd),
 		Port:    held.Port,
 		URL:     url,
-		token:   options.Token,
 	}
 	if options.Observe {
 		listener.Control = NewControl(t, controlAddr(t, listener.Process))

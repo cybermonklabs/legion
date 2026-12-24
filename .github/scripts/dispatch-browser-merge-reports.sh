@@ -4,12 +4,11 @@
 # and the list reporter's lines in the step's own log.
 #
 # Who runs it: the step "Merge the legs' blob reports into one report" of
-# .github/workflows/dispatch-browser.yaml's merge job;
-# .github/ci-notes/dispatch-browser.md#what-the-merged-reports-three-outputs-are-for says why that
-# report is the source check-slow-rows.ts reads. It takes no argument. It reads the directory the
-# step before it wrote, $RUNNER_TEMP/selected-blobs/blob-report, which holds one attempt per leg,
-# and writes $RUNNER_TEMP/report-html and $RUNNER_TEMP/report.json: the upload step reads both, and
-# readings one, two and four and the verdict step read the JSON report.
+# .github/workflows/dispatch-browser.yaml's merge job. The JSON report is check-slow-rows.ts's
+# source since it holds one run's rows, from every leg, in one file. It takes no argument. It
+# reads the directory the step before it wrote, $RUNNER_TEMP/selected-blobs/blob-report, which
+# holds one attempt per leg, and writes $RUNNER_TEMP/report-html and $RUNNER_TEMP/report.json: the
+# upload step reads both, and readings one, two and four and the verdict step read the JSON report.
 # The runner sets $RUNNER_TEMP for every step.
 #
 # The step keeps its working directory, packages/dispatch, which is the package whose Playwright
@@ -30,8 +29,12 @@ fi
 export PLAYWRIGHT_HTML_OUTPUT_DIR="$RUNNER_TEMP/report-html"
 export PLAYWRIGHT_HTML_OPEN=never
 export PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/report.json"
+# Bazel-sandbox and checkout reports record different roots; resolve both in this checkout.
+merge_config=$(mktemp -d "$RUNNER_TEMP/playwright-merge.XXXXXXXX")/playwright.config.cjs
+test_dir=$(jq -cn --arg path "$PWD/e2e" '$path')
+printf 'module.exports = { testDir: %s };\n' "$test_dir" > "$merge_config"
 status=0
-bunx playwright merge-reports --reporter=html,json,list "$blobs" || status=$?
+bunx playwright merge-reports --config "$merge_config" --reporter=html,json,list "$blobs" || status=$?
 # `merge-reports` exits 1 on a report holding a failed row as much as on a blob it
 # could not read, so the exit alone does not say which happened. A failed row is the
 # readings' and the verdict step's to report, by leg and by name, so this step fails

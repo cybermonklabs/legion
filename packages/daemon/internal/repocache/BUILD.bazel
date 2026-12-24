@@ -7,6 +7,7 @@ go_library(
         "listed_packs.go",
         "narrow.go",
         "server.go",
+        "verified.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/repocache",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -31,15 +32,20 @@ go_library(
 
 go_test(
     name = "repocache_test",
+    size = "medium",  # keep
     srcs = [
         "bucket_test.go",
         "listed_packs_test.go",
         "main_test.go",
         "reap_linux_test.go",
         "server_test.go",
+        "verified_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":repocache"],
+    # The Git and storage cases can run in separate processes. Their environment and package
+    # globals keep them serial within one process; CI can place the shards on separate legs.
+    shards = 6,  # keep
     # Its tests run the runner's git, stat and /bin/sh (server_test.go, reap_linux_test.go); they
     # start no NATS server.
     tags = [

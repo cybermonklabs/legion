@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/oauth_broker_error_test.go
 //go:build linux
 
 package helper

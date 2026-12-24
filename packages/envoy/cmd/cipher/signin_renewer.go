@@ -52,7 +52,6 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -62,6 +61,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -83,15 +83,18 @@ const (
 	renewalLockFile = "lock"
 	// renewalUsedFile's modification time is when a command last used the sign-in.
 	renewalUsedFile = "used"
-	// renewalPendingDir holds one file for each request a command left or found waiting for a
-	// person, named by the request's id and holding what the command knows of it (pendingNote).
+	// renewalPendingDir holds one empty file for each request a command left or found waiting for
+	// a person, named by the request's id.
 	renewalPendingDir = "pending"
-	// renewalPendingLockFile is the file whose flock orders the commands that write a note in
-	// renewalPendingDir (writePendingNote). It is beside that directory, not in it: the renewer
-	// reads every name there as a request's id.
-	renewalPendingLockFile = "pending.lock"
 	// renewalLogFile is the renewer's standard output and standard error.
 	renewalLogFile = "renewer.log"
+	// renewalRenewersDir holds one empty file for each renewer that holds the lock, named by its
+	// pid: the renewer writes it once it holds the lock and removes it as it exits, so a test or a
+	// person finds the renewer by its pid without reading every process on the machine. A renewer
+	// killed outright leaves its file, which names a renewer no longer running, and whose pid the
+	// kernel can later give to another process: a reader checks /proc/<pid>/cmdline before it acts
+	// on a pid.
+	renewalRenewersDir = "renewers"
 )
 
 // renewalLogLimit bounds the renewer's log: a command that starts a renewer empties a log that has
@@ -218,15 +221,13 @@ func keepSignIn(person string) error {
 
 // keepPending records that signer's request requestID waits for a person, where signer is a
 // person's sign-in, so its renewer keeps the enrollment until the request is decided, cancelled or
-// expired, with note, what the command knows of it, for the sign-in's next use command to wait on
-// it rather than ask again (recordedPending). A request it could not record is said on stderr: the
-// command goes on.
-func keepPending(signer Signer, requestID string, note pendingNote, stderr io.Writer) {
+// expired. A request it could not record is said on stderr: the command goes on.
+func keepPending(signer Signer, requestID string, stderr io.Writer) {
 	person, ok := signInPerson(signer)
 	if !ok {
 		return
 	}
-	if err := renewalOf(person).notePending(requestID, note); err != nil {
+	if err := renewalOf(person).notePending(requestID); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %s\n", notKept(person, err))
 	}
 }
@@ -278,8 +279,8 @@ func notKept(person string, err error) string {
 }
 
 // notePending records requestID, which the renewer reads back with GET /v1/requests/{id}: an id
-// that call would refuse (pathID) is refused here, and its note (writePendingNote).
-func (r keptSignIn) notePending(requestID string, note pendingNote) error {
+// that call would refuse (pathID) is refused here.
+func (r keptSignIn) notePending(requestID string) error {
 	if err := pathID("a request id", requestID); err != nil {
 		return err
 	}
@@ -289,58 +290,21 @@ func (r keptSignIn) notePending(requestID string, note pendingNote) error {
 	if err := r.prepare(); err != nil {
 		return err
 	}
-	if err := writePendingNote(r.dir, requestID, note); err != nil {
-		return err
+	f, err := os.OpenFile(filepath.Join(r.dir, renewalPendingDir, requestID), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
 	}
 	return r.ensureRenewer()
 }
 
-// writePendingNote writes note as requestID's file in the pending directory of renewal directory
-// dir, unless that file already says what the request asked for at note's own source and note does
-// not: that is the more a later command can know of it. Sessions of one sign-in write the same
-// request's note at once, as when several of them are refused over it in the same minute, so the
-// read of the file and the write that follows it hold the flock of renewalPendingLockFile, and no
-// note written between them is lost. The note is written to a temporary file in dir and renamed
-// into the pending directory, so a reader that takes no lock (recordedPending, the renewer) reads
-// the whole note or the one before it, never part of one.
-func writePendingNote(dir, requestID string, note pendingNote) error {
-	release, err := lockPendingNotes(filepath.Join(dir, renewalPendingLockFile))
-	if err != nil {
-		return fmt.Errorf("lock the pending requests in %s: %w", renewalName, redact.File(err))
-	}
-	defer release()
-	path := filepath.Join(dir, renewalPendingDir, requestID)
-	if kept, ok := readPendingNote(path); ok && kept.asked() && !note.asked() && kept.noteSource == note.noteSource {
-		return nil
-	}
-	body, err := json.Marshal(note)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".pending-*")
-	if err != nil {
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	// Nothing to remove once the rename has moved it; a write that failed leaves no file behind.
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(body); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	return nil
-}
-
-// prepare makes the renewal directory, its pending directory and its used file where they are not
-// there, each its owner's alone. Only a command makes them: the renewer makes nothing, so a
-// directory taken away with its sign-in, or a test's home, stays gone.
+// prepare makes the renewal directory, its pending and renewers directories and its used file
+// where they are not there, each its owner's alone. Only a command makes them: the renewer makes
+// no directory, so a directory taken away with its sign-in, or a test's home, stays gone.
 func (r keptSignIn) prepare() error {
-	for _, dir := range []string{r.dir, r.path(renewalPendingDir)} {
+	for _, dir := range []string{r.dir, r.path(renewalPendingDir), r.path(renewalRenewersDir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("make %s: %w", renewalName, redact.File(err))
 		}
@@ -511,7 +475,6 @@ func cmdRenewSignIn(stderr io.Writer) int {
 	release, held, err := tryRenewerLock(renewal.path(renewalLockFile), false)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), held:
-		// No command ever kept this sign-in, or one renewer already renews it.
 		return 0
 	case err != nil:
 		fmt.Fprintf(stderr, "%s: lock %s: %v\n", prefix, renewalName, redact.File(err))
@@ -528,6 +491,21 @@ func cmdRenewSignIn(stderr io.Writer) int {
 	renewer := &signInRenewer{renewal: renewal, store: store, broker: newClient(base), trade: tradeForRenewal(base),
 		stderr: stderr, after: time.After, now: time.Now, bounds: clock.Real(), release: release}
 	return runSignInRenewer(ctx, renewer)
+}
+
+// noteRenewer names this renewer in the renewal directory, a file of its pid in
+// renewalRenewersDir, and answers what removes it. Each renewer that holds the lock names itself,
+// so a person or a test finds the sign-in's renewers by reading that directory, not by reading
+// every process on the machine, and sees a second renewer beside the one that holds the lock. A
+// renewer whose record cannot be written says so and renews on: the record is for the reader, and
+// the lock, not it, keeps the one renewer.
+func (r *signInRenewer) noteRenewer() func() {
+	path := filepath.Join(r.renewal.path(renewalRenewersDir), strconv.Itoa(os.Getpid()))
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		r.logf("record this renewer in %s: %v", renewalName, redact.File(err))
+		return func() {}
+	}
+	return func() { _ = os.Remove(path) }
 }
 
 // tradeForRenewal is a renewer's trade of a sign-in at the broker base names (tradeSignIn): it
@@ -663,7 +641,6 @@ func (r *signInRenewer) stop(goOn func(next renewalState) bool) bool {
 	}
 	release, held, err := tryRenewerLock(r.renewal.path(renewalLockFile), false)
 	if err != nil || held {
-		// Gone with its directory, or a renewer a command started holds it now.
 		return false
 	}
 	r.release = release
@@ -698,11 +675,7 @@ const (
 // (cmd/cipher-refgen, checkExitCodes).
 func runSignInRenewer(ctx context.Context, r *signInRenewer) int {
 	defer func() { r.release() }()
-	// lease is the lease the broker's last renewal granted, 0 before the first: the first renewal
-	// is never in doubt, since a command used the sign-in just now. renewed is when a renewal last
-	// got through, and sure when the renewer last knew whether the machine needs the enrollment;
-	// the start counts as both, since a command signed with the enrollment just now. cred is what
-	// it knows of the sign-in's credential, which it keeps live (keepCredential).
+	defer r.noteRenewer()()
 	var lease time.Duration
 	var cred credentialKeep
 	renewed, sure := r.now(), r.now()
@@ -742,8 +715,6 @@ cycle:
 		}
 		signer := &fileSigner{key: key, enrollmentID: id}
 		if lease > 0 {
-			// Decided once a cycle: a renewal that fails is retried below without asking again,
-			// so no retry spends its time on these reads.
 			switch r.need(ctx, signer, decided, lease) {
 			case stillNeeded:
 				sure = r.now()
@@ -794,14 +765,10 @@ cycle:
 			}
 			backoff = leasetime.NextBackoff(backoff)
 			if r.state().enrollment() != id {
-				// A command registered the next enrollment meanwhile: renew that one.
 				continue cycle
 			}
 		}
-		// The trade comes after the renewal, so a slow one never holds the lease the renewal
-		// keeps: a command may start a renewer with little of its lease left.
 		if cred.box != decided.record.Thumbprint {
-			// A new sign-in is a new box key, and so a credential of its own.
 			cred = credentialKeep{box: decided.record.Thumbprint}
 		}
 		if !cred.off && !r.now().Before(cred.next) {
@@ -928,7 +895,6 @@ func (r *signInRenewer) need(ctx context.Context, signer *fileSigner, s renewalS
 		case err == nil, errors.As(err, &refused) && (refused.Status == 403 || refused.Status == 404):
 			_ = os.Remove(filepath.Join(r.renewal.path(renewalPendingDir), id))
 		case enrollmentNotLive(err):
-			// The renewal that follows says so.
 			return stillNeeded
 		default:
 			unreadable = true

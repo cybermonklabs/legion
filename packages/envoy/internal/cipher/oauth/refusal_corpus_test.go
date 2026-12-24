@@ -55,7 +55,25 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.", nil, "exchange.go"},
-	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last %d days. Ask under a name of your own.", []any{corpusSession, 30}, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "The subject token was refused: the pod acts for %s, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.", []any{corpusPerson}, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "The person pods' cluster could not be asked whom this pod acts for; try again.", nil, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "The pod's roster is unavailable; try again.", nil, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again.", nil, "exchange.go"},
+	// A session name another identity holds, as heldNameHint names its holder: the configuration's
+	// entry, the trading person's own other identity, another person, a machine, a pod's account,
+	// a workflow, and a principal of a kind the broker does not spell.
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own.", []any{corpusSession}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity of %s: one of their Dispatch sign-ins, which holds it until %d days after the last token minted under it expires. Trade under it with that sign-in, or ask under a name of your own.", []any{corpusSession, corpusPerson, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity of %s: their sign-in on a machine or their machine login, which holds it until %d days after the last token minted under it expires. Trade under it as that identity, or ask under a name of your own.", []any{corpusSession, corpusPerson, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: another person, who holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires. Trade under it as that machine, or as a person signed in on that machine with `agent-secrets login`, or ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a machine's own Google identity, which holds it until %d days after the last token minted under it expires and may not trade under it now. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a Kubernetes service account's pods, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a GitHub Actions workflow, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
+	// A person's trade through a machine that holds the name, whose own authorization could not be
+	// decided (machineUndecided).
+	{oauth2.ErrTemporarilyUnavailable, "Whether the machine this sign-in acts through may write under the session name could not be decided; try again.", nil, "exchange.go"},
 	// The broker writes this one's description as oauthwire.PodSessionNotRegistered and a colon in
 	// place of the library's invalid_grant sentence (registeredPodSession).
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered + ":"), "No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", []any{corpusSession}, "exchange.go"},
@@ -158,6 +176,7 @@ var policyRefusals = []policyRefusal{
 	{"%w: the machine credential records no approver to act for", []any{exchange.ErrClaimMissing}, policySource},
 	{"%w: %s's tokens name the session %s", []any{exchange.ErrSessionMismatch, corpusAccount, "legion-broker"}, policySource},
 	{"%w: %s is listed with no session of its own, so the request names one", []any{exchange.ErrSessionRequired, corpusAccount}, policySource},
+	{"%w: %s is the account of a person's pod, whose token writes under the session its trade names, and this trade names none", []any{exchange.ErrSessionRequired, corpusAccount}, kubernetesSource},
 	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusMachine, 230, corpusSessionRule}, policySource},
 	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusMachine, exchange.DaemonSessionRule}, policySource},
 	{"%w: the subject token carries no %s claim", []any{exchange.ErrClaimMissing, "repository"}, policySource},

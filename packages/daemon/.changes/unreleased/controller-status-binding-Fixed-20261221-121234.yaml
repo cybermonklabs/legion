@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A broker-enabled daemon publishes the registered controller for status writes even
+  when `controller_p0` is off. Status publication does not grant P0. Roll out Dispatch
+  first, or restart the daemon after Dispatch can accept the status binding.
+time: 2026-12-21T12:12:34Z
+custom:
+    Issue: controller-status-binding

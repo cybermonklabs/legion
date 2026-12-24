@@ -13,33 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each door that writes done, one case for each row of the plan's table of doors (D16), by the
-// names there: an issue whose pull request merged closes only by its checks or by a person. Door 9,
-// admission's release of an unslotted root, is admission's (internal/admit), and doors 11 and 12
-// write nothing new.
-func TestEachDoorToDone(t *testing.T) {
-	t.Parallel()
-	for _, door := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{"1/TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass", TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass},
-		{"2/TestAMergeInRetroWaitsWhenTheIssueReachesMerging", TestAMergeInRetroWaitsWhenTheIssueReachesMerging},
-		{"3/the last child leaves, and the root closes", TestTheLastChildsLeaveQueuesARead},
-		{"4/TestARestartBetweenTheMergeAndTheFirstReadLosesNothing", TestARestartBetweenTheMergeAndTheFirstReadLosesNothing},
-		{"4/TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying", TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying},
-		{"5/TestAMergeInAParkedTreeWaitsForItsChecks", TestAMergeInAParkedTreeWaitsForItsChecks},
-		{"5/TestAMemberOfALingeringTreeClosesOnItsChecks", TestAMemberOfALingeringTreeClosesOnItsChecks},
-		{"6/TestAPersonsDoneClosesAndSaysWhatWaited", TestAPersonsDoneClosesAndSaysWhatWaited},
-		{"7/TestAnArchitectsDoneOnAMergedChildIsSetBack", TestAnArchitectsDoneOnAMergedChildIsSetBack},
-		{"7/TestAnArchitectsDoneOnAnUnmergedChildDropsIt", TestAnArchitectsDoneOnAnUnmergedChildDropsIt},
-		{"8/TestCloseRootRefusesARootWhosePullRequestMerged", TestCloseRootRefusesARootWhosePullRequestMerged},
-		{"10/TestTheStatusRepairWritesTestingForVerifying", TestTheStatusRepairWritesTestingForVerifying},
-	} {
-		t.Run(door.name, door.run)
-	}
-}
-
 // A restart between the merge and the first read loses nothing: the boot keeps the read the merge
 // queued and queues no second one, the issue stays in verifying, and the read closes it when it
 // comes.
@@ -162,10 +135,8 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 
 // The owning architect's done on a child whose pull request merged is set back, as a session's
 // write is, and the architect that wrote it is told what the close waits for: such a child closes
-// by its checks. The child has an architect of its own, which each of the child's notices reaches
-// while it holds its role, and the tree's architect wrote the done. So the set-back is told on the
-// tree root's notices, which reach the architect that wrote it, and the child's own architect holds
-// only the close-waits of the child's entry into verifying.
+// by its checks. The child has an architect of its own, but the set-back goes to the tree's
+// architect who wrote the done, not to the child.
 func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -190,9 +161,9 @@ func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 		t.Fatalf("the child's testing writes = %d, want the entry's and the set-back's", got)
 	}
 	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
-	if len(onChild) != 1 || len(onRoot) != 1 {
-		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want the entry's on %s, whose own architect it reaches, and the set-back's on %s, whose architect wrote the done",
-			waitChild, onChild, waitRoot, onRoot, waitChild, waitRoot)
+	if len(onChild) != 0 || len(onRoot) != 1 {
+		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want only the set-back on the writer's issue",
+			waitChild, onChild, waitRoot, onRoot)
 	}
 }
 

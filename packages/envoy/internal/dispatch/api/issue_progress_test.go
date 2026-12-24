@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -53,6 +55,44 @@ func reconcileTaskProgress(t *testing.T, service *docs.Service) (driftLeft bool)
 	returned := make(chan bool, 1)
 	go func() { returned <- service.ReconcileTaskProgress(ctx) }()
 	return testwait.Receive(t, "the task progress reconciliation pass to return", returned)
+}
+
+// seedUncountedSpec commits issue <project>-<number> with a primary spec whose version 1 holds
+// markdown and no task count, in one transaction, as a build that records no count writes an
+// issue: the issue's insert owes it its count at the commit (task_progress_owed). The project is
+// made where it is missing.
+func seedUncountedSpec(t *testing.T, database *store.Store, project string, number int, markdown string) string {
+	t.Helper()
+	ctx := context.Background()
+	key := fmt.Sprintf("%s-%d", project, number)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict (key) do nothing`, project); err != nil {
+		t.Fatalf("create project %s: %v", project, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, $2, $3, 'Uncounted', '{"kind":"user","id":"alice"}', 'U')
+	`, key, project, number); err != nil {
+		t.Fatalf("create issue %s: %v", key, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		with spec as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ($1, $2, 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
+			returning id
+		)
+		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, $3, '[]' from spec
+	`, key, project, markdown); err != nil {
+		t.Fatalf("write the spec of %s: %v", key, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return key
 }
 
 // The issue read carries the task counts of the spec seeded at creation, nested items included,
@@ -203,11 +243,11 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
-		var rows []model.IssueSummary
+		var rows []displaymodel.IssueSummary
 		if target == "/api/v1/issues?project=TEST&limit=10" {
-			rows = decodeBody[model.IssueSummaryPage](t, response).Issues
+			rows = decodeBody[displaymodel.IssueSummaryPage](t, response).Issues
 		} else {
-			rows = decodeBody[[]model.IssueSummary](t, response)
+			rows = decodeBody[[]displaymodel.IssueSummary](t, response)
 		}
 		found := false
 		for _, row := range rows {
@@ -224,23 +264,19 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	}
 }
 
-// The reconciliation counts the spec of every issue whose stored count is not its latest
-// version's: never counted (as the migration leaves every row), or versioned by a server that
-// wrote no count (the task a deploy replaces); it leaves current rows alone and finds nothing on
-// a second pass.
+// The reconciliation counts the spec of every issue owed its count whose stored count is not its
+// latest version's: never counted (an issue a build that records no count wrote, as the migration
+// that seeds the owed table finds every row the count columns' migration left), or versioned by
+// a server that wrote no count (the task a deploy replaces); each such write owes its issue at its
+// commit. It leaves current rows alone and finds nothing on a second pass.
 func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	counted := createInteractionIssue(t, handler, "TEST", "Counted", "- [x] a\n- [ ] b\n")
-	uncounted := createInteractionIssue(t, handler, "SECOND", "Uncounted", "- [x] c\n- [x] d\n- [ ] e\n")
-	empty := createInteractionIssue(t, handler, "THIRD", "Empty", "prose\n")
+	uncounted := seedUncountedSpec(t, database, "SECOND", 1, "- [x] c\n- [x] d\n- [ ] e\n")
+	empty := seedUncountedSpec(t, database, "THIRD", 1, "prose\n")
 	stale := createInteractionIssue(t, handler, "FOURTH", "Stale", "- [ ] one\n")
 	ctx := context.Background()
-	// The deploy leaves every existing row with the columns null; these two were counted at
-	// creation, so the test clears them to stand for rows the migration found.
-	if _, err := database.Pool.Exec(ctx, `update issues set tasks_done = null, tasks_total = null, tasks_version = null where key in ($1, $2)`, uncounted.Key, empty.Key); err != nil {
-		t.Fatalf("clear counts: %v", err)
-	}
 	// The old task, which records no count, wrote this issue's version 2 during the deploy: the
 	// row keeps version 1's count and names version 1. The row carries the document's update
 	// cursor, as every version write does, so the room's settlement finds nothing past it to
@@ -252,14 +288,14 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	`, stale.PrimaryArtifactID); err != nil {
 		t.Fatalf("write a version the old task left uncounted: %v", err)
 	}
-	wantNull(t, "uncounted tasks before the pass", progressOf(t, handler, uncounted.Key).Tasks)
+	wantNull(t, "uncounted tasks before the pass", progressOf(t, handler, uncounted).Tasks)
 	wantCount(t, "stale tasks before the pass", progressOf(t, handler, stale.Key).Tasks, 0, 1)
 
 	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
 
 	wantCount(t, "counted", progressOf(t, handler, counted.Key).Tasks, 1, 2)
-	wantCount(t, "uncounted", progressOf(t, handler, uncounted.Key).Tasks, 2, 3)
-	wantNull(t, "empty", progressOf(t, handler, empty.Key).Tasks)
+	wantCount(t, "uncounted", progressOf(t, handler, uncounted).Tasks, 2, 3)
+	wantNull(t, "empty", progressOf(t, handler, empty).Tasks)
 	wantCount(t, "stale, recounted from version 2", progressOf(t, handler, stale.Key).Tasks, 2, 3)
 	var remaining int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues i where `+docs.TaskProgressDrift).Scan(&remaining); err != nil {
@@ -269,40 +305,21 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 		t.Fatalf("drifted issues after the pass = %d, want 0", remaining)
 	}
 	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
-	wantCount(t, "uncounted after a second pass", progressOf(t, handler, uncounted.Key).Tasks, 2, 3)
+	wantCount(t, "uncounted after a second pass", progressOf(t, handler, uncounted).Tasks, 2, 3)
 }
 
 // A pass drains a backlog wider than one batch: the first start after the deploy finds every
-// issue uncounted, and more than taskProgressBatch of them must not wait five minutes per fifty.
+// issue owed, and more than taskProgressBatch of them must not wait for a later pass per fifty.
 func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	// 60 issues with a one-item task list; a batch is 50, so one pass needs two batches. Created
-	// through the API so each has a real primary document and version; the counts are then
-	// cleared to stand for the rows the migration found.
+	// 60 issues with a two-item task list, each with a primary spec and version and no count, each
+	// owed by its insert; a batch is 50, so one pass needs two batches.
 	const issues = 60
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": "MANY", "name": "Many project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
 	keys := make([]string, 0, issues)
 	for index := range issues {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			// One spec for every issue of the batch, so each is a near copy of the one before it.
-			"project": "MANY", "title": fmt.Sprintf("Issue %d", index), "spec": "- [x] one\n- [ ] two\n",
-			"force": true,
-		}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create issue %d: status=%d body=%s", index, response.Code, response.Body.String())
-		}
-		keys = append(keys, decodeBody[struct {
-			Key string `json:"key"`
-		}](t, response).Key)
-	}
-	if _, err := database.Pool.Exec(ctx, `update issues set tasks_done = null, tasks_total = null, tasks_version = null where project_key = 'MANY'`); err != nil {
-		t.Fatalf("clear counts: %v", err)
+		keys = append(keys, seedUncountedSpec(t, database, "MANY", index+1, "- [x] one\n- [ ] two\n"))
 	}
 	var drifted int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = 'MANY' and tasks_version is null`).Scan(&drifted); err != nil {
@@ -398,7 +415,7 @@ func listedTasks(t *testing.T, handler http.Handler, target, key string) *model.
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	for _, listed := range decodeBody[[]model.IssueSummary](t, response) {
+	for _, listed := range decodeBody[[]displaymodel.IssueSummary](t, response) {
 		if listed.Key == key {
 			return listed.Progress.Tasks
 		}

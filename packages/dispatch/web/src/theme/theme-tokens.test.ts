@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  findColors,
+  isColorUtilityMatch,
+  RAW_COLOR_PATTERN,
+  topLevelBlocks,
+} from "@legion/design/checks";
 import * as ts from "typescript";
 
 import { stripComments } from "../__tests__/strip-comments";
-import { findColors } from "./css-colors";
-import { topLevelBlocks } from "./css-source";
-import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
 
 /**
  * Each colour the web app draws comes from a `@theme` token of `styles.css`:

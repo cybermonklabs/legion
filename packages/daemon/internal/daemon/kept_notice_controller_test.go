@@ -2,12 +2,16 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // A pod no role runs in, kept for its disk, is told to someone (the Legion reviewer's point 1 on
@@ -25,15 +29,19 @@ import (
 func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		state      supervise.ClaimState
-		lingers    bool
-		absent     bool
-		controller int
+		name          string
+		state         supervise.ClaimState
+		source        supervise.SuspendSource
+		lingers       bool
+		absent        bool
+		failedForward bool
+		controller    int
 	}{
-		{"its_architect_failed", supervise.StateFailed, false, true, 1},
-		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateSuspended, true, true, 1},
-		{"control:_its_architect_holds_its_role", supervise.StateWorking, false, false, 0},
+		{"its_architect_failed", supervise.StateFailed, "", false, true, false, 1},
+		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateSuspended, "", true, true, false, 1},
+		{"its_tree_lingers_after_project_release", supervise.StateSuspended, supervise.SuspendedByProjectRelease, true, false, false, 1},
+		{"failed_forward_after_project_release", supervise.StateSuspended, supervise.SuspendedByProjectRelease, true, false, true, 1},
+		{"control:_its_architect_holds_its_role", supervise.StateWorking, "", false, false, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -41,22 +49,55 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			records := record.NewStore()
 			noticeTree(t, pool, records, tc.lingers)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			architectClaim(t, sup, "LEGION-1", tc.state)
+			const oldSession = "ses_arch"
+			token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
+			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
+				Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+				Role: claim.RoleArchitect, State: tc.state, SuspendedBy: tc.source, Session: oldSession,
+			}, ""); err != nil {
+				t.Fatalf("create the architect claim: %v", err)
+			}
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses_controller")
+			if tc.source == supervise.SuspendedByProjectRelease {
+				publisher.holds(string(token), oldSession)
+			}
 			if tc.absent {
 				publisher.setAbsent(architectTopic(t, "LEGION-1"))
 			}
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-				supervisor: sup, project: "legion", now: time.Now}
+			logs := &syncBuffer{}
+			runner := &outbox{log: slog.New(slog.NewTextHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+				supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
 				Reason: "The daemon did not delete the pod of LEGION-1 (pod pod-a)."}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", kept, time.Now()))
-			// The row runs twice, as a run whose finish was lost runs again.
-			for range 2 {
-				if err := runner.notice(ctx, row, kept); err != nil {
-					t.Fatalf("run the workspace-kept notice: %v", err)
+			if tc.failedForward {
+				// The failed forward is reported after the old publish's row finished.
+				report := laneReport{"evt-released", "delivery_failed", architectTopic(t, "LEGION-1"),
+					"workspace-kept on LEGION-1", kept, record.OutboxKey(78), oldSession}
+				for range 2 {
+					if err := runner.rehold(ctx, report.envelope(t)); err != nil {
+						t.Fatalf("handle the old session's failed forward: %v", err)
+					}
+				}
+				if got := queuedNotices(t, pool); len(got) != 0 {
+					t.Fatalf("notice rows after the old session's failed forward = %v, want no copies", got)
+				}
+			} else {
+				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", kept, time.Now()))
+				// The row runs twice, as a run whose finish was lost runs again.
+				for range 2 {
+					if err := runner.notice(ctx, row, kept); err != nil {
+						t.Fatalf("run the workspace-kept notice: %v", err)
+					}
+				}
+			}
+			if tc.source == supervise.SuspendedByProjectRelease {
+				if attempts, _ := publisher.snapshot(); attempts != 0 {
+					t.Fatalf("published %d times before delivering to the controller, want no publish to the project-released architect's old registration", attempts)
+				}
+				if !strings.Contains(logs.String(), `because="it stopped with its finished tree"`) {
+					t.Fatalf("notice routing log %q, want the controller handoff to name the finished tree", logs.String())
 				}
 			}
 			var queued int
@@ -86,7 +127,7 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 				}
 			}
 			wantArchitect := 0
-			if !tc.absent {
+			if tc.controller == 0 {
 				wantArchitect = 2
 			}
 			if toController != tc.controller || toArchitect != wantArchitect {
@@ -95,4 +136,22 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			}
 		})
 	}
+	t.Run("control:_the_boot_will_start_its_architect_for_an_open_retro", func(t *testing.T) {
+		root := checkRoot()
+		r := newRetroOutboxRig(t, []record.Issue{root})
+		_, token := r.claimOf(root, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
+		r.openRetroAfterClose(root, mustClaimToken(t, root.Key, claim.RoleImplementer))
+		publisher := &holderPublisher{}
+		publisher.holds(string(token), "ses_old")
+		r.runner.notices = publisher
+		kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect, Reason: "The pod was kept."}
+		row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, root.Key, kept, time.Now()))
+		if err := r.runner.notice(r.ctx, row, kept); !errors.Is(err, errNoticeWaits) || !errors.Is(err, wait.ErrWaiting) || wait.OnlyRoutine(err) {
+			t.Fatalf("notice for the architect the boot will start = %v, want the ordinary notice backoff", err)
+		}
+		rows := outboxRows(t, r.pool)
+		if attempts, _ := publisher.snapshot(); attempts != 0 || rows != 1 {
+			t.Fatalf("notice published %d times with %d rows left, want just the waiting row and no publish", attempts, rows)
+		}
+	})
 }

@@ -302,6 +302,14 @@ func (r *Relay) serve() {
 		if err != nil {
 			return
 		}
+		// gVisor's netstack gives an accepted socket the listener's receive buffer size but not
+		// the lock a set size puts on it, so it grows that buffer with what the client sends
+		// before a stall. A size set on the accepted socket itself holds, as Linux holds the
+		// listener's.
+		if err := client.(*net.TCPConn).SetReadBuffer(1); err != nil {
+			_ = client.Close()
+			continue
+		}
 		server, err := net.Dial("tcp", r.target)
 		if err != nil {
 			_ = client.Close()

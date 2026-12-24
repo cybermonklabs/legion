@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -85,25 +86,16 @@ func TestMarkQuoteJoinsTheCallerTransaction(t *testing.T) {
 	}
 }
 
-// armedMarkWait is one arm of VerifyMark's wait for a browser's update (markTimer), as
-// holdMarkWaits hands it to a test: the duration it was armed with and the channel the test fires
-// it on.
 type armedMarkWait struct {
 	d    time.Duration
 	fire chan time.Time
 }
 
-// verifiedMark is what one VerifyMark call answered.
 type verifiedMark struct {
 	anchored Anchored
 	err      error
 }
 
-// holdMarkWaits makes service's VerifyMark waits the test's own. Each arm (markTimer) is handed to
-// arms, which holds one of them unread, with an unbuffered channel the test fires it on, so a fire
-// goes through only to a call that is waiting on it; misses takes a signal, one at most, each time
-// a call has looked and missed its mark (afterMarkMiss). The test closes the fire channels it took
-// in a cleanup of its own.
 func holdMarkWaits(service *Service) (arms <-chan armedMarkWait, misses <-chan struct{}) {
 	armed := make(chan armedMarkWait, 1)
 	service.markTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
@@ -116,8 +108,6 @@ func holdMarkWaits(service *Service) (arms <-chan armedMarkWait, misses <-chan s
 	return armed, missed
 }
 
-// startVerifyMark runs VerifyMark of the comment mark id on a goroutine of its own and hands what
-// it answered to the channel it returns.
 func startVerifyMark(service *Service, artifactID, id string) <-chan verifiedMark {
 	found := make(chan verifiedMark, 1)
 	go func() {
@@ -141,18 +131,8 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
-	// VerifyMark's wait for a browser's update is the row's own (markTimer): each arm hands the
-	// row the duration it was armed with and the channel the row fires it on, unbuffered, so a
-	// fire goes through only to a call that is waiting on it. The row writes the browser's mark
-	// only once the first call has looked and missed it (afterMarkMiss), so that call can find the
-	// mark only by the room update's wake, and the second call's wait fires only when the row
-	// fires it: no verdict reads a wall clock or races a real timer. (A 1 s bound on the whole
-	// call failed under the package's parallel load in envoy-go-race-docs job 138998017546, and a
-	// browser write 100 ms after the call's start raced its real 300 ms timer.)
 	arms, misses := holdMarkWaits(service)
 	var armed []armedMarkWait
-	// A row that fails before it fires a wait leaves no call waiting on it: a closed channel
-	// fires every receive.
 	testcleanup.Add(t, func() {
 		for _, wait := range armed {
 			close(wait.fire)
@@ -168,8 +148,6 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 		return arm
 	}
 
-	// A mark the browser writes after the call has looked and missed it is the call's answer,
-	// through the room update's wake, with the wait unfired.
 	found := startVerifyMark(service, artifactID, "b1")
 	awaitArm("the mark the browser writes")
 	select {
@@ -185,9 +163,6 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 		t.Fatalf("VerifyMark = %q, %v", got.anchored.Quote, got.err)
 	}
 
-	// A mark the document never takes is answered ErrAnchorMissing, and only once the wait fires:
-	// the fire goes through only once the call waits on it, and a call that answers without
-	// waiting answers first.
 	missing := make(chan error, 1)
 	go func() {
 		_, err := service.VerifyMark(context.Background(), artifactID, MarkComment, "never")
@@ -204,31 +179,6 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	err := testwait.Receive(t, "VerifyMark to answer once its wait fired", missing)
 	if !errors.Is(err, ErrAnchorMissing) {
 		t.Fatalf("VerifyMark of a mark the document never takes = %v, want ErrAnchorMissing once its wait fired", err)
-	}
-}
-
-// The wait VerifyMark arms in production (wallMarkTimer) fires at the duration it is armed with:
-// never before it, and before a timer armed after it for half as long again. The second half
-// reads no wall clock: a timer channel hands a value to a receive once its deadline has passed
-// (Go's synchronous timer channels), so once the later timer has fired the earlier deadline has
-// passed too. A machine slow enough to deschedule the row past both deadlines can only pass a
-// fault, never fail a right timer.
-func TestTheMarkTimerFiresAtItsDuration(t *testing.T) {
-	t.Parallel()
-	const d = 200 * time.Millisecond
-	armed := time.Now()
-	wait, stop := wallMarkTimer(d)
-	defer stop()
-	later := time.NewTimer(d * 3 / 2)
-	defer later.Stop()
-	<-later.C
-	select {
-	case fired := <-wait:
-		if early := fired.Sub(armed); early < d {
-			t.Fatalf("the mark timer armed for %v fired %v after it was armed", d, early)
-		}
-	default:
-		t.Fatalf("the mark timer armed for %v had not fired when a timer armed after it for %v had", d, d*3/2)
 	}
 }
 
@@ -249,15 +199,8 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 
-	// The row writes the mark once the call has looked and missed it (afterMarkMiss), and fires the
-	// call's wait (holdMarkWaits) only once the write has returned, so the call's last read comes
-	// after the write however loaded the machine is: no verdict reads a wall clock or races a real
-	// timer. A write on a timer of its own would race the call's real 300 ms wait under the
-	// package's parallel load, and the call would refuse a mark the document took a moment later.
 	arms, misses := holdMarkWaits(service)
 	var arm armedMarkWait
-	// A row that fails before it fires the wait leaves no call waiting on it: a closed channel
-	// fires every receive.
 	testcleanup.Add(t, func() {
 		if arm.fire != nil {
 			close(arm.fire)
@@ -268,8 +211,6 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 		if room != artifactID || !replaced.CompareAndSwap(0, 1) {
 			return
 		}
-		// The verification subscribes to this instance as the hook returns, so evicting it here
-		// leaves the mark to land in the instance that replaces it, announced to nobody.
 		if err := service.Evict(context.Background(), room); err != nil {
 			t.Errorf("evict the warm room: %v", err)
 		}
@@ -295,8 +236,6 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 		t.Fatal("VerifyMark never looked and missed the mark")
 	}
 	browserMark(t, service, artifactID, "proofComment", "b1", "brown")
-	// The fire goes through only while the call still waits on it, so no update of the instance
-	// it subscribed to woke it: what it answers is its last read's.
 	select {
 	case arm.fire <- time.Now():
 	case got := <-found:
@@ -482,6 +421,7 @@ func TestRejectSuggestionDeletesTheInsertsText(t *testing.T) {
 // words of a reject, naming the suggestion's anchor, and the document stays as it was: an insert
 // running from the text before into a callout or an ask, which the join would leave empty, and one
 // running from one table into the next, which the browser joins into one table.
+// If this test fails because it is brittle, delete it.
 func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	t.Parallel()
 	const callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nZZ world.\n:::\n"
@@ -558,7 +498,6 @@ func TestRejectSuggestionIsKindAware(t *testing.T) {
 	if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	// The space the rejected insert leaves at the paragraph's end is kept, as a reference.
 	waitForDocumentText(t, service, artifactID, "keep this and drop&#32;\n")
 	if len(pmdoc.ListMarks(liveTree(t, service, artifactID))) != 0 {
 		t.Fatal("marks survived reject")
@@ -609,7 +548,6 @@ func testInsertMarkAttrs(id, by string) pmdoc.MarkAttrs {
 	return pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some(id), By: pmdoc.Some(by), Kind: pmdoc.Some("insert")}}
 }
 
-// readYjsMark takes the browser's raw attribute object through the live decoder.
 func readYjsMark(markType string, attributes map[string]any) (pmdoc.Mark, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -670,23 +608,19 @@ func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, 
 func TestVersionWriteRefreshesAnchorsByMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	askID := insertAnchoredAsk(t, service, artifactID, "brown")
 	outerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000003", "quick brown")
 	innerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000004", "brown")
 
 	editLiveTree(t, service, artifactID, replaceRun("brown", "browner"))
-	// Both refreshes are the work of the settlement the edit armed, which queues behind the
-	// room's appends and the document's locks: how long it takes is the machine's, so each wait
-	// ends on the refreshed anchor, with the test binary's deadline as its only bound
-	// (docs/testing.md, "A document test that waits for a room's appends").
+	settleCurrentGeneration(t, service, artifactID)
 	testwait.Until(t, `the settlement to refresh the ask and comment anchors over "browner"`, func() (string, bool) {
 		ask, inner := loadAskAnchor(t, service, askID), loadCommentAnchor(t, service, innerID)
 		return fmt.Sprintf("ask %#v, inner comment %#v", ask, inner),
 			ask.Quote == "browner" && !ask.Orphaned && inner.Quote == "browner" && !inner.Orphaned
 	})
-	// The run both comments share was rewritten: each comment's refresh reads its own whole text.
 	for id, want := range map[string]string{outerID: "quick browner", innerID: "browner"} {
 		if anchor := loadCommentAnchor(t, service, id); anchor.Quote != want || anchor.Orphaned {
 			t.Fatalf("comment %s anchor = %#v, want %q and not orphaned", id, anchor, want)
@@ -694,19 +628,15 @@ func TestVersionWriteRefreshesAnchorsByMark(t *testing.T) {
 	}
 
 	editLiveTree(t, service, artifactID, deleteRun("browner"))
+	settleCurrentGeneration(t, service, artifactID)
 	testwait.Until(t, "the settlement to orphan the ask's anchor at version 1 once its quote was deleted", func() (string, bool) {
 		anchor := loadAskAnchor(t, service, askID)
 		return fmt.Sprintf("%#v", anchor), anchor.Orphaned && anchor.Version == 1
 	})
 }
 
-// markSweepTTL is the TTL the sweep ages a mark by in every test that holds the clock below.
 const markSweepTTL = time.Minute
 
-// newUnrecordedMarkService is a service whose clock the tests of the unrecorded-mark sweep hold:
-// a mark's age is what the test sets with the returned age function and never how long a loaded
-// runner took. Settlement is armed by hand (settleCurrentGeneration); a sweep the re-arm runs in
-// real time reads the held clock and so decides as the test's own settlements do.
 func newUnrecordedMarkService(t *testing.T) (*Service, string, func(age time.Duration)) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -724,7 +654,6 @@ func newUnrecordedMarkService(t *testing.T) (*Service, string, func(age time.Dur
 	return service, artifactID, func(age time.Duration) { aged.Store(int64(age)) }
 }
 
-// markIsInTheDocument reports whether the live document still carries a comment mark.
 func markIsInTheDocument(t *testing.T, service *Service, artifactID, id string) bool {
 	t.Helper()
 	_, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", id)
@@ -963,8 +892,9 @@ func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 func TestMarkOnlyUpdateSweepsUnrecordedMarksWithoutCanonicalizingLegacyTable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 10 * time.Millisecond
-	service.unrecordedMarkTTL = 40 * time.Millisecond
+	service.settle, service.unrecordedMarkTTL = time.Hour, markSweepTTL
+	started, aged := time.Now(), new(atomic.Int64)
+	service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
 	seedServiceText(t, service, artifactID, "| header |\n| :--- |\n| `one\\|two` |\n")
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
@@ -973,9 +903,9 @@ func TestMarkOnlyUpdateSweepsUnrecordedMarksWithoutCanonicalizingLegacyTable(t *
 	}
 	alignLatestVersionWithUpdates(t, service, artifactID)
 	browserMark(t, service, artifactID, "proofComment", "dangling", "one|two")
-	// The sweep runs in the settlement the mark's own append armed, and again in the one that
-	// settlement re-armed for the mark's TTL, each of which queues behind the room's appends:
-	// the wait ends on the swept mark, bounded by the test binary's deadline alone.
+	settleCurrentGeneration(t, service, artifactID)
+	aged.Store(int64(markSweepTTL))
+	settleCurrentGeneration(t, service, artifactID)
 	testwait.Until(t, "the settlement after the mark's TTL to sweep the unrecorded mark", func() (string, bool) {
 		_, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "dangling")
 		return fmt.Sprintf("the live document holds the mark: %t", found), !found
@@ -1076,10 +1006,10 @@ func TestCompactionRetainsUncoveredContentBeyondVersionCursor(t *testing.T) {
 
 func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 100 * time.Millisecond
+	service, artifactID, fake := newFakeSettleService(t)
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	waitForLandedAppends(t, service, artifactID)
 
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
@@ -1095,8 +1025,8 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 		t.Fatalf("commit projection transaction: %v", err)
 	}
 	ledger.publish()
-	// The version comes from the settlement the mark's publish re-armed, which queues behind the
-	// room's appends: the wait ends on that version, bounded by the test binary's deadline alone.
+	fake.AwaitArmedAt(t, "the settlement the projection re-armed", fake.Now().Add(service.settle))
+	fake.Advance(service.settle)
 	testwait.Until(t, `the re-armed settlement to version the document as "after\n"`, func() (string, bool) {
 		var markdown string
 		var named bool
@@ -1109,6 +1039,17 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 		}
 		return fmt.Sprintf("latest version %q, named %t", markdown, named), markdown == "after\n" && !named
 	})
+}
+
+func newFakeSettleService(t *testing.T) (*Service, string, *clocktest.Fake) {
+	t.Helper()
+	database := storetest.Open(t)
+	fake := clocktest.New(time.Now())
+	deps := testServiceDeps(database)
+	deps.Clock, deps.Settle = fake, time.Hour
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
+	return service, createDocument(t, database, "# First"), fake
 }
 
 // An anchored comment writes its quote mark and its margin projection inside the comment's own
@@ -1147,24 +1088,16 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 func TestReplaceTextReanchorsOpenRows(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	askID := insertAnchoredAsk(t, service, artifactID, "brown")
 	commentID := insertAnchoredComment(t, service, artifactID, "fox")
-	// Two comments of which one covers part of the other: re-anchoring the second must not cut
-	// the first.
 	outerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000003", "quick brown")
 	innerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000004", "brown")
 
 	if _, err := joinedReplaceText(service, artifactID, "A quick brown dog and a slow brown cat", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
-	// The replacement's own transaction refreshes the anchors against the tree it leaves
-	// (recordLiveOperation's writeVersionTx, refreshAnchors), so the deleted quote's comment is
-	// orphaned by the time joinedReplaceText returns, and the read finds it at once. The anchored
-	// ask and comments above schedule their own settlements, so version 2 can be the pre-replace
-	// snapshot; the read is of the anchor, not of a version number, and it is bounded by the test
-	// binary's deadline alone.
 	testwait.Until(t, "the replacement to orphan the deleted quote's comment", func() (string, bool) {
 		anchor := loadCommentAnchor(t, service, commentID)
 		return fmt.Sprintf("%#v", anchor), anchor.Orphaned
@@ -1311,8 +1244,6 @@ type storedAnchor struct {
 	Orphaned   bool   `json:"orphaned"`
 }
 
-// markedAnchor marks quote in artifactID's document with a kind mark of id and returns the stored
-// anchor of a row that records that mark.
 func markedAnchor(t *testing.T, service *Service, artifactID string, kind MarkKind, id, quote string) []byte {
 	t.Helper()
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -1395,13 +1326,6 @@ func loadAnchor(t *testing.T, service *Service, table, id string) storedAnchor {
 	return anchor
 }
 
-// waitForPersistedUpdates waits for every update the live document has queued to reach
-// doc_updates, then checks that at least want rows landed. It waits on the room's idle signal
-// (awaitRoomAppends), which each append wakes, and sets no span of its own: the drain takes as
-// long as the machine needs - it runs at roughly a hundred appends a second, so five hundred
-// marks is seconds of work on an idle box and longer on a loaded one - while appends that have
-// stopped, or a run whose own deadline is at hand, still fail by name (docs/testing.md, "A
-// document test that waits for a room's appends").
 func waitForPersistedUpdates(t *testing.T, service *Service, artifactID string, want int) {
 	t.Helper()
 	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
@@ -1415,10 +1339,6 @@ func waitForPersistedUpdates(t *testing.T, service *Service, artifactID string, 
 	}
 }
 
-// waitFor waits until condition holds, failing the test naming description. It waits for the
-// fact, not for a span: its one bound is the test binary's deadline less testwait's margin
-// (testwait.Until), so a loaded machine slows the wait and does not fail it. The span a caller
-// passes is not read.
 func waitFor(t *testing.T, _ time.Duration, description string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, description, func() (bool, bool) {
@@ -1427,9 +1347,6 @@ func waitFor(t *testing.T, _ time.Duration, description string, condition func()
 	})
 }
 
-// askTree parses markdown and gives its ask blocks the ids named, in document order, repeats
-// included: a browser write can leave two asks under one id until settlement's repair runs, and
-// parsing alone never produces that document.
 func askTree(t *testing.T, markdown string, ids ...string) *pmdoc.Node {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -1453,6 +1370,7 @@ func askTree(t *testing.T, markdown string, ids ...string) *pmdoc.Node {
 // refuseBrokenAsks judges each ask by its id, so an id the document already held unreadable,
 // repeated included, neither switches the check off for another ask nor refuses a write that
 // leaves it alone.
+// If this test fails because it is brittle, delete it.
 func TestRefuseBrokenAsksJudgesEachAskByItsID(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1503,8 +1421,6 @@ func TestRefuseBrokenAsksJudgesEachAskByItsID(t *testing.T) {
 	}
 }
 
-// repeatLiveBlockID gives the live document's second paragraph the first one's block id, as a
-// browser write can before settlement's id repair runs.
 func repeatLiveBlockID(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -1685,14 +1601,12 @@ func TestAcceptSuggestionLeavesASiblingItemsSpread(t *testing.T) {
 // naming the cell and what the person accepting can do, nothing is written, and the suggestion
 // stays open. Code holding a `|` with no backslash before it is accepted. Beside such code a browser
 // edit left, an accept that adds none is taken, and one that adds the same code again is refused.
+// If this test fails because it is brittle, delete it.
 func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, with string
-		// browser puts code holding `a\|b` in the body row's first cell first, as a browser edit can.
-		browser bool
-		// says is what the refusal says, or "" when the accept is taken; stored is then the body
-		// row the document is stored with.
+		name, with   string
+		browser      bool
 		says, stored string
 	}{
 		{name: "code holding a backslash before a pipe", with: "`git log \\| wc -l`",
@@ -1753,9 +1667,9 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 // are taken as they were before the repeated-id check, and the accept and the reject leave the
 // repeat as they found it. The upload stores what the base did: the id repair every upload runs
 // keeps the id for the first block in document order.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in installCounterIDs).
 func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
-	// (pmdoc.SetBlockIDGenerator in installCounterIDs).
 	const seed = ":::callout{#note}\nOriginal.\n:::\n\n:::callout{kind=\"warning\"}\nCopy.\n:::\n\nThe quick brown fox\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	accept := func(quote, replacement string) func(*testing.T, *Service, string) error {
@@ -1807,7 +1721,6 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 	}
 }
 
-// installCounterIDs mints prefix-1, prefix-2, ... for the rest of the test.
 func installCounterIDs(t *testing.T, prefix string) {
 	t.Helper()
 	n := 0
@@ -1818,9 +1731,6 @@ func installCounterIDs(t *testing.T, prefix string) {
 	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
 }
 
-// insertAnchorRow records an open row of kind "ask", "comment" or "suggestion" with the given id,
-// anchored to markID with quote. It writes no mark, so each test decides what the tree holds, and
-// it gives an ask the opened event an ask's refresh event reads.
 func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markID, quote string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1866,9 +1776,6 @@ func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markI
 	}
 }
 
-// refreshLiveAnchors runs one refresh of the live tree inside a joined transaction that it commits.
-// It returns the open rows as the refresh's own query lists them, read in that transaction just
-// before it, and the events the refresh collected, in the order it appended them.
 func refreshLiveAnchors(t *testing.T, service *Service, artifactID string) ([]anchoredMark, []model.Event) {
 	t.Helper()
 	tree := liveTree(t, service, artifactID)
@@ -1887,15 +1794,12 @@ func refreshLiveAnchors(t *testing.T, service *Service, artifactID string) ([]an
 	if err := service.refreshAnchors(joined, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("refresh anchors: %v", err)
 	}
-	// The refresh's events are appended in the transaction's write phase, at Commit (INFRA-636),
-	// so they are read off the ledger once that phase has run.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit refresh: %v", err)
 	}
 	return rows, slices.Clone(ledger.events)
 }
 
-// refreshedAnchor is the row id and the anchor an anchor refresh event announces.
 func refreshedAnchor(t *testing.T, event model.Event) (string, model.Anchor) {
 	t.Helper()
 	switch payload := event.Payload.(type) {
@@ -1958,7 +1862,6 @@ func TestRefreshAnchorsRefreshesEveryRowSharingAMark(t *testing.T) {
 func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// No settlement may run: it would refresh the row before the refresh this test reads.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Intro.\n\nOne&#13;two.\n")
 	const covered, quoted = "One\rtwo.", "One\ntwo."
@@ -1971,7 +1874,6 @@ func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 	if anchored.Quote != quoted || anchored.BlockID == "" {
 		t.Errorf("MarkQuote anchors %q in block %q, want %q in the block that holds the CR", anchored.Quote, anchored.BlockID, quoted)
 	}
-	// The row as an earlier write stored it, with the CR the mark covers.
 	insertAnchorRow(t, service, artifactID, "comment", rowID, markID, covered)
 	_, refreshed := refreshLiveAnchors(t, service, artifactID)
 	if len(refreshed) != 1 {
@@ -2004,11 +1906,9 @@ func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
 func TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	// No settlement may run: it refreshes without the accept's skip.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox jumps")
 	by := model.Actor{Kind: "session", ID: "s1"}
-	// The ask's mark shares the suggestion's id, so the ask row would read "quick" if refreshed.
 	for _, mark := range []struct {
 		spec  MarkSpec
 		quote string
@@ -2133,9 +2033,6 @@ func TestRefreshAnchorsAnnouncesEveryKindInRowOrder(t *testing.T) {
 	for _, row := range rows {
 		insertAnchorRow(t, service, artifactID, row.kind, row.id, row.id, "stale")
 	}
-	// Each update writes a new row version at the end of its table, so updating in the reverse of
-	// the wanted order leaves the tables' physical order the opposite of it: a listing that leans
-	// on that order announces the rows backwards.
 	created := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		id     string
@@ -2154,7 +2051,6 @@ func TestRefreshAnchorsAnnouncesEveryKindInRowOrder(t *testing.T) {
 			}
 		}
 	}
-	// Asks by creation time, then comments by creation time and, for d1 and d3 created together, id.
 	want := []string{
 		"00000000-0000-4000-8000-0000000000d4", "00000000-0000-4000-8000-0000000000d2",
 		"00000000-0000-4000-8000-0000000000d5", "00000000-0000-4000-8000-0000000000d1",

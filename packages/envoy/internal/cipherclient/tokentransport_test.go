@@ -89,17 +89,17 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 	}
 }
 
-// TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs: a client whose token is inside its
-// renewal window, and whose renewal loop is stuck on a trade the broker never answers, still sends
-// each request at once, presenting the token in hand, which is good for minutes yet, rather than
-// queue behind a renewal the request does not need.
+// TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs: a client whose renewal loop is stuck
+// on a trade the broker never answers still sends each request at once, presenting the token in
+// hand, which is good for minutes yet, rather than queue behind a renewal the request does not
+// need.
 func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	t.Parallel()
 	hanging, release := make(chan struct{}), make(chan struct{})
 	var hang sync.Once
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n == 0 {
-			// Two minutes: inside DefaultRenewBefore from the moment it lands.
+			// Two minutes: live through every request below, whatever the hung renewal does.
 			return 200, map[string]any{"access_token": "token-0", "token_type": "DPoP", "expires_in": 120}
 		}
 		hang.Do(func() { close(hanging) })
@@ -124,8 +124,8 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	if _, err := client.Token(t.Context()); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
-	// The renewal loop trades at once, the token in hand being inside its renewal window, and
-	// hangs there.
+	// The renewal loop trades at once, as it does on its first pass whatever the token in hand,
+	// and hangs there.
 	go func() { _ = client.Run(t.Context(), func(context.Context, *Token) error { return nil }) }()
 	testwait.Receive(t, "the renewal loop's trade to reach the broker", hanging)
 
@@ -168,8 +168,9 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 // its request on http.DefaultTransport, the default its nil base stands for, and the request
 // reaches the server carrying the token the broker minted as `Authorization: DPoP <token>` beside
 // a DPoP proof of the request's own URL, rather than failing for want of a transport.
+//
+//nolint:paralleltest // it writes http.DefaultTransport, the default NewTokenTransport's nil base stands for
 func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
-	// Not parallel: it writes http.DefaultTransport, the default NewTokenTransport's nil base stands for
 	const minted = "token-for-the-default-transport"
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": minted, "token_type": "DPoP", "expires_in": 3600}

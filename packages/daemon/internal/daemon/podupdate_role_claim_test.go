@@ -1,7 +1,7 @@
 package daemon
 
-// A claim of a role the issue's pod was built without, launched with no start row: an operator's
-// spawn, a resume, the boot's launch of an unfinished claim. The runtime refuses such a launch
+// A claim of a role the issue's pod was built without, launched with no start row: the operator's
+// resume, the boot's launch of an unfinished claim. The runtime refuses such a launch
 // with a wait that names the pod (runtime.AwaitsPodUpdate, an AwaitingPodRound too), so the
 // machine charges nothing, tries again every minute and keeps the pod on the claim, and the walk
 // opens the pod's round through that claim over a reason of runtime.DriftRoles. And the decline
@@ -56,21 +56,6 @@ func (r *podUpdateRig) refuseRoleThePodLacks(role claim.Role) {
 	r.rt.ScriptPodRepository(token, podUpdateRepo)
 }
 
-// operatorSpawns is the operator's spawn of the checker on the rig's issue (api's spawn): the
-// claim is created queued and launched at once, with no outbox row. It answers the launch's error.
-func (r *podUpdateRig) operatorSpawns() error {
-	r.t.Helper()
-	token := mustClaimToken(r.t, podUpdateIssue, checkerRole)
-	r.tokens[checkerRole] = token
-	r.refuseRoleThePodLacks(checkerRole)
-	m, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: podUpdateProject, Tree: podUpdateIssue, Issue: podUpdateIssue,
-		Role: checkerRole, State: supervise.StateQueued}, "")
-	if err != nil {
-		r.t.Fatalf("create the checker's claim: %v", err)
-	}
-	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: token, Exempt: true})
-}
-
 // operatorResumes is the operator's resume of the checker's claim, seeded suspended by the
 // operator with no process (resume_agent, the operator's resume): a launch with no outbox row. It
 // answers the launch's error.
@@ -111,15 +96,14 @@ func (r *podUpdateRig) wantCheckerAwaitsUncharged(what string) {
 	}
 }
 
-// An operator's spawn and a resume of the checker into a pod built before the deployment defined
-// it are each refused with a wait that names the pod: the machine charges nothing, tries again
-// every minute, still charging nothing, and keeps the pod on the claim, and the sweep opens the
-// pod's round through that claim over the reason the runtime reads of the pod for the checker, of
-// runtime.DriftRoles and with no mark of a drift that breaks. So it does where the checker is the
-// issue's only claim: the claim in its retries records the pod, so the round finds it. The control
-// is the refusal as it stood, a plain runtime.ErrAwaitsPodUpdate (runtime.AwaitsPodUpdate
-// reverted), which the machine charges as a launch failure and fails the claim on, recording no
-// pod.
+// A resume of the checker into a pod built before the issue's plan named it is refused with a wait
+// that names the pod: the machine charges nothing, tries again every minute, still charging
+// nothing, and keeps the pod on the claim, and the sweep opens the pod's round through that claim
+// over the reason the runtime reads of the pod for the checker, of runtime.DriftRoles and with no
+// mark of a drift that breaks. So it does where the checker is the issue's only claim: the claim
+// in its retries records the pod, so the round finds it. The control is the refusal as it stood, a
+// plain runtime.ErrAwaitsPodUpdate (runtime.AwaitsPodUpdate reverted), which the machine charges
+// as a launch failure and fails the claim on, recording no pod.
 func TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -128,11 +112,10 @@ func TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 		launch func(*podUpdateRig) error
 		member claim.Role
 	}{
-		{name: "an operator's spawn", roles: []podUpdateRole{readyWorker(claim.RoleImplementer)},
-			launch: (*podUpdateRig).operatorSpawns, member: claim.RoleImplementer},
 		{name: "a resume", roles: []podUpdateRole{readyWorker(claim.RoleImplementer), suspendedChecker()},
 			launch: (*podUpdateRig).operatorResumes, member: claim.RoleImplementer},
-		{name: "an operator's spawn of the issue's only claim", launch: (*podUpdateRig).operatorSpawns, member: checkerRole},
+		{name: "a resume of the issue's only claim", roles: []podUpdateRole{suspendedChecker()},
+			launch: (*podUpdateRig).operatorResumes, member: checkerRole},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,16 +215,19 @@ func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T
 	t.Parallel()
 	waits := []struct {
 		name string
-		wait func(*podUpdateRig)
+		// roles are the claims the wait needs beside the implementer's.
+		roles []podUpdateRole
+		wait  func(*podUpdateRig)
 	}{
 		{name: "a start that waits", wait: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) }},
-		{name: "a claim that waits", wait: func(r *podUpdateRig) { r.wantCheckerWaitsUncharged("the operator's spawn", r.operatorSpawns()) }},
+		{name: "a claim that waits", roles: []podUpdateRole{suspendedChecker()},
+			wait: func(r *podUpdateRig) { r.wantCheckerWaitsUncharged("the operator's resume", r.operatorResumes()) }},
 	}
 	for _, writer := range declineWriters {
 		for _, w := range waits {
 			t.Run(w.name+" after "+writer.name, func(t *testing.T) {
 				t.Parallel()
-				rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+				rig := podBuiltBeforeChecker(t, append([]podUpdateRole{readyWorker(claim.RoleImplementer)}, w.roles...)...)
 				writer.write(rig, rig.clock.Now())
 				rig.clock.advance(time.Minute)
 				w.wait(rig)
@@ -251,7 +237,7 @@ func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T
 			})
 			t.Run(writer.name+" after "+w.name, func(t *testing.T) {
 				t.Parallel()
-				rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+				rig := podBuiltBeforeChecker(t, append([]podUpdateRole{readyWorker(claim.RoleImplementer)}, w.roles...)...)
 				w.wait(rig)
 				rig.clock.advance(time.Minute)
 				writer.write(rig, rig.clock.Now())
@@ -292,7 +278,7 @@ func TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide(t *testing.T) {
 				t.Fatal(err)
 			}
 			declined, err := noReaderDecline(podUpdateIssue, claim.RoleImplementer, store.PodReleaseUpdateRound, rig.clock.Now(),
-				noReaderRead(podUpdateIssue, podUpdatePod), work)
+				noReaderRead(podUpdateIssue, podUpdatePod), work, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -307,36 +293,6 @@ func TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide(t *testing.T) {
 				t.Errorf("the notice %q includes the no-reader recovery guide = %t, want %t", told, hasGuide, !tc.knownWork)
 			}
 		})
-	}
-}
-
-// A decline of the pod read after a start on a task's own branch began to wait on it holds that
-// start's round back, and the walk tells the controller once, over two sweeps, of the start, as it
-// tells of each start that waits on the pod (tellWaitHeld): the notice names the branch the pod
-// cannot adopt, the work the read found and what ends the wait. The wait that dates the decline's
-// hold (waitBegan) is the wait the notice names (waitingRoles), since both read one rule of what
-// the pod lacks of a start (startPodLack). The pod has the implementer, so the start waits on its
-// branch alone. The control is the decline's telling as it stood, which read what the pod lacks of
-// each start without its branch while the start on the branch dated the decline's hold: the round
-// was held back, and the controller was told nothing.
-func TestADeclineThatHoldsBackTheRoundOfAWaitOnATaskBranchTellsItOnce(t *testing.T) {
-	t.Parallel()
-	const taskBranch = "legion/" + podUpdateIssue + ".b"
-	branchWaits := pods.StartWaitsForPodPrefix + "implementer of " + podUpdateIssue + " on " + taskBranch + ", in the pod " + podUpdatePod + ": " + runtime.ErrAwaitsPodUpdate.Error()
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacksTaskBranch: podUpdatePod}}, readyWorker(claim.RoleImplementer))
-	rig.startWaitsOnBranch(claim.RoleImplementer, taskBranch, branchWaits, true)
-	rig.clock.advance(time.Minute)
-	declineWriters[0].write(rig, rig.clock.Now())
-	rig.sweepsSettled(2)
-	rig.noRoundOver("while a decline read after the wait on the task branch began stands", claim.RoleImplementer)
-	told := rig.wantPodWaitToldOnce("two sweeps while the decline stands", claim.RoleImplementer)
-	for _, want := range []string{"was made before it could run the task branch " + taskBranch + ".", "work that no branch or tag on origin holds", "starts or runs a turn"} {
-		if !strings.Contains(told, want) {
-			t.Errorf("the notice %q does not say %q", told, want)
-		}
-	}
-	if strings.Contains(told, "before the deployment defined") {
-		t.Errorf("the notice %q says the pod lacks the implementer, a role it was built with", told)
 	}
 }
 
@@ -394,8 +350,8 @@ func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleRelea
 func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
-		project: podUpdateProject, idleReleases: idleReleases, now: r.clock.Now}
-	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, slot, role)
+		project: podUpdateProject, idleReleases: idleReleases, now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+	_, err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, slot, role, nil)
 	if err != nil {
 		row = retriedAfter(row, err, time.Now().UTC())
 		r.startTried(row.ID, row.LastError, errors.Is(err, runtime.ErrAwaitsPodUpdate))
@@ -404,7 +360,7 @@ func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role c
 }
 
 // A project's pause stops the checker's claim while its launch waits on the pod, a pod built
-// before the deployment defined the checker: the stop transaction lets the wait go, holds the pod,
+// before the issue's plan named the checker: the stop transaction lets the wait go, holds the pod,
 // owes the checker a launch and queues it as the pause's wake start, since the issue has a record.
 // The project resumes. The resume ends no hold of a pod in which no role is live
 // (store.Store.EndLivePausePodHold), so the hold stands. Where the checker is the one launch the
@@ -437,10 +393,19 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := podBuiltBeforeChecker(t, suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon))
+			// The checker's machine is restored at the boot, so it takes the pause's flag and its
+			// stop transaction from the rig's options, which read the project pause made after it.
 			var open atomic.Int64
-			pauses := rig.projectPause(&open)
-			rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+			var pauses *projectPause
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{
+				pod:    podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}},
+				paused: func() (int64, bool) { id := open.Load(); return id, id > 0 },
+				pauseStopped: func(ctx context.Context, c supervise.Claim, stop supervise.PauseStop) error {
+					return pauses.stopped(ctx, c, stop)
+				},
+			}, suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon), suspendedChecker())
+			pauses = rig.projectPause(&open)
+			rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 
 			held := openLegionPause(t, rig.pool, rig.clock.Now())
 			open.Store(held)
@@ -543,9 +508,9 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 }
 
 // checkerRoleWaits is the one wait of the checker, in its own slot, on the rig's pod, which was
-// built before the deployment defined the checker: what a pod-wait-held notice names of it.
+// built before the issue's plan named the checker: what a pod-wait-held notice names of it.
 func checkerRoleWaits() []podWaiter {
-	return []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: startLack{PodLack: runtime.PodLack{Role: true}}}}
+	return []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: runtime.PodLack{Role: true}}}
 }
 
 // A start of the checker waits on a pod whose hold an ended pause left standing, on an issue whose
@@ -608,13 +573,13 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 				return
 			}
 			made := podMade(runtime.PodLack{Role: true}, claim.Agent(checkerRole), checkerRole)
-			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole, made)
+			want := podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, checkerRole, made, false)
 			if tc.declined {
 				declined, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
 				if err != nil {
 					t.Fatalf("read the decline of the pod: %v", err)
 				}
-				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, checkerRole, made, declinedHold(declined))
+				want = podWaitDeclinedWords(podUpdateIssue, podUpdatePod, checkerRole, made, declinedHold(declined), false)
 			}
 			if told := rig.wantPodWaitToldOnce("two tries and two sweeps over a pod nothing needs", checkerRole); told != want {
 				t.Errorf("the one notice reads %q, want the fence's, %q", told, want)
@@ -630,8 +595,8 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 // pod, and the sweeps after it open the round again.
 func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
 	t.Parallel()
-	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
-	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
+	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
@@ -653,7 +618,7 @@ func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
 }
 
 // The fence of a start of the checker leaves a wait on a pod a claim of the issue records to the
-// walk: here the checker's own claim, launched by the operator with no start row, waits on the
+// walk: here the checker's own claim, resumed by the operator with no start row, waits on the
 // pod (supervise.Claim.AwaitsPod) while no claim records a process in it, under a deployment with
 // no idle release. The walk opens the pod's round through that claim, so the fence tells the
 // controller nothing over two tries, not that the start waits until an operator acts, and marks
@@ -662,8 +627,8 @@ func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
 // walk opened the round.
 func TestAStartsFenceLeavesAWaitOnAPodAClaimAwaitsToTheWalk(t *testing.T) {
 	t.Parallel()
-	rig := podBuiltBeforeChecker(t)
-	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig := podBuiltBeforeChecker(t, suspendedChecker())
+	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	rig.startWaits(checkerRole, "", false)
 	row := rig.startRow(checkerRole)
 	for _, attempt := range []string{"first", "second"} {
@@ -701,8 +666,8 @@ func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce(t *testing.T) {
 }
 
 // A limit of the project on its update rounds holds back the round a claim of the checker waits
-// on: the operator's spawn of the checker, a launch with no start row, is refused with a wait
-// that names the pod built before the deployment defined it (supervise.Claim.AwaitsPod), while
+// on: the operator's resume of the checker, a launch with no start row, is refused with a wait
+// that names the pod built before the issue's plan named it (supervise.Claim.AwaitsPod), while
 // pod_update_max_open_rounds lets one round open and another issue, which sorts first, holds it.
 // The walk tells the controller once, over two sweeps and the sweeps after them, that the checker
 // waits on the pod and which limit holds the round back, as it tells of a start that waits
@@ -712,10 +677,10 @@ func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce(t *testing.T) {
 // that wait), which told nothing of the claim.
 func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 	t.Parallel()
-	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
-	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer, checkerRole)
 	if told := rig.wantPodWaitToldOnce("the sweeps while the limit holds the round back", checkerRole); !strings.Contains(told, "pod_update_max_open_rounds (1)") {
@@ -736,7 +701,7 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 // another issue, which sorts first, holds it. Every pod-wait-held notice says what the pod was made
 // without or before of each wait it names (podMadeList), and the runtime reads the pod as built with
 // the implementer (startPodLack), so over the sweeps the walk names the implementer in no notice
-// (waitingRoles): alone it tells nothing, and beside the operator's spawn of the checker, a role
+// (waitingRoles): alone it tells nothing, and beside the operator's resume of the checker, a role
 // the pod was built without, whose claim waits on the same pod, it tells once of the checker
 // alone, which shows the walk still tells over that limit. The sweeps whose asks noRoundOver
 // counts come after the other issue's claim records its round, so the ask of that round is queued
@@ -747,7 +712,7 @@ func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *tes
 	const otherIssue, otherPod = "LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47"
 	for _, tc := range []struct {
 		name string
-		// checker adds the operator's spawn of the checker, whose claim waits on the pod for the
+		// checker adds the operator's resume of the checker, whose claim waits on the pod for the
 		// role the pod lacks, and is the one role the controller is told of.
 		checker bool
 	}{
@@ -756,7 +721,11 @@ func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
+			roles := []podUpdateRole{readyWorker(claim.RoleImplementer)}
+			if tc.checker {
+				roles = append(roles, suspendedChecker())
+			}
+			rig := podBuiltBeforeChecker(t, roles...)
 			rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 			other := rig.driftingIssue(otherIssue, otherPod)
 			rig.drifts(podUpdateExchangeDrift)
@@ -764,7 +733,7 @@ func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *tes
 			rig.diesRefused(claim.RoleImplementer)
 			waiting := []claim.Role{claim.RoleImplementer}
 			if tc.checker {
-				rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+				rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 				waiting = append(waiting, checkerRole)
 			}
 			rig.sweepsSettled(1)
@@ -831,10 +800,10 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	t.Parallel()
 	const criticRole = claim.Role("critic")
 	criticWaits := pods.StartWaitsForPodPrefix + "critic of " + podUpdateIssue + ": the pod " + podUpdatePod +
-		" was built before the deployment defined critic; its update round or its release replaces it"
+		" was built before the issue's plan named critic; its update round or its release replaces it"
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{
 		pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod, criticRole: podUpdatePod}},
-	}, readyWorker(claim.RoleImplementer))
+	}, readyWorker(claim.RoleImplementer), suspendedChecker())
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
 
@@ -843,7 +812,7 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	rig.wantPodWaitToldOnce("two sweeps while only the critic's start waits", criticRole)
 
 	rig.clock.advance(time.Minute)
-	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	rig.clock.advance(time.Minute)
 	rig.sweepsSettled(2)
 	if notices := rig.podWaitHeldNotices(); len(notices) != 2 || notices[1].Role != checkerRole {
@@ -864,54 +833,6 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	}
 }
 
-// A limit of the project on its update rounds holds back the round a start on a task's own branch
-// waits on, and the walk tells the controller of it, and of a later wait of its role and slot on
-// the issue's own branch. The limit's mark is dated by the oldest wait it holds back (waitBegan),
-// and each such wait is one its notices name (waitingRoles), by its role, slot and branch
-// (podWaitKey), since both read one rule of what the pod lacks of a start (startPodLack). The
-// checker, a role the pod was built without, starts on the task branch, which the pod cannot adopt
-// either, while pod_update_max_open_rounds lets one round open and another issue, which sorts
-// first, holds it: two sweeps tell the controller once that the pod was made before the deployment
-// defined the checker and before it could run that branch. A minute on, a start of the checker on
-// the issue's own branch waits too. The mark of the first telling still stands, since the start on
-// the task branch it named still waits, and it names no wait of the later start, so two sweeps tell
-// the controller of the later start once. The control is the limit's telling as it stood, which
-// read what the pod lacks of each start without its branch while the start on the branch dated the
-// mark: the first notice named no branch, and the later start, of the role and slot the mark
-// already named, was never told.
-func TestALimitTellsAWaitOnATaskBranchAndALaterWaitOfItsRole(t *testing.T) {
-	t.Parallel()
-	const taskBranch = "legion/" + podUpdateIssue + ".b"
-	branchWaits := pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue + " on " + taskBranch + ", in the pod " + podUpdatePod + ": " + runtime.ErrAwaitsPodUpdate.Error()
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{
-		pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, lacksTaskBranch: podUpdatePod},
-	}, readyWorker(claim.RoleImplementer))
-	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
-	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
-
-	rig.startWaitsOnBranch(checkerRole, taskBranch, branchWaits, true)
-	rig.sweepsSettled(2)
-	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer)
-	told := rig.wantPodWaitToldOnce("two sweeps while the limit holds back the round the start on the task branch waits on", checkerRole)
-	if want := "was made before the deployment defined checker, and before it could run the task branch " + taskBranch + ". Only the update round of the pod ends this wait."; !strings.Contains(told, want) {
-		t.Errorf("the notice %q does not say %q", told, want)
-	}
-
-	rig.clock.advance(time.Minute)
-	rig.startWaits(checkerRole, checkerWaits, true)
-	rig.sweepsSettled(2)
-	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer)
-	notices := rig.podWaitHeldNotices()
-	if len(notices) != 2 {
-		t.Fatalf("after the later start began waiting the controller was told %d pod-wait-held notices (%+v), want two: the start on the task branch and the later start", len(notices), notices)
-	}
-	later := notices[1]
-	if later.Role != checkerRole || !strings.Contains(later.Reason, "was made before the deployment defined checker. Only the update round of the pod ends this wait.") ||
-		!strings.Contains(later.Reason, "pod_update_max_open_rounds (1)") || strings.Contains(later.Reason, taskBranch) {
-		t.Errorf("the second notice is of %q and reads %q, want the checker's later start on the issue's own branch, under the limit", later.Role, later.Reason)
-	}
-}
-
 // The walk marks the roles of a pod-wait-held notice told only once the store has written it:
 // where the workflow's enqueue writes nothing, as it writes nothing for an issue of another
 // project, the next sweep tells again, and once the notice is written, no later sweep tells it a
@@ -919,8 +840,8 @@ func TestALimitTellsAWaitOnATaskBranchAndALaterWaitOfItsRole(t *testing.T) {
 // so the wait was never told.
 func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	t.Parallel()
-	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
-	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
+	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	rig.clock.advance(time.Minute)
 	declineWriters[0].write(rig, rig.clock.Now())
 	enqueue := rig.s.plan.enqueue
@@ -941,12 +862,12 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 // A pod-wait-held notice says what the pod was made without of each wait it names (podMadeList),
 // as the fence of one start says it (podMade): a start of a second agent of the implementer waits
 // on its slot, `implementer-2`, which the pod was built without, though the pod has the
-// implementer, the role of the start's step; a start of the checker waits on a role the deployment
-// defined after the pod was built; and the two wait together. Behind a standing decline
+// implementer, the role of the start's step; a start of the checker waits on a role the issue's
+// plan named after the pod was built; and the two wait together. Behind a standing decline
 // (tellWaitHeld), the hold of an ended pause (tellPauseHeldWait) and pod_update_max_open_rounds
 // (tellLimitHeldWait) alike, the walk tells the controller once, over two sweeps, that the pod was
-// made without the slot, before the deployment defined the role, or both. The control is the
-// notice as it stood, which said of every wait that the pod was made before the deployment defined
+// made without the slot, before the issue's plan named the role, or both. The control is the
+// notice as it stood, which said of every wait that the pod was made before the issue's plan named
 // its role, the implementer too.
 func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	t.Parallel()
@@ -968,13 +889,13 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	}{
 		{name: "a slot the pod lacks", lacks: map[claim.Role]string{"implementer-2": podUpdatePod},
 			starts: []func(*podUpdateRig) int64{slotWaits}, role: claim.RoleImplementer,
-			want: slotMade, refused: "before the deployment defined"},
+			want: slotMade, refused: "before the issue's plan named"},
 		{name: "a role the pod lacks", lacks: map[claim.Role]string{checkerRole: podUpdatePod},
 			starts: []func(*podUpdateRig) int64{checkerStartWaits}, role: checkerRole,
-			want: "was made before the deployment defined checker", refused: "the slot of the claim's agent"},
+			want: "was made before the issue's plan named checker", refused: "the slot of the claim's agent"},
 		{name: "a slot and a role the pod lacks", lacks: map[claim.Role]string{"implementer-2": podUpdatePod, checkerRole: podUpdatePod},
 			starts: []func(*podUpdateRig) int64{slotWaits, checkerStartWaits}, role: claim.RoleImplementer,
-			want: slotMade + ", and before the deployment defined checker"},
+			want: slotMade + ", and before the issue's plan named checker"},
 	}
 	holders := []struct {
 		name string
@@ -1036,7 +957,7 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 }
 
 // The claims of the issue record two pods (groupPod answers split): the checker's launch waits on
-// the pod built before the deployment defined it, while the implementer runs in the pod a
+// the pod built before the issue's plan named it, while the implementer runs in the pod a
 // replacement in flight built. The walk decides nothing of such an issue (reconcileIssuePodUpdate
 // logs the split and returns) and the start's fence tells nothing (podlessWaitNotice), since
 // neither can say which pod the issue keeps: over two sweeps and a try of the checker's start, no
@@ -1047,8 +968,8 @@ func TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry(t *testing.T) {
 	t.Parallel()
 	implementer := readyWorker(claim.RoleImplementer)
 	implementer.pod = podUpdateReplacementPod
-	rig := podBuiltBeforeChecker(t, implementer)
-	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
+	rig := podBuiltBeforeChecker(t, implementer, suspendedChecker())
+	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.noRoundOver("while the claims record two pods", claim.RoleImplementer, checkerRole)
 	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
@@ -1093,11 +1014,11 @@ func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
 	s := &supervision{runtime: rt, log: quietLogger()}
 	checker := waitingOn(t, checkerRole, podUpdatePod, "", true)
 	waiters := s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{checker}, nil, podPlanRoles{}, nil)
-	want := []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: startLack{PodLack: runtime.PodLack{Role: true}}}}
+	want := []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: runtime.PodLack{Role: true}}}
 	if !slices.Equal(waiters, want) {
 		t.Errorf("waitingRoles = %+v, want %+v: the checker's claim, with the role the read that took it found the pod lacks", waiters, want)
 	}
-	if made, wantMade := podMadeList(waiters), "before the deployment defined checker"; made != wantMade {
+	if made, wantMade := podMadeList(waiters), "before the issue's plan named checker"; made != wantMade {
 		t.Errorf("podMadeList = %q, want %q", made, wantMade)
 	}
 	if rt.reads != 1 {
@@ -1109,17 +1030,17 @@ func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
 // about that role (the zero podPlanRoles: awaitingPodClaims for a claim, unownedPodWaiters for a
 // start the idle release names) is judged by the role of its step, so a role of the plan, prober,
 // whose keyed agent runs in the implementer's slot, is a role the pod was built without. Its notice
-// says the pod was made without a slot, a role or a task branch the start needs, never that it was
-// made before the deployment defined prober, which the deployment never defines; the wait is still
+// says the pod was made without a slot or a role the start needs, never that it was
+// made before the issue's plan named prober, which its reading never asked; the wait is still
 // taken, with the lack that took it. The controls keep their words: the checker's claim and the
 // checker's start in the checker's own slot, which every reading judges by its role, and a start
 // of the checker in the implementer's slot that the walk's reading asked the plan about and found
-// no role of it, each say the pod was made before the deployment defined the checker.
-func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testing.T) {
+// no role of it, each say the pod was made before the issue's plan named the checker.
+func TestAPodWaitNoticeSaysNoPlanNamedARoleItsReadingDidNotAsk(t *testing.T) {
 	t.Parallel()
 	const prober claim.Role = "prober"
-	const unasked = "without a slot, a role or a task branch this start needs"
-	const deployment = "before the deployment defined checker"
+	const unasked = "without a slot or a role this start needs"
+	const planNamed = "before the issue's plan named checker"
 	implementer := claim.Agent(claim.RoleImplementer)
 	rt := podRolesRuntime{Runtime: fake.NewRuntime(), podFacts: podFacts{lacks: map[claim.Role]string{prober: podUpdatePod, checkerRole: podUpdatePod}}}
 	s := &supervision{runtime: rt, log: quietLogger()}
@@ -1146,13 +1067,13 @@ func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testin
 			}},
 		{name: "the idle release's start of prober in the implementer's slot", role: prober, slot: implementer, want: unasked,
 			waiters: unowned(prober, implementer)},
-		{name: "the control: a claim of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: deployment,
+		{name: "the control: a claim of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: planNamed,
 			waiters: func(t *testing.T) []podWaiter {
 				return s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{waitingOn(t, checkerRole, podUpdatePod, "", true)}, nil, podPlanRoles{}, nil)
 			}},
-		{name: "the control: the idle release's start of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: deployment,
+		{name: "the control: the idle release's start of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: planNamed,
 			waiters: unowned(checkerRole, claim.Agent(checkerRole))},
-		{name: "the control: the walk's start of the checker in the implementer's slot, asked of the plan", role: checkerRole, slot: implementer, want: deployment,
+		{name: "the control: the walk's start of the checker in the implementer's slot, asked of the plan", role: checkerRole, slot: implementer, want: planNamed,
 			waiters: func(t *testing.T) []podWaiter {
 				waiting := []record.WaitingStart{{Role: checkerRole, Slot: implementer}}
 				var asked []claim.Role
@@ -1173,7 +1094,7 @@ func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testin
 				t.Fatalf("the waits = %+v, want the one wait of the %s", waiters, tc.role)
 			}
 			w := waiters[0]
-			if w.role != tc.role || w.slot != tc.slot || w.branch != "" || w.lack != (startLack{PodLack: runtime.PodLack{Role: true}}) || !w.lack.Any() {
+			if w.role != tc.role || w.slot != tc.slot || w.lack != (runtime.PodLack{Role: true}) || !w.lack.Any() {
 				t.Errorf("the wait = %+v, want the %s's in the slot %s, taken for the role the pod lacks", w, tc.role, tc.slot)
 			}
 			if made := podMadeList(waiters); made != tc.want {

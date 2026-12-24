@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -101,6 +102,7 @@ func PurgeMarkers(ctx context.Context, kv bus.KeyValue, keys []string) (int, err
 		return kv.Streams().Stream(opened, "KV_"+kv.Bucket())
 	})
 	cancel()
+	eventline.APIError("PurgeMarkers", "STREAM.INFO", err)
 	if !answered || err != nil {
 		return 0, fmt.Errorf("open the stream of bucket %s to purge its chunk markers: %w", kv.Bucket(), bus.Reconnecting(err))
 	}
@@ -110,6 +112,7 @@ func PurgeMarkers(ctx context.Context, kv bus.KeyValue, keys []string) (int, err
 			return struct{}{}, stream.Purge(request, jetstream.WithPurgeSubject("$KV."+kv.Bucket()+"."+key))
 		})
 		cancel()
+		eventline.APIError("PurgeMarkers", "STREAM.PURGE", err)
 		if !answered || err != nil {
 			return purged, fmt.Errorf("purge the marker of chunk %s: %w", key, bus.Reconnecting(err))
 		}

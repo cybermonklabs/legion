@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,8 +29,9 @@ import (
 // other issue and document too, so Unsubscribe refuses it; Via then names
 // one such topic for the header to explain why. LastSeen is the session's
 // last heartbeat: the registered session's own, else the one the listener still
-// knows for the interest row, else the row's updated_at, which can lag that
-// heartbeat by up to the listener's interest refresh age.
+// knows for the interest row, else the row's updated_at, which is the row's last
+// write and lags that heartbeat with no bound while the session changes nothing:
+// a heartbeat that changes nothing writes no interest row.
 //
 // State is the registry's own state for the session, and Live is that state being `live`
 // alone. The listener's list carries the unresponsive sessions too, so a row's presence in it
@@ -167,10 +167,11 @@ func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, 
 // pathDocument is the artifact the path's {id} names for a document's subscriber list or removal,
 // on either version, and ok is false once it has written the refusal: the caller's authentication
 // refusal, 404 ARTIFACT_NOT_FOUND for an artifact that does not exist and 410 ARTIFACT_DELETED for a
-// document its delete marked. A document hidden from the caller answers as one that does not exist
-// (withinSeenDocument), so neither the deleted mark nor a later refusal names such a document's
-// issue to its caller. Each route refuses an artifact that is no project document only after it
-// (requireProjectDocument), before the listener is asked.
+// document its delete marked. A document of a project the caller does not read was answered as one
+// that does not exist before the handler ran (the sight gate, holdToSight), so neither the deleted
+// mark nor a later refusal names such a document's issue to its caller. Each route refuses an
+// artifact that is no project document only after it (requireProjectDocument), before the listener
+// is asked.
 func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
 	if _, _, err := s.optionalActor(r); err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -201,16 +202,15 @@ func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, 
 // requireSeenProject answers whether caller, the request's caller as optionalActor resolved it,
 // sees project, and where it does not writes missing, the answer of an object that does not
 // exist, so a caller cannot tell a project it does not see from nothing. An empty project is
-// an object no row holds. What the caller sees is access.Resolve's viewer, tested as every reader
-// of a viewer tests it (viewerReads): a browser sees what its person sees, and an agent credential
-// what its person sees and its list covers, so the shared token, which names nobody and lists
-// nothing, sees the public projects. An issue's subscriber list belongs to the issue's project,
-// and reads the listener's answer without reading the row, so it holds the caller here before
-// the listener is asked; so does a removal by a caller that removes without the person scope. A
-// person's removal of an issue's subscriber is held to no project (removesAsPerson).
+// an object no row holds. What the caller sees is the viewer the sight gate carried, else
+// access.Resolve's (viewerAt), tested as every reader of a viewer tests it (viewerReads): a browser
+// sees what its person sees, and an agent credential what its person sees and its list covers, so
+// the shared token, which names nobody and lists nothing, sees the public projects. An issue's
+// subscriber list checks visibility before asking the listener. For a person's removal, the
+// handler leaves visibility to the sight gate (removesAsPerson).
 func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, caller model.Actor, project string, missing error) bool {
 	if project != "" {
-		viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+		viewer, err := s.viewerAt(r.Context(), caller)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return false
@@ -310,11 +310,10 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 
 // removesAsPerson answers whether a subscriber DELETE's caller removes as a person: a person at a
 // browser, or a credential holding the person scope, which subscriptionRemover admits to the
-// removal of any session's subscription. Such a caller's removal of an issue's subscriber is held
-// to no project, whatever projects its credential lists; every other caller's issue is held first to
-// the projects it sees (requireSeenIssue). A document's subscriber removal answers a document
-// hidden from its caller as one that does not exist (withinSeenDocument). ok is false once it
-// has written the caller's authentication refusal.
+// removal of any session's subscription. The issue handlers skip requireSeenIssue for a person:
+// the sight gate (holdToSight) checks visibility before the handler runs, leaving project-scoped
+// writes to the project check. requireSeenIssue also checks that the issue exists.
+// ok is false once it has written the caller's authentication refusal.
 func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
 	caller, human, err := s.optionalActor(r)
 	if err != nil {
@@ -385,8 +384,8 @@ var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
 // DELETEs hold the issue to the projects the caller sees (requireSeenIssue). For a person
 // (removesAsPerson), the /api/v1 issue DELETE reads its project after resolving the actor, without
 // refusing an absent issue; the /api/v2 issue DELETE holds it to exist through that project read
-// (subscriberIssueProject). Both document DELETEs read the document by its id (pathDocument), which
-// answers a document hidden from the caller as one that does not exist (withinSeenDocument).
+// (subscriberIssueProject). Both document DELETEs read the document by its id (pathDocument), once
+// the route has held every caller to the document's project (the sight gate, holdToSight).
 // named is the actor of the request's optional body actorInput, which each
 // version reads its own way (subscriptionRemoverV1, v2Body). It is the writer askFollowerActor
 // resolves for an ask's follower, with another refusal.

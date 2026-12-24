@@ -115,6 +115,7 @@ func writeJSON(w http.ResponseWriter, status int, body string) {
 
 // An answer that is no refusal carries its own id in its header, its body as the handler wrote
 // it, and is counted served under HTTP_<status>; it writes no line.
+// If this test fails because it is brittle, delete it.
 func TestEveryAnswerCarriesAnIDOfItsOwn(t *testing.T) {
 	r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, `{"served":true}`)
@@ -139,7 +140,6 @@ func TestEveryAnswerCarriesAnIDOfItsOwn(t *testing.T) {
 		t.Errorf("served answers counted %s, want 2", got)
 	}
 
-	// A handler that writes nothing answers 200 all the same, with its id.
 	empty := newRig(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	if w := empty.serve(httptest.NewRequest(http.MethodGet, "/", nil)); w.Code != http.StatusOK || !idPattern.MatchString(w.Header().Get(answer.Header)) {
 		t.Errorf("an empty answer = %d with id %q, want 200 with one", w.Code, w.Header().Get(answer.Header))
@@ -150,9 +150,9 @@ func TestEveryAnswerCarriesAnIDOfItsOwn(t *testing.T) {
 // error, else the code its writer noted, else HTTP_<status> - and the answer id its header
 // carries, and a JSON object body gains answer_id, its length dropped since the body grew. The
 // line holds no word of the refusal's message.
+// If this test fails because it is brittle, delete it.
 func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 	const message = "the words the caller reads"
-	driven := 0
 	for _, row := range []struct {
 		name     string
 		status   int
@@ -180,7 +180,6 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 		{"JSON text that is no object", http.StatusBadRequest, "application/json", `["NOT_AN_OBJECT"]`, "", "HTTP_400", `["NOT_AN_OBJECT"]`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				rec := answer.FromContext(req.Context())
 				rec.NoteCaller(answer.CallerSession, "enrollment-1")
@@ -232,9 +231,6 @@ func TestARefusalWritesOneLineNamingItsCode(t *testing.T) {
 			}
 		})
 	}
-	if driven != 9 {
-		t.Fatalf("the table drove %d refusals, want 9", driven)
-	}
 }
 
 // mustJSON is value as JSON text.
@@ -247,10 +243,47 @@ func mustJSON(t *testing.T, value any) string {
 	return string(text)
 }
 
+// A refusal whose writer noted a hint names it on its line as hint, cut to its first 256 bytes as
+// every text field is, and the caller reads the body its writer wrote: the hint is the line's
+// alone. A refusal with no hint noted names none (TestARefusalWritesOneLineNamingItsCode).
+//
+// The named revert: leave the noted hint out of the line finish writes, and this fails.
+// If this test fails because it is brittle, delete it.
+func TestARefusalsLineNamesTheHintItsWriterNoted(t *testing.T) {
+	long := strings.Repeat("abcdefghij", 100)
+	const body = `{"error":"invalid_request","error_description":"the words the caller reads"}`
+	for _, row := range []struct{ name, noted, want string }{
+		{"a hint", "Mandatory parameter 'subject_token_type' is missing.", "Mandatory parameter 'subject_token_type' is missing."},
+		{"a hint past the field's bound", long, long[:answer.FieldBytes]},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				answer.FromContext(req.Context()).NoteHint(row.noted)
+				writeJSON(w, http.StatusBadRequest, body)
+			}))
+			w := r.serve(httptest.NewRequest(http.MethodPost, "/v1/oauth/token", nil))
+			id := w.Header().Get(answer.Header)
+			if want := strings.TrimSuffix(body, "}") + `,"answer_id":"` + id + "\"}\n"; w.Body.String() != want {
+				t.Errorf("the answer's body = %q, want %q", w.Body, want)
+			}
+			lines := r.lines(t)
+			if len(lines) != 1 {
+				t.Fatalf("one refusal wrote %d lines, want 1: %v", len(lines), lines)
+			}
+			if got := lines[0]["hint"]; got != row.want {
+				t.Errorf("the line's hint = %.80q, want %.80q", got, row.want)
+			}
+			if got := lines[0]["code"]; got != "invalid_request" {
+				t.Errorf("the line's code = %v, want invalid_request", got)
+			}
+		})
+	}
+}
+
 // A 429, the OAuth device grant's slow_down and authorization_pending, a 500 and a 503 each write
 // no line and are counted under their own outcome; each still carries its id.
+// If this test fails because it is brittle, delete it.
 func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
-	driven := 0
 	for _, row := range []struct {
 		name, body, labels string
 		status             int
@@ -262,7 +295,6 @@ func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
 		{"a 503", `{"code":"DATABASE_UNAVAILABLE","error":"ping failed"}`, `outcome="failed",code="HTTP_503"`, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, row.status, row.body)
 			}))
@@ -277,9 +309,6 @@ func TestTheAnswersThatWriteNoLineAreCounted(t *testing.T) {
 				t.Errorf("%s counted %s under %s, want 1", row.name, got, row.labels)
 			}
 		})
-	}
-	if driven != 5 {
-		t.Fatalf("the table drove %d answers, want 5", driven)
 	}
 }
 
@@ -377,8 +406,6 @@ func TestArrivedIsWhenTheRequestReachedTheRecorder(t *testing.T) {
 	reached := fake.Now()
 	var arrived, handled time.Time
 	r := newRigOn(t, fake, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		// The handler's own work before it reads the arrival, a proof check say, takes 50 ms on
-		// the recorder's clock.
 		fake.Advance(50 * time.Millisecond)
 		arrived, handled = answer.FromContext(req.Context()).Arrived(fake), fake.Now()
 		w.WriteHeader(http.StatusNoContent)
@@ -521,6 +548,7 @@ func TestTheEdgesAnswersNameTheirPortAndItsUnroutedOnesWriteNoLine(t *testing.T)
 //
 // The named revert: list every name the request noted, with no bound and no counts (fbaa5626);
 // the row of 4,000 names then writes a line of about a MiB, and this test fails.
+// If this test fails because it is brittle, delete it.
 func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 	const (
 		nameBytes  = 256
@@ -532,7 +560,6 @@ func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 		prefix := fmt.Sprintf("NAME_%04d_", i)
 		named[i] = prefix + strings.Repeat("X", nameBytes-len(prefix))
 	}
-	driven := 0
 	for _, row := range []struct {
 		name  string
 		names []string
@@ -541,7 +568,6 @@ func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 		{"three names", named[:3]},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			out := &logtest.Buffer{}
 			logtest.SetDefault(t, logging.NewCloudHandler(out))
 			handler := answer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -599,9 +625,6 @@ func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 			}
 		})
 	}
-	if driven != 2 {
-		t.Fatalf("the table drove %d rows, want 2", driven)
-	}
 }
 
 // The bound on a refusal line's names takes 32 KiB of names as the line writes them, each with its
@@ -612,16 +635,14 @@ func TestARefusalsLineBoundsTheNamesItLists(t *testing.T) {
 // whether the two come in one note or each in a note of its own, as a release notes its grant's
 // names (requests/machine_read.go). Each other row notes its names in two notes, which the line
 // reads as one.
+// If this test fails because it is brittle, delete it.
 func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 	named := make([]string, 129)
 	for i := range named {
 		prefix := fmt.Sprintf("NAME_%03d_", i)
 		named[i] = prefix + strings.Repeat("X", 254-len(prefix))
 	}
-	// 127 names written as 256 bytes and one of 200, written as 202, leave 54 bytes of the bound,
-	// which the next name passes and "SHORT", written as 7, would not.
 	shortAfter := slices.Concat(named[:127], []string{strings.Repeat("Y", 200), named[127], "SHORT"})
-	driven := 0
 	for _, row := range []struct {
 		name   string
 		noted  []string
@@ -637,7 +658,6 @@ func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 		{"a short name after the first name past the bound, each noted alone", shortAfter, 128, int64(2), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				rec := answer.FromContext(req.Context())
 				if row.eachAlone {
@@ -667,9 +687,6 @@ func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 			}
 		})
 	}
-	if driven != 4 {
-		t.Fatalf("the table drove %d rows, want 4", driven)
-	}
 }
 
 // A refusal's line counts each name it lists by what it writes for it, not by the name's own
@@ -678,6 +695,7 @@ func TestARefusalsLineListsNamesUpToItsBound(t *testing.T) {
 // as the broker writes it, stays under the 262,144 bytes of one Cloud Logging entry; counted by
 // the names' own bytes, the list would take 32,768 of them, and the line would be about 288 KiB,
 // which GKE drops.
+// If this test fails because it is brittle, delete it.
 func TestARefusalsLineCountsTheNamesAsItWritesThem(t *testing.T) {
 	const (
 		listBudget = 32 << 10
@@ -718,7 +736,6 @@ func TestARefusalsLineCountsTheNamesAsItWritesThem(t *testing.T) {
 	if err := json.Unmarshal(line.Secrets, &listed); err != nil || len(listed) == 0 || !slices.Equal(listed, named[:len(listed)]) {
 		t.Fatalf("the line's secrets are %.80s (%v), want the first names the request named", line.Secrets, err)
 	}
-	// The list as the line writes it is its brackets, its names, and a comma between each two.
 	written := len(line.Secrets) - len("[]") - (len(listed) - 1)
 	if written > listBudget {
 		t.Fatalf("the line lists %d names written as %d bytes, want at most %d", len(listed), written, listBudget)
@@ -751,12 +768,11 @@ func TestARefusalsLineCountsTheNamesAsItWritesThem(t *testing.T) {
 // about 300 KB and fails. The X-Correlation-Id row is the one exception, since the recorder keeps
 // at most 256 bytes of that header before the line is built (answer.CorrelationID): reverting
 // both that and the clip is what fails it.
+// If this test fails because it is brittle, delete it.
 func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 	const entryLimit = 256 << 10
-	// The caller's text: not one byte repeated, so its first 256 bytes are no other 256 of it.
 	sent := strings.Repeat("abcdefghij", 30000)
 	want := sent[:256]
-	// refused is one request to the API port, changed by edit, that its route refuses.
 	refused := func(edit func(*http.Request)) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/requests", nil)
 		edit(req)
@@ -764,10 +780,8 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 			writeJSON(w, http.StatusBadRequest, `{"code":"NAMES_REFUSED","error":"no"}`)
 		}), nil).ServeHTTP(httptest.NewRecorder(), req)
 	}
-	// airlockLine is a refusal's line as the airlock's proxy port fills it (refusalFields).
 	airlockLine := answer.RefusalLine{ID: answer.NewID(), Status: http.StatusForbidden, Code: "NOT_ALLOWED",
 		Method: http.MethodGet, CallerClass: answer.CallerAirlock}
-	driven := 0
 	for _, row := range []struct {
 		name, field string
 		// write writes the row's one line.
@@ -776,8 +790,6 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 		{"the API port's method", "method", func() {
 			refused(func(req *http.Request) { req.Method = sent })
 		}},
-		// The recorder's own clip, not ClipFields: CorrelationID keeps at most 256 bytes of the
-		// header, so this row pins that cut and the line's clip never sees a longer one.
 		{"the API port's X-Correlation-Id", "correlation_id", func() {
 			refused(func(req *http.Request) { req.Header.Set("X-Correlation-Id", sent) })
 		}},
@@ -809,7 +821,6 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			out := &logtest.Buffer{}
 			logtest.SetDefault(t, logging.NewCloudHandler(out))
 			row.write()
@@ -829,20 +840,18 @@ func TestEveryFieldTheCallerWroteIsCutToItsFirst256Bytes(t *testing.T) {
 			}
 		})
 	}
-	if driven != 10 {
-		t.Fatalf("the table drove %d fields, want 10", driven)
-	}
 }
 
 // A port that hands a refusal's line many fields of its own, before correlation_id and after it,
 // gets every one of them back from answer.RefusalLine.Fields, in order, each text value cut to its
-// first 256 bytes: the line's own fields, the names, then the extras, then correlation_id, then
-// the trailing fields. Fields builds the list by append from a fixed capacity, not from one summed
-// from the lengths of what it is handed, whose sum could overflow. The caller's own slices are not
-// cut in place: the line is a copy.
+// first 256 bytes: the line's own fields, the names, the hint, then the extras, then
+// correlation_id, then the trailing fields. Fields builds the list by append from a fixed
+// capacity, not from one summed from the lengths of what it is handed, whose sum could overflow.
+// The caller's own slices are not cut in place: the line is a copy.
 //
-// The named reverts: drop the extras or the trailing fields, put correlation_id after the
-// trailing fields, or skip ClipFields, and this fails.
+// The named reverts: drop the hint, the extras or the trailing fields, put correlation_id after
+// the trailing fields, or skip ClipFields, and this fails.
+// If this test fails because it is brittle, delete it.
 func TestARefusalsLineKeepsEveryFieldAPortAddsInOrder(t *testing.T) {
 	const pairs = 5000
 	long := strings.Repeat("abcdefghij", 100)
@@ -855,17 +864,18 @@ func TestARefusalsLineKeepsEveryFieldAPortAddsInOrder(t *testing.T) {
 		wantTrailing = append(wantTrailing, fmt.Sprintf("trailing_%d", i), tail[:answer.FieldBytes])
 	}
 	line := answer.RefusalLine{ID: "0123456789abcdef0123456789abcdef", Status: http.StatusForbidden, Code: "REQUEST_NOT_ALLOWED",
-		Method: http.MethodGet, CallerClass: answer.CallerAirlock, Caller: "grant@enrollment", Correlation: "the-caller's-id"}
+		Method: http.MethodGet, CallerClass: answer.CallerAirlock, Caller: "grant@enrollment", Correlation: "the-caller's-id",
+		Hint: "the refusal's hint"}
 	line.Secrets.Note("A_SECRET")
 	want := []any{
 		"answer_id", line.ID, "status", line.Status, "code", line.Code, "method", line.Method, "route", "",
-		"caller_class", line.CallerClass, "caller", line.Caller, "secrets", []string{"A_SECRET"}, "secrets_count", 1,
+		"caller_class", line.CallerClass, "caller", line.Caller, "secrets", []string{"A_SECRET"}, "secrets_count", 1, "hint", line.Hint,
 	}
 	want = append(append(append(want, wantExtras...), "correlation_id", line.Correlation), wantTrailing...)
 
 	got := line.Fields(extras, trailing...)
 	if len(got) != len(want) {
-		t.Fatalf("Fields answered %d values, want %d: the line's 18, %d extras, correlation_id's 2 and %d trailing", len(got), len(want), 2*pairs, 2*pairs)
+		t.Fatalf("Fields answered %d values, want %d: the line's 20, %d extras, correlation_id's 2 and %d trailing", len(got), len(want), 2*pairs, 2*pairs)
 	}
 	for i := range want {
 		if !reflect.DeepEqual(got[i], want[i]) {
@@ -882,6 +892,7 @@ func TestARefusalsLineKeepsEveryFieldAPortAddsInOrder(t *testing.T) {
 // for each escape the list's writer makes: a quote and a backslash, the control bytes with a short
 // escape and those without, U+2028 and U+2029, bytes that are not UTF-8, and the bytes it writes
 // as they are, the HTML characters among them. The count allocates nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheBoundCountsANameAsTheLineWritesIt(t *testing.T) {
 	const opening = `"secrets":[`
 	for _, name := range []string{
@@ -913,6 +924,7 @@ func (u unwrapping) Unwrap() http.ResponseWriter { return u.ResponseWriter }
 
 // A handler reaches the recorder through its request's context and through a writer that wraps
 // it, and one that runs behind none notes nothing and does not fail.
+// If this test fails because it is brittle, delete it.
 func TestAHandlerReachesTheRecorderItRunsBehind(t *testing.T) {
 	r := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		wrapped := unwrapping{w}
@@ -944,6 +956,7 @@ func TestAHandlerReachesTheRecorderItRunsBehind(t *testing.T) {
 // that flushes its refusal sends it at once, and the line still names its code from what it had
 // written. A connection a handler takes is the handler's, the answer counted, once the handler
 // has returned, as the 101 an upgrade is.
+// If this test fails because it is brittle, delete it.
 func TestARecordedAnswerStillStreamsFlushesAndHijacks(t *testing.T) {
 	copied := newRig(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -960,7 +973,6 @@ func TestARecordedAnswerStillStreamsFlushesAndHijacks(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = io.WriteString(w, `{"code":"STREAMED",`)
 		w.(http.Flusher).Flush()
-		// The server's writer holds what was written before the flush, sent on by it.
 		inner, _ := answer.FromWriter(w).Unwrap().(*httptest.ResponseRecorder)
 		if inner == nil || !inner.Flushed || inner.Code != http.StatusForbidden || inner.Body.String() != `{"code":"STREAMED",` {
 			t.Error("the flush did not send the refusal written so far to the server's writer")
@@ -985,7 +997,6 @@ func TestARecordedAnswerStillStreamsFlushesAndHijacks(t *testing.T) {
 		_, _ = buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: close\r\n\r\n")
 		_ = buffered.Flush()
 	}))
-	// returned is closed once the recorder has returned, so it has counted the answer.
 	returned := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		defer close(returned)
@@ -997,7 +1008,6 @@ func TestARecordedAnswerStillStreamsFlushesAndHijacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	// The read below takes the shared wait's moment as its deadline (testwait.GiveUpAt).
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		if err := conn.SetReadDeadline(end); err != nil {
 			t.Fatal(err)

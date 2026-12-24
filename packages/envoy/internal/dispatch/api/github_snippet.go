@@ -19,10 +19,11 @@ package api
 //
 // Which ref and which path. A link writes its ref and its file's path as one run of segments after
 // `blob/`, and a branch's name may hold a `/` (`feature/snippets`), so the address alone does not
-// say where the ref ends. The route takes the run whole (blob): a first segment of 40 hexadecimal
-// digits is a commit, and the rest is the path; otherwise each split of the run is a candidate,
-// the ref the first segment, then the first two, and so on, and the first, shortest, whose ref
-// names a commit holding the rest as a file is the answer's. Git keeps one branch from being a
+// say where the ref ends. The route takes the run whole (blob): a first segment that is a whole
+// commit id, 40 hexadecimal digits or a SHA-256 repository's 64, is a commit, and the rest is the
+// path; otherwise each split of the run is a candidate, the ref the first segment, then the first
+// two, and so on, and the first, shortest, whose ref names a commit holding the rest as a file is
+// the answer's. Git keeps one branch from being a
 // prefix of another (a branch `a` and a branch `a/b` cannot both exist), so a run names one branch
 // at most; a ref that names a commit that does not hold the rest still gives way to a longer one,
 // for a tag `a` beside a branch `a/b`. Every split is tried, so a ref of any number of names is
@@ -54,8 +55,8 @@ import (
 
 	"strconv"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -124,8 +125,8 @@ type gitHubSnippetAnswer struct {
 
 // gitHubSnippetLines is the lines of one file at one commit.
 type gitHubSnippetLines struct {
-	// Commit is the commit the lines are read at, 40 lower-case hexadecimal digits: the link's own
-	// commit, or the one its branch or tag named when the snippet was read.
+	// Commit is the commit the lines are read at, a whole commit id in lower case (commitid.Valid):
+	// the link's own commit, or the one its branch or tag named when the snippet was read.
 	Commit string `json:"commit"`
 	// Path is the file's path in the repository: what the blob names after its ref.
 	Path string `json:"path"`
@@ -160,7 +161,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	// Both columns the project read compares hold names in lower case, as does every key of the
 	// shared cache and authority rows, and GitHub answers a name in any case.
 	repository := strings.ToLower(owner + "/" + name)
-	viewer, err := access.Resolve(r.Context(), pool, caller)
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -378,18 +379,10 @@ func gitHubSnippetFileKey(owner, name, commit, path string) string {
 	return owner + "/" + name + "@" + commit + ":" + path
 }
 
-// gitHubCommitRef reports whether ref is a whole commit id, 40 hexadecimal digits, which names
-// its commit with no read.
+// gitHubCommitRef reports whether ref is a whole commit id in either case of its letters
+// (commitid.Valid of it lower-cased), which names its commit with no read.
 func gitHubCommitRef(ref string) bool {
-	if len(ref) != 40 {
-		return false
-	}
-	for _, digit := range []byte(ref) {
-		if !('0' <= digit && digit <= '9' || 'a' <= digit && digit <= 'f' || 'A' <= digit && digit <= 'F') {
-			return false
-		}
-	}
-	return true
+	return commitid.Valid(strings.ToLower(ref))
 }
 
 // read is the file blob, whose /-separated names are segments, names in owner/name, through

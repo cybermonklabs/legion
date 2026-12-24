@@ -113,29 +113,27 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 }
 
 // On a single server with the default settings, the listener binary creates the stream, the
-// Legion agent registry's bucket, the spent-proof bucket (every listener opens it) and the census
-// bucket (a listener that gives consumer delivery, as one on a server with no users does once it
-// lists the session consumers, opens it) at one copy, and its next start creates and updates
-// nothing. The buckets it copies (interests, role claims, sessions, known sessions, CI state; the
-// GitHub route opens the last) it creates no more than a deployment's listener does: the server is
-// provisioned with them before the first start (listenertest.Provision), as `envoy-infra buckets`
-// provisions a deployment's, and the first start's writes are read from there on, so a create of
-// one of them fails the test. The census store opens in the background, so each start waits for
-// its line before it stops the listener.
+// Legion agent registry's bucket, the merge-state bucket (the GitHub route opens it once the
+// durable binds, so each start waits for that open) and the spent-proof bucket (every listener
+// opens it) at one copy, and its next start creates and updates nothing. The buckets it copies
+// (interests, role claims, sessions, known sessions, CI state; the GitHub route opens the last)
+// it creates no more than a deployment's listener does: the server is provisioned with them before
+// the first start (listenertest.Provision), as `envoy-infra buckets` provisions a deployment's,
+// and the first start's writes are read from there on, so a create of one of them fails the test.
 func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing(t *testing.T) {
 	t.Parallel()
 	const machineID = "replicas-default"
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	listenertest.Provision(t, uri, nil)
-	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.DPoPProofBucket, "KV_" + bus.CensusBucket}
+	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.MergeStateBucket, "KV_" + bus.DPoPProofBucket}
 
 	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, uri, streams, func() {
 		t.Helper()
 		listener := startListenerProcess(t, binary, uri, machineID,
 			"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=replicas-secret", "ENVOY_REVIEWER_APP_ID=1")
 		listener.waitHealthy(t)
-		listener.WaitForOutput(t, "the census bucket is open")
+		listener.WaitForOutput(t, "listener merge state ready")
 		listener.Terminate(t)
 		listener.WaitExit(t, "SIGTERM")
 	})

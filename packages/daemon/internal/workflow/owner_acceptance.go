@@ -44,11 +44,12 @@ import (
 //     (ownersAcceptanceRepair): run 2 of a run that release started under the architect above,
 //     and an owner it left failed, which is started again.
 //
-// No path tells while an owner-step of the same run waits to go (owedOwnersStep), and a path that
-// finds the owner's last report explaining its wait tells nothing until that report's bound has
-// passed (ReportExplainsQuiet). The owner's silence runs from the latest of its last step, the
-// run's start and the end of the run's last owner-step, told or not (OwnerSilentSince,
-// record.Run.NoticeEndedAt), so a notice that reached no turn opens a silence of its own.
+// No path tells while an owner-step of the same run waits to go (owedOwnersStep), and the pass's
+// fact tells nothing while the owner's own session reports background work of its own
+// (ownerSilent); the backstop reads no report, since the release stopped the owner's process. The
+// owner's silence runs from the latest of its last step, the run's start and the end of the run's
+// last owner-step, told or not (OwnerSilentSince, record.Run.NoticeEndedAt), so a notice that
+// reached no turn opens a silence of its own.
 
 // ownersAcceptance is the owner's acceptance s's task stands in on its walk: the step of accepting
 // (standingStep), where the task stands at accepting with no hold (TaskScope.standing), of an issue
@@ -72,7 +73,13 @@ func ownersAcceptance(s TaskScope) (standing, bool) {
 // step would get, composed from where the work stands (standingPart), with pull, the pull request
 // of s's task as the start has it (taskPull). An issue that stands at no acceptance of the owner's
 // tells nothing.
-func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, told func(Standing) string) error {
+//
+// Where the start is a move back into accepting (movedBack), the move the transition kept for the
+// task (record.RememberSendBack) is bound to that owner-step's run (record.BindOwnerSendBack): no
+// worker starts at the owner's acceptance, so the owner-step carries the task, and the daemon's
+// record of the listener's acceptance of it takes the move as the send_back, hashed over the task
+// it sent. A forward entry binds nothing.
+func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull, movedBack bool, told func(Standing) string) error {
 	issue := s.issue
 	step, ok := ownersAcceptance(s)
 	if !ok {
@@ -86,7 +93,13 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 	if err != nil {
 		return err
 	}
-	return e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), told(at))
+	if err := e.tellOwner(ctx, tx, issue, step, latest.Ref.Starts(), told(at)); err != nil {
+		return err
+	}
+	if !movedBack {
+		return nil
+	}
+	return record.BindOwnerSendBack(ctx, tx, issue, s.pullRequestTask(), claim.Role(step.role), step.place.Notice(latest.Ref.Starts()))
 }
 
 // tellOwner queues the one notice owner-step of step, the owner's acceptance of issue, to the
@@ -274,8 +287,9 @@ func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
 // once for each such silence. It decides on the record read inside the fact's own transaction, as
 // workerSilent does. The claim is the issue's own architect (record.OwnerClaim), the one the
 // notice goes to: up and between turns, in no update round, with no step after the one the sweep
-// read and no report of its own session explaining its quiet, which leaves the fact unspent as
-// workerSilent leaves it. An owner-step of the run still queued tells nothing (owedOwnersStep), and
+// read and no background work its own session reported, which leaves the fact unspent as
+// workerSilent leaves it. An owner arms no reminder of its own, so no next reminder is read. An
+// owner-step of the run still queued tells nothing (owedOwnersStep), and
 // its end starts the next silence. A silence within SilenceBound over the fact's bound leaves the
 // fact unspent too: the bound of an issue waiting on another is WaitSilenceBound, longer than the
 // one the sweep judged, and a later sweep mints the same fact again, which tells the owner once
@@ -298,15 +312,14 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 		c.Step.LastStep().After(fact.LastStep) {
 		return intake.Result{}, nil
 	}
-	now := e.now()
-	if ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now) {
+	if c.ActivityBackground {
 		return intake.Result{Unspent: true}, nil
 	}
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	if !OwnerSilentPast(OwnerSilentSince(fact.LastStep, owed.run), SilenceBound(*issue, fact.Bound), now) {
+	if !OwnerSilentPast(OwnerSilentSince(fact.LastStep, owed.run), SilenceBound(*issue, fact.Bound), e.now()) {
 		return intake.Result{Unspent: true}, nil
 	}
 	return intake.Result{}, e.tellOwedStep(ctx, tx, *issue, owed, toldByPass)
@@ -323,14 +336,13 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 // owed acceptance is told by the silence rule the periodic pass reads (OwnerSilentSince,
 // OwnerSilentPast),
 // on the owner's claim as the store holds it whole (record.Store.RoleRun: the released claim the
-// pod tables read carries no report and no step): where the owner's last report names a next
-// reminder still to come, nothing is told and the backstop is armed again at that reminder; where
-// the owner's silence is within the bound (WorkerSilence, SilenceBound), nothing is told and the
-// backstop is armed again where that bound ends. Otherwise the owner is silent: the backstop queues
-// one owner-step and the wake of the owner's claim (wakeReleased), whose start brings it back with
-// the task that says why. The report's background work, which the pass reads too
-// (ReportExplainsQuiet), is not read here: the release stopped the owner's process, so no
-// background work of its own runs while its pod is released.
+// pod tables read carries no report and no step): where the owner's silence is within the bound
+// (WorkerSilence, SilenceBound), nothing is told and the backstop is armed again where that bound
+// ends. Otherwise the owner is silent: the backstop queues one owner-step and the wake of the
+// owner's claim (wakeReleased), whose start brings it back with the task that says why. The
+// report's background work, which the pass reads too, is not read here: the release stopped the
+// owner's process, so no background work of its own runs while its pod is released. An owner arms
+// no reminder of its own, so no next reminder defers the backstop.
 func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
 	if err != nil {
@@ -342,20 +354,17 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 		return nil
 	}
 	now := e.now()
-	nextReminder, lastStep := released.ActivityNextReminderAt, released.Step.LastStep()
+	lastStep := released.Step.LastStep()
 	run, err := e.store.RoleRun(ctx, tx, released.Token, *issue, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}
 	if run.Claim != nil {
-		nextReminder, lastStep = run.Claim.ActivityNextReminderAt, run.Claim.Step.LastStep()
-	}
-	if nextReminder.After(now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, nextReminder, "its last report explains its wait")
+		lastStep = run.Claim.Step.LastStep()
 	}
 	since, bound := OwnerSilentSince(lastStep, owed.run), SilenceBound(*issue, e.cfg.WorkerSilence)
 	if !OwnerSilentPast(since, bound, now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, since.Add(bound), "its silence is not past its bound")
+		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, since.Add(bound))
 	}
 	if err := e.tellOwedStep(ctx, tx, *issue, owed, toldByBackstop); err != nil {
 		return err
@@ -366,13 +375,12 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 }
 
 // armOwnerBackstopAgain arms the backstop of issue's owner again, to come due at due, after a
-// fire that told nothing because the owner is not silent yet (ownerBackstopFired); why says
-// which.
-func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, due time.Time, why string) error {
+// fire that told nothing because the owner is not silent yet (ownerBackstopFired).
+func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, due time.Time) error {
 	if err := e.cfg.Pods.ArmPodBackstop(ctx, tx, issue.Key, token, claim.RoleArchitect, e.now(), due); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, ownerBackstopLine, "issue", issue.Key, "why", why, "due", due.UTC().Format(time.RFC3339))
+	e.logOnCommit(ctx, ownerBackstopLine, "issue", issue.Key, "due", due.UTC().Format(time.RFC3339))
 	return nil
 }
 

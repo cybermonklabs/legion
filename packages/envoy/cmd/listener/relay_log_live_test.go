@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,7 +172,7 @@ type splitSession struct {
 	id             string
 	standIn        *listenertest.StandIn
 	beat           *sessionBeat
-	answerSecond   atomic.Bool
+	secondReply    string
 	first, second  string
 	firstSeq       uint64
 	secondSeq      uint64
@@ -185,19 +184,24 @@ type splitSession struct {
 	recreationSeqs [][2]uint64
 }
 
-// rule answers the session's first message received and never done, so its receipt stays open,
-// leaves its second unanswered until answerSecond is set and then answers it done, and answers any
-// other frame done.
+// rule answers the session's first message received and never done, so its receipt stays open. It
+// leaves the second message unanswered under the reply subject of the second's first copy, the
+// subject a pause's probe sends that copy again under, so the session answers no probe, and it
+// answers each copy of the second under another subject, a new pass's, done. It answers any other
+// frame done. The stand-in calls it on one goroutine, which alone reads and writes secondReply.
 func (s *splitSession) rule(frame listenertest.Frame) []string {
 	data := string(frame.Msg.Data)
 	switch {
 	case strings.Contains(data, s.first):
 		return []string{bus.RelayReplyReceived}
 	case strings.Contains(data, s.second):
-		if s.answerSecond.Load() {
-			return []string{bus.RelayReplyReceived, bus.RelayReplyDone}
+		if s.secondReply == "" {
+			s.secondReply = frame.Msg.Reply
 		}
-		return nil
+		if frame.Msg.Reply == s.secondReply {
+			return nil
+		}
+		return []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 	}
 	return listenertest.Done(frame)
 }
@@ -214,15 +218,17 @@ func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 
 // The relay log records of listeners at this head split by listener, process, relay and run. The
 // first listener, A, with the setting on, relays two sessions whose events interleave: a relay
-// start, a run replaced by a new epoch, a pause that forgets frames, a reconnect within the new
-// run whose pass recreates the consumer, and a relay end by a move to the second listener, B, with
-// the setting off, while a receipt is open. A marker stored for the first session then reaches it
-// through B, and a registration through A takes the session back from B: A's new relay start
-// names a machine move, which A's /metrics counts, and the session moves on to B again. A third
-// process, C, of A's machine id takes the binding from A, its bind record naming holder with the
-// evidence of the test's own read of the durable while A held it, and relays a third session. A
-// fourth, tagged D, of that machine id makes a first bind that finds no holder and, once its
-// durable is deleted, binds again; the relay start its first gain makes for a fifth session is
+// start, a run replaced by a new epoch, a pause that forgets frames and keeps its probe, a
+// reconnect within the new run, a registration of the same epoch that adds a topic, whose probe
+// finds the filter changed and starts the run's new pass at once, which recreates the consumer,
+// and a relay end by a move to the second listener, B, with the setting off, while a receipt is
+// open. A marker stored for the first session then reaches it through B, and a registration
+// through A takes the session back from B: A's new relay start names a machine move, which A's
+// /metrics counts, and the session moves on to B again. A third process, C, of A's machine id
+// takes the binding from A, its bind record naming holder
+// with the evidence of the test's own read of the durable while A held it, and relays a third
+// session. A fourth, tagged D, of that machine id makes a first bind that finds no holder and, once
+// its durable is deleted, binds again; the relay start its first gain makes for a fifth session is
 // held after its judgment until D's second bind and that bind's start of the session are
 // written, and its record still names the first bind. Every relay start names its move kind:
 // none for a start a gain did not make of a session no other machine relayed before it, machine
@@ -295,9 +301,10 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 
 	// A pause that forgets frames: the second message's first copy is left unanswered past the
-	// receipt wait, and every later copy is answered done. Between the read of the consumer's
-	// creation made once that copy arrived and the one made once the second message comes again,
-	// one start runs alone: the new pass after the pause, which no other start precedes.
+	// receipt wait, so the pause keeps it as its probe and forgets the first message's copy. Between
+	// the read of the consumer's creation made once that copy arrived and the one made once both
+	// messages come again, one start runs alone: the reconnect's new pass, which no other start
+	// precedes.
 	created := map[string]time.Time{}
 	lastBefore := map[string]uint64{}
 	for _, s := range sessions {
@@ -306,23 +313,31 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 	for _, s := range sessions {
 		s.nextOf(t, s.second)
-		s.answerSecond.Store(true)
 		created[s.id], lastBefore[s.id] = sessionConsumerInfo(t, publisher, s.id).Created, streamLastSeq(t, publisher)
 	}
 	for _, s := range sessions {
 		awaitLogRecords(t, a, relayEventForget, map[string]any{"session_id": s.id, "cause": string(relayForgetPause)}, 1)
 	}
-	// A reconnect within the run: a registration of the same epoch wakes the paused run into a new
-	// pass, which starts the consumer again at its floor and sends both messages again.
+	// A reconnect within the run: a registration of the same epoch that adds a topic wakes the
+	// paused run at once, and its probe finds the stored filter changed and takes the run into a
+	// new pass (cause wake_filter_changed). The pass retires the never-answered probe, forgetting
+	// it, starts the consumer again at its floor and sends both messages again; the second is
+	// answered done, which leaves the first message's receipt the one open receipt of each session.
+	doneBefore := processSeries(t, a, outcomeSeries(outcomeDone))
 	for _, s := range sessions {
-		s.beat.register(t, a.Port, consumerRegistration(s.id, "epoch-2"))
+		s.beat.register(t, a.Port, consumerRegistration(s.id, "epoch-2", pauseFollowedTopic))
 	}
 	for _, s := range sessions {
+		s.nextOf(t, s.first)
 		s.nextOf(t, s.second)
 		if !sessionConsumerInfo(t, publisher, s.id).Created.Equal(created[s.id]) {
 			s.recreations++
 			s.recreationSeqs = append(s.recreationSeqs, [2]uint64{lastBefore[s.id], streamLastSeq(t, publisher)})
 		}
+	}
+	waitProcessSeries(t, a, outcomeSeries(outcomeDone), doneBefore+float64(len(sessions)))
+	for _, s := range sessions {
+		requireLiveRewinds(t, a, s.id, relayRewindWakeFilterChanged.String())
 	}
 
 	// A relay end by a move to B while the first message's receipt is open: the end counts it,
@@ -547,12 +562,14 @@ func requireSeqBetween(t *testing.T, record map[string]any, key string, from, to
 // s's one relay, in the order of its events: its start by the first run; the first run's hand-over
 // of the open message and the second run's replacement, in either order; the second run's
 // recreations, as many as the test saw, each naming a last sequence between the reads around it,
-// its pause forgetting both messages among them; then its hand-over of the open message and the
-// relay's end.
+// and among them its pause, which forgets the open message's copy and keeps the second's as its
+// probe, and the probe's retirement, which forgets the second's; then its hand-over of the open
+// message and the relay's end.
 func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession, process any, machine string) {
 	t.Helper()
 	var events []string
 	var recreated []map[string]any
+	var pauses [][]uint64
 	for _, record := range linesIn(a.Output.String(), relayLogRecord, map[string]any{"session_id": s.id}) {
 		if record["machine_id"] != machine || record["process_id"] != process || record["relay_id"] != s.relayID {
 			t.Errorf("%s's record %v, want machine %s, process %v and relay %s", s.id, record, machine, process, s.relayID)
@@ -570,12 +587,11 @@ func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession
 		}
 		if event == relayEventForget {
 			event += ":" + record["cause"].(string)
-			want := []uint64{s.firstSeq}
+			seqs := recordSeqs(t, record)
 			if record["cause"] == string(relayForgetPause) {
-				want = []uint64{s.firstSeq, s.secondSeq}
-			}
-			if seqs := recordSeqs(t, record); !slices.Equal(seqs, want) {
-				t.Errorf("%s's forget %v names %v, want %v", s.id, record, seqs, want)
+				pauses = append(pauses, seqs)
+			} else if !slices.Equal(seqs, []uint64{s.firstSeq}) {
+				t.Errorf("%s's forget %v names %v, want %v", s.id, record, seqs, []uint64{s.firstSeq})
 			}
 		}
 		if event == relayEventConsumerRecreated {
@@ -583,20 +599,23 @@ func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession
 		}
 		events = append(events, run+" "+event)
 	}
-	if len(events) < 6 || events[0] != "first relay_start" ||
+	if len(events) < 7 || events[0] != "first relay_start" ||
 		!slices.Equal(slices.Sorted(slices.Values(events[1:3])), []string{"first forget:hand_over", "second run_replaced"}) ||
 		!slices.Equal(events[len(events)-2:], []string{"second forget:hand_over", "second relay_end"}) {
 		t.Errorf("%s's records in order: %v", s.id, events)
 		return
 	}
 	middle := events[3 : len(events)-2]
-	if slices.Index(middle, "second forget:pause") < 0 || len(middle) != 1+s.recreations {
-		t.Errorf("%s's records between its replacement and its end: %v, want its pause and its %d recreations", s.id, middle, s.recreations)
+	if len(middle) != 2+s.recreations {
+		t.Errorf("%s's records between its replacement and its end: %v, want its pause, its probe's retirement and its %d recreations", s.id, middle, s.recreations)
 	}
 	for _, event := range middle {
 		if event != "second forget:pause" && event != "second consumer_recreated" {
 			t.Errorf("%s's records between its replacement and its end: %v", s.id, middle)
 		}
+	}
+	if want := [][]uint64{{s.firstSeq}, {s.secondSeq}}; !slices.EqualFunc(pauses, want, slices.Equal[[]uint64]) {
+		t.Errorf("%s's pause forgets name %v, want %v: the pause's of the open message, then the probe's retirement's of the second", s.id, pauses, want)
 	}
 	for i, record := range recreated {
 		if i < len(s.recreationSeqs) {

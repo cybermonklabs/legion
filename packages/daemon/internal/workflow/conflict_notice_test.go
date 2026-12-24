@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestConfirmedConflictTellsTheCurrentRoleOncePerHead(t *testing.T) {
@@ -119,7 +120,7 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.PullRequestReview{
 		Repo: pr.Repo, Number: pr.Number, ID: 1, State: "changes_requested", CommitID: conflictHead,
-		Author: testReviewApp, Body: reviewBody("fix the defect in the change", conflictHead),
+		Author: testReviewApp, Body: "fix the defect in the change", Submitted: reviewerSubmitted(conflictHead),
 		SubmittedAt: firstConflictRead.Add(2 * time.Minute),
 	})
 	if got := issuePhase(t, pool); got != phase.Implementing {
@@ -163,6 +164,38 @@ func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), conflictingRead(rules))
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute+conflictConfirmWait), conflictingRead(rules))
 	assertRoleMessages(t, pool, key, notice)
+}
+
+// A merge GitHub made while the task works outside merging (merged) leaves the record no notice of a
+// confirmed conflict (record.PullRequest.ConflictNotice), as it leaves no conflict: a merged pull
+// request merges nothing more, so the notice tells of evidence the merge discarded. The merge names
+// the conflicting head, so no move of the head clears the notice (putPullRequest), and the issue
+// stays in testing, so no move out of the phase clears the record.
+func TestAMergeOutsideMergingKeepsNoConflictNotice(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("ci"))
+	rules := &record.BaseRules{Required: []string{"ci"}}
+	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(rules))
+	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), conflictingRead(rules))
+	told := recordedPR(t, pool, key)
+	if told.ConflictingHead != conflictHead || told.ConflictNotice == nil || told.ConflictNotice.Head != conflictHead {
+		t.Fatalf("UNKNOWN: before the merge the record holds conflicting head %q and notice %+v, want the conflict of %s confirmed and told: the test's premise",
+			told.ConflictingHead, told.ConflictNotice, conflictHead)
+	}
+	engine := readsAfter(2 * time.Minute)
+	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: told.Repo, Number: told.Number,
+		HeadSHA: conflictHead, MergeSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", MergedAt: engine.now()})
+	pr := recordedPR(t, pool, key)
+	if pr.State != record.PullRequestMerged || pr.HeadSHA != conflictHead {
+		t.Fatalf("UNKNOWN: the record after the merge is %s at %s, want merged at %s: the test's premise", pr.State, pr.HeadSHA, conflictHead)
+	}
+	if got := issuePhase(t, pool); got != phase.Testing {
+		t.Fatalf("UNKNOWN: after the merge the issue is in %s, want testing, a merge outside merging: the test's premise", got)
+	}
+	if pr.ConflictNotice != nil {
+		t.Errorf("the merged record keeps the conflict notice %+v, want none", pr.ConflictNotice)
+	}
 }
 
 // twoRepositoryTasks is twoAgentTasks at testing, with b's agents impl-b, test-b and rev-b, and a
@@ -303,12 +336,12 @@ func TestAConflictNoticeOfOneRepositoryStaysOnItsOwnPullRequest(t *testing.T) {
 }
 
 // conflictNoticeRowDelivered is the daemon's executor delivering LEGION-208's one queued conflict
-// notice to launch 1 of its owner's claim: under the fact lock (intake.SerializeFacts) the row
+// notice to launch 1 of its owner's claim: under the fact lock (the project barrier) the row
 // leaves the outbox, and the workflow records its delivered end (ConflictNoticeEnded).
 func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		var payload []byte
@@ -380,8 +413,8 @@ func TestAConflictNoticeAtStepWhoseAddresseeStaysDeliversNothingOnceItsStepEnds(
 	}
 }
 
-// conflictChecker and conflictLinter are the roles of the deployment whose steps follow the
-// implementer's on LEGION-208's task in the tests of a conflict notice at step
+// conflictChecker and conflictLinter are plan-defined roles after the implementer
+// on LEGION-208's task in the tests of a conflict notice at step
 // (conflictAtTheCheckersStep).
 const conflictChecker, conflictLinter claim.Role = "checker", "linter"
 
@@ -412,7 +445,7 @@ func conflictAtTheCheckersStep(t *testing.T) (*pgxpool.Pool, record.PullRequest,
 func checkersPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	const key = "LEGION-208"
-	result := applyFacts(t, pool, engine)("the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: conflictChecker,
+	result := complete(t, pool, engine, "the checker's pass", intake.HandoffComplete{Generation: 1, Issue: key, Role: conflictChecker,
 		Claim: wakeTokenOf(t, key, conflictChecker), Summary: "checked", Verdict: "pass", Commit: conflictHead})
 	if result.Refusal != nil {
 		t.Fatalf("the checker's pass was refused: %+v", result.Refusal)

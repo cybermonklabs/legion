@@ -107,7 +107,7 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 }
 
 // readAtNextPass clears the recorded success of every enabled source on repo and branch, so the
-// next pass of any process reads it (ListDue): a push of the branch reached this process, and no
+// next scheduled pass reads it: a push of the branch reached this process, and no
 // import covered it, because the process dropped it as it stopped or because the import it started
 // failed, and the source's last successful sync does not cover it. The intake acknowledged the
 // envelope and GitHub saw the delivery succeed, so neither NATS nor the webhook redelivery sweep

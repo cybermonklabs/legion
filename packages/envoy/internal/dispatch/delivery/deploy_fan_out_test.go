@@ -95,7 +95,7 @@ func TestTheFanOutAppendsEachOpenCheckOneEventInBatchesOf50(t *testing.T) {
 		from check_results where issue_key = $2`, otherRepo, code); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -138,7 +138,7 @@ func TestAFanOutThatStoppedResumesAfterItsCursor(t *testing.T) {
 	for number := range 2*DeployFanOutBatch + 20 {
 		issues = append(issues, seedLiveCheck(t, ctx, pool, 1000+number, ""))
 	}
-	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
 	appended, worked, err := fanOutBatch(ctx, pool, events.NewBroker())
@@ -171,7 +171,7 @@ func TestTheFanOutReadsNoRepositoryOneIssueAtATime(t *testing.T) {
 	for number := range issues {
 		seedLiveCheck(t, ctx, pool, 1000+number, "")
 	}
-	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
 	log := &statementLog{}

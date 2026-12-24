@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   AGENT_STREAM_EVENT_ID_PREFIX,
   AGENT_STREAM_HISTORY_PROBE,
@@ -49,8 +49,12 @@ import {
   selectHistoryPage,
   selectRestoreTail,
   type TranscriptEntry,
+  TranscriptRows,
   type UncountedRows,
 } from "./agent-stream-history";
+import { contentText } from "./card-content";
+import { LOOP_SLICE_MS, LoopSlice } from "./loop-slice";
+import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
@@ -203,6 +207,8 @@ interface RingEntry extends OrderedHistoryEntry {
   readonly dispatchMessageId: string | undefined;
   /** False for a message the host never writes to its transcript (`record`'s `written`). */
   readonly written: boolean;
+  /** The ids of messages this entry takes the place of (`supersede`), which its frames name. */
+  readonly supersedes?: readonly string[];
 }
 
 export interface AgentStreamPublisherDeps {
@@ -214,7 +220,16 @@ export interface AgentStreamPublisherDeps {
    *  says the journal holds it; a record the host hands over before that stands where its commit
    *  would place it now, and no later row stands after it until then. */
   readonly journalOrder?: boolean;
+  /** Told of an error the read of the whole transcript threw in a slice that ran after the call
+   *  that started it returned (`noteViewer`): the ring stays unarmed, and the next watch reads the
+   *  transcript again. */
+  readonly failed?: (error: unknown) => void;
 }
+
+/** The longest transcript placed in the call that asks for it, so a viewer of a short session is
+ *  armed at once; a longer one is placed in slices, since a long session's hundreds of thousands of
+ *  entries hold the loop for most of a second. */
+const ORDER_UNSLICED_MESSAGES = 1_024;
 
 interface AttachedHistory {
   readonly framesSubject: string;
@@ -224,6 +239,39 @@ interface AttachedHistory {
   readonly secret: Uint8Array;
   unwatchedThrough: number;
   announcedUnwatchedThrough: number | undefined;
+}
+
+/** One walk of a transcript's messages in the order the session wrote them, which places each as
+ *  `#placeNext` does. */
+interface TranscriptWalk {
+  readonly order: ConversationOrder;
+  /** The place each slot's first record took. */
+  readonly walked: Map<string, number>;
+  /** A message at or after it, by its host place or else its stamp, is passed over: the live
+   *  stream records it. */
+  readonly priorTo: number;
+  /** The row this publisher's own order began at, where a page starts `order` again: claude-envoy
+   *  records live messages before its restore has walked the transcript, and places them against
+   *  nothing before them. */
+  readonly restartAt: string | undefined;
+}
+
+function transcriptWalk(priorTo = Number.POSITIVE_INFINITY, restartAt?: string): TranscriptWalk {
+  return { order: new ConversationOrder(), priorTo, restartAt, walked: new Map() };
+}
+
+/**
+ * The transcript's rows from one walk of an array of messages the source handed, with that walk's
+ * state: a page then reads only its own rows, and the rows the array gains are placed once as they
+ * come, while the source hands the same array.
+ */
+interface PageIndex {
+  readonly history: AttachedHistory;
+  readonly messages: readonly unknown[];
+  readonly walk: TranscriptWalk;
+  readonly rows: TranscriptRows;
+  /** How many of `messages` the walk has read. */
+  read: number;
 }
 
 /** The custom type of the card the Envoy plugin shows the session each Envoy message in. */
@@ -353,38 +401,36 @@ function readMessage(raw: unknown, untimed?: number): ReadableMessage | null {
     timestamp,
     toolCallId: typeof message.toolCallId === "string" ? message.toolCallId : undefined,
     toolName: typeof message.toolName === "string" ? message.toolName : undefined,
-    tag: typeof message.tag === "string" ? message.tag : undefined,
+    tag: readTag(message),
   };
 }
 
-/** A string field of an object the host handed over, if it is one. */
-function stringField(value: unknown, field: string): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const found: unknown = Reflect.get(value, field);
-  return typeof found === "string" && found !== "" ? found : undefined;
+/** A message's tag: a user or custom message's through `storedTag`, since an older entry's tag
+ *  sits behind an accessor that reads its record again, and on walks of the whole branch. */
+function readTag(message: HostMessage): string | undefined {
+  if (message.role === "user" || message.role === "custom") return storedTag(message);
+  return typeof message.tag === "string" ? message.tag : undefined;
 }
 
 /** Whether `host` is an Envoy card this stream carries: every `envoy-message` the session
  *  displays but the copy of a report the stream already holds (`DispatchMessageCardDetails`). */
 function streamedCard(host: HostMessage): boolean {
   if (host.customType !== ENVOY_CARD || host.display !== true) return false;
-  const { details } = host;
+  const { details } = storedFacts(host);
   return (
-    stringField(details, "dispatchMessageId") === undefined ||
-    typeof details !== "object" ||
-    details === null ||
-    Reflect.get(details, "localNotice") !== true
+    stringField(details, "dispatchMessageId") === undefined || details?.["localNotice"] !== true
   );
 }
 
 /** The ring slot a message occupies, or null for a message this build does not carry. A tagged
  *  user message's slot names its tag too: two Sends can be stamped in the same millisecond. So
- *  does a card's: the wake's id for it, else the event it shows, else a digest of what it says.
- *  A card that names neither (one of the plugin's own notices) has nothing else that holds across
- *  its records: the pinned Oh My Pi hands `message_end` a copy of the message `message_start`
- *  was handed (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts`), and a
- *  process that takes up the session reads it from the transcript (`restore`). Two such notices
- *  stamped in the same millisecond say different things. */
+ *  does a card's (`StoredFacts.cardKey`): the wake's id for it, else the event it shows, else the
+ *  Dispatch message it reports, else a digest of what it says. A card that names none of those
+ *  (one of the plugin's own notices) has nothing else that holds across its records: the pinned
+ *  Oh My Pi hands `message_end` a copy of the message `message_start` was handed
+ *  (`cloneMessageNotification`, `extensibility/extensions/lifecycle-mirror.ts`), and a process
+ *  that takes up the session reads it from the transcript (`restore`). Two such notices stamped
+ *  in the same millisecond say different things. */
 function keyFor(message: ReadableMessage): string | null {
   if (message.role === "toolResult") {
     return message.toolCallId === undefined ? null : `t:${message.toolCallId}`;
@@ -404,13 +450,8 @@ function keyFor(message: ReadableMessage): string | null {
   }
   if (message.role === "custom") {
     if (!streamedCard(message.host)) return null;
-    const { details } = message.host;
-    const card =
-      stringField(details, "envoyCard") ??
-      stringField(details, "event_id") ??
-      stringField(details, "dispatchMessageId") ??
-      createHash("sha256").update(contentText(message.host.content)).digest("hex").slice(0, 16);
-    return `m:${agentStreamPiCardId(message.timestamp, card)}`;
+    const { cardKey } = storedFacts(message.host);
+    return cardKey === undefined ? null : `m:${agentStreamPiCardId(message.timestamp, cardKey)}`;
   }
   if (message.role !== "user") return null;
   return message.tag === undefined
@@ -443,20 +484,6 @@ function readSlot(raw: unknown, place: number | undefined): Slot | null {
  *  null for a message with no time, whose identity is the place the publisher gives it. */
 export function agentStreamKey(raw: unknown): string | null {
   return readSlot(raw, undefined)?.key ?? null;
-}
-
-/** Flattens a message's content parts to plain text, which is how a tool result reads. */
-function contentText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const pieces: string[] = [];
-  for (const raw of content) {
-    if (typeof raw !== "object" || raw === null) continue;
-    const part = raw as HostPart;
-    if (typeof part.text === "string") pieces.push(part.text);
-    else if (typeof part.type === "string") pieces.push(blockPlaceholder(part.type));
-  }
-  return pieces.join("\n");
 }
 
 /** A clipped substring must not retain an arbitrarily large backing string. UTF-16 preserves
@@ -507,12 +534,25 @@ function detachedEvent(host: HostMessage): HostMessage {
  * its text, so nothing of the host's object is shared. The host rewrites its own objects in place
  * (a prune blanks a tool result's content, `blankToolResult` in
  * `packages/agent/src/compaction/pruning.ts`), and a ring entry must keep what its message said
- * when the ring took it.
+ * when the ring took it. A message's tag and a card's details are copied from what `storedFacts`
+ * read of them, a card's details kept to the fields that name it, since an older message's
+ * accessor would read its stored record back again. Of the custom messages, only an Envoy card,
+ * the one the ring gives a slot (`keyFor`), reaches here; the details of any other message, which
+ * `storedFacts` does not read, are cloned through the host's accessor.
  */
 function detached(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null) return raw;
+  const { details, tag } = storedFacts(raw);
   const copy: Record<string, unknown> = {};
   for (const field of Object.keys(raw)) {
+    if (field === "tag" && tag !== undefined) {
+      copy[field] = tag;
+      continue;
+    }
+    if (field === "details" && details !== undefined) {
+      copy[field] = { ...details };
+      continue;
+    }
     const value: unknown = Reflect.get(raw, field);
     try {
       copy[field] = structuredClone(value);
@@ -737,10 +777,11 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
   return true;
 }
 
-/** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
- *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
- *  each message its bound kept (`detached`). Every frame carries the entry's place, which the
- *  conversation order can have moved past the message's own stamp (`ConversationOrder`). */
+/** The frame a ring entry's message becomes, which is where a frame reads a message's content. Two
+ *  other places read it: `keyFor`, for the text of a card that names no id, and `restore`, which
+ *  copies each message its bound kept (`detached`). Every frame carries the entry's place, which
+ *  the conversation order can have moved past the message's own stamp (`ConversationOrder`), and
+ *  a message frame the messages it takes the place of (`supersedes`). */
 function frameFor(
   entry: RingEntry,
   cleared?: ConversationCleared,
@@ -748,6 +789,7 @@ function frameFor(
   hasHistory = false
 ): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
+  const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
     return {
@@ -803,6 +845,7 @@ function frameFor(
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
+      ...superseding,
       v: AGENT_STREAM_PROTOCOL,
     } as const satisfies AgentStreamFrame;
     // Live events can use a replay's entire row budget. Replay also reserves its current header,
@@ -848,6 +891,7 @@ function frameFor(
         : {}),
     },
     ...(conversationSeq !== undefined && { conversationSeq }),
+    ...superseding,
     seq: entry.seq,
     v: AGENT_STREAM_PROTOCOL,
   };
@@ -866,18 +910,29 @@ export class AgentStreamPublisher {
   #order = new ConversationOrder();
   /**
    * The whole transcript a restore of only part of it was handed (`restore`'s `whole`), read when
-   * a viewer first arms the ring (`#prepareOrder`); undefined once read, and for a restore that
-   * read the whole transcript itself.
+   * a viewer first arms the ring (`#continueOrdering`); undefined once read, and for a restore
+   * that read the whole transcript itself.
    */
   #pendingOrder: (() => Iterable<unknown> | undefined) | undefined;
+  /** The read of `#pendingOrder` under way (`#orderWalk`), between the slices it runs in. A
+   *  restore, a forget and a reset each drop it with the `#pendingOrder` it reads. */
+  #ordering: Generator<undefined, boolean> | undefined;
+  /** A viewer asked for the ring while `#pendingOrder` was unread: arm it once the read ends. */
+  #armWhenOrdered = false;
   /** The newest `seq` a viewer can have read: every entry the ring held while one watched. Only
    *  entries above it are placed again when the whole transcript is read. */
   #observedThrough = 0;
+  /** The transcript's rows a history page reads (`#indexed`), for the attached history. It holds
+   *  the source's whole array of messages, so it goes at the first record, arm or page read after
+   *  the watch lapses; a session that records nothing and is not watched keeps it until then. */
+  #pageIndex: PageIndex | undefined;
   #conversation: AgentStreamConversationFrame | undefined;
   /** Keys the host has settled. A settled message is final; see the class note. */
   readonly #settled = new Set<string>();
-  /** When each message was last put on the wire, so a token storm costs one frame per
-   *  `snapshotIntervalMs` rather than one per delta. */
+  /** When each message held in the ring was last put on the wire, by a live frame (`#show`) or by
+   *  a frame `#publishHistory` sends (a catch-up, a reannounce). A token storm costs one frame per
+   *  `snapshotIntervalMs` rather than one per delta, and `backfill` sends again only a held row
+   *  no frame has carried. */
   readonly #publishedAt = new Map<string, number>();
   /** The last sequence number handed out. Seeded from the clock, so it is monotonic across the
    *  session's processes as well as within one: see `SEQ_PER_MS`. `reset` never touches it. */
@@ -918,12 +973,24 @@ export class AgentStreamPublisher {
 
   /** A viewer asked for this session: publish for the next `AGENT_STREAM_WATCH_TTL_MS`. A ring a
    *  restore filled from part of the transcript is armed only once the whole of it has been read
-   *  and every entry no viewer has read stands where that read places it (`#prepareOrder`), so no
-   *  frame, replay or cursor ever carries a place that read would change. */
+   *  and every entry no viewer has read stands where that read places it (`#continueOrdering`), so
+   *  no frame, replay or cursor ever carries a place that read would change. A read longer than a
+   *  slice ends in later turns of the event loop, and the arm then publishes the state and the
+   *  replacement itself; a watch meanwhile joins it. */
   noteViewer(): void {
-    if (this.#pendingOrder !== undefined && !this.#prepareOrder()) return;
+    if (this.#pendingOrder === undefined) {
+      this.#arm();
+      return;
+    }
+    this.#armWhenOrdered = true;
+    if (this.#ordering === undefined) this.#continueOrdering(false);
+  }
+
+  #arm(): void {
+    if (!this.watched) this.#pageIndex = undefined;
     this.#watchedUntil = this.#deps.now() + AGENT_STREAM_WATCH_TTL_MS;
     this.#observedThrough = this.#seq;
+    this.#armWhenOrdered = false;
   }
 
   /**
@@ -992,6 +1059,7 @@ export class AgentStreamPublisher {
       announcedUnwatchedThrough: undefined,
     };
     this.#historySource = history;
+    this.#pageIndex = undefined;
   }
 
   #attachedHistory(framesSubject?: string): AttachedHistory | undefined {
@@ -1040,6 +1108,7 @@ export class AgentStreamPublisher {
   reset(): void {
     this.resetConversation();
     this.#watchedUntil = 0;
+    this.#armWhenOrdered = false;
     this.#listedCommands = undefined;
     this.#commands = undefined;
     this.#fitListed = undefined;
@@ -1061,8 +1130,8 @@ export class AgentStreamPublisher {
     this.#forgetConversation();
     this.#cleared = { kind: "conversation-cleared", seq: ++this.#seq, v: AGENT_STREAM_PROTOCOL };
     this.#fitCommands(subject);
-    if (messages !== undefined) this.restore(messages, dispatchMessageIdOf);
-    if (publish) this.publishReplacement(subject);
+    const announced = messages !== undefined && this.restore(messages, dispatchMessageIdOf);
+    if (publish && !announced) this.publishReplacement(subject);
   }
 
   #forgetConversation(): void {
@@ -1071,6 +1140,8 @@ export class AgentStreamPublisher {
     this.#publishedAt.clear();
     this.#order.reset();
     this.#pendingOrder = undefined;
+    this.#ordering = undefined;
+    this.#pageIndex = undefined;
   }
 
   /** Announce the bounded replacement again, for a viewer that might not have seen it change. */
@@ -1080,9 +1151,9 @@ export class AgentStreamPublisher {
 
   /**
    * Fill in older events from an external journal scan without displacing held live rows. A row of
-   * the scan the ring already holds goes out with the scan's when no live frame has carried it: a
-   * restore of the transcript that ran first keeps such a row for replays alone (`restoreHistory`),
-   * and the scan is how a viewer already watching sees it.
+   * the scan the ring already holds goes out with the scan's when no frame has put it on the wire:
+   * a restore of the transcript that ran first keeps such a row for replays alone
+   * (`restoreHistory`), and the scan is how a viewer already watching sees it.
    */
   backfill(subject: string, rows: readonly PositionedAgentStreamEvent[]): void {
     if (rows.length === 0) return;
@@ -1104,6 +1175,7 @@ export class AgentStreamPublisher {
 
   #publishHistory(subject: string, after: number): void {
     if (!this.watched) return;
+    const sent = new Set<number>();
     for (const frame of this.#replay("", this.#attachedHistory(subject)).frames) {
       if (
         frame.seq > after &&
@@ -1112,7 +1184,12 @@ export class AgentStreamPublisher {
           frame.kind === "tool-result")
       ) {
         this.#deps.publish(subject, JSON.stringify(frame));
+        sent.add(frame.seq);
       }
+    }
+    const now = this.#deps.now();
+    for (const entry of this.#history.values()) {
+      if (sent.has(entry.seq)) this.#publishedAt.set(entry.key, now);
     }
   }
 
@@ -1217,7 +1294,7 @@ export class AgentStreamPublisher {
    * away. The `{tokens: 0, contextWindow, percent: null}` answer reports a window and no figure,
    * so it leaves the slot as it is, neither replacing nor clearing it.
    *
-   * In Oh My Pi 18.18.6-sami.20261216-034156 (`.omp-pin`), `ExtensionRunner` returns undefined
+   * In Oh My Pi 18.18.6-sami.20261221-233719 (`.omp-pin`), `ExtensionRunner` returns undefined
    * before it binds the host's context actions. After binding, `SessionStats.getContextUsage`
    * returns a window of zero when the model has no usable window or there is no model.
    * The `percent: null` guard stays for an older pinned build,
@@ -1333,6 +1410,7 @@ export class AgentStreamPublisher {
     source?: "journal" | "update" | AgentStreamPosition,
     written = true
   ): boolean {
+    if (this.#pageIndex !== undefined && !this.watched) this.#pageIndex = undefined;
     const { entry, moved } = this.#keep(
       raw,
       streaming,
@@ -1359,6 +1437,36 @@ export class AgentStreamPublisher {
     const entry = { ...previous, at: position.at, seq: ++this.#seq };
     this.#history.set(key, entry);
     this.#show(subject, entry);
+  }
+
+  /**
+   * Takes `superseded` out of the ring and names it on `key`'s frames (`supersedes`): a copy a
+   * restore drew under a transcript key before the session knew the message `key` holds was the
+   * same one. A viewer removes the copy in the update that applies `key`'s frame, and no replay
+   * holds it again. Nothing changes unless the ring holds both.
+   */
+  supersede(subject: string, key: string, superseded: string): void {
+    const previous = this.#history.get(key);
+    if (previous === undefined || key === superseded || !this.#history.has(superseded)) return;
+    this.#forget(superseded);
+    const entry: RingEntry = {
+      ...previous,
+      seq: ++this.#seq,
+      supersedes: [...(previous.supersedes ?? []), superseded.slice(2)],
+    };
+    this.#history.set(key, entry);
+    this.#show(subject, entry);
+  }
+
+  /** Takes `key`'s entry out of the ring and out of the records kept beside it. */
+  #forget(key: string): void {
+    // A row the page index read while the ring held it took the ring's place, which the ring may
+    // have moved since: the index keeps the place the ring last gave it.
+    const held = this.#history.get(key);
+    if (held !== undefined) this.#pageIndex?.rows.move(key, held.at);
+    this.#history.delete(key);
+    this.#settled.delete(key);
+    this.#publishedAt.delete(key);
   }
 
   /** Publishes `entry`'s frame while a viewer watches, else marks `subject`'s replay stale through
@@ -1428,14 +1536,19 @@ export class AgentStreamPublisher {
    * does, taking of each message only what its place takes: when the first viewer arms the ring
    * (`noteViewer`), or at once if one already watches, and never at a restore no viewer watches,
    * such as a session's start. That read places every message no viewer has read where a page
-   * places it (`#prepareOrder`).
+   * places it, in slices of the event loop, and a watching viewer is shown nothing until it ends
+   * (`#continueOrdering`).
+   *
+   * Returns true only where this call armed the ring and published the state and the replacement
+   * itself (`#ordered`): for a viewer whose watch it kept waiting, or whose watch ended while it
+   * read the whole transcript. Its caller publishes a replacement only where it returns false.
    */
   restore<M>(
     messages: Iterable<M>,
     dispatchMessageIdOf?: (message: M) => string | undefined,
     whole?: () => Iterable<M> | undefined
-  ): void {
-    const walk = new ConversationOrder();
+  ): boolean {
+    const walk = transcriptWalk();
     const placed = this.#placed(messages, walk);
     const slots = new Map<string, TranscriptEntry<M>>();
     if (this.#attachedHistory() !== undefined) {
@@ -1451,17 +1564,21 @@ export class AgentStreamPublisher {
         this.#historyEvicted = true;
       }
     }
-    this.#order.adopt(walk);
+    this.#order.adopt(walk.order);
     this.#restoreSlots(slots, dispatchMessageIdOf);
     if (whole !== undefined && this.#attachedHistory() !== undefined) this.#pendingOrder = whole;
-    if (!this.watched) return;
-    // No frame has shown these places yet. Order them now, or publish nothing until a later watch
-    // can.
-    if (this.#pendingOrder !== undefined && !this.#prepareOrder()) {
-      this.#watchedUntil = 0;
-      return;
+    // A read under way placed what it passed against the ring this restore replaced.
+    this.#ordering = undefined;
+    // A viewer that watches, or one that asked while the read of a whole transcript an earlier
+    // restore left was under way, is shown none of these places before they are ordered.
+    if (!this.watched && !this.#armWhenOrdered) return false;
+    if (this.#pendingOrder === undefined) {
+      if (!this.watched) return this.#ordered(true, true);
+      this.#observedThrough = this.#seq;
+      return false;
     }
-    this.#observedThrough = this.#seq;
+    this.#armWhenOrdered = true;
+    return this.#continueOrdering(true);
   }
 
   /** Restore an indexed native tail without reading message bodies outside the retained slots. */
@@ -1472,9 +1589,9 @@ export class AgentStreamPublisher {
   ): Promise<boolean> {
     const history = this.#attachedHistory();
     if (history === undefined || !isCurrent()) return false;
-    const walk = new ConversationOrder();
+    const walk = transcriptWalk(priorTo);
     const { evicted, latest } = selectRestoreTail(
-      this.#placed(transcript.messages, walk, priorTo, undefined, transcript.positionOf)
+      this.#placed(transcript.messages, walk, transcript.positionOf)
     );
     const slots = new Map<string, { readonly at: number; readonly raw: Body }>();
     const collected = await transcript.withMessageBodies(async (materialize) => {
@@ -1486,29 +1603,99 @@ export class AgentStreamPublisher {
     });
     if (collected !== true || !isCurrent() || this.#attachedHistory() !== history) return false;
     this.#historyEvicted ||= evicted;
-    this.#order.adopt(walk);
+    this.#order.adopt(walk.order);
     this.#restoreSlots(slots, transcript.dispatchMessageIdOf);
     return true;
   }
 
   /**
-   * Reads the whole transcript a partial restore left (`#pendingOrder`) in the order the session
-   * wrote it, from no row counted, as a page reads it, and gives each entry no viewer has read
-   * (`#observedThrough`) the place that walk gives it. An entry a viewer has read stands where it
-   * is, but a draft moves past a row the walk places at or before it, as live moves it; the move
-   * goes out under a new `seq`, since the viewer holds the draft's frame. An entry the transcript
-   * does not hold (a message the host has not written yet, a report it never writes) is placed
-   * after the walk, as live would place it now, and the walk's order is the conversation's order
-   * from then on.
+   * Runs the read of the whole transcript a partial restore left (`#orderWalk` over
+   * `#pendingOrder`) for one slice of the event loop, until `LOOP_SLICE_MS` has passed after a
+   * message; the read of a transcript no longer than `ORDER_UNSLICED_MESSAGES` is one slice. A
+   * read that ends in the slice changes the ring as one call would, a viewer that watches seeing
+   * each move. One that does not leaves the ring unarmed and goes on in a later turn of the loop,
+   * so a Stop or a Send waits for no more than a slice of it and nothing goes out until it ends; a
+   * record made meanwhile is kept, and placed when the read ends, as one made before it is. A read
+   * that a forget, a reset or another restore replaced is left as it stands, and one that throws
+   * is ended before its error goes on. `announce` is false only in the watch that starts the read,
+   * which publishes the state and the replacement itself once the read ends in its slice. Returns
+   * whether the read ended in this slice and armed and announced the ring (`#ordered`).
+   */
+  #continueOrdering(announce: boolean): boolean {
+    const pending = this.#pendingOrder;
+    if (pending === undefined) return false;
+    this.#ordering ??= this.#orderWalk(pending);
+    const walk = this.#ordering;
+    const until = performance.now() + LOOP_SLICE_MS;
+    try {
+      for (;;) {
+        const step = walk.next();
+        if (step.done === true) return this.#ordered(step.value, announce);
+        if (performance.now() >= until) break;
+      }
+    } catch (error) {
+      this.#ordered(false, announce);
+      throw error;
+    }
+    this.#watchedUntil = 0;
+    setTimeout(() => {
+      if (this.#ordering !== walk) return;
+      try {
+        this.#continueOrdering(true);
+      } catch (error) {
+        this.#deps.failed?.(error);
+      }
+    }, 0);
+    return false;
+  }
+
+  /** The read of the whole transcript ended: `ready` once it placed every entry, else it could
+   *  not read the transcript and the ring stays unarmed until a later watch reads it again. A ring
+   *  a viewer still watches, as after a restore whose read ended in its first slice, keeps that
+   *  watch as it stands. Else the viewer that asked for it arms the ring now, and where `announce`
+   *  says the call that asked has returned, the arm publishes the state and the replacement.
+   *  Returns whether it armed the ring and published them. */
+  #ordered(ready: boolean, announce: boolean): boolean {
+    this.#ordering = undefined;
+    if (!ready) {
+      this.#watchedUntil = 0;
+      this.#armWhenOrdered = false;
+      return false;
+    }
+    if (this.watched) {
+      this.#observedThrough = this.#seq;
+      this.#armWhenOrdered = false;
+      return false;
+    }
+    this.#arm();
+    const history = this.#attachedHistory();
+    if (!announce || history === undefined) return false;
+    this.publishState(history.framesSubject);
+    this.publishReplacement(history.framesSubject);
+    return true;
+  }
+
+  /**
+   * Reads the whole transcript `pending` gives (a partial restore's `#pendingOrder`) in the order
+   * the session wrote it, from no row counted, as a page reads it, and gives each entry no viewer
+   * has read (`#observedThrough`) the place that walk gives it. An entry a viewer has read stands
+   * where it is, but a draft moves past a row the walk places at or before it, as live moves it;
+   * the move goes out under a new `seq`, since the viewer holds the draft's frame. An entry the
+   * transcript does not hold (a message the host has not written yet, a report it never writes) is
+   * placed after the walk, as live would place it now, and the walk's order is the conversation's
+   * order from then on.
    * The ring stays the newest end of the conversation: an entry the transcript holds that sorts no
    * higher than a message only a page holds leaves the ring, as an eviction drops one, since the
-   * replay's cursor would stand at it and no page would reach that message. Returns false, and
+   * replay's cursor would stand at it and no page would reach that message. It yields before each
+   * message it reads of a transcript longer than `ORDER_UNSLICED_MESSAGES` (`#continueOrdering`
+   * runs it in slices), and changes the ring only once it has read the last. Returns false, and
    * changes nothing, while the transcript cannot be read.
    */
-  #prepareOrder(): boolean {
+  *#orderWalk(pending: () => Iterable<unknown> | undefined): Generator<undefined, boolean> {
     const history = this.#attachedHistory();
-    const messages = this.#pendingOrder?.();
+    const messages = pending();
     if (history === undefined || messages === undefined) return false;
+    const sliced = !Array.isArray(messages) || messages.length > ORDER_UNSLICED_MESSAGES;
     const order = new ConversationOrder();
     // The walk's own drafts and reports, at the places it gives them: the ring's places for the
     // entries the walk has not reached yet are the ones it replaces.
@@ -1530,6 +1717,7 @@ export class AgentStreamPublisher {
     const inTranscript = new Set<string>();
     let pagesOnly: OrderedHistoryEntry | undefined;
     for (const raw of messages) {
+      if (sliced) yield;
       const slot = readSlot(raw, order.next(undefined));
       if (slot === null) continue;
       const { key, message } = slot;
@@ -1549,7 +1737,7 @@ export class AgentStreamPublisher {
       if (inTranscript.has(key)) continue;
       const kind = this.#kindOf(written, committed);
       if (seq <= this.#observedThrough) {
-        if (kind === "counted") order.count({ at, key });
+        if (kind === "counted") order.count({ at: placed.get(key) ?? at, key });
         continue;
       }
       const place = order.place(kind, message.timestamp, key, {
@@ -1577,9 +1765,7 @@ export class AgentStreamPublisher {
     for (const entry of [...this.#history.values()]) {
       if (pagesOnly === undefined || !inTranscript.has(entry.key)) continue;
       if (compareHistory(entry, pagesOnly) > 0) continue;
-      this.#history.delete(entry.key);
-      this.#settled.delete(entry.key);
-      this.#publishedAt.delete(entry.key);
+      this.#forget(entry.key);
       this.#historyEvicted = true;
     }
     this.#order = order;
@@ -1587,41 +1773,45 @@ export class AgentStreamPublisher {
     return true;
   }
 
-  /**
-   * The messages of a transcript the stream carries, in the order the session wrote them, each at
-   * the place `order` gives it (`ConversationOrder`), or at the place its host gave it
-   * (`positionOf`), which is counted there as the ring's place is and never placed again. A message
-   * the ring holds stands at the ring's place and is counted there, since the ring's copy wins, and
-   * a message the transcript holds twice keeps the place its first record took, as the ring keeps a
-   * slot's. One at or after `priorTo`, by its host place or else its stamp, is passed over: the live
-   * stream records it. `restartAt` is the row this publisher's own order began at, where a page
-   * starts `order` again: claude-envoy records live messages before its restore has walked the
-   * transcript, and places them against nothing before them.
-   */
+  /** The messages of a transcript the stream carries, in the order the session wrote them, each
+   *  at the place `walk` gives it (`#placeNext`). */
   *#placed<M>(
     messages: Iterable<M>,
-    order: ConversationOrder,
-    priorTo = Number.POSITIVE_INFINITY,
-    restartAt?: string,
+    walk: TranscriptWalk,
     positionOf?: (message: M) => { readonly at: number } | undefined
   ): Generator<TranscriptEntry<M>> {
-    const walked = new Map<string, number>();
     for (const raw of messages) {
-      const position = positionOf?.(raw);
-      const slot = readSlot(raw, position?.at ?? order.next(undefined));
-      if (slot === null) continue;
-      const { key, message } = slot;
-      if ((position?.at ?? message.timestamp) >= priorTo) continue;
-      if (key === restartAt) order.reset();
-      const at =
-        this.#history.get(key)?.at ??
-        walked.get(key) ??
-        position?.at ??
-        order.next(message.timestamp, key);
-      order.count({ at, key });
-      walked.set(key, walked.get(key) ?? at);
-      yield { at, key, raw };
+      const entry = this.#placeNext(walk, raw, positionOf);
+      if (entry !== undefined) yield entry;
     }
+  }
+
+  /**
+   * Places `raw`, the next message of `walk`'s transcript, at the place `walk.order` gives it
+   * (`ConversationOrder`), or at the place its host gave it (`positionOf`), which is counted there
+   * as the ring's place is and never placed again. A message the ring holds stands at the ring's
+   * place and is counted there, since the ring's copy wins, and a message the transcript holds
+   * twice keeps the place its first record took, as the ring keeps a slot's. Undefined for a
+   * message the stream does not carry, and for one `walk` passes over (`priorTo`).
+   */
+  #placeNext<M>(
+    walk: TranscriptWalk,
+    raw: M,
+    positionOf: ((message: M) => { readonly at: number } | undefined) | undefined
+  ): TranscriptEntry<M> | undefined {
+    const { order, walked } = walk;
+    const position = positionOf?.(raw);
+    const slot = readSlot(raw, position?.at ?? order.next(undefined));
+    if (slot === null) return undefined;
+    const { key, message } = slot;
+    if ((position?.at ?? message.timestamp) >= walk.priorTo) return undefined;
+    if (key === walk.restartAt) order.reset();
+    const first = walked.get(key);
+    const at =
+      this.#history.get(key)?.at ?? first ?? position?.at ?? order.next(message.timestamp, key);
+    order.count({ at, key });
+    if (first === undefined) walked.set(key, at);
+    return { at, key, raw };
   }
 
   #restoreSlots<M>(
@@ -1782,6 +1972,7 @@ export class AgentStreamPublisher {
       seq: this.#seq,
       streaming: stillStreaming,
       written,
+      ...(previous?.supersedes !== undefined && { supersedes: previous.supersedes }),
     };
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
@@ -1799,9 +1990,7 @@ export class AgentStreamPublisher {
           if (compareHistory(entry, oldest) < 0) oldest = entry;
         }
       }
-      this.#history.delete(oldest.key);
-      this.#settled.delete(oldest.key);
-      this.#publishedAt.delete(oldest.key);
+      this.#forget(oldest.key);
       this.#historyEvicted = true;
     }
   }
@@ -1814,7 +2003,8 @@ export class AgentStreamPublisher {
    * viewer to open a session see the turn it is already in — but handing it out is publishing,
    * so it obeys the same rule as a frame: a session nobody has opened answers nothing. The
    * relay arms the session before it asks (`Watch` then `Replay` on one connection, in that
-   * order), so a genuine viewer is never refused.
+   * order), so a genuine viewer is refused only while the first watch's read of the whole
+   * transcript runs, and is told to replay once it ends (`replay-needed`).
    *
    * The budget is UTF-8 bytes, which is what NATS measures. Counting UTF-16 code units would let
    * a history of box-drawing tool output or CJK text build a reply three times its measured size,
@@ -1886,8 +2076,12 @@ export class AgentStreamPublisher {
 
   /** Read older turns for an attached viewer. A probe checks support without reading the source. */
   async history(sessionID: string, before: string): Promise<AgentStreamHistoryPage | undefined> {
+    if (!this.watched) {
+      this.#pageIndex = undefined;
+      return undefined;
+    }
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    if (!this.watched || history === undefined) return undefined;
+    if (history === undefined) return undefined;
     if (before === AGENT_STREAM_HISTORY_PROBE) {
       return { kind: "history", session_id: sessionID, v: AGENT_STREAM_PROTOCOL, frames: [] };
     }
@@ -1911,43 +2105,71 @@ export class AgentStreamPublisher {
     );
   }
 
-  /** The ring's messages, then the transcript's others, each at the place live or a restore gave
-   *  it: the transcript is read in the order the session wrote it, its order started again at the
-   *  row this publisher's own order began at (`#placed`'s `restartAt`). */
-  *#historyCandidates<M>(
-    messages: Iterable<M>,
-    positionOf?: (message: M) => { readonly at: number } | undefined
-  ): Iterable<RingEntry | TranscriptEntry<M>> {
-    // The ring wins even when the source contains a pruned copy of the same entry.
-    yield* this.#history.values();
-    const order = new ConversationOrder();
-    const restartAt = this.#order.first;
-    for (const entry of this.#placed(
-      messages,
-      order,
-      Number.POSITIVE_INFINITY,
-      restartAt,
-      positionOf
-    )) {
-      if (!this.#history.has(entry.key)) yield entry;
+  /**
+   * The page index for `messages` (`PageIndex`), walked to the end of the array: the kept one, with
+   * the rows the array gained since, while the source hands the same array, else a new walk. The
+   * walk lets the event loop run between its slices, as the first watch's does, and goes on to the
+   * end of its own array though a later page started another. Undefined once the history it was
+   * read for is no longer the attached one or no viewer watches.
+   */
+  async #indexed<M>(
+    history: AttachedHistory,
+    messages: readonly M[],
+    positionOf: ((message: M) => { readonly at: number } | undefined) | undefined
+  ): Promise<PageIndex | undefined> {
+    let index = this.#pageIndex;
+    if (
+      index === undefined ||
+      index.history !== history ||
+      index.messages !== messages ||
+      messages.length < index.read
+    ) {
+      index = {
+        history,
+        messages,
+        read: 0,
+        rows: new TranscriptRows(),
+        walk: transcriptWalk(Number.POSITIVE_INFINITY, this.#order.first),
+      };
+      this.#pageIndex = index;
     }
+    const slice = new LoopSlice();
+    while (index.read < messages.length) {
+      const position = index.read;
+      const raw = messages[position];
+      const entry = raw === undefined ? undefined : this.#placeNext(index.walk, raw, positionOf);
+      if (entry !== undefined) index.rows.add(entry.key, entry.at, position);
+      index.read = position + 1;
+      if (!slice.spent) continue;
+      await slice.next();
+      if (this.#attachedHistory() !== history || !this.watched) return undefined;
+    }
+    return index;
   }
 
-  #transcriptPage<M, Body>(
+  /** The page of `boundary` from the ring and the transcript, the ring's copy of a row winning. A
+   *  row of the transcript is drawn from the record its array holds now. */
+  async #transcriptPage<M, Body>(
     history: AttachedHistory,
     boundary: HistoryBoundary,
     transcript: AgentStreamHistoryRead<M, Body>
-  ): Promise<AgentStreamHistoryPage | undefined> | undefined {
+  ): Promise<AgentStreamHistoryPage | undefined> {
+    const messages = transcript.messages;
+    const index = await this.#indexed(history, messages, transcript.positionOf);
+    if (index === undefined) return undefined;
     const selection = selectHistoryPage(
-      this.#historyCandidates(transcript.messages, transcript.positionOf),
+      [...this.#history.values(), ...index.rows.page(boundary, this.#history)],
       boundary
     );
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {
-        if (!("raw" in entry))
+        if (!("position" in entry)) {
           return Promise.resolve(frameFor(entry, this.#cleared, undefined, true));
-        return materialize(entry.raw).then((body) => {
+        }
+        const raw = messages[entry.position];
+        if (raw === undefined) return Promise.resolve(undefined);
+        return materialize(raw).then((body) => {
           const message = readMessage(body, entry.at);
           if (message === null || this.#attachedHistory() !== history || !this.watched) {
             return undefined;

@@ -99,7 +99,7 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 		return newestResultStands(check, compared)
 	}
 	switch compared.reason {
-	case model.ReasonNotYetDue, model.ReasonNoPullRequestOnBranches:
+	case model.ReasonNoPullRequestOnBranches:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
 	case model.ReasonRepositoryUnreadable:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}
@@ -108,7 +108,11 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 		return namedCommitStands(check, compared, named, passAndFailCommits(check))
 	}
 	if (len(compared.subjects) == 0 && (compared.unread != "" || check.CI != nil && check.CI.State == model.CIStateUnread)) || compared.unordered {
-		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+		reason := model.PassStandsReasonReadFailed
+		if compared.unread == "" && !compared.unordered {
+			reason = unreadReason(check.CI)
+		}
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: reason}
 	}
 	conflicted := passAndFailCommits(check)
 	if check.When == docs.CheckWhenBeforeMerge && len(compared.subjects) > 0 {
@@ -166,11 +170,22 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 // rows hold no open or merged pull request head at all: Dispatch read no run there, and only
 // recorded results decide it. The runs of heads at other commits do not decide it, though a run at
 // the same commit in another repository among the check's heads counts there as at any head.
+//
+// A head whose `ci` the window's snapshot could not decide (ciCaseSnapshotUndecided) leaves the
+// commit unknown for snapshot_undecided instead, unless another head's read there failed.
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
+	reason := ""
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
-			return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+			// A read that failed decides over a run the snapshot could not decide, whichever
+			// head comes first.
+			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
+				break
+			}
 		}
+	}
+	if reason != "" {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: reason}
 	}
 	subject := subjectState(check, basis, conflicted, check.CI)
 	stands := displaymodel.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles, NoRole: subject.NoRole, Results: subject.Results}
@@ -178,6 +193,23 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 		stands.Commit = basis.Commit
 	}
 	return stands
+}
+
+// passStandsReasonSnapshotUndecided is why a check is unknown at a commit where the merge window's
+// snapshot, the gate's evidence (ciSnapshotEvidence), decides no run of it: unread, as a failed
+// read is, so no pass there stands and a run in another repository at that commit can still fail
+// it, but no read failed, so the gate keeps the results read (gateResultsOf). Only the gate's read
+// at a head holds a snapshot, so no route serves this reason.
+const passStandsReasonSnapshotUndecided = "snapshot_undecided"
+
+// unreadReason is the reason an unread `ci` leaves a check or a subject unknown for:
+// snapshot_undecided where the window's snapshot decided no run (ciCaseSnapshotUndecided), and
+// read_failed for every other unread read.
+func unreadReason(ci *model.CheckCI) string {
+	if ci != nil && ci.Case == ciCaseSnapshotUndecided {
+		return passStandsReasonSnapshotUndecided
+	}
+	return model.PassStandsReasonReadFailed
 }
 
 // eachSubjectStands is passStandsOf for a `before_merge` check compared with heads: yes only
@@ -275,7 +307,7 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, conflic
 		return state
 	}
 	if ci != nil && ci.State == model.CIStateUnread {
-		state.Answer, state.Reason = model.PassStandsUnknown, model.PassSubjectReasonReadFailed
+		state.Answer, state.Reason = model.PassStandsUnknown, unreadReason(ci)
 		return state
 	}
 	newestFail := ""

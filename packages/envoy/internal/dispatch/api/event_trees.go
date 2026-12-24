@@ -121,9 +121,11 @@ func eventTypeHoldsBody(eventType string) bool {
 }
 
 // askEventTexts is every stored text an ask event's payload can hold: the ask's own
-// (model.Ask), the content an edit replaced (`previous`), the answer an edit or a second answer
-// superseded (`previous_answer`), and a body, which no ask payload carries today and which is
-// read here so that one that gains it answers the same key every other event's body answers.
+// (model.Ask), the wording a person's Rewrite started from (`rewrite.original`, which
+// ask.rewriting and ask.rewrite_failed carry in model.Ask's own `rewrite`), the content an edit
+// replaced (`previous`), the answer an edit or a second answer superseded (`previous_answer`), and
+// a body, which no ask payload carries today and which is read here so that one that gains it
+// answers the same key every other event's body answers.
 //
 // The payload is decoded into the model types a write publishes rather than into mirrors of
 // them, so that the one walk of an ask's texts (texttrees.VisitAskTexts) answers here exactly
@@ -136,10 +138,15 @@ type askEventTexts struct {
 	PreviousAnswer *model.AskAnswer       `json:"previous_answer"`
 }
 
-// askEventPayloadTexts visits the stored texts of an ask event: the ask's own, the ones an edit
-// replaced, and the superseded answer's. An ask event is a handful of a feed's events where a
-// comment is hundreds of them, and its texts stand in five places, so its payload is decoded in
-// one pass into the fields that can hold one rather than scanned for each.
+// askEventPayloadTexts visits the stored texts of an ask event: the ask's own, the original
+// wording of its rewrite, the ones an edit replaced, and the superseded answer's. An ask event is
+// a handful of a feed's events where a comment is hundreds of them, and its texts stand in six
+// places, so its payload is decoded in one pass into the fields that can hold one rather than
+// scanned for each.
+//
+// The rewrite's original question is its wording's `body`, as the payload names it
+// (model.TextWording), so it is visited under `payload.rewrite.original.body` and its options under
+// the paths every ask's options take.
 //
 // The superseded answer's texts are its text and each label it chose, under
 // `payload.previous_answer.selected.<n>`, which the Activity tab's `was:` line draws: such a
@@ -160,6 +167,11 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 	_ = json.Unmarshal(raw, &payload)
 	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "body", payload.Body)
 	visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
+	if rewrite := payload.Rewrite; rewrite != nil {
+		const original = eventPayloadPrefix + ".rewrite.original"
+		visitText(visit, pmdoc.DisplayLatest, original, "body", rewrite.Original.Body)
+		visitAskContentTexts(visit, original, texttrees.AskContent{Options: rewrite.Original.Options})
+	}
 	if payload.Previous != nil {
 		visitAskContentTexts(
 			visit, eventPayloadPrefix+".previous", texttrees.AskEditPreviousContent(*payload.Previous),

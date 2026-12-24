@@ -84,9 +84,9 @@ const (
 // then reads on past the drop until its read's own deadline (relayRestartCallBudget, 5 s) and logs
 // that it could not read the session's interests, not that it lost its connection, so the first
 // trial fails at step 3 while the hub is still cut.
+//
+//nolint:paralleltest // the held reconnect, nats.go's one-second reconnect wait, must end within sendRequestBudget's 3.5 s of each registration's arrival.
 func TestFirstRegistrationsAfterAHeldHubReconnectAnswer200(t *testing.T) {
-	// Not parallel: the held reconnect, nats.go's one-second reconnect wait, must end within
-	// sendRequestBudget's 3.5 s of each registration's arrival.
 	began := time.Now()
 	failed := 0
 	for run := range heldReconnectRuns {

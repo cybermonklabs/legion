@@ -24,11 +24,11 @@ import { Timestamp } from "../refs/Timestamp";
 
 /** The tab's three sections, in the order the reader meets them. Each holds the server's own
  *  order, which the contract states: the registry's agents first, by role (the six in workflow
- *  order, then every role the deployment or the issue's plan defines, by name) and then newest
+ *  order, then every role the issue's plan defines, by name) and then newest
  *  first, then the rest newest first, and people newest first. */
 export interface CollaboratorSections {
   /** Legion agents by role: the six in the order of the default steps (`LEGION_ROLES`), then each role
-   *  the deployment or the issue's plan defines by name, each role's newest first. */
+   *  the issue's plan defines by name, each role's newest first. */
   readonly legion: readonly {
     readonly role: LegionStepRole;
     readonly agents: readonly IssueCollaboratorLegionAgent[];
@@ -41,7 +41,7 @@ export interface CollaboratorSections {
 
 export function collaboratorSections(collaborators: IssueCollaborators): CollaboratorSections {
   /** Whether this row is held by a role of an issue, which is what puts it in a Legion section:
-   *  one of the six, a role the deployment defines or a role the issue's plan defines
+   *  one of the six or a role the issue's plan defines
    *  (`isStepRole`). A row with no Legion record, and one naming a role outside that grammar, both
    *  belong to `others`. */
   const known = (agent: IssueCollaboratorAgent): agent is IssueCollaboratorLegionAgent =>
@@ -49,7 +49,7 @@ export function collaboratorSections(collaborators: IssueCollaborators): Collabo
   // The document types every list as nullable, though this handler always sends `[]`.
   const agents = collaborators.agents ?? [];
   const legion = agents.filter(known);
-  // Each role the deployment or the issue's plan defines that the list holds, by name, the order
+  // Each role the issue's plan defines that the list holds, by name, the order
   // the server lists them in after the six.
   const definedRoles = [
     ...new Set(legion.map((agent) => agent.legion.role).filter((role) => !isLegionRole(role))),
@@ -70,8 +70,22 @@ export function collaboratorSections(collaborators: IssueCollaborators): Collabo
   };
 }
 
-function SectionHeading({ children }: { children: ReactNode }): ReactNode {
-  return <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>{children}</h2>;
+function SectionHeading({
+  children,
+  first,
+}: {
+  children: ReactNode;
+  /** The tab's first section, whose heading's paint is the tab's first screen. */
+  first: boolean;
+}): ReactNode {
+  return (
+    <h2
+      className={`text-sm font-semibold ${textSecondaryOnCanvas}`}
+      {...{ elementtiming: first ? "issue-panel-content" : undefined }}
+    >
+      {children}
+    </h2>
+  );
 }
 
 /** One collaborator's row: who, then the line that says how they worked the issue. `card` carries
@@ -141,16 +155,24 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
   return (
     <div className="min-w-0 space-y-6">
       {unavailable ? (
-        <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+        <p
+          className={`text-sm ${textMutedOnCanvas}`}
+          role="status"
+          {...{ elementtiming: "issue-panel-content" }}
+        >
           Legion&apos;s record of this issue&apos;s agents could not be read.
         </p>
       ) : null}
       {empty && !unavailable ? (
-        <EmptyState label="Collaborators empty state" message="No one has worked this issue yet." />
+        <EmptyState
+          elementTiming="issue-panel-empty"
+          label="Collaborators empty state"
+          message="No one has worked this issue yet."
+        />
       ) : null}
       {sections.legion.length === 0 ? null : (
         <section aria-label="Legion agents" className="space-y-3">
-          <SectionHeading>Legion agents</SectionHeading>
+          <SectionHeading first>Legion agents</SectionHeading>
           {sections.legion.map(({ agents, role }) => (
             <section aria-label={role} className="space-y-2" key={role}>
               <h3 className={`text-xs font-semibold uppercase ${textMutedOnCanvas}`}>{role}</h3>
@@ -190,7 +212,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
       )}
       {sections.others.length === 0 ? null : (
         <section aria-label="Other agents" className="space-y-2">
-          <SectionHeading>Other agents</SectionHeading>
+          <SectionHeading first={sections.legion.length === 0}>Other agents</SectionHeading>
           <ul className="space-y-2">
             {sections.others.map((agent) => (
               <Row
@@ -206,7 +228,9 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
       )}
       {sections.people.length === 0 ? null : (
         <section aria-label="People" className="space-y-2">
-          <SectionHeading>People</SectionHeading>
+          <SectionHeading first={sections.legion.length === 0 && sections.others.length === 0}>
+            People
+          </SectionHeading>
           <ul className="space-y-2">
             {sections.people.map((person) => (
               <Row

@@ -96,7 +96,7 @@ func (c *census) list(args, env []string) {
 			if p.Module != nil && p.Module.Path == natsModule {
 				c.nats = append(c.nats, p)
 			}
-			if p.Module != nil && p.Module.Path == c.module && !p.Standard && !p.DepOnly {
+			if p.Module != nil && p.Module.Path == c.module && !p.Standard && (!p.DepOnly || c.dependencies) {
 				c.packages = append(c.packages, p)
 				if c.dir == "" {
 					c.dir = p.Module.Dir

@@ -1,0 +1,57 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
+# image constants, Image and ReaderImage), for that check's package mode and its tests
+# (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["main.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+go_library(
+    name = "eventstoreimage_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/eventstoreimage",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/containerhelper/containerlog",
+        "//packages/envoy/internal/eventstoreimage/helper",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testport",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//network",
+        "@com_github_testcontainers_testcontainers_go//wait",
+        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
+    ],
+)
+
+# The helper the event store's fixture (internal/dispatch/telemetry/telemetrytest, storeimage.go)
+# starts once per test binary for its containers: data of each target whose tests start the store,
+# or Dispatch's Postgres, in containers (internal/dispatch/telemetry's telemetry_containers_*_test
+# parts, cmd/dispatch's event_store_containers_test, cmd/listener's event_store_containers_test,
+# cmd/event-jobs's event_jobs_code_survival_containers_test and event_jobs_git_facts_containers_test,
+# internal/dispatch/api's api_board_telemetry_containers_test part),
+# named to the test by TELEMETRY_STORE_IMAGE_HELPER. Built without the race detector, as a fixture
+# the tests run rather than code they test.
+# keep
+go_binary(
+    name = "eventstoreimage",
+    embed = [":eventstoreimage_lib"],
+    race = "off",
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/event-jobs:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
+    ],
+)
+
+go_test(
+    name = "eventstoreimage_test",
+    srcs = ["main_test.go"],
+    embed = [":eventstoreimage_lib"],
+)

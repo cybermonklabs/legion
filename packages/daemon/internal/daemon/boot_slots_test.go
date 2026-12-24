@@ -21,9 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // bootProject is the Dispatch project every issue of these tests is filed under. The starts a
@@ -49,7 +51,7 @@ func bootIssue(key, tree, status string, stands phase.Phase) record.Issue {
 // admission, whose pass releases and grants the slots.
 func bootHandlers(t *testing.T, records record.Store, cap int) []intake.Handler {
 	t.Helper()
-	engine := workflow.New(records, workflow.Config{Project: bootProject, Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: bootProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	return []intake.Handler{engine, admit.New(records, engine, cap, bootProject, quietLogger())}
 }
 
@@ -118,7 +120,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -231,14 +233,37 @@ func preReleaseStore(t *testing.T) *store.Store {
 	return st
 }
 
+// treeFenceMigration is the write fence, which gives a trigger to every table of tree state, so it
+// names every table a migration before it creates (dispatchValueSequencesMigration's
+// dispatch_issue_refills among them). storeWithholding withholds it beside any version it
+// withholds, and Store.Migrate applies it after them, in version order.
+const treeFenceMigration = 20261222035058
+
+// blockerMergeReadsMigration is 20261222161319_blocker_merge_reads, whose acceptances' triggers
+// call the fence's function (legion_tree_fence), so it cannot apply before treeFenceMigration. A
+// store that withholds the fence withholds it too, and Store.Migrate applies it after the fence.
+const blockerMergeReadsMigration = 20261222161319
+
+// sharedReturnReportsFenceMigration is 20261222161205_shared_return_reports_fence, whose triggers
+// call the fence's function too, so it cannot apply before treeFenceMigration either. A store that
+// withholds the fence withholds it too, and Store.Migrate applies it after the fence.
+const sharedReturnReportsFenceMigration = 20261222161205
+
+// workerEventsFenceMigration is 20261223023410_worker_events_fence, whose triggers call the
+// fence's function too, so it cannot apply before treeFenceMigration either. A store that withholds
+// the fence withholds it too, and Store.Migrate applies it after the fence.
+const workerEventsFenceMigration = 20261223023410
+
 // storeWithholding is a database of the test's own, named after database, carrying every embedded
-// migration but versions, each applied as Store.Migrate applies it (applyMigrationsByHand), so a
-// later Store.Migrate, the test's own or a booting daemon's, applies the versions it withholds. It
-// answers the store, for the test's seeds and reads, and its URL, for a daemon's configuration.
+// migration but versions, and but treeFenceMigration, sharedReturnReportsFenceMigration,
+// blockerMergeReadsMigration and workerEventsFenceMigration where it withholds any, each applied as
+// Store.Migrate applies it (applyMigrationsByHand), so a later Store.Migrate, the test's own or a
+// booting daemon's, applies the versions it withholds. It answers the store, for the test's seeds
+// and reads, and its URL, for a daemon's configuration.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store of %s: %v", database, err)
 	}
@@ -246,6 +271,10 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	if len(versions) > 0 {
+		versions = append(slices.Clone(versions), treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration,
+			workerEventsFenceMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)

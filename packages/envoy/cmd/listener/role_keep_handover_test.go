@@ -358,7 +358,7 @@ func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 		if attempt == changed {
 			// The role moves to its second holder exactly here, with half the lane still on it:
 			// a claim another listener took, which this listener's drain reads but did not make.
-			if _, err := harness.registry.SetRole(second, "test-machine", role, false); err != nil {
+			if _, _, err := harness.registry.SetRole(second, "test-machine", role, false); err != nil {
 				t.Errorf("claim %s for %s: %v", role, second, err)
 			}
 		}
@@ -531,7 +531,7 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	// its holder before the pause could not see it. Its claim names no process, so the release
 	// is the forced one DELETE /v1/interests/<session_id> makes
 	// (store.RoleReleaseAuthority.Force).
-	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 	}
 	clk.Advance(roleKeepDrainRetryPause)
@@ -901,7 +901,7 @@ func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarn
 		t.Fatalf("register %s: %v", holder, err)
 	}
 	for _, role := range roles {
-		if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 	}

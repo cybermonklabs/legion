@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"errors"
+	"log/slog"
 	"reflect"
 	"slices"
 	"testing"
@@ -136,6 +137,37 @@ func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestar
 
 	if got := h.claim().Budgets.Deaths; got != deaths+1 {
 		t.Errorf("the claim counts %d deaths after the process died again, want %d: the death after the restart goes uncounted", got, deaths+1)
+	}
+}
+
+// A read that finds the process running whose write of what it cleared did not land leaves that
+// write owed where the store broke the connection, and where the daemon's own stop cut it short:
+// each is a failure the rule owes (claimWriteFailed). Its line names the store's failure at Error,
+// or the stop's cut at Info (clearUnwritten, storeFailureLine); the stop comes while the write runs.
+func TestAReadsClearThatWasNotWrittenSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the store broke the connection"},
+		{name: "the daemon's stop cut the write short", stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
+			if tc.stopped {
+				h.stopIn("PutClaim")
+			} else {
+				h.store.fail("PutClaim", brokenConnection())
+			}
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
+			if got := h.m.ReadProcess(h.ctx); got != ProcessRuns {
+				t.Fatalf("the read answered %q, want %q", got, ProcessRuns)
+			}
+			if h.m.owedWrite == nil {
+				t.Fatal("the write that did not land left no mark")
+			}
+			wantStoreFailureLine(t, h, clearUnwritten, slog.LevelError, tc.stopped)
+		})
 	}
 }
 
@@ -388,6 +420,36 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 			})
 		}
 	}
+}
+
+// The row of TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop
+// (sessiongone_test.go) over a process a read found gone: the boot's suspension
+// of a claim stored working whose process the last report found gone takes the dead turn's task
+// back and lets the process go (suspendOverADeadProcess), and sends that process's session no
+// clean stop of its own, asking the store no hold for one, since its sender read that the claim
+// holds no name it records (SuspendSessionNotHeld). A restart forgets the gone report, so the row
+// restarts first and reads the process after the restart.
+//
+// The control: the field set but read nowhere asks the store once and sends one clean stop.
+func TestBootBudgetASuspensionSentWithSessionNotHeldOverAProcessTheReadFoundGoneAsksNoHoldAndSendsNoStop(t *testing.T) {
+	t.Parallel()
+	h, stopped := sessionStops(t)
+	h.reach(StateWorking)
+	asks := restartCountingHolds(h, stopped)
+	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if got := h.m.ReadProcess(h.ctx); got != ProcessGone {
+		t.Fatalf("the read of the restored claim's process answered %q, want %q", got, ProcessGone)
+	}
+
+	if err := h.handle(SuspendSessionNotHeld(h.token, notHeldReason)); err != nil {
+		t.Fatalf("the boot's suspension over the process the read found gone returned %v, want it landed", err)
+	}
+
+	h.wantState(StateSuspended)
+	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
+		t.Errorf("the claim holds %+v, want the dead turn's task back unconfirmed and interrupted, as a suspension over a dead process leaves it", p)
+	}
+	wantNoHoldAskedNorStop(t, h, asks(), *stopped)
 }
 
 // The take-back is written before the stop is sent (suspendOverADeadProcess), and the stop waits

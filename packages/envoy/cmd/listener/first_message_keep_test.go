@@ -28,11 +28,11 @@ func TestARoleWakeNamesAKeptMessageOnlyAfterItsCopyIsStored(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	original := d.delivery.keepPublish
-	d.delivery.keepPublish = func(ctx context.Context, caller bus.JetStreamCaller, subject string, item contracts.Envelope, id string, keep bus.Keep) (bus.StoredAck, error) {
+	d.delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, id string, keep bus.Keep) (bus.StoredAck, error) {
 		once.Do(func() { close(entered) })
 		select {
 		case <-release:
-			return original(ctx, caller, subject, item, id, keep)
+			return original(ctx, subject, item, id, keep)
 		case <-ctx.Done():
 			return bus.StoredAck{}, ctx.Err()
 		}

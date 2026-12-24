@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -35,7 +36,7 @@ func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T
 			if _, err := h.store.OpenTreeLifecycle(ctx, testProject, "LEGION-208", treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("open the lifecycle of LEGION-208: %v", err)
 			}
-			m, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
+			m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
 				Role: claim.RoleTester, State: supervise.StateQueued}, "role prompt")
 			if err != nil {
 				t.Fatalf("create key a's claim: %v", err)
@@ -56,7 +57,7 @@ func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T
 
 			recorder := h.request(http.MethodPost, "/legion/v1/claims/compact",
 				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}, nil)
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			compactions, after, stored := len(conn.Compactions()), m.Claim(), h.stored(keyed)
 			if !tc.moves {
 				if answer := decodeCompaction(t, recorder); !answer.Compacted || compactions != 1 {

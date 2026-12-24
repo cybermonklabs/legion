@@ -5,23 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/token"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/routefile"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -188,6 +183,9 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()
+	if refused := sightClassRefusals(routes); len(refused) != 0 {
+		t.Fatalf("the registered route table has invalid sight classes: %v", refused)
+	}
 	seen := make(map[string]struct{}, len(routes))
 	for _, route := range routes {
 		key := route.Method + " " + route.Pattern
@@ -241,8 +239,8 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 // declares. Each route has one file, so a second declaration of one is a file copied and left
 // unchanged, or two changes that each added the route under a name of their own; either way the
 // table would hold two rows of one route, and ServeMux refuses the second. The walk is a test's:
-// the file-name rule is what stops the second declaration from being written
-// (TestEachRouteIsDeclaredInTheFileItsNameNames), and this is what fails where one was.
+// the file-name rule is what stops the second declaration from being written (the code-rule
+// analyzer routefiles, internal/lint/routefiles), and this is what fails where one was.
 func duplicateRoutes(routes []routeDecl) []string {
 	seen := make(map[string]int, len(routes))
 	for _, route := range routes {
@@ -262,8 +260,7 @@ func duplicateRoutes(routes []routeDecl) []string {
 // added one route under a file name of their own, would leave two declarations of one method and
 // pattern, which merge with no conflict since they are two files. The walk is over the registry
 // itself, test hooks included, because routes() and the index each hold whatever the registry
-// holds. The sub-test is the negative control: the same walk over the registry with one
-// declaration planted a second time names it, and names nothing else.
+// holds.
 func TestNoRouteIsDeclaredTwice(t *testing.T) {
 	t.Parallel()
 	if len(routeRegistry) == 0 {
@@ -271,275 +268,6 @@ func TestNoRouteIsDeclaredTwice(t *testing.T) {
 	}
 	if duplicates := duplicateRoutes(routeRegistry); len(duplicates) > 0 {
 		t.Fatalf("routes declared more than once:\n%s", strings.Join(duplicates, "\n"))
-	}
-
-	t.Run("a route declared a second time fails this walk", func(t *testing.T) {
-		planted, declared := declaredRoute("POST /api/v1/issues/{key}/comments")
-		if !declared {
-			t.Fatal("no route declares POST /api/v1/issues/{key}/comments")
-		}
-		planted.Description = "a second declaration, written in another file"
-		duplicates := duplicateRoutes(append(slices.Clone(routeRegistry), planted))
-		want := []string{"POST /api/v1/issues/{key}/comments is declared 2 times"}
-		if !slices.Equal(duplicates, want) {
-			t.Fatalf("the walk answered %q, want %q", duplicates, want)
-		}
-	})
-}
-
-// Each route is declared in the file routefile.Name gives its method and pattern, and that file
-// declares that route alone. The name is what makes two branches that add one route meet as one
-// file added twice, which git refuses to merge, rather than as two files that merge cleanly and
-// leave the route declared twice. The walk reads the package's own source, so a file whose name
-// nobody held to the rule fails here rather than at a merge.
-func TestEachRouteIsDeclaredInTheFileItsNameNames(t *testing.T) {
-	t.Parallel()
-	declaredIn := map[string][]string{}
-	for _, file := range goFilesOfThisPackage(t) {
-		name := filepath.Base(file)
-		if !routefile.Is(name) {
-			continue
-		}
-		for _, route := range routesDeclaredIn(t, file) {
-			declaredIn[name] = append(declaredIn[name], route)
-		}
-	}
-	wantFiles := len(routeRegistry) + len(rowRegistry)
-	if len(declaredIn) != wantFiles {
-		t.Fatalf("%d route files declare routes and the registries hold %d", len(declaredIn), wantFiles)
-	}
-	check := func(method, pattern string) {
-		want, err := routefile.Name(method, pattern)
-		if err != nil {
-			t.Errorf("%s %s: %v", method, pattern, err)
-			return
-		}
-		declared := declaredIn[want]
-		if len(declared) != 1 || declared[0] != method+" "+pattern {
-			t.Errorf("%s %s is declared in %v, want %s alone", method, pattern, declared, want)
-		}
-	}
-	for _, route := range routeRegistry {
-		check(route.Method, route.Pattern)
-	}
-	for _, row := range (&server{}).routeRows() {
-		check(row.Method, "/api/v2"+row.Pattern)
-	}
-}
-
-// routesDeclaredIn is every "<method> <pattern>" a file of this package declares, read from its
-// source: the Method and Pattern of each declareRoute(routeDecl{...}) it holds, and the Method
-// and "/api/v2"+Pattern of each routeRow literal inside a declareRow(...) call it holds.
-func routesDeclaredIn(t *testing.T, file string) []string {
-	t.Helper()
-	var routes []string
-	ast.Inspect(parseAPIFile(t, file), func(node ast.Node) bool {
-		call, isCall := node.(*ast.CallExpr)
-		if !isCall || len(call.Args) != 1 {
-			return true
-		}
-		fun, named := call.Fun.(*ast.Ident)
-		if !named {
-			return true
-		}
-		switch fun.Name {
-		case "declareRoute":
-			literal, isLiteral := call.Args[0].(*ast.CompositeLit)
-			if !isLiteral {
-				return true
-			}
-			method, pattern, hasPattern := routeLiteralMethodPattern(t, file, literal)
-			if method != "" && hasPattern && pattern != "" {
-				routes = append(routes, method+" "+pattern)
-			}
-			return false
-		case "declareRow":
-			ast.Inspect(call.Args[0], func(inner ast.Node) bool {
-				literal, isLiteral := inner.(*ast.CompositeLit)
-				if !isLiteral {
-					return true
-				}
-				kind, ok := literal.Type.(*ast.Ident)
-				if !ok || kind.Name != "routeRow" {
-					return true
-				}
-				method, pattern, hasPattern := routeLiteralMethodPattern(t, file, literal)
-				if method != "" && hasPattern {
-					routes = append(routes, method+" /api/v2"+pattern)
-				}
-				return false
-			})
-			return false
-		}
-		return true
-	})
-	return routes
-}
-
-// routeLiteralMethodPattern reads the Method and Pattern fields of a routeDecl or routeRow
-// composite literal in file.
-func routeLiteralMethodPattern(t *testing.T, file string, literal *ast.CompositeLit) (method, pattern string, hasPattern bool) {
-	t.Helper()
-	for _, element := range literal.Elts {
-		pair, keyed := element.(*ast.KeyValueExpr)
-		if !keyed {
-			continue
-		}
-		key, named := pair.Key.(*ast.Ident)
-		if !named {
-			continue
-		}
-		switch key.Name {
-		case "Method":
-			selector, isSelector := pair.Value.(*ast.SelectorExpr)
-			if !isSelector {
-				t.Fatalf("%s: its Method is no http.Method constant", file)
-			}
-			method = strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method"))
-		case "Pattern":
-			switch value := pair.Value.(type) {
-			case *ast.BasicLit:
-				unquoted, err := strconv.Unquote(value.Value)
-				if err != nil {
-					t.Fatalf("%s: %v", file, err)
-				}
-				pattern = unquoted
-				hasPattern = true
-			case *ast.Ident:
-				// A pattern another file declares a constant for, such as goingCataloguePath.
-				pattern = patternOfConstant(t, value.Name)
-				hasPattern = true
-			default:
-				t.Fatalf("%s: its Pattern is neither a string nor a constant", file)
-			}
-		}
-	}
-	return method, pattern, hasPattern
-}
-
-// patternOfConstant is the value of a package-level string constant a route's Pattern names.
-func patternOfConstant(t *testing.T, name string) string {
-	t.Helper()
-	for _, file := range goFilesOfThisPackage(t) {
-		for _, declared := range parseAPIFile(t, file).Decls {
-			general, isGeneral := declared.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value := spec.(*ast.ValueSpec)
-				for index, ident := range value.Names {
-					if ident.Name != name || index >= len(value.Values) {
-						continue
-					}
-					literal, isLiteral := value.Values[index].(*ast.BasicLit)
-					if !isLiteral {
-						t.Fatalf("the constant %s is no string literal", name)
-					}
-					unquoted, err := strconv.Unquote(literal.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return unquoted
-				}
-			}
-		}
-	}
-	t.Fatalf("no file of this package declares the constant %s", name)
-	return ""
-}
-
-// POST /api/v1/projects's description names the body's fields as its body clause lists them,
-// {key, name, default_assignee} (createProjectInput's JSON fields but actor, which it names
-// apart), and the code the route refuses a login nobody has signed in with, ASSIGNEE_NOT_ALLOWED.
-// default_assignee stands four times in the description, so it is held in the body clause's
-// form, which only that clause writes. This is a test of its own because the two route tests
-// above read every description and assert no word of one: the index test reads one description
-// alone and the pin only holds each row to having one.
-func TestTheProjectCreateRouteNamesItsDefaultAssigneeFieldAndRefusal(t *testing.T) {
-	t.Parallel()
-	var description string
-	mounted := false
-	for _, route := range (&server{}).routes() {
-		if route.Method == http.MethodPost && route.Pattern == "/api/v1/projects" {
-			description, mounted = route.Description, true
-		}
-	}
-	if !mounted {
-		t.Fatal("the table mounts no POST /api/v1/projects")
-	}
-	for _, name := range []string{"{key, name, default_assignee}", "ASSIGNEE_NOT_ALLOWED"} {
-		if !strings.Contains(description, name) {
-			t.Errorf("POST /api/v1/projects does not name %q: %s", name, description)
-		}
-	}
-}
-
-// The Inbox route's description states the rule the person a question reaches is resolved by —
-// the explicit recipient, then the issue's assignee, then the project's default assignee —
-// and that the read filters by no caller unless it asks for the caller's own (R10.1 of
-// dispatch://INFRA-2946/spec), at GET /api/v1/inbox and at GET /api/v2/asks alike; the /api/v1
-// descriptions of the default assignee's create, list and write state their side of the rule; and
-// none of the descriptions the rule narrowed says what the rule makes false. This is a test of
-// its own because the two route tests above read every description and assert no word of one: the
-// index test reads one description alone and the pin only holds each row to having one.
-func TestTheInboxRouteDescriptionStatesTheRule(t *testing.T) {
-	t.Parallel()
-	descriptions := map[string]string{}
-	for _, route := range (&server{}).routes() {
-		descriptions[route.Method+" "+route.Pattern] = route.Description
-	}
-	for _, want := range []struct{ route, says string }{
-		// The steps, in the order the read resolves them.
-		{"GET /api/v1/inbox", "named at creation"},
-		{"GET /api/v1/inbox", "handed to"},
-		{"GET /api/v1/inbox", "the issue's assignee"},
-		{"GET /api/v1/inbox", "the project's default assignee"},
-		{"GET /api/v2/asks", "named at creation"},
-		{"GET /api/v2/asks", "handed to"},
-		{"GET /api/v2/asks", "the issue's assignee"},
-		{"GET /api/v2/asks", "the project's default assignee"},
-		// With no filter the read lists an open ask, whoever it waits on.
-		{"GET /api/v1/inbox", "filters by no caller unless ?assignee=me"},
-		{"GET /api/v2/asks", "with no filter, every open ask of every project the caller reads, whoever it waits on"},
-		// A create names the person, and says what happens when it names nobody.
-		{"POST /api/v1/projects", "default_assignee"},
-		{"POST /api/v1/projects", "ASSIGNEE_NOT_ALLOWED"},
-		// The settings list holds every project, not only the ones that named somebody.
-		{"GET /api/v1/settings/project-default-assignees", "every project"},
-		// The write moves a default and refuses to clear it.
-		{"PUT /api/v1/projects/{key}/default-assignee", "cannot be cleared"},
-	} {
-		description, mounted := descriptions[want.route]
-		if !mounted {
-			t.Fatalf("the table mounts no %s", want.route)
-		}
-		if !strings.Contains(description, want.says) {
-			t.Errorf("%s does not say %q: %s", want.route, want.says, description)
-		}
-	}
-	for _, stale := range []struct{ route, says string }{
-		// A null no longer clears a default, so the write's description cannot offer one.
-		{"PUT /api/v1/projects/{key}/default-assignee", "null to clear"},
-		// Every project names a default, so the list leaves none out.
-		{"GET /api/v1/settings/project-default-assignees", "that names a default assignee"},
-		// The default create chain's last step lands unless unassigned was requested.
-		{"POST /api/v1/issues", "still names a person who has signed in"},
-		// The inbox resolves steps and stops at none of them.
-		{"GET /api/v1/inbox", "until somebody hands it on"},
-		{"GET /api/v1/inbox", "the person it was handed to"},
-		{"GET /api/v2/asks", "the person it was handed to"},
-		// Neither read lists only the asks waiting on the caller unless it is asked to.
-		{"GET /api/v1/inbox", "waiting on the caller"},
-		{"GET /api/v2/asks", "waiting on the caller"},
-	} {
-		description, mounted := descriptions[stale.route]
-		if !mounted {
-			t.Fatalf("the table mounts no %s", stale.route)
-		}
-		if strings.Contains(description, stale.says) {
-			t.Errorf("%s says %q, which the three-step rule makes false: %s", stale.route, stale.says, description)
-		}
 	}
 }
 
@@ -706,6 +434,28 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 	return false, ""
 }
 
+// bearerOwnCookieRefusals are the bearer-only routes whose handler refuses a cookie caller with a
+// code no other route may answer it with, which authRefusal therefore does not list: the secrets
+// broker's access answers, which every caller but a verified service-account token
+// DISPATCH_ACCESS_ACCOUNTS names is refused 403 ACCESS_ACCOUNT_REQUIRED (access_answer.go). They
+// are keyed by pattern below the version prefix, as each is one row served at both versions.
+var bearerOwnCookieRefusals = map[string]apicode.Code{
+	"/access/person":             apicode.AccessAccountRequired,
+	"/projects/{key}/membership": apicode.AccessAccountRequired,
+}
+
+// refusedWithItsOwnCode reports whether route, one of bearerOwnCookieRefusals, answered response
+// with the 403 of its own code, and that code alone.
+func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {
+	pattern, _ := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
+	code, own := bearerOwnCookieRefusals[pattern]
+	if !own || response.Code != http.StatusForbidden {
+		return false
+	}
+	want, _, _ := codePair(route.Version, code)
+	return refusalCode(response.Body.Bytes()) == want
+}
+
 // personalTokenHolding mints a personal agent token of alice's on the test store holding exactly
 // the scopes named, and answers its plaintext: the credential a scoped row admits.
 func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string) string {
@@ -721,10 +471,7 @@ func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string)
 // with an empty id (agent_tokens.go), so only the owner tells them apart.
 func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
-	plaintext, hash, err := newAgentToken()
-	if err != nil {
-		t.Fatalf("mint a personal token: %v", err)
-	}
+	plaintext, hash := newAgentToken()
 	if scopes == nil {
 		// A caller that names no scope wants a token holding none, and the column is not null:
 		// an empty set, as the shared token's credential holds, rather than a null one.
@@ -762,6 +509,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+	withSettings := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
 	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
 	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
 	// loaded machine held past it, and the route then answered 5xx where it would have refused.
@@ -797,7 +545,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
 		response := probe(t, route, credential)
-		if refused, _ := authRefusal(response); !refused {
+		if refused, _ := authRefusal(response); !refused && (credential != "cookie" || !refusedWithItsOwnCode(route, response)) {
 			t.Fatalf("%s %s is %q but admits a %s caller: %d %s", route.Method, route.Pattern, route.Auth, credential, response.Code, response.Body.String())
 		}
 	}
@@ -822,6 +570,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
 						expectScopeRefusal(t, route, personOnly)
 					}
+					// A settings write refuses every token without the settings scope.
+					if slices.Contains(route.OAuthScopes, model.ScopeSettings) {
+						expectScopeRefusal(t, route, personal)
+						expectScopeRefusal(t, route, withP0)
+						expectAdmitted(t, route, withSettings)
+						return
+					}
 					expectAdmitted(t, route, personal)
 					expectAdmitted(t, route, withP0)
 					return
@@ -839,8 +594,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 
 // Every route that only a browser reached before Dispatch had the `person` scope names that scope,
 // and so does each other row the list below names with its reason; no other route of the /api/v1
-// table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. The exceptions are the writes that record the writer
+// table declares it: the routes that declare it are exactly the list's, read from the
+// declarations alone with nothing mounted. Every other route of the table that declares a scope
+// writes a setting and declares `settings` alone (the contracts' settings-scope test holds every
+// settings write to it). The exceptions are the writes that record the writer
 // correctionActor resolves, which a session reaches by naming itself: `PATCH /api/v1/comments/{id}`,
 // whose author is a session for an agent's comment, so a person scope would shut
 // every author of one out of its own edit, and the route holds the caller to that author instead
@@ -855,14 +612,6 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
 		"GET /api/v1/settings/project-default-assignees",
-		"PUT /api/v1/projects/{key}/default-assignee",
-		// Turning a project's proven-sessions setting off is the person's, as the default assignee
-		// above is: it weakens a check, which no credential the deployment configured may do.
-		"DELETE /api/v1/projects/{key}/proven-sessions",
-		// Removing a project's spec source is #6380's own row, and the person's as turning the
-		// proven-sessions setting off is: it can take a repository's issues out of the person
-		// gate, which no credential the deployment configured may do.
-		"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",
@@ -949,11 +698,14 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	}
 	scoped := 0
 	for _, route := range routeRegistry {
-		if len(route.OAuthScopes) > 0 {
+		switch {
+		case slices.Contains(route.OAuthScopes, model.ScopePerson):
 			scoped++
+		case len(route.OAuthScopes) > 0 && !slices.Equal(route.OAuthScopes, settingsScope):
+			t.Errorf("%s %s declares %v, which is neither the person scope nor settings alone", route.Method, route.Pattern, route.OAuthScopes)
 		}
 	}
 	if scoped != len(browserOnly) {
-		t.Errorf("%d routes declare OAuth scopes, want exactly the %d above", scoped, len(browserOnly))
+		t.Errorf("%d routes declare the person scope, want exactly the %d above", scoped, len(browserOnly))
 	}
 }

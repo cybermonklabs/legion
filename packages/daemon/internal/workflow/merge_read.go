@@ -132,7 +132,8 @@ const (
 // Otherwise a closed issue's request waits for the merge read, which the door queues here, and so
 // does every request on a known merge that lacks its base or its final head, while one that only a
 // park left at done with no positive evidence runs as today: a closed issue whose work never merged
-// is what a missing merge cannot prove (closedHistory). Every other issue runs as today.
+// is what a missing merge cannot prove (record.ClosedHistory). Every other issue runs as today.
+// record.RequestRunsToday asks this route of the same reads (record.MergeReadsOf) and writes nothing.
 //
 // It writes as it decides, and each caller wants those writes with the route: it saves the merge
 // snapshot of a merge the history knows, queues the merge read of a request that waits
@@ -149,11 +150,7 @@ func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue
 	default:
 		return RequestRunsToday, nil
 	}
-	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
-	if err != nil {
-		return RequestRunsToday, err
-	}
-	history, err := e.store.MergeHistoryOf(ctx, tx, issue.Key)
+	pending, history, err := record.MergeReadsOf(ctx, e.store, tx, issue.Key)
 	if err != nil {
 		return RequestRunsToday, err
 	}
@@ -173,7 +170,7 @@ func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return RequestRunsToday, err
 	}
-	if confirmed || !answered && !closedHistory(issue, pending) {
+	if confirmed || !answered && !record.ClosedHistory(issue, pending) {
 		if err := e.endPendingRead(ctx, tx, issue, req, pending); err != nil {
 			return RequestRunsToday, err
 		}
@@ -211,15 +208,6 @@ func (e *Engine) endPendingRead(ctx context.Context, tx pgx.Tx, issue record.Iss
 // nor a door that ends the read (endPendingRead) writes another asker over it or drops it.
 func anotherAsker(read record.MergeRead, req Request) bool {
 	return read.Requester == record.RequesterPerson && (req.Person == "" || req.Person != read.Person)
-}
-
-// closedHistory says whether issue, at done, closed: its record's own status is done, or its
-// request already waits for a merge read (pending), which only a closed issue's request queues.
-// A park leaves an issue at done with the status it was parked at, and a non-person's move of a
-// closed issue out of the workflow keeps the status done (closedHistoryMove), so a closed issue
-// stays closed for every request but a person's confirmed one.
-func closedHistory(issue record.Issue, pending *record.PendingMergeRead) bool {
-	return pending != nil || issue.Status == record.DoneStatus
 }
 
 // waitForRead queues the merge read of a request that waits for it (record.MergeRead), where none
@@ -370,16 +358,24 @@ func requestRow(issue record.Issue, req Request, now time.Time) record.Defect {
 // (admit's strandedRequest and applyMergeRead), where the record decided that its work merged
 // (RouteRequest) or the merge read found the merge: at done its tree's run starts the change it
 // asked for (StartRequestedChange, with a request that reaches the todo the record took), and in
-// verifying the judge of the close does once its tree runs. A later request of a person while a
-// person's request waits for its merge read is kept beside it (pendingRequestEvent), and the change
-// the read starts carries both. A door whose request the record answers while a read waits ends
-// that read and keeps the read's request where the door's may not take its place (RouteRequest,
-// through endPendingRead): a request that reaches a todo the record already took, whoever asked the
-// read, and a request of another asker over a person's read. And a move out of todo that ends a
-// person's request waiting for its merge read keeps that request (closedHistoryMove, through
-// endPendingRead). The row stands carried by no change until a start of a run carries it
-// (requestCarriedOn). A request of a person ends with no pull request only on its asker's own
-// done, or any person's where it names none (personClosedPast, doneOnClosed).
+// verifying the judge of the close does (startChangeIfDue), which the controller's tick reaches as
+// do other events: once the change's moment has come (changeDue) and no run of the child is open,
+// it starts the change in place unless the root lingers, whether or not the tree runs. A root the
+// workflow closed or parked lingers until a re-admission or a request on it clears the linger,
+// which for a request that waits for its merge read is when the read answers
+// (record.Issue.Lingers). The change then waits at admitted, and only the waiting line starts its
+// first phase: never before its tree runs and it takes a slot, and later where the line holds it
+// longer, at the design gate for one (record.Waiting, record.LineFirstPhase). A later request of a
+// person while a person's request waits for its merge read is kept beside it
+// (pendingRequestEvent), and the change the read starts carries both. A door whose request the
+// record answers while a read waits ends that read and keeps the read's request where the door's
+// may not take its place (RouteRequest, through endPendingRead): a request that reaches a todo the
+// record already took, whoever asked the read, and a request of another asker over a person's
+// read. And a move out of todo that ends a person's request waiting for its merge read keeps that
+// request (closedHistoryMove, through endPendingRead). The row stands carried by no change until a
+// start of a run carries it (requestCarriedOn). A request of a person ends with no pull request
+// only on its asker's own done, or any person's where it names none (personClosedPast,
+// doneOnClosed).
 func (e *Engine) KeepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) error {
 	if _, err := e.store.PutDefect(ctx, tx, requestRow(issue, req, e.now())); err != nil {
 		return err
@@ -499,8 +495,9 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 // its merge read. A person's request outlives its read: it is kept as its row with its asker
 // (KeepRequest) before the read is cancelled, and only its asker's own done ends it with no pull
 // request (doneOnClosed, which a done of the asker reaches in this same transaction). A request of
-// the controller or of an architect ends with the read. Where the issue closed (closedHistory) and
-// its record holds no proof of its merge, only a person's backlog in Dispatch moves it as today: a
+// the controller or of an architect ends with the read. Where the issue closed
+// (record.ClosedHistory) and its record holds no proof of its merge, only a person's backlog in
+// Dispatch moves it as today: a
 // Dispatch user's own event (intake.DispatchIssue.DispatchUser). A merge the record knows without
 // its base or its final head is no such proof once the read of its pull request ended without
 // confirming it (unconfirmedMerge), as merge-unread tells the controller (tellMergeUnread). The
@@ -531,7 +528,7 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		e.logOnCommit(ctx, "workflow: a move out of todo ends the merge read a request waited for", "issue", issue.Key,
 			"status", fact.Status, "requester", pending.Read.Requester)
 	}
-	if !closedHistory(issue, pending) || fact.Status == record.DoneStatus {
+	if !record.ClosedHistory(issue, pending) || fact.Status == record.DoneStatus {
 		return false, nil
 	}
 	history, err := e.store.MergeHistoryOf(ctx, tx, issue.Key)
@@ -552,6 +549,13 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		"issue", issue.Key, "status", fact.Status, "class", history.Class)
 	if err := e.WriteIssue(ctx, tx, kept); err != nil {
 		return true, err
+	}
+	// The keep returns the record to done from a status under which no merge carried a wait of the
+	// issue (openStackedChecks) and no stacked carry read decided anything (stackedCarryRead).
+	if issue.Status != record.DoneStatus {
+		if err := e.carryStandingWaits(ctx, tx, kept); err != nil {
+			return true, err
+		}
 	}
 	// Only a retro's agent is kept here, since a move that is no done starts and runs no retro
 	// (retroAtClose). Nothing here stops a claim, so a check of a merge its read could not confirm

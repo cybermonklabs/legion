@@ -8,69 +8,121 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// HandlerOption configures one provider for the lifetime of a handler.
-type HandlerOption func(*handlerOptions)
-
-// handlerOptions is what a handler's options set: the Slack route's waits and clocks, the GitHub
-// route's CI lane (githubOptions), and the series every route counts in.
-type handlerOptions struct {
-	slackAnswer, slackRoom       time.Duration
-	slackClock, slackAnswerClock clock.Clock
-	series                       *Series
-	publishes                    *bus.Publishes
-	githubOptions
+// webhookLine is the line of one delivery whose signature checked (eventline.Webhook), which its
+// handler writes as it returns, with the result its answer gave the delivery. It is the writer the
+// route answers through from that moment, and keeps the first status the route commits, so any
+// answer of 400 or more, whatever code wrote it, makes the delivery refused, as the intake
+// receiver writes one. Each publish of the delivery tells it what the stream answered (published),
+// so a delivery of many topics takes one result as publishResult names each publish's: stored
+// where any stored a message, duplicate where every one answered a copy the stream held already;
+// one that published nothing and recorded nothing is ignored. A check run the CI record took
+// carries what the record made of it (observation).
+type webhookLine struct {
+	http.ResponseWriter
+	route               eventline.WebhookRoute
+	event, action, hook string
+	bodyBytes           int
+	status              int
+	stored, duplicate   bool
+	observation         eventline.Observation
 }
 
-func webhookOptions(opts []HandlerOption) handlerOptions {
-	options := handlerOptions{
+// commit keeps status where it is the route's first final one; an informational status is none.
+func (l *webhookLine) commit(status int) {
+	if l.status == 0 && status >= http.StatusOK {
+		l.status = status
+	}
+}
+
+func (l *webhookLine) WriteHeader(status int) {
+	l.commit(status)
+	l.ResponseWriter.WriteHeader(status)
+}
+
+func (l *webhookLine) Write(body []byte) (int, error) {
+	l.commit(http.StatusOK)
+	return l.ResponseWriter.Write(body)
+}
+
+func (l *webhookLine) Unwrap() http.ResponseWriter { return l.ResponseWriter }
+
+// published takes one publish's answer: the stream stored the message, or held it already.
+func (l *webhookLine) published(duplicate, resent bool) {
+	if publishResult(duplicate, resent) == "duplicate" {
+		l.duplicate = true
+	} else {
+		l.stored = true
+	}
+}
+
+func (l *webhookLine) result() eventline.WebhookResult {
+	switch {
+	case l.status >= http.StatusBadRequest:
+		return eventline.WebhookRefused
+	case l.stored:
+		return eventline.WebhookStored
+	case l.duplicate:
+		return eventline.WebhookDuplicate
+	}
+	return eventline.WebhookIgnored
+}
+
+func (l *webhookLine) write() {
+	if l.observation != "" {
+		eventline.NewCheckRunWebhook(l.action, l.hook, l.result(), l.bodyBytes, l.observation).Write()
+		return
+	}
+	eventline.NewWebhook(l.route, l.event, l.action, l.hook, l.result(), l.bodyBytes).Write()
+}
+
+// HandlerOption configures one provider for the lifetime of a handler.
+type HandlerOption func(*handlerWaits)
+
+type handlerWaits struct {
+	slackAnswer, slackRoom       time.Duration
+	slackClock, slackAnswerClock clock.Clock
+}
+
+func webhookWaits(opts []HandlerOption) handlerWaits {
+	waits := handlerWaits{
 		slackAnswer:      SlackAnswerBudget,
 		slackRoom:        SlackRoomWait,
 		slackClock:       clock.Real(),
 		slackAnswerClock: clock.Real(),
 	}
 	for _, opt := range opts {
-		opt(&options)
+		opt(&waits)
 	}
-	return options
-}
-
-// WithSeries sets the series a handler counts its deliveries in (NewSeries); a handler given none
-// counts nothing.
-func WithSeries(series *Series) HandlerOption {
-	return func(o *handlerOptions) { o.series = series }
-}
-
-// WithPublishes sets the process's logical publication counters, shared by both webhook routes.
-func WithPublishes(publishes *bus.Publishes) HandlerOption {
-	return func(o *handlerOptions) { o.publishes = publishes }
+	return waits
 }
 
 // WithSlackAnswerBudget sets the time a Slack handler has to answer a delivery.
 func WithSlackAnswerBudget(wait time.Duration) HandlerOption {
-	return func(o *handlerOptions) { o.slackAnswer = wait }
+	return func(w *handlerWaits) { w.slackAnswer = wait }
 }
 
 // WithSlackClock sets the clock for the Slack signature window. By default, the handler
 // uses the real clock. This option does not affect the handler's timeouts.
 func WithSlackClock(c clock.Clock) HandlerOption {
-	return func(o *handlerOptions) { o.slackClock = c }
+	return func(w *handlerWaits) { w.slackClock = c }
 }
 
 // WithSlackAnswerClock sets the clock a Slack handler's answer budget (WithSlackAnswerBudget) runs
 // on. By default it is the real clock; a test whose verdict is not the budget's sets a clock it
 // does not move, so a loaded machine ends no publish the test waits for.
 func WithSlackAnswerClock(c clock.Clock) HandlerOption {
-	return func(o *handlerOptions) { o.slackAnswerClock = c }
+	return func(w *handlerWaits) { w.slackAnswerClock = c }
 }
 
 // WithSlackRoomWait sets how long a Slack handler waits for room in the shared body budget.
 func WithSlackRoomWait(wait time.Duration) HandlerOption {
-	return func(o *handlerOptions) { o.slackRoom = wait }
+	return func(w *handlerWaits) { w.slackRoom = wait }
 }
 
 // Publisher publishes a webhook's envelopes, each within the context its handler gives it, which
@@ -82,32 +134,46 @@ func WithSlackRoomWait(wait time.Duration) HandlerOption {
 // loss took its first send's answer, which may have stored that very copy. It reports the
 // envelope's own topic, and any copy it publishes beside it (ghrename.Publisher's copy under a
 // repository's former name). The GitHub route logs one `github published` line for each.
+//
+// MaxPayload is the max payload of the hub it publishes to, and whether it could read one
+// (*bus.Client.MaxPayload): the GitHub route weighs an envelope that carries GitHub's body against
+// it before the publish, and sends the body's marker in its place when the envelope is within
+// contracts.GithubBodyHeadroom of it.
 type Publisher interface {
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
-}
-
-// BodyTooLarge is the text every listener route answers, with 413, to a body past its limit: the
-// limit in bytes and in MiB. Every limit is a whole number of MiB. The webhook routes answer it as
-// text and the /v1 routes as their JSON error, so both name the limit in the same words.
-func BodyTooLarge(limit int64) string {
-	return fmt.Sprintf("body too large: the limit is %d bytes (%d MiB)", limit, limit>>20)
+	MaxPayload(ctx context.Context) (int64, bool)
 }
 
 // deliveryFailed answers a delivery whose envelope the listener did not publish, and logs
-// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome). A Slack
-// delivery logs it on every attempt; a GitHub delivery logs it once (failedDeliveries).
-func deliveryFailed(w http.ResponseWriter, action string, err error) {
+// `<action> refused`, `<action> in process` or `<action> failed` (failureOutcome), naming the
+// delivery as on (failedOn). A Slack delivery logs it on every attempt; a GitHub delivery logs it
+// once (failedDeliveries).
+func deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
 	result, status, answer := failureOutcome(err)
-	log.Print(failureLine(action, result, err))
+	log.Print(failureLine(action, result, err, on))
 	http.Error(w, answer, status)
 }
 
-// failureLine is the line a failed delivery logs, `<action> <result>: <error>`, whose `refused`
-// and `failed` results the listener's `webhook-refused` and `publish-failure` alarms count. A
-// GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
-// prefix (*failedDeliveries.deliveryFailed), which no alarm counts, so both lines are written here.
-func failureLine(action, result string, err error) string {
-	return fmt.Sprintf("%s %s: %v", action, result, err)
+// failedOn names the delivery a failure line is about: the sender's id of it (GitHub's
+// X-GitHub-Delivery, Slack's event_id), its event, and the topic whose publish failed, empty where
+// the failure is no publish of one topic (a CI record, a delivery refused before its envelope was
+// built).
+type failedOn struct{ delivery, event, topic string }
+
+// failureLine is the line a failed delivery logs, `<action> <result>: <error>` and then on's
+// fields, `delivery="<id>" event="<event>"` and `topic=<topic>` where on names one. The event is
+// quoted, as the identity line quotes it: a sender sets X-GitHub-Event, which no signature covers,
+// so a quoted value cannot add a field of its own to the line. Its `refused` and `failed` results
+// are what the listener's `webhook-refused` and `publish-failure` alarms count, which read the
+// line's first words, so on's fields come after the error, never before.
+// A GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
+// prefix (*failedDeliveries.logFailure), which no alarm counts, so both lines are written here.
+func failureLine(action, result string, err error, on failedOn) string {
+	line := fmt.Sprintf("%s %s: %v delivery=%q event=%q", action, result, err, on.delivery, on.event)
+	if on.topic != "" {
+		line += " topic=" + on.topic
+	}
+	return line
 }
 
 // failureOutcome is how a delivery whose envelope, or CI observation, the listener did not publish

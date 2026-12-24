@@ -26,8 +26,8 @@ func s3Store(t *testing.T, bucket string) (*files.S3, *filestest.S3) {
 	return store, fake
 }
 
+//nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3StoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	store, fake := s3Store(t, testBucket)
 	ctx := context.Background()
 	body := bytes.Repeat([]byte("dispatch "), 100_000)
@@ -74,8 +74,8 @@ func TestS3StoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3AnswersNotFoundForAHashItDoesNotHold(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	store, _ := s3Store(t, testBucket)
 	_, err := store.Get(context.Background(), strings.Repeat("ab", 32))
 	if !errors.Is(err, files.ErrNotFound) {
@@ -86,8 +86,9 @@ func TestS3AnswersNotFoundForAHashItDoesNotHold(t *testing.T) {
 // A caller whose grant lacks s3:ListBucket gets AccessDenied for a missing key, and a caller
 // with no grant for any key: a store failure, which the version route answers 502, never an
 // absent object, which it answers 500 FILE_MISSING and a backfill would read as a lost file.
+//
+//nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3ReadsAccessDeniedAsAFailureNotAnAbsence(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	store, fake := s3Store(t, testBucket)
 	fake.Deny()
 	ctx := context.Background()
@@ -125,8 +126,8 @@ type stuck struct{}
 
 func (stuck) Read([]byte) (int, error) { return 0, nil }
 
+//nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3SendsTheHashAsTheObjectsChecksum(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	store, fake := s3Store(t, testBucket)
 	body := []byte("the bytes")
 	wrong := files.SHA256([]byte("other bytes"))
@@ -140,8 +141,8 @@ func TestS3SendsTheHashAsTheObjectsChecksum(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3RefusesAnObjectPastTheSizeLimit(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	store, fake := s3Store(t, testBucket)
 	sha := strings.Repeat("cd", 32)
 	fake.SetObject(files.Key(sha), "application/octet-stream", make([]byte, files.MaxObjectSize+1))
@@ -157,8 +158,9 @@ func TestS3RefusesAnObjectPastTheSizeLimit(t *testing.T) {
 // error before its end, through the real client, and the reader hands out fewer bytes than the
 // object holds before it says so: a caller copying it to a client with a Content-Length leaves
 // that client short, which every HTTP client reports, rather than whole with the wrong bytes.
+//
+//nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3RefusesABodyThatDoesNotHashToItsKey(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	store, fake := s3Store(t, testBucket)
 	same := bytes.Repeat([]byte("x"), 200_000)
 	sha := files.SHA256(same)
@@ -187,8 +189,8 @@ func TestS3RefusesABodyThatDoesNotHashToItsKey(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestS3HealthyFailsForABucketThatDoesNotExist(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process (filestest.ServeS3).
 	store, fake := s3Store(t, "no-such-bucket")
 	if err := store.Healthy(context.Background()); err == nil {
 		t.Fatal("Healthy answered nil for a bucket that does not exist")

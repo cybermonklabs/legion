@@ -10,6 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // SessionBucket is the KV bucket that holds the session family's selection records, one key per
@@ -70,6 +72,7 @@ func createBucket(ctx context.Context, conn *nats.Conn, request Requester, confi
 		return nil, err
 	}
 	if _, err := js.CreateKeyValue(ctx, config); err != nil {
+		eventline.APIError("createBucket", "STREAM.CREATE", err)
 		return nil, fmt.Errorf("consumer names: create %s: %w", config.Bucket, err)
 	}
 	if _, ok := ctx.Deadline(); !ok {
@@ -291,6 +294,9 @@ func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, error) 
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return nil, 0, fmt.Errorf("consumer names: read the answer for %s from %s: %w", key, s.stream(), err)
+	}
+	if response.Error != nil {
+		eventline.APIErrorCode("KVStore.last", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 	}
 	switch {
 	case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:

@@ -1189,10 +1189,6 @@ func TestEachVariantRequiresTheClausesOfItsKind(t *testing.T) {
 	}{
 		{"h-v-job", VariantInvalidBuild, []string{"job.invalid-build"}},
 		{"h-v-counters", VariantRepairWindow, []string{"counters.repair-window"}},
-		{"h-v-recipients", VariantCensusEligibility, []string{"recipients.eligibility"}},
-		{"h-v-recipients", VariantCensusRecordLoss, []string{"recipients.committed-uncounted", "recipients.record-loss"}},
-		{"h-v-recipients", VariantCensusFullErasure, []string{"recipients.full-erasure"}},
-		{"h-v-recipients", VariantCensusSameSequence, []string{"recipients.full-erasure", "recipients.baseline-clock"}},
 		{"h-v-traffic", VariantGaugeTwoProcess, []string{"traffic.binding-gauges"}},
 		{"h-v-traffic", VariantGaugeBindingExpiry, []string{"traffic.binding-freshness"}},
 	} {
@@ -1209,9 +1205,9 @@ func TestEachVariantRequiresTheClausesOfItsKind(t *testing.T) {
 	}
 
 	for _, row := range []struct{ check, variant string }{
-		{"h-v-traffic", VariantCensusRecordLoss},
+		{"h-v-traffic", VariantRepairWindow},
 		{"h-v-recipients", VariantGaugeTwoProcess},
-		{"h-v-counters", VariantCensusFullErasure},
+		{"h-v-counters", VariantGaugeBindingExpiry},
 		{"h-v-recipients", VariantUnrelayedPlant},
 		{"h-v-memory", VariantRepairWindow},
 	} {
@@ -1224,15 +1220,13 @@ func TestEachVariantRequiresTheClausesOfItsKind(t *testing.T) {
 
 // A normal or pre_counter_baseline run of a split check requires every clause of its manifest but
 // the case clauses. The judge reads each record by its own variant: a judge that fails one normal
-// clause of h-v-recipients fails a normal record and passes a census_record_loss record, which
-// requires only its two clauses.
+// clause of h-v-counters fails a normal record and passes a repair_window record, which requires
+// only its one clause.
 func TestANormalRunOfASplitCheckRequiresNoCaseClause(t *testing.T) {
 	t.Parallel()
 	for check, caseClauses := range map[string][]string{
 		"h-v-counters": {"counters.repair-window"},
-		"h-v-recipients": {"recipients.eligibility", "recipients.committed-uncounted", "recipients.record-loss",
-			"recipients.full-erasure", "recipients.baseline-clock"},
-		"h-v-traffic": {"traffic.binding-gauges", "traffic.binding-freshness"},
+		"h-v-traffic":  {"traffic.binding-gauges", "traffic.binding-freshness"},
 	} {
 		m, _ := CheckClauseManifest(check)
 		var want []string
@@ -1248,32 +1242,32 @@ func TestANormalRunOfASplitCheckRequiresNoCaseClause(t *testing.T) {
 		}
 	}
 
-	recipients, _ := CheckClauseManifest("h-v-recipients")
+	counters, _ := CheckClauseManifest("h-v-counters")
 	reg := newJudgeRegistry()
-	reg.addCheck("h-v-recipients", SideB, func(context.Context, *JudgeInput) ([]ClauseVerdict, error) {
-		out := make([]ClauseVerdict, 0, len(recipients.Clauses))
-		for _, c := range recipients.Clauses {
+	reg.addCheck("h-v-counters", SideB, func(context.Context, *JudgeInput) ([]ClauseVerdict, error) {
+		out := make([]ClauseVerdict, 0, len(counters.Clauses))
+		for _, c := range counters.Clauses {
 			status := ClausePass
-			if c.ID == "recipients.scripted" {
+			if c.ID == "counters.no-move" {
 				status = ClauseFail
 			}
 			out = append(out, ClauseVerdict{ID: c.ID, Status: status, Detail: "test verdict"})
 		}
 		return out, nil
 	})
-	normal, _ := recipients.RequiredClauses(VariantNormal)
-	if r := judgeOK(t, reg, "h-v-recipients", judgeBase("h-v-recipients"), JudgeOptions{}); r.Passed || len(r.Clauses) != len(normal) || statusOf(r, "recipients.scripted") != ClauseFail {
-		t.Errorf("a normal record whose recipients.scripted fails reads %s passed=%v (%s)\n%s", r.Status, r.Passed, r.Error, verdictText(r))
+	normal, _ := counters.RequiredClauses(VariantNormal)
+	if r := judgeOK(t, reg, "h-v-counters", judgeBase("h-v-counters"), JudgeOptions{}); r.Passed || len(r.Clauses) != len(normal) || statusOf(r, "counters.no-move") != ClauseFail {
+		t.Errorf("a normal record whose counters.no-move fails reads %s passed=%v (%s)\n%s", r.Status, r.Passed, r.Error, verdictText(r))
 	}
-	record := judgeBase("h-v-recipients")
-	record["run"].(jobj)["variant"] = VariantCensusRecordLoss
-	r := judgeOK(t, reg, "h-v-recipients", record, JudgeOptions{})
+	record := judgeBase("h-v-counters")
+	record["run"].(jobj)["variant"] = VariantRepairWindow
+	r := judgeOK(t, reg, "h-v-counters", record, JudgeOptions{})
 	var ids []string
 	for _, v := range r.Clauses {
 		ids = append(ids, v.ID)
 	}
-	if !r.Passed || r.Variant != VariantCensusRecordLoss || !slices.Equal(ids, []string{"recipients.committed-uncounted", "recipients.record-loss"}) {
-		t.Errorf("a census_record_loss record reads %s passed=%v (%s), clauses %v; want a pass of its two clauses\n%s", r.Status, r.Passed, r.Error, ids, verdictText(r))
+	if !r.Passed || r.Variant != VariantRepairWindow || !slices.Equal(ids, []string{"counters.repair-window"}) {
+		t.Errorf("a repair_window record reads %s passed=%v (%s), clauses %v; want a pass of its one clause\n%s", r.Status, r.Passed, r.Error, ids, verdictText(r))
 	}
 }
 

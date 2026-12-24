@@ -34,6 +34,7 @@ import (
 //
 // The named revert: give the edge the API server's two-minute idle timeout, as before, and this
 // fails.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeKeepsAnIdleConnectionLongerThanItsLoadBalancer(t *testing.T) {
 	t.Parallel()
 	const balancerKeepalive = 600 * time.Second
@@ -112,8 +113,9 @@ func (r *edgeLogRig) send(t *testing.T, method, target string, headers http.Head
 // The named reverts: log r.RequestURI or r.URL.String() as the path, and the query's planted value
 // is in the line; log a header the line does not name, and its planted value is; drop the access
 // log from edgeHandler, and the request writes no line.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const (
 		userAgent    = "agent-secrets/1.2.3 (edge access log row)"
 		forwardedFor = "198.51.100.7, 203.0.113.70, 35.191.0.1"
@@ -148,8 +150,6 @@ func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("the device authorization answered %d, want 200", status)
 	}
-	// The control: each planted value reached the handler, so its absence from the log below is
-	// the line leaving it out and not the request never carrying it.
 	for what, value := range planted {
 		if !slices.ContainsFunc(seen, func(s string) bool { return strings.Contains(s, value) }) {
 			t.Fatalf("the handler never read %s's planted value %q; it read %q", what, value, seen)
@@ -199,11 +199,11 @@ func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
 // The named reverts: write the line before next has returned, and the refused login's line says
 // 200; drop the access log from edgeHandler, and no row writes a line; let the line go unwritten
 // when the handler panics, and the last row writes none.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeAccessLogWritesALineForEveryAnswer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/device_authorization", func(w http.ResponseWriter, r *http.Request) {
-		// As the edge's gate refuses a person of the Workspace: before any bucket, quiet.
 		answer.FromContext(r.Context()).NoteQuiet()
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -236,8 +236,6 @@ func TestTheEdgeAccessLogWritesALineForEveryAnswer(t *testing.T) {
 			t.Fatalf("%s: answered %d, want %d (0 for no answer)", row.name, got, want)
 		}
 	}
-	// Each line is written before the answer is sent, the panicking handler's before net/http
-	// closes its connection, so every line is in the log by now.
 	lines := rig.lines()
 	if len(lines) != len(rows) {
 		t.Fatalf("%d requests wrote %d access-log lines, want one each:\n%s", len(rows), len(lines), rig.log)
@@ -265,13 +263,13 @@ func TestTheEdgeAccessLogWritesALineForEveryAnswer(t *testing.T) {
 //
 // The named reverts: cut X-Forwarded-For from its start, and the balancer's entries are lost;
 // write any of the four fields uncut, and the line passes the bound.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeAccessLogCutsWhatTheCallerWrote(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const entryLimit = 256 << 10
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
 	rig := newEdgeLogRig(t, mux)
-	// The caller's text: not one byte repeated, so its first 256 bytes are no other 256 of it.
 	sent := strings.Repeat("abcdefghij", 20000)
 	forwarded := sent + ", " + testEdgeClientForwarding
 	method := "M" + strings.ToUpper(sent[:1000])
@@ -316,8 +314,9 @@ func TestTheEdgeAccessLogCutsWhatTheCallerWrote(t *testing.T) {
 // The named reverts: drop edgeAnswer's Flush, and the caller reads nothing until the handler
 // returns, so the handler gives up waiting for that read; drop its Unwrap, and SetWriteDeadline
 // answers http.ErrNotSupported.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	read := make(chan struct{})
 	released := make(chan bool, 1)
 	controlled := make(chan error, 1)
@@ -399,8 +398,6 @@ func TestTheBinaryWritesAnAccessLogLineForEachEdgeRequest(t *testing.T) {
 	edge := "http://" + edgeAddr
 	const userAgent = "agent-secrets/1.2.3 (edge access log binary row)"
 	planted := []string{"planted-query-5e21", "planted-referer-c07b", "planted-authorization-3f98", "planted-dpop-a6d4", "planted-cookie-81ce"}
-	// Two requests to the broker's own address, before the edge's: neither writes an edge line, so
-	// the first of the lines read below is the edge's first request's.
 	requireHealthy(t, broker.Addr)
 	statusOf(t, http.MethodGet, "http://"+broker.Addr+"/v1/settings?token="+planted[0])
 	carrying := map[string]string{
@@ -414,9 +411,6 @@ func TestTheBinaryWritesAnAccessLogLineForEachEdgeRequest(t *testing.T) {
 	if status, body := postDeviceAuthorization(t, edge, testEdgeURL, "outside@outside.example", carrying); status != http.StatusOK {
 		t.Fatalf("a device authorization at the edge = %d %v, want 200", status, body)
 	}
-	// The OAuth library reads an Authorization header as the client's own authentication and
-	// answers a device authorization carrying a bearer 401 invalid_client, so the refused login
-	// carries it: the edge's gate refuses that before the library reads it.
 	carrying["Authorization"] = "Bearer " + planted[2]
 	if status, body := postDeviceAuthorization(t, edge, testEdgeURL, "ada@"+ciphertest.SignInDomain, carrying); status != http.StatusBadRequest || body["code"] != "EDGE_WORKSPACE_LOGIN" {
 		t.Fatalf("a device authorization at the edge naming a person of the Workspace = %d %v, want 400 EDGE_WORKSPACE_LOGIN", status, body)
@@ -428,8 +422,6 @@ func TestTheBinaryWritesAnAccessLogLineForEachEdgeRequest(t *testing.T) {
 		t.Fatalf("DELETE /v1/oauth/token at the edge = %d, want 405", status)
 	}
 
-	// Each line is written before its answer is sent, so once the last request's line has
-	// arrived every line before it has too.
 	broker.AwaitRecord(t, edgeRequestMessage, map[string]any{"method": http.MethodDelete, "status": http.StatusMethodNotAllowed})
 	log := broker.Log()
 	lines := recordsWith(log, edgeRequestMessage, nil)

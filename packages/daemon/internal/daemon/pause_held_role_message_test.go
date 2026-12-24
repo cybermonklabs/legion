@@ -348,7 +348,7 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	records := record.NewStore()
 	// The clock is read when a released claim's issue has left the workflow: whether a retro after
 	// its close still holds the pod is judged at the outbox's moment (retroHoldsClaim).
-	runner := &outbox{pool: pool, records: records, trees: outboxTreeStore(t, pool), project: "legion", log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, records: records, trees: outboxTreeStore(t, pool), project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	base := time.Now().UTC().Add(-time.Hour)
 	pauseOf := func(began, ended time.Time) int64 {
 		t.Helper()
@@ -442,10 +442,11 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 		}
 		cases = append(cases, owedCase{string(state), second, view(stopped, state, ""), want})
 	}
-	// Every source of a suspension supervise declares, which exports no list of them: owed for a
-	// release alone, whose issue here can be woken.
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByUnknown, supervise.SuspendedByOperator,
-		supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased} {
+	// Every source of a suspension supervise declares (supervise.SuspendSources, which supervise's
+	// own test holds to its constants): owed for an idle release alone, whose issue here can be
+	// woken. Every other source, the project release's among them, takes the claim over and ends
+	// the debt.
+	for _, by := range supervise.SuspendSources() {
 		want := int64(0)
 		if by == supervise.SuspendedByReleased {
 			want = first

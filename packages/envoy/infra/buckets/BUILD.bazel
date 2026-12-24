@@ -8,8 +8,8 @@ go_library(
     deps = [
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/metrics",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -18,16 +18,21 @@ go_test(
     srcs = [
         "break_glass_test.go",
         "buckets_test.go",
+        "create_test.go",
+        "recreate_test.go",
         "restore_test.go",
     ],
     deadline = 1800,  # keep
     embed = [":buckets"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

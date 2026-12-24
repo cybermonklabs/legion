@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,44 +37,52 @@ func init() {
 // workspaceReadHelperPlan is what the read of a case is given on the command line in a pod: the
 // cover, whether the launcher told it the pod runs in a microVM (MicroVMFlag), the workspace, the
 // budget, the scope the read is made in and the merged heads it leaves out, and the root the
-// image's own paths are taken from, which the child must be told since it is a process of its own.
+// image's own paths are taken from and the virtual-mode pod's paths (virtualRoot,
+// virtualStateDir), which the child must be told since it is a process of its own.
 type workspaceReadHelperPlan struct {
-	Cover       RoleCover `json:"cover"`
-	MicroVM     bool      `json:"microVM,omitempty"`
-	Dir         string    `json:"dir"`
-	Issue       string    `json:"issue"`
-	BudgetMs    int64     `json:"budgetMs"`
-	AllHeads    bool      `json:"allHeads"`
-	MergedHeads []string  `json:"mergedHeads,omitempty"`
-	SystemRoot  string    `json:"systemRoot"`
+	Cover           RoleCover `json:"cover"`
+	MicroVM         bool      `json:"microVM,omitempty"`
+	Dir             string    `json:"dir"`
+	Issue           string    `json:"issue"`
+	BudgetMs        int64     `json:"budgetMs"`
+	AllHeads        bool      `json:"allHeads"`
+	MergedHeads     []string  `json:"mergedHeads,omitempty"`
+	SystemRoot      string    `json:"systemRoot"`
+	VirtualRoot     string    `json:"virtualRoot"`
+	VirtualStateDir string    `json:"virtualStateDir"`
 }
 
 // useContainedWorkspaceRead has the launcher's workspace reads of a case run as the pod runs them,
 // in the read's own namespace (workspaceReadInNamespace), with the test binary re-entered as the
-// subcommand since a test binary is not `legion`, as the deleter's cases re-enter it.
-func useContainedWorkspaceRead(t *testing.T) {
+// subcommand since a test binary is not `legion`, as the deleter's cases re-enter it. It answers the
+// TMPDIR each read is given, a scratch directory outside /tmp that the read's namespace leaves as it
+// is, so a case can see what a read leaves there.
+func useContainedWorkspaceRead(t *testing.T) string {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	tmp := namespaceScratch(t, "")
 	previous := workspaceReadLaunch
 	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
-		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, MergedHeads: mergedHeads, SystemRoot: roleSystemRoot})
+		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads, MergedHeads: mergedHeads, SystemRoot: roleSystemRoot, VirtualRoot: virtualRoot, VirtualStateDir: virtualStateDir})
 		if err != nil {
 			return nil, nil, err
 		}
-		return append([]string{self}, reentry(t, "TestWorkspaceReadHelper")...), []string{workspaceReadEnv + "=" + string(body)}, nil
+		return append([]string{self}, reentry(t, "TestWorkspaceReadHelper")...), []string{workspaceReadEnv + "=" + string(body), "TMPDIR=" + tmp}, nil
 	}
 	t.Cleanup(func() { workspaceReadLaunch = previous })
+	return tmp
 }
 
 // TestWorkspaceReadHelper is the read itself, as `legion launcher workspace-read` runs it: the
 // launcher clones it into namespaces of its own, and it reads what it would have been given on the
 // command line from its environment. It exits rather than returning, so nothing of the test
 // framework is written on the standard output its answer goes down.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestWorkspaceReadHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	body := os.Getenv(workspaceReadEnv)
 	if body == "" {
 		return
@@ -83,7 +92,7 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "workspace-read: what this read was given:", err)
 		os.Exit(2)
 	}
-	roleSystemRoot = plan.SystemRoot
+	roleSystemRoot, virtualRoot, virtualStateDir = plan.SystemRoot, plan.VirtualRoot, plan.VirtualStateDir
 	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, plan.MergedHeads, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -110,11 +119,12 @@ func newReadFixture(t *testing.T, root, home string) readFixture {
 
 // The contained pause read finds an unpublished archive head that the ordinary read omits.
 // An ordinary child reply cannot satisfy a read that requires every head.
+//
+//nolint:paralleltest // it writes the package variable workspaceReadLaunch.
 func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
-	// Not parallel: it writes the package variable workspaceReadLaunch.
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
-	useContainedWorkspaceRead(t)
+	tmp := useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")
 	home := filepath.Join(root, "home")
 	if err := os.MkdirAll(home, 0o755); err != nil {
@@ -149,6 +159,10 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 	if got := read("pause", true); !got.OK || got.Count != 1 || len(got.Commits) != 1 || got.Commits[0] != side {
 		t.Fatalf("pause-held workspace read = %+v, want unpublished commit %s", got, side)
 	}
+	// Each of the three reads made a home of its own under its TMPDIR, and removed it as it ended.
+	if left, err := filepath.Glob(filepath.Join(tmp, "legion-workspace-read-*")); err != nil || len(left) != 0 {
+		t.Errorf("the reads left their homes %v (%v) in their TMPDIR", left, err)
+	}
 }
 
 // An issue pod's launcher makes the read in its own process and namespaces, so the merged heads the
@@ -159,8 +173,9 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 // no head, each answers H. A launcher whose read's command line drops the heads, the hook the
 // read's process is started through, answers H though the daemon named it: the pod would be kept
 // for ever.
+//
+//nolint:paralleltest // it writes the package variable workspaceReadLaunch.
 func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
-	// Not parallel: it writes the package variable workspaceReadLaunch.
 	requireAllHeadsGit(t)
 	requireRoleNamespaces(t)
 	useContainedWorkspaceRead(t)
@@ -374,6 +389,146 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 		t.Fatalf("the read of a workspace whose .jj/repo names another repository = %+v, want it refused by the workspace guards", refused)
 	}
 	ran()
+}
+
+// A virtual-mode pod whose sidecar could not mount the workspace got a checkout in its place, and
+// workspace-init left the virtual workspace, the path the launcher is told (--workspace), a
+// symbolic link to that checkout (workspace.ProvisionVirtual). The workspace guards refuse every
+// link in the layout, so the launcher follows that one link to that one checkout before it reads:
+// the read counts the work in the checkout, and the daemon can release the pod. The controls are
+// the same virtual workspace linked anywhere else — to a path that itself reaches the checkout,
+// and to another issue's checkout — each refused by the guards as a link, so the daemon keeps the
+// pod.
+func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
+	// Not parallel: it writes the package variables workspaceReadLaunch, virtualRoot and
+	// virtualStateDir.
+	requireRoleNamespaces(t)
+	useContainedWorkspaceRead(t)
+	root := namespaceScratch(t, "")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
+	link := linkFallback(t, f.ws, f.ws)
+	// ReadWork asks Git about the work in the clone the told workspace's place in the layout
+	// derives, which in a pod is /legion's clone of a workspace under /vws/workspaces. This test's
+	// virtual root is its own directory, from which the layout derives a clone beside it, so that
+	// path is made to name the fixture's clone.
+	rel, err := filepath.Rel(virtualStateDir, f.clone)
+	if err != nil || !filepath.IsLocal(rel) {
+		t.Fatalf("the fixture's clone %s is not under %s: %v", f.clone, virtualStateDir, err)
+	}
+	derived := filepath.Join(filepath.Dir(virtualRoot), rel)
+	if err := os.MkdirAll(filepath.Dir(derived), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.clone, derived); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.ws, "work.txt"), []byte("work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conn := newFleetOf(t, Config{Workspace: link}, "tester").role("tester")
+	read := func(id string) shimwire.WorkspaceWorkResult {
+		t.Helper()
+		got, ok := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000}).(shimwire.WorkspaceWorkResult)
+		if !ok || got.ID != id {
+			t.Fatalf("the launcher answered %#v, want the result of %s", got, id)
+		}
+		return got
+	}
+	if got := read("fallback"); !got.OK || !got.Changed || got.Count != 1 {
+		t.Fatalf("the read through the fallback's link %s = %+v, want the checkout's changed working copy counted", link, got)
+	}
+
+	elsewhere := filepath.Join(root, "elsewhere")
+	if err := os.Symlink(f.ws, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(f.ws), "legion-209")
+	for _, target := range []string{elsewhere, other} {
+		linkFallback(t, f.ws, target)
+		if got := read("linked-to-" + filepath.Base(target)); got.OK || !strings.Contains(got.Error, link+" is a symlink") {
+			t.Errorf("the read through %s linked to %s = %+v, want it refused by the workspace guards as a link", link, target, got)
+		}
+	}
+}
+
+// Both release scopes must count a fallback checkout's edit through its virtual link and
+// stage private revsets in the read home. The unadapted guard refuses that legitimate link;
+// a link to any other checkout must still be refused for that exact reason.
+func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
+	// Not parallel: the virtual paths are package variables.
+	requireAllHeadsGit(t)
+	for _, allHeads := range []bool{false, true} {
+		t.Run(fmt.Sprintf("allHeads=%t", allHeads), func(t *testing.T) {
+			root := namespaceScratch(t, "")
+			home := filepath.Join(root, "home")
+			if err := os.MkdirAll(home, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f := newReadFixture(t, root, home)
+			useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
+			link := linkFallback(t, f.ws, f.ws)
+			rel, err := filepath.Rel(virtualStateDir, f.clone)
+			if err != nil || !filepath.IsLocal(rel) {
+				t.Fatalf("clone layout: %s, %v", rel, err)
+			}
+			derived := filepath.Join(filepath.Dir(virtualRoot), rel)
+			if err := os.MkdirAll(filepath.Dir(derived), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(f.clone, derived); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(f.ws, "edit.txt"), []byte("unrecorded fallback work\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := guardRead(link); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Fatalf("unadapted guard control: %v, want the virtual link refused as a symlink", err)
+			}
+			readHome := t.TempDir()
+			var files []string
+			start := func(cmd *exec.Cmd) (func(), error) {
+				if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
+					path := cmd.Args[i+1]
+					info, err := os.Stat(path)
+					if err != nil {
+						return nil, err
+					}
+					if filepath.Dir(path) != readHome || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+						return nil, fmt.Errorf("unsafe revset file %s: %v", path, info.Mode())
+					}
+					files = append(files, path)
+				}
+				return procgroup.NoReaper(cmd)
+			}
+			_, changed, work, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, allHeads, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head := f.run.Run(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
+			if !changed || len(work) != 1 || work[0] != head {
+				t.Fatalf("fallback release: changed=%t work=%v, want the fallback edit %s", changed, work, head)
+			}
+			if len(files) == 0 {
+				t.Fatal("no private revsets exercised")
+			}
+			for _, path := range files {
+				if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("revset file remains: %s (%v)", path, err)
+				}
+			}
+			other := filepath.Join(filepath.Dir(f.ws), "legion-209")
+			linkFallback(t, f.ws, other)
+			if _, _, _, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, allHeads, nil); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+				t.Fatalf("foreign fallback target: %v, want the link refused as a symlink", err)
+			}
+
+		})
+	}
 }
 
 // The read's guards and jj's read are two steps, and a role running beside the read can write a

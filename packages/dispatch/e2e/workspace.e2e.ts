@@ -11,8 +11,7 @@ import { seedWorkspace } from "./workspace";
 // Inbox, Agents page or broadcast would prove nothing about a change to it.
 // SLOW(>=2s): the whole workspace seed, the four surfaces it has to fill and three full-page
 // screenshots of them.
-// @pr: The seeded workspace every other row builds on: each surface the person scope opens has to come up non-empty.
-test("the seeded workspace fills every surface the person scope opens @pr", async ({
+test("the seeded workspace fills every surface the person scope opens", async ({
   browser,
 }, testInfo) => {
   // The seed waits for the Inbox rows this row reads first, and gives up at the bound the row's
@@ -23,7 +22,7 @@ test("the seeded workspace fills every surface the person scope opens @pr", asyn
   try {
     const page = await alice.newPage();
     // The Inbox opens on the reader's own work: alice's issues' asks, with the snoozed one
-    // folded under Later. From 1280 px the questions are short rows and only the selected one
+    // folded under Snoozed. From 1280 px the questions are short rows and only the selected one
     // is a card (INFRA-575), so a question's urgency and its author chip are read on the card
     // the pane draws for it: a session's ask names it by the title its write stamped, as a real
     // agent's does, rather than by its raw id.
@@ -32,7 +31,7 @@ test("the seeded workspace fills every surface the person scope opens @pr", asyn
       "aria-label",
       "Urgency: Blocking"
     );
-    await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
     await expect(inboxRow(page, seeded.asks.snoozed)).toBeHidden();
     await expect(
       (await askCard(page, seeded.asks.rotate)).getByRole("button", {

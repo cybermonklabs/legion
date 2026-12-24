@@ -171,9 +171,9 @@ func logReading(t *testing.T, side, statement, place, commit string, plan measur
 //     where a new statement's buffers are not below main's under either plan.
 //  4. One summary table, in the markdown the pull request body takes, printed without the
 //     indentation the log gives a line.
+//
+//nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too.
 func TestStatementTimings(t *testing.T) {
-	// Not parallel: its assertions compare two readings, and one beside another test's work is
-	// that test's reading too.
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	runner := benchtime.Open(t, databaseURL)
 	commit := benchCommit(t)
@@ -215,7 +215,7 @@ func TestStatementTimings(t *testing.T) {
 	// 3. The after side.
 	tracer := &metricsStatementTracer{}
 	tracedPool := storetest.Traced(t, database.Pool, tracer, nil)
-	if _, err := ReadIssues(ctx, tracedPool, project, keys, nil, time.Now().UTC()); err != nil {
+	if _, err := ReadIssues(ctx, tracedPool, project, keys, nil, time.Now().UTC(), nil); err != nil {
 		t.Fatalf("ReadIssues over the tree of %s, every key of it as the keys and as the scope: %v", root, err)
 	}
 	news := make([]benchtime.Buffers, len(reads))
@@ -587,8 +587,9 @@ type insertCostResult struct {
 // insertCostSessionPrefix, and the issue's row is put back as it was (Append moves its last_seq,
 // last_event_at and updated_at): a rerun reads the same database. The test compares the issue's
 // events and its pairs in issue_sessions with what it found, and fails where they differ.
+//
+//nolint:paralleltest // its assertions compare two readings, and one beside another test's work is that test's reading too (TestStatementTimings).
 func TestEventInsertCost(t *testing.T) {
-	// Not parallel, for the reason TestStatementTimings gives.
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
 	if databaseURL == "" {
 		t.Skip(benchtime.DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed) at this build's schema, which TestStatementTimings leaves; CI leaves it unset")

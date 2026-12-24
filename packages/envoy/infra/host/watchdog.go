@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
-// The watchdog's texts reproduce the Docker-host program's byte for byte, indentation included,
-// since a remote.Command's create and delete are compared as strings: any change to them is an
-// update that runs create again on the host.
+// A remote.Command's create and delete are compared as strings, indentation included, so any
+// change to the watchdog's texts is an update that runs create again on the host. They are the
+// Docker-host program's texts but for the stop timeout of the container the script recreates, so
+// a watchdog adopted from that program (adopt.watchdog) runs create once.
 
 // watchdogConfig is /etc/envoy/watchdog.json, the container's parameters the watchdog recreates
 // a removed container from. Its fields marshal in this order.
@@ -86,8 +88,8 @@ const watchdogDelete = `
       `
 
 // watchdogScript starts a stopped envoy-listener container and recreates a removed one from
-// watchdog.json and the env file.
-const watchdogScript = `#!/usr/bin/env bash
+// watchdog.json and the env file, with the stop timeout Pulumi gives the container it makes.
+var watchdogScript = `#!/usr/bin/env bash
 # envoy-watchdog — detects and recovers from container removal.
 # Deployed by Pulumi. Run by systemd timer every 60s.
 set -euo pipefail
@@ -118,7 +120,7 @@ case "$STATE" in
         NETWORK=$(jq -r '.network_mode' "$CONFIG")
         HC_CMD=$(jq -r '.healthcheck_cmd' "$CONFIG")
 
-        ARGS=(--name "$CONTAINER_NAME" --restart unless-stopped --network "$NETWORK" --env-file "$ENV_FILE")
+        ARGS=(--name "$CONTAINER_NAME" --restart unless-stopped --stop-timeout ` + strconv.Itoa(stopTimeout) + ` --network "$NETWORK" --env-file "$ENV_FILE")
 
         if [ -n "$HC_CMD" ] && [ "$HC_CMD" != "null" ]; then
             ARGS+=(--health-cmd "$HC_CMD" --health-interval 10s --health-timeout 3s --health-retries 3 --health-start-period 30s)

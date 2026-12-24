@@ -49,7 +49,10 @@ package main
 // message undelivered, and counted in envoy_edge_github_withheld_total under the verdict's reason.
 // A GitHub frame this replica has no fresh repository answer to judge by is answered nak instead,
 // so the relay sends it again after the nak delay and, when its own answer is no fresher, withholds
-// it itself with the gap mark (sessionRelays.edgeWithholds).
+// it itself with the gap mark (sessionRelays.edgeWithholds). A frame that claims to be the relay's
+// notice of a message too large to relay is judged by the message the stream holds, and passed only
+// as a notice the relay builds of it (relaySocket.noticeVerdict); one that cannot be shown so is
+// held, answered nak and never counted.
 //
 // While a socket is open it asks the broker again every relaySocketCheckEvery, on its ping tick,
 // and once at its token's expiry (watch), and closes with the code its client reopens by
@@ -138,7 +141,9 @@ const (
 	// socket 1013 slow_consumer.
 	relaySocketCallerPendingBytes = relaySocketReplicaPendingBytes / 4
 	// relayFrameMaxBytes is the largest message the hub carries (nats-server's max_payload, 1 MiB),
-	// and so the largest relay frame.
+	// and so the largest relay frame. A stored message is republished to a session with headers of
+	// the relay's own, so the GitHub route stores an envelope that carries GitHub's body whole only
+	// below the max payload less contracts.GithubBodyHeadroom, and its marker above.
 	relayFrameMaxBytes = 1 << 20
 	// relaySocketReplyWindow is how long a forwarded frame's receipt subject may be published on.
 	relaySocketReplyWindow = 10 * time.Minute
@@ -221,9 +226,8 @@ type relaySockets struct {
 	// sets the relay's, one reader for the whole listener, and it is nil until then and on every
 	// other listener.
 	repositories *edgeRepositories
-	// records writes each socket's opened and closed census records and counts it pending from
-	// its admission (census_records.go); main sets it, and it is nil, which writes none, in a test
-	// that builds the sockets without it.
+	// records writes each socket's opened and closed census records (census_records.go); main
+	// sets it, and it is nil, which writes none, in a test that builds the sockets without it.
 	records  *censusRecords
 	upgrader websocket.Upgrader
 	// relaySocketCheckEvery is how often an open socket pings its client and asks the broker
@@ -359,22 +363,17 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, refusal)
 		return
 	}
-	// The socket is a pending producer of census records from its admission, before its upgrade,
-	// until it has written its records or ended with none; the deferred leave runs once read has
-	// returned, after end's closed record, and the test build then says so (socketLeft).
-	s.records.join()
-	defer func() {
-		s.records.leave()
-		s.records.socketLeft(socket.pairing)
-	}()
+	// The deferred hook runs once read has returned, after end's closed record, and the
+	// observation build then says so (censusRecordHooks.socketLeft).
+	defer func() { s.records.testHooks().socketLeft(socket.pairing) }()
 	defer s.release(socket)
-	conn, err := s.upgrader.Upgrade(s.records.upgradeWriter(w), r, nil)
+	conn, err := s.upgrader.Upgrade(s.records.testHooks().socketUpgrade(w), r, nil)
 	if err != nil {
 		// Upgrade has answered the request itself.
 		return
 	}
 	socket.pairing = s.records.socketOpened(session)
-	s.records.reach(censusHookSocketBeforeAttach)
+	s.records.testHooks().socketBeforeAttach()
 	if !s.attach(socket, conn) {
 		// The listener began to stop during the upgrade: the socket's closed record names the
 		// stopping close before the close frame is written.
@@ -488,6 +487,10 @@ type relaySocket struct {
 	// repository answer since a fresh answer last decided one (withhold, endUnknownNaks), so a run
 	// of them is logged when it starts and when it ends, not at every delivery the relay makes again.
 	unknownNaks atomic.Int64
+	// noticeHolds counts the too-large notices this socket has held, answered nak, since it last
+	// verified one (logNoticeHold, endNoticeHolds), so a run of them is logged when it starts and
+	// when it ends, as unknownNaks' run is.
+	noticeHolds atomic.Int64
 
 	endOnce sync.Once
 	done    chan struct{}
@@ -556,8 +559,13 @@ func (socket *relaySocket) read() {
 			// for this answer; the answer is in, so the client is not kept waiting out the rest of
 			// that grace for its connection's end, which a client that reopens on it waits for.
 			// The closed connection fails a write the pump is in at once, and end has closed done,
-			// so the pump returns promptly.
-			socket.end(0, "")
+			// so the pump returns promptly. gorilla's 1009 is the listener's close all the same,
+			// and its census record says so.
+			recorded := 0
+			if errors.Is(err, websocket.ErrReadLimit) {
+				recorded = websocket.CloseMessageTooBig
+			}
+			socket.endRecorded(0, "", recorded)
 			_ = conn.Close()
 			<-socket.pumped
 			return
@@ -728,35 +736,42 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 	}
 	// Whoever published it, a frame reaches the client only for a project of the token the
 	// socket was opened with, which edgeFrameVerdict holds to the broker's live answer.
-	subject := msg.Header.Get(relayHeaderSubject)
-	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data)
+	subject := msg.Header.Get(bus.RelayHeaderSubject)
+	verdict, cause := socket.frameVerdict(subject, msg)
 	socket.endUnknownNaks(verdict)
 	if verdict.action != framePass {
-		socket.withhold(msg, subject, verdict)
+		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
 	socket.enqueue(sid, msg)
 }
 
 // withhold answers a frame the edge's rule withholds on its receipt subject, and logs it. A frame
-// withheld for want of a fresh repository answer (withheldAnswerUnknown), and any frame that carries
-// a repository gap mark (relayHeaderGap), is answered nak, so the relay that sent it delivers it
-// again after the nak delay, when this replica may have the answer, and re-marks the session's gap
-// itself (onReply); neither is counted, since it is not yet withheld for good, and a done would clear
-// a gap mark on a frame that never reached the client. Every other is answered done, so the relay
-// acknowledges its message undelivered, and counted under reason. A frame no relay sent has a receipt
-// no relay awaits, and that answer reaches nobody. A frame withheld for want of an answer is logged
-// only when it starts a run of them (unknownNaks): the relay delivers it again at each nak, 1 s
-// rising to 30 s apart, for as long as this replica has no fresh answer.
+// withheld for want of a fresh repository answer (withheldAnswerUnknown), a too-large notice held
+// because it could not be shown to be the message's (noticeVerdict), and any frame that carries a
+// repository gap mark (bus.RelayHeaderGap) are answered nak, so the relay that sent it delivers it
+// again after the nak delay, when this replica may have the answer or the read, and re-marks the
+// session's gap itself (onReply); none counts in the socket's own series (repositories.withheld),
+// since it is not yet withheld for good, and a done would acknowledge a message the client never
+// received or clear a gap mark on a frame that never reached it. The relay counts such an answer
+// as the message's refusal only where no refusal of it counted before (onReply, refusedLocked).
+// Every other is answered done with the Envoy-Relay-Withheld header (relayHeaderWithheld), so the
+// relay acknowledges its message undelivered and sends it no receipt, and counted under reason. A
+// relay of an earlier release reads the word done alone and acknowledges it as before. A frame no
+// relay sent has a receipt no relay awaits, and that answer reaches nobody. A frame withheld for
+// want of an answer is logged only when it starts a run of them (unknownNaks), and so is a held
+// notice (noticeHolds), with cause, why it was held: the relay delivers each again at each nak, 1 s
+// rising to 30 s apart, for as long as it cannot be judged.
 //
 // The answer carries relayHeaderAnswer, relayAnswerWithheld, and the verdict's reason in
 // relayHeaderAnswerReason, so the owning relay counts it as its refusal of the message, under that
-// reason, and never as the session's receipt, completion or nak; its body is the word a relay that
-// reads no header acts on.
-func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict) {
+// reason, except an answer to a too-large notice, which it counts under too_large (onReply), and
+// never as the session's receipt, completion or nak; its body is the word a relay that reads no
+// header acts on.
+func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := bus.RelayReplyDone
 	switch {
-	case verdict.action == frameAnswerUnknown, msg.Header.Get(relayHeaderGap) == "true":
+	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
 		answer = bus.RelayReplyNak
 	default:
 		if socket.repositories != nil {
@@ -764,6 +779,8 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 		}
 	}
 	switch {
+	case verdict.action == frameHold:
+		socket.logNoticeHold(msg, subject, verdict.reason, answer, cause)
 	case verdict.action != frameAnswerUnknown:
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
@@ -776,6 +793,9 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
 	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
 	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
+	if answer == bus.RelayReplyDone {
+		marked.Header.Set(relayHeaderWithheld, "true")
+	}
 	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
@@ -937,11 +957,16 @@ func (socket *relaySocket) endNATS(step string, err error) {
 // With code 0 - a read or a write that failed - it then drops the connection. Otherwise, after the
 // unsubscribes, drop and logging, the close frame's write and the client's answer share
 // relaySockets.closeGrace from then, whatever the client reads.
-func (socket *relaySocket) end(code int, reason string) {
+func (socket *relaySocket) end(code int, reason string) { socket.endRecorded(code, reason, code) }
+
+// endRecorded is end whose closed census record names recorded as the close's code: the code end
+// writes, or gorilla/websocket's own close where end writes none (code 0), its 1009 for a frame
+// past the read limit.
+func (socket *relaySocket) endRecorded(code int, reason string, recorded int) {
 	socket.endOnce.Do(func() {
 		// The closed census record comes first, before the early return of a connection whose
 		// read or write failed (code 0), so every end of an attached socket writes it once.
-		socket.sockets.records.socketClosed(socket.pairing, socket.session, code, reason)
+		socket.sockets.records.socketClosed(socket.pairing, socket.session, recorded, reason)
 		socket.ended.Store(true)
 		socket.subsMu.Lock()
 		subs := socket.subs
@@ -1056,8 +1081,8 @@ func (socket *relaySocket) subscribed() bool {
 //   - the broker answers the token's person held (ciphertoken.Caller.Held): 4403 membership_held,
 //     the class apiAuth refuses such a token's upgrade 401 MEMBERSHIP_HELD under
 //     (refuseHeldBrokerToken), so a socket closes at its next check after the broker answers the
-//     hold (Dispatch's own socket reads no hold yet: its heartbeat asks only whether the token is
-//     live, callerStillResolves);
+//     hold (Dispatch's own socket reads no hold yet: its credential check asks only whether the
+//     token is live, callerStillResolves);
 //   - the broker answers the person not held only until a deadline that has passed
 //     (ciphertoken.Verifier.Lapsed): 1013 deadline_passed, the class apiAuth answers such a
 //     token's upgrade 503 under (refuseLapsedBrokerToken), so the client comes back rather than

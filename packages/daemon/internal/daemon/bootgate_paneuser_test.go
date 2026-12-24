@@ -149,11 +149,9 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 // not to the gate op's hour, which only a probe budget of 59 minutes or more reaches: a launch
 // whose helper the pane user stopped, or whose helper writes a line with no end, fails at that
 // bound, naming the gate op and the bound, and its helper is gone.
+//
+//nolint:paralleltest // it shortens the stop a helper is given and the launch's spare (paneusertest.Bound, launchProbeSpare), which are variables of the whole test binary. Its two rows run beside each other under the same bounds. The gate op keeps its own hour, which no row reaches: the launch's bound ends the act.
 func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
-	// Not parallel: it shortens the stop a helper is given and the launch's spare
-	// (paneusertest.Bound, launchProbeSpare), which are variables of the whole test binary. Its two
-	// rows run beside each other under the same bounds.
-	// The gate op keeps its own hour, which no row reaches: the launch's bound ends the act.
 	paneusertest.Bound(t, paneuser.OpGate, time.Hour)
 	spare := launchProbeSpare
 	launchProbeSpare = paneusertest.RowBound / 2
@@ -175,10 +173,9 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 				timeout: paneusertest.RowBound / 2, retry: bootprobe.Daemon, log: quietLogger(), pane: pane,
 			}
 			bound := gate.launchProbeBound()
-			done := make(chan error, 1)
-			go func() { done <- gate.verifyBeforeLaunch(context.Background()) }()
-
-			err = testwait.ReceiveWithin(t, bound+paneusertest.Past, "the launch's run of the gate", "it waits on a helper of the pane user's past its own bound", done)
+			// A run that waits on the helper past its own bound waits the gate op's hour, past the
+			// end of Ended's wait (testwait.Receive), which catches it.
+			err = paneusertest.Ended(t, paneuser.OpGate, func() error { return gate.verifyBeforeLaunch(context.Background()) })
 
 			var ended *paneuser.BoundError
 			switch {
@@ -199,9 +196,9 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 // that end as the gate's one warning, naming the gate op and the bound, and serves. The row reads
 // the gate as the boot runs it: the daemon it boots runs the gate prepare built, once, before it
 // serves.
+//
+//nolint:paralleltest // it shortens the stop a helper is given and the launch's spare (paneusertest.Bound, launchProbeSpare), which are variables of the whole test binary. The gate op keeps its own hour, which the row does not reach: the one attempt's bound ends the act.
 func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
-	// Not parallel: it shortens the stop a helper is given and the launch's spare (paneusertest.Bound, launchProbeSpare), which are variables of the whole test binary.
-	// The gate op keeps its own hour, which the row does not reach: the one attempt's bound ends the act.
 	paneusertest.Bound(t, paneuser.OpGate, time.Hour)
 	spare := launchProbeSpare
 	launchProbeSpare = paneusertest.RowBound / 2
@@ -228,8 +225,12 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 	bound := pluginGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
 
 	// The gate as the boot runs it, whose answer the row reads once the daemon serves: what the
-	// gate answered, or, where it had not answered within the one attempt's bound and Past, that
-	// wait, which the boot is handed as the gate's refusal and goes on past.
+	// gate answered, or, where it had not answered by half the test binary's remaining time, that
+	// wait, which the boot is handed as the gate's refusal and goes on past. Half, so the daemon
+	// still has time to serve and the row names the gate, not the daemon's start, which waits to
+	// the deadline itself. A gate that waits on the helper past the one attempt's bound waits the
+	// gate op's hour.
+	giveUp := time.Now().Add(testwait.Remaining(t) / 2)
 	gated := make(chan error, 1)
 	booted := fakeRuntime(fake.NewRuntime(), &built{})
 	booted.gate = func(ctx context.Context) error {
@@ -238,8 +239,9 @@ func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
 		var err error
 		select {
 		case err = <-ran:
-		case <-time.After(bound + paneusertest.Past):
-			err = fmt.Errorf("it had not answered %s after it began: it waits on a helper of the pane user's past the bound of the one attempt it makes", bound+paneusertest.Past)
+		case <-time.After(time.Until(giveUp)):
+			err = fmt.Errorf("it had not answered by %s, half the test binary's remaining time: it waits on a helper of the pane user's past the bound of the one attempt it makes, %s",
+				giveUp.UTC().Format(time.RFC3339), bound)
 		}
 		gated <- err
 		return err
@@ -480,8 +482,9 @@ func (s runOnlySwitch) Host(ctx context.Context, op string, request any, answer 
 // gate's own run, its read of Oh My Pi's `--help`, goes to a helper that runs it
 // (theHelpersWork), so the gate passes and the boot waits out the run op's bound once, for the
 // model-fallback read.
+//
+//nolint:paralleltest // it shortens the boot's budget (bootTimeout) and the run op's bound (paneusertest.Bound), variables of the whole test binary.
 func TestABootServesWhereItsModelFallbackReadAsThePaneUserNeverAnswers(t *testing.T) {
-	// Not parallel: it shortens the boot's budget (bootTimeout) and the run op's bound (paneusertest.Bound), variables of the whole test binary.
 	budget := bootTimeout
 	t.Cleanup(func() { bootTimeout = budget })
 	// The budget holds the boot's steps on a loaded machine; the run op's bound outlasts it.

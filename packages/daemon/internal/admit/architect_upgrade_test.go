@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -41,25 +41,30 @@ var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, re
 // carries every migration already, so the fill ran once over an empty record: each case seeds the
 // shape the release before this one leaves and runs the fill over it, which is what the upgrade
 // does, and what the case then reads is the migration's own writing rather than a fixture's copy
-// of it. The fill's upsert of a phases row names (issue, role) as its conflict target, which no
-// unique index answers under the key by step (phaseStepKeyVersion): that key's way back writes the
-// key (issue, role) again before the fill, and Migrate writes the key by step again after it.
+// of it. The fill names phases' round columns and upserts a phases row by (issue, role), which no
+// unique index answers under the key by step (phaseStepKeyVersion): so the round counts' way back
+// (noRoundCountVersion) adds those columns back and the key's way back writes the key (issue, role)
+// again before the fill, newest first, and Migrate applies both again after it.
 func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
+	if _, err := pool.Exec(ctx, headerWayBack(t, noRoundCountVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("add back the round columns migration %d drops: %v", noRoundCountVersion, err)
+	}
 	if _, err := pool.Exec(ctx, phaseStepKeyWayBack(t), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("write the key phases has below migration %d: %v", phaseStepKeyVersion, err)
 	}
 	if _, err := pool.Exec(ctx, embeddedMigration(t, architectUpgradeVersion)); err != nil {
 		t.Fatalf("run the fill of migration %d: %v", architectUpgradeVersion, err)
 	}
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the record store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("migrate the key by step again after the fill: applied %d, %v; want migration %d alone", applied, err, phaseStepKeyVersion)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("migrate the key by step and the round counts' drop again after the fill: applied %d, %v; want migrations %d and %d alone",
+			applied, err, phaseStepKeyVersion, noRoundCountVersion)
 	}
 }
 
@@ -68,6 +73,11 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 // the architect upgrade's (architectUpgradeVersion), so a rollback past that one runs its way back
 // first.
 const phaseStepKeyVersion = 20261203085337
+
+// noRoundCountVersion is the migration that drops the round counts of phases and plan_tasks
+// (internal/store/migrations/20261217084908_no_round_count.up.sql), columns the architect
+// upgrade's fill names, so a rollback past that fill runs its way back first.
+const noRoundCountVersion = 20261217084908
 
 // phaseStepKeyWayBack is the way back the header of phaseStepKeyVersion carries
 // (migrations.WayBack): it keeps the row of each role with the highest entry, writes the key
@@ -101,12 +111,11 @@ func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID str
 	applySweep(t, pool, admission, eventID)
 }
 
-// storedClaims is every claim the record holds, as the daemon reads them for the state and for
-// its report of stranded claims (store.Store.EveryClaimOfProject, projection.Project's claims).
+// storedClaims is every claim the fixture's record holds.
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the record store: %v", err)
 	}
@@ -115,7 +124,7 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims, err := st.EveryClaimOfProject(ctx, project)
+	claims, err := testpg.ClaimSnapshot(ctx, st, project)
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
@@ -501,11 +510,12 @@ const (
 	entryVerbatimVersion  = 20261114061900
 )
 
-// wayBackVersions is every version the three ways back delete: the key by step's block deletes its
-// own, contract 146's block deletes this migration's, the marks' table's, the handshake's and the
-// mark's, and the phase entry's block deletes its own. Written here, not read from the blocks' text, so a
-// block that stops deleting one of them fails the test rather than moving what it expects.
-var wayBackVersions = []int{phaseStepKeyVersion, architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion, phaseEntryVersion}
+// wayBackVersions is every version the ways back delete: the round counts' block deletes its own,
+// the key by step's block deletes its own, contract 146's block deletes this migration's, the marks'
+// table's, the handshake's and the mark's, and the phase entry's block deletes its own. Written
+// here, not read from the blocks' text, so a block that stops deleting one of them fails the test
+// rather than moving what it expects.
+var wayBackVersions = []int{noRoundCountVersion, phaseStepKeyVersion, architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion, phaseEntryVersion}
 
 // leftStanding is every version the schema_version table records once the ways back have run,
 // ascending: each embedded migration but wayBackVersions. It is computed from the migrations the
@@ -608,8 +618,12 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 					t.Fatalf("queue the unsent architect wake of %s: %v", settled, err)
 				}
 			})
-			// A rollback undoes the newest migration first: the key by step's way back writes the key
+			// A rollback undoes the newest migration first: the round counts' way back adds back the
+			// round columns this migration's fill names, and the key by step's way back writes the key
 			// (issue, role) again, which this migration's fill upserts by at the roll forward.
+			if _, err := pool.Exec(ctx, headerWayBack(t, noRoundCountVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("run the way back of migration %d as its one transaction: %v", noRoundCountVersion, err)
+			}
 			if _, err := pool.Exec(ctx, phaseStepKeyWayBack(t), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back of migration %d as its one transaction: %v", phaseStepKeyVersion, err)
 			}
@@ -622,7 +636,7 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 				t.Fatalf("run the phase entry's way back as its one transaction: %v", err)
 			}
 
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the record store: %v", err)
 			}
@@ -691,9 +705,9 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			if err != nil {
 				t.Fatalf("roll forward onto the record the older release left: %v", err)
 			}
-			want := 2
+			want := 3
 			if tc.rearmed {
-				want = 6
+				want = 7
 			}
 			if applied != want {
 				t.Fatalf("the roll-forward applied %d migrations, want %d: each way back re-arms its own migrations and no other", applied, want)
@@ -770,8 +784,9 @@ func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *te
 	ctx := context.Background()
 	pool := migratedPool(t)
 	const key, reviewed = "LEGION-860", "2222222222222222222222222222222222222222"
+	// The pair migration 20261116234034 appended, spelled as that migration's own text spells it.
 	sentences := func(commit string) string {
-		return " " + reviewround.CommitLabel + ": " + commit + ". " + reviewround.EntryLabel + ": 2."
+		return " " + reviewround.CommitLabel + ": " + commit + ". Review entry: 2."
 	}
 	base := "Continue " + key + ". Issue: " + key + ". Phase: reviewing."
 	held := record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer-claim", Entry: 2,
@@ -852,7 +867,7 @@ func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *te
 		t.Fatalf("after the way back the reviewer's pending delivery holds %q, want %q, without the daemon's last two sentences", delivered, base)
 	}
 
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the record store: %v", err)
 	}

@@ -32,7 +32,7 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // put in a spec and no other: `env <NAME>` for each name of a spec's Env, and `secret <NAME>` for
 // each secret of its Secrets, which a pane is told behind a `<NAME>_FILE` pointer. The names are
 // read by running the builders with every condition that adds one turned on: SpawnSpec for each
-// of Legion's roles, for a role the deployment defines and for the controller
+// of Legion's roles and for the controller
 // (controllerSpawnSpec), with a git identity, with the stall limits in the daemon's environment
 // (stallLimitVariables), and with a reviewer's host launch, its two commits, their preparation and
 // the compiled git it reads with (reviewerEnvironment); a numbered GIT_CONFIG_KEY_<n> or
@@ -41,8 +41,9 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // name a builder starts carrying fails here until the list has its line, and then the tmux
 // runtime's table test until the guide's table has its row; and a name no builder carries any more
 // fails here until its line is out, and then that test until its row is.
+//
+//nolint:paralleltest // it sets the stall limits in the whole process's environment (t.Setenv).
 func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T) {
-	// Not parallel: it sets the stall limits in the whole process's environment (t.Setenv).
 	for _, name := range stallLimitVariables {
 		t.Setenv(name, "1")
 	}
@@ -50,9 +51,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	checker := config.Role{Name: "checker", Type: "testing", GitHubApp: config.RoleAppImplement}
 	every := config.Config{
-		Roles:                []config.Role{checker},
 		EnvoyTokenFile:       "/run/legion/ENVOY_TOKEN",
 		PrivateNameRulesFile: "/run/legion/private-name-rules",
 		NatsNkeySeedFile:     "/run/legion/NATS_NKEY_SEED",
@@ -66,7 +65,6 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	bot := runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, secrets: secrets,
-		roleOf: every.RoleOf, deployed: deploymentApps(every.Roles),
 		gitBase: every.GitOrigin.Base,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
@@ -83,7 +81,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		reviewGit:     "/usr/bin/git",
 	}
 	claims := []supervise.Claim{{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController}}
-	for _, role := range append(slices.Clone(claim.Roles), checker.Name) {
+	for _, role := range claim.Roles {
 		token, err := claim.NewToken("s1", "S1-2", role)
 		if err != nil {
 			t.Fatal(err)

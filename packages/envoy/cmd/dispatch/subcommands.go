@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,12 +38,17 @@ import (
 type subcommand struct {
 	name string
 	run  func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+	// writesLines is set on each subcommand that connects to NATS, which envoy-dispatch runs inside
+	// the process's Log (subcommandMain), so that each JetStream answer it handles has its line, as
+	// the server's answers do.
+	writesLines bool
 }
 
 // subcommands are every argument envoy-dispatch takes in place of serving: runSubcommand both
 // dispatches on this table and names it, in this order, when it refuses an argument.
 var subcommands = []subcommand{
-	{"backfill-block-ids", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "ci-purge", writesLines: true, run: ciPurge},
+	{name: "backfill-block-ids", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {
 			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
@@ -50,7 +56,7 @@ var subcommands = []subcommand{
 		}
 		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
 	}},
-	{"backfill-anchor-blocks", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "backfill-anchor-blocks", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {
 			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
@@ -58,18 +64,18 @@ var subcommands = []subcommand{
 		}
 		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
 	}},
-	{"backfill-graph-store", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},
 	// kept for one release: decisions-step
-	{"restore-answered-asks", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "restore-answered-asks", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return runDecisionsStep(ctx, "restore-answered-asks", false, args, env, stdout, stderr)
 	}},
 	// kept for one release: decisions-step
-	{"convert-decisions", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "convert-decisions", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return runDecisionsStep(ctx, "convert-decisions", true, args, env, stdout, stderr)
 	}},
-	{"rebuild-refs", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "rebuild-refs", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		serverURL := loadServerURL(env)
 		origins, err := rebuildRefsOrigins(env, serverURL)
 		if err != nil {
@@ -78,56 +84,73 @@ var subcommands = []subcommand{
 		}
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
-	{"redeliver-webhooks", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "redeliver-webhooks", writesLines: true, run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return redeliverWebhooks(ctx, args, env, stdout)
 	}},
-	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "census", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"versions", func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "versions", run: func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"backfill-files", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "backfill-files", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.Open, stdout)
 	}},
-	{"lens-kind-add", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "lens-kind-add", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"premortem-convert", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "premortem-convert", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
-	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
-	{"delivery-audit", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "load-card-corpus", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return loadCardCorpus(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "delivery-audit", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"merge-window-tail", mergeWindowTail},
-	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "config", run: configCommand},
+	{name: "migrate", run: migrateCommand},
+	{name: "issue-records", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "merge-window-tail", run: mergeWindowTail},
+	{name: "settings", run: func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
 			return 1
 		}
 		return 0
 	}},
-	{"routes", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "routes", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeRouteIndex(args, stdout, stderr)
 	}},
-	{"mounted-paths", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "mounted-paths", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeMountedPaths(args, stdout, stderr)
 	}},
-	{"operating-limits", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "operating-limits", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOperatingLimits(args, stdout, stderr)
 	}},
-	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "openapi", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
+}
+
+// subcommandNamed is the row of subcommands named name, and whether there is one.
+func subcommandNamed(name string) (subcommand, bool) {
+	i := slices.IndexFunc(subcommands, func(sub subcommand) bool { return sub.name == name })
+	if i < 0 {
+		return subcommand{}, false
+	}
+	return subcommands[i], true
 }
 
 func writeRegistry[T any](name, key string, args []string, rows func() []T, stdout, stderr io.Writer) int {
@@ -147,11 +170,11 @@ func writeRegistry[T any](name, key string, args []string, rows func() []T, stdo
 // database at boot, so an unknown subcommand, such as one a deployment asks of an image that
 // predates it, must get a refusal, never a boot that applies migrations.
 func runSubcommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	if sub, ok := subcommandNamed(args[0]); ok {
+		return sub.run(ctx, args[1:], env, stdout, stderr)
+	}
 	names := make([]string, len(subcommands))
 	for i, sub := range subcommands {
-		if sub.name == args[0] {
-			return sub.run(ctx, args[1:], env, stdout, stderr)
-		}
 		names[i] = sub.name
 	}
 	fmt.Fprintf(stderr, "envoy-dispatch: unknown subcommand %q; the subcommands are %s, and envoy-dispatch with no argument serves\n", args[0], strings.Join(names, ", "))
@@ -342,7 +365,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateForServing(ctx); err != nil {
 		fmt.Fprintf(out, "%s: migrate database: %v\n", label, err)
 		database.Pool.Close()
 		return nil, false
@@ -350,11 +373,9 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
-// openUnmigrated opens the database a dry run works on without writing to it: where this
-// binary's migrations are not all applied (store.CheckVersions, which migrates nothing and reads
-// in a read-only transaction), it refuses on out under the subcommand's label, since applying
-// them is a write; otherwise it opens the store and installs its block schema, as openMigrated
-// does after its migration run. The caller closes the returned store's pool.
+// openUnmigrated opens the database a dry run works on without writing to it.
+// It requires the serving schema, but not the optional indexes built after startup.
+// The caller closes the returned store's pool.
 //
 // kept for one release: decisions-step
 func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
@@ -362,7 +383,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	check, err := store.CheckVersions(ctx, databaseURL)
+	check, err := store.CheckRequiredVersions(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
 		return nil, false

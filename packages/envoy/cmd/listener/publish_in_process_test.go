@@ -406,12 +406,12 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(caller, subject, item, msgID, timeout, keep, observer)
+			return forward(ctx, subject, item, msgID, timeout, keep)
 		}
-		wait, err := firstForwardOnClock(caller, subject, item, msgID, window, keep, observer)
+		wait, err := firstForwardOnClock(ctx, subject, item, msgID, window, keep)
 		if err != nil {
 			first <- err
 			return nil, err
@@ -469,15 +469,16 @@ const inProcessBudget = time.Second
 // under earlierAttemptInProcessPrefix and the outcome earlier_attempt_in_process: the stream may
 // yet store that earlier attempt, and it does once the members hear each other again. It is never
 // the 503 "the message bus did not answer", nor a role send's 504 "was not stored". The earlier
-// attempt, whose own acknowledgement never came, is answered as main answers it: 503 maybe_stored
-// for the send and the topic publish, 504 for a role send, charged.
+// attempt, whose own acknowledgement never came, may have stored the message too, and is answered
+// 503 maybe_stored, a role send's as the send and the topic publish's, charged.
 //
 // What the resend costs turns on its own sends. A resend whose every send was answered, the last
 // one refused, before its budget ended stored nothing of its own and costs nothing: the rig ends
 // its request once its second send has returned its refusal. A resend whose last send went out
 // unanswered may have stored the copy itself, so it costs one: a separate relay sees and withholds
 // that send, then the test ends the request on its clock. A role send whose window ends while its
-// forward is still in process costs one, as main charges its 504 (sendToRole).
+// forward is still in process costs one, as a forward that may have stored the message costs one
+// (sendToRole).
 func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
 	t.Parallel()
 	rig := newInProcessRig(t)
@@ -559,13 +560,13 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			expireEarlier()
 			earlier := testwait.Receive(t, "the earlier attempt to answer without an acknowledgement", first)
 			thaw()
+			// The earlier attempt's publish, a role forward or a topic publish alike, went out and
+			// was never acknowledged, so the stream may hold it: the 503 maybe_stored, never a 504
+			// that would tell its sender nothing was stored.
 			earlierStatus, earlierOutcome := http.StatusServiceUnavailable, outcomeBusUnavailable
-			if row.path.role {
-				earlierStatus, earlierOutcome = http.StatusGatewayTimeout, outcomeDeliveryFailed
-			}
 			if earlier.Code != earlierStatus {
 				t.Errorf("the earlier attempt was answered %d %s, want %d", earlier.Code, strings.TrimSpace(earlier.Body.String()), earlierStatus)
-			} else if !row.path.role {
+			} else {
 				var refusal listenerwire.APIError
 				if err := json.Unmarshal(earlier.Body.Bytes(), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
 					t.Errorf("the earlier attempt answered %s, want code %q: it was sent but never acknowledged", earlier.Body.String(), listenerwire.CodeMaybeStored)
@@ -602,12 +603,12 @@ func TestATakeoverCopyPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing
 	const seq = 7
 	cfg := harness.config
 	var ids []string
-	cfg.keepPublish = func(ctx context.Context, caller bus.JetStreamCaller, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
+	cfg.keepPublish = func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 		ids = append(ids, msgID)
 		if len(ids) <= 2 {
 			return bus.StoredAck{}, inProcess
 		}
-		return harness.client.PublishStoredAckBy(ctx, caller, subject, envelope, msgID)
+		return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 	}
 	if _, err := keepTakenRoleFrame(testwait.Context(t), cfg, role, item, seq, bus.Keep{}); err != nil {
 		t.Fatalf("a takeover copy whose first two publishes were refused as in process: %v; want it copied by the third", err)

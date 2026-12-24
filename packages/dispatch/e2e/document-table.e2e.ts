@@ -6,10 +6,9 @@
  *  no title. The layout rows let a table scroll inside its own box, so this row holds the table
  *  itself (dispatch://INFRA-5200).
  *
- *  @stack real the table is drawn in the live spec editor, and its width is read off the page; a
- *  full-lane row, since the pull-request lane's budget is full */
+ *  @stack real the table is drawn in the live spec editor, and its width is read off the page */
 import { createIssue, createIssueArtifact, createProject } from "./api";
-import { pinFontFaces } from "./layout-check";
+import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
@@ -45,8 +44,9 @@ test("a document table whose cell names an issue with a long title is no wider t
   await withAlice(browser, async (page) => {
     // A 900 px document column, beside the sidebar and the comment margin.
     await page.setViewportSize({ height: 900, width: 1652 });
-    await page.goto(`/issues/${document.key}/spec`);
     await pinFontFaces(page);
+    await page.goto(`/issues/${document.key}/spec`);
+    await expectPinnedFaces(page);
     const table = page.locator(".dispatch-doc .milkdown table").first();
     await expect(table).toBeVisible();
     await expect(

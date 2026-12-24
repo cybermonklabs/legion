@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -120,9 +121,16 @@ func (l *Logger) Slog() *slog.Logger {
 func (l *Logger) LogEvent(level slog.Level, msg string, attrs ...slog.Attr) {
 	all := make([]slog.Attr, 0, len(l.ids)+1+len(attrs))
 	all = append(all, l.ids...)
-	all = append(all, slog.String("ts", time.Now().UTC().Format(time.RFC3339Nano)))
+	all = append(all, TS(time.Now()))
 	all = append(all, attrs...)
-	l.logger.LogAttrs(nil, level, msg, all...)
+	l.logger.LogAttrs(context.Background(), level, msg, all...)
+}
+
+// TS is the ts attribute of a line made at t, which every line of the wrapper's own calls carries
+// (LogEvent): t in UTC, in RFC 3339 with nanoseconds. A record made for the handler Slog answers
+// takes it here too where it is to read as such a line, as the listener's census records do.
+func TS(t time.Time) slog.Attr {
+	return slog.String("ts", t.UTC().Format(time.RFC3339Nano))
 }
 
 // Info logs an info-level event.

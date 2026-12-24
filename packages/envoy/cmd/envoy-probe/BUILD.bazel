@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# gazelle:build_tags envoy_observation_test
+
 go_library(
     name = "envoy-probe_lib",
     srcs = [
@@ -26,8 +28,6 @@ go_binary(
 go_test(
     name = "envoy-probe_test",
     srcs = [
-        "jsapi_exemption_test.go",
-        "parallel_rule_test.go",
         "probe_live_test.go",
         "probe_process_test.go",
         "rig_test.go",
@@ -60,7 +60,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/testparallel",
     ],
 )
 

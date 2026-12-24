@@ -64,8 +64,10 @@ const (
 func searchStatementNames(kinds searchKinds) map[string]string {
 	statements := kinds.statements()
 	names := map[string]string{}
-	for _, read := range []string{statements.bm25Read, statements.bm25ReadSeveral, statements.bm25ReadUntil, statements.bm25ReadSeveralUntil} {
-		names[read] = searchReadName
+	for path := range searchBM25Paths {
+		for _, read := range []string{statements.bm25Read[path], statements.bm25ReadSeveral[path], statements.bm25ReadUntil[path], statements.bm25ReadSeveralUntil[path]} {
+			names[read] = searchReadName
+		}
 	}
 	for _, count := range []string{statements.bm25Count, statements.bm25CountSeveral, statements.bm25CountUntil, statements.bm25CountSeveralUntil} {
 		if count != "" {
@@ -264,11 +266,14 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 				}
 			}
 			mark := len(trace.statements())
+			// Past every route, so the context holds the viewer the parameters name for the search's
+			// transaction to read (snapshotViewerOf), which sends no statement for a viewer held so.
+			searchCtx := withHeldViewer(row.ctx, everyProjectViewer)
 			var err error
 			if row.meaning {
-				_, err = served.runMeaningSearch(row.ctx, row.parameters, queryVector())
+				_, err = served.runMeaningSearch(searchCtx, row.parameters, readyEmbedding(queryVector()))
 			} else {
-				_, err = served.runKeywordSearch(row.ctx, row.parameters, searchStatementBound)
+				_, err = served.runKeywordSearch(searchCtx, row.parameters, searchStatementBound)
 			}
 			if err != nil {
 				t.Fatalf("run the search: %v", err)

@@ -53,9 +53,12 @@ const (
 	// dispatchSessionUser is the NATS user of the session the agent stream checks play, holding
 	// SessionPermissions alone, as a deployment's sessions hold it.
 	dispatchSessionUser = "example-session"
-	// deliveryCreate is the delivery durable's filtered consumer create, the permission the
-	// negative control removes.
-	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
+	// deliveryCreate is the delivery durable's consumer create, the permission the negative control
+	// removes: the durable has several filter subjects, so its create names none in its subject.
+	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events"
+	// The fallback uses one filter, which the create subject names.
+	deliveryFallbackCreateGrant = deliveryCreate + ".>"
+	deliveryFallbackCreate      = deliveryCreate + ".notifications.github.>"
 	// refusedPassesStarved is how many refused creates of the events intake's durable, usually one
 	// per pass and passes durableBindInterval (2 s) apart, the server may log while an intake the
 	// grant allows still has not bound its durable beside it. Counted from the intakes' start, 20 of
@@ -64,8 +67,8 @@ const (
 	// over both durables, under which the refused intake kept the job intake from ever binding; a
 	// starved intake never binds, so any count catches that.
 	refusedPassesStarved = 20
-	// refusedPassesMissing is how many refused creates of the delivery durable
-	// requireConsumerMissing waits for, reading the durable missing at each of its reads.
+	// refusedPassesMissing is how many refused fallback creates requireConsumerMissing waits for
+	// while checking that the delivery durable remains absent.
 	refusedPassesMissing = 3
 )
 
@@ -136,22 +139,23 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				grant := core.DispatchPermissions(dispatchMachineID)
 				before := len(grant.Publish.Allow)
 				grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
-					return subject == deliveryCreate
+					return subject == deliveryCreate || subject == deliveryFallbackCreateGrant
 				})
-				require.Len(t, grant.Publish.Allow, before-1, "the grant does not hold %s", deliveryCreate)
+				require.Len(t, grant.Publish.Allow, before-2, "the grant must hold both delivery create permissions")
 				live := startLiveDispatch(t, dispatch, image.Ref, grant)
 
-				// The two intakes the grant allows bind while the events intake's create is refused
-				// again and again: each refusal the server logs is one refused create, usually one per
-				// pass of that intake, so the bound is in passes of the intake that could starve them,
-				// as one lease held over every durable once did, not in seconds alone. Then the
-				// delivery durable reads missing at each read until refusedPassesMissing refusals.
-				want := strings.TrimSuffix(deliveryCreate, ">") + "notifications.github.>"
-				requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, want)
-				requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, want)
-				requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, want)
-				for _, violation := range violationsOnceLogged(t, live.server, want) {
-					require.Equal(t, []string{"Publish", want}, violation[1:], "the server refused something else: %s", violation[0])
+				// Count fallback refusals rather than the first multi-filter refusal: after
+				// that refusal the intake retries with the single-filter config.
+				requireBoundBesideRefusals(t, live, bus.DispatchJobDurable, deliveryFallbackCreate)
+				requireBoundBesideRefusals(t, live, bus.DispatchLegionStateDurable, deliveryFallbackCreate)
+				requireConsumerMissing(t, live, bus.DispatchDeliveryDurable, deliveryFallbackCreate)
+				// Both removed creates are refused, this build's config first and then the
+				// fallback's, and nothing else is: violationsOnceLogged returns every violation
+				// logged, so each one may name either create.
+				refused := [][]string{{"Publish", deliveryCreate}, {"Publish", deliveryFallbackCreate}}
+				violationsOnceLogged(t, live.server, deliveryCreate)
+				for _, violation := range violationsOnceLogged(t, live.server, deliveryFallbackCreate) {
+					require.Contains(t, refused, violation[1:], "the server refused something else: %s", violation[0])
 				}
 				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 			})
@@ -433,8 +437,8 @@ func requireIssueEventPublished(t *testing.T, process *cmdtest.Process, conn *na
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	// Every project names the person its unowned work lands on, and the bearer these writes use
-	// acts for nobody, so the create names one itself; the login must be somebody who has signed
-	// in (internal/dispatch/api/projects.go, allowedLogin), which the dev sign-in records.
+	// acts for nobody, so the create names one itself; the login must be a full member who has
+	// signed in (internal/dispatch/api/projects.go, access.OwnerAllowed), which the dev sign-in records.
 	signInDispatchPerson(t, port)
 	postDispatchJSON(t, port, "/api/v1/projects", `{"key":"ACME","name":"Acme","default_assignee":"`+dispatchPerson+`","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
 	postDispatchJSON(t, port, "/api/v1/issues", `{"project":"ACME","title":"example","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
@@ -623,7 +627,11 @@ func postDispatchJSON(t *testing.T, port int, path, body string) []byte {
 	request.Header.Set("Authorization", "Bearer "+dispatchToken)
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close Dispatch's response: %v", err)
+		}
+	}()
 	answer, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, response.StatusCode, "POST %s: %s", path, answer)

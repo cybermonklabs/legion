@@ -36,7 +36,7 @@ func lookIDHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	now := checkOpenedAt.Add(3 * time.Hour)
 	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, ProductionCheckRole: claim.RoleTester,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 		ProductionCheckBound: 336 * time.Hour, Clock: func() time.Time { return now }})
 }
 
@@ -225,20 +225,14 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 // until a test asks for this. As with wireStepStands, it is called before the test creates its
 // first claim: each machine carries the deps it was made with.
 func holdLooks(h *harness) {
-	h.supervisor.deps.LookHolds = func(ctx context.Context, key string, look supervise.CheckLook, lookID string) (bool, error) {
-		var issue *record.Issue
-		var check *record.ProductionCheck
-		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	h.supervisor.deps.LookHolds = func(ctx context.Context, key string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
+		var holds bool
+		err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			if issue, err = record.NewStore().Issue(ctx, tx, key); err != nil {
-				return err
-			}
-			check, err = record.NewStore().NewestProductionCheck(ctx, tx, key)
+			holds, err = record.ReadLookHolds(ctx, record.NewStore(), tx, key, role, look, lookID)
 			return err
-		}); err != nil {
-			return false, err
-		}
-		return record.LookHolds(issue, check, look, lookID), nil
+		})
+		return holds, err
 	}
 }
 
@@ -549,7 +543,7 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 
 			req := HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass"}
 			if at == phase.Testing {
-				req.HandoffID, req.HandoffVersion = tester.writeHandoff("test", 1), 1
+				req.Report = tester.report("test", 1)
 			}
 			withID := req
 			withID.GrantID, withID.LookID = tester.grant(t), checkLookID

@@ -23,8 +23,10 @@ package main
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -166,7 +168,7 @@ func readsSessionConsumers(cfg listenerDeliveryHandlerConfig) bool {
 // timed it.
 func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, timer *metrics.Timer) {
 	metadata := message.metadata
-	if metadata == nil {
+	if metadata == nil || envoyReceipt(item) {
 		acknowledgeConsumerCopy(cfg, message, item, sessionID, timer)
 		return
 	}
@@ -182,7 +184,7 @@ func decideConsumerCopy(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		} else if cfg.deferredUnplaceable.holdForConsumer(metadata.Sequence.Stream) {
 			// The attempt agentSubjectDelivery recorded goes first, or the copy's next delivery,
 			// should it reach that path, would be skipped as one already on its way.
-			cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+			cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 			cfg.messagesNAKed.Inc()
 			message.finalizeAfter(cfg.copyHold())
 			return
@@ -231,6 +233,17 @@ func acknowledgeConsumerCopy(cfg listenerDeliveryHandlerConfig, message delivery
 		clearAttempt: true,
 	})
 	message.finalize(false)
+}
+
+// envoyReceipt reports whether item is Envoy's receipt to the sender of a message a session took
+// (keptRoleReceipt): from source envoy, under a receipt's key (receiptKeyPrefix). A receipt wakes
+// nobody and is handed off to nobody: it tells its sender that a session took its message, which
+// is no reason to start a released sender's pod and a model turn, so on the agent subject of a
+// session with no record, or of one whose consumer did not take it, it is acknowledged as a copy
+// the session's consumer has (decideConsumerCopy, decideNoRecordAgentMessage). The session's own
+// consumer still delivers it to a session that reads its subject.
+func envoyReceipt(item contracts.Envelope) bool {
+	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, receiptKeyPrefix)
 }
 
 // consumerTookCopy reports whether session sessionID's consumer took the stored copy at stream

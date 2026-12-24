@@ -43,7 +43,7 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	t.Cleanup(client.Close)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
@@ -74,7 +74,7 @@ func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.S
 // current is the durable's current as its record names it.
 func (r *durableRig) current(t *testing.T) string {
 	t.Helper()
-	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
@@ -84,7 +84,7 @@ func (r *durableRig) current(t *testing.T) string {
 // removeFromOutside deletes consumer name as the server's inactivity removal would.
 func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
-	js, err := r.conn.JetStream()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 // and the bound wait (rebuildListenerDependencies).
 func (r *durableRig) rebuild(t *testing.T) {
 	t.Helper()
-	probe := func() error { return durableProbe(context.Background(), r.client, r.durable, nil) }
+	probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
 	if err := rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil, nil); err != nil {
 		t.Fatalf("rebuild %s: %v", r.durable, err)
 	}
@@ -168,10 +168,9 @@ func createdTwice(names []string, removed map[string]bool) string {
 // mode the start's bind and the monitor's rebuild after the server removed the durable create a fresh
 // <durable>~<random> each, and never the fixed name. Its control is the fixed mode's own rebuild, which
 // the spy sees create the fixed name again after its removal.
+//
+//nolint:paralleltest // it holds a 50 ms wall-clock bound (createSpy.settled): the spy's callback must record every create the server answered within 50 ms of its flush, which the load of the parallel tests could make it miss.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
-	// Not parallel: it holds a 50 ms wall-clock bound (createSpy.settled): the spy's callback must
-	// record every create the server answered within 50 ms of its flush, which the load of the
-	// parallel tests could make it miss.
 	t.Run("control: the fixed mode's rebuild", func(t *testing.T) {
 		r := newDurableRig(t, consumernames.ModeFixed)
 		spy, spyConn := spyOnCreates(t, r.uri)
@@ -234,7 +233,7 @@ func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
 		}
 		_ = msg.Ack()
 	})
-	record, _, err := r.client.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
@@ -282,7 +281,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	if info, err := durableInfo(ctx, r.client, r.durable); err != nil || info.Name != current {
 		t.Fatalf("durableInfo (/healthz's read) read %v, %v; want %s", info, err, current)
 	}
-	if err := durableProbe(ctx, r.client, r.durable, nil); err != nil {
+	if err := durableProbe(ctx, r.client, r.durable); err != nil {
 		t.Fatalf("the probe of the bound current = %v, want nil", err)
 	}
 	if err := awaitDurableBound(ctx, clock.Real(), r.client, r.durable, 25*time.Millisecond, 5*time.Second); err != nil {

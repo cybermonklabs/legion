@@ -54,7 +54,8 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 // target gives, with nothing kept or handed off, since a message kept for the role would reach
 // another session at a later time. sender is who the request speaks for, which decides how much
 // of a copy the stream or the kept lane already held the answer may carry
-// (handOffOrKeepRoleSend, keepRoleSend).
+// (handOffOrKeepRoleSend, keepRoleSend). The send route writes the send's role-send line before it
+// calls this.
 func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) {
 	if request.ConnectedOnly {
 		refuseConnectedRoleMiss(w, record, item.Role)
@@ -76,7 +77,8 @@ func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps,
 
 // resolveMarkedKeepSend checks the leaders when the session read did not find a marked keep
 // send's target live. It returns the resolution and true if the target still holds the role and
-// is live, so the ordinary send can go on. Otherwise it answers the request and returns false.
+// is live, so the ordinary send can go on, carrying the holder epoch of the claim that resolution
+// read (item.HolderEpoch). Otherwise it answers the request and returns false.
 func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep) (roles.Resolution, bool) {
 	result, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
 	if err != nil {
@@ -86,6 +88,7 @@ func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listen
 	targetHoldsRole := result.Holder == target
 	switch {
 	case targetHoldsRole && result.State == roles.Live:
+		item.HolderEpoch = envelopeHolderEpoch(result.HolderEpoch)
 		return result, true
 	case request.ConnectedOnly && targetHoldsRole:
 		refuseConnectedRoleStopped(w, record, item.Role)
@@ -285,7 +288,9 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // keepRoleSend keeps item, a send marked with its role whose target no longer holds the role or
 // is not live, for the role's next live holder, with the keep the publish route's role
 // send takes (keepForNextHolder), which also hands the role's kept lane to whoever holds the role
-// now: a live holder that took the role while the send was on its way receives it at once. It
+// now: a live holder that took the role while the send was on its way receives it at once. The
+// copy carries no holder_epoch (storeKeptRoleCopy): the walk's forward of it carries the epoch of
+// the claim the walk reads. It
 // answers the 202 listenerwire.KeptSendResponse with the copy the lane holds, which the record's
 // line names too, as the publish route's kept answer does (roleSend.kept): whole for its own
 // sender, and for anyone else the key-taken answer or the envelope this send built
@@ -306,10 +311,9 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // that failed costs the sender one, since the wake stands (senderCharge.keepFailed), one made
 // while the listener has no NATS connection for the whole of the keep's window among them: its
 // publish waits for a reconnect and sends nothing, and it is the bus-unavailable 503 with
-// Retry-After: 1. Once keepsNothing passes, keepForRequest marks that the request reached its
-// producer's publish and observes the keep's JetStream publish under the request's operation.
+// Retry-After: 1.
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	kept, err := keepForRequest(*d.delivery, item.Role, *item, keep, record, sender)
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)

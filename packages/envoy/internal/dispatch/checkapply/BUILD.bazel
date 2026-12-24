@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "checkapply",
+    srcs = ["checkapply.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/checkapply",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/refs",
+    ],
+)
+
+go_test(
+    name = "checkapply_test",
+    srcs = ["checkapply_test.go"],
+    embed = [":checkapply"],
+)

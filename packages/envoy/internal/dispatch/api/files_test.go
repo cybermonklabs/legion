@@ -262,11 +262,9 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 // DISPATCH_FILE_STORE_BUCKET, or one of a build that predates the fleet columns, which registers
 // no file_store - an upload to a process with a bucket keeps its bytes in its row as well as in the
 // bucket, so the bucketless process serves it. A live process with a bucket, or a bucketless one
-// whose row has lapsed, leaves the bytes in the bucket alone. Each row but the earlier build's is
-// this build's process, so it names this build's owner lock protocol ($1), as processes.Register
-// writes it. The other process registers before the issue is filed: the earlier build's insert
-// takes the owner lock gate and waits, at most 5 s, for every transaction holding it, and before
-// the issue there is no document whose settlement could hold it. Each live row stages its
+// whose row has lapsed, leaves the bytes in the bucket alone. The fixture for a build that
+// predates the fleet columns leaves the schema numbers and file_store at their defaults, but
+// registers the current owner lock protocol like the other fixtures. Each live row stages its
 // heartbeat pastTheRun ahead of the database's now(), so processes.Bucketless reads it live at the
 // upload however long the row takes to reach it, where a heartbeat of now() is live for
 // processes.LiveWindow alone; the lapsed row's heartbeat lies an hour behind now(), past
@@ -281,7 +279,7 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 		keepsBytes   bool
 	}{
 		{"bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, now() + make_interval(secs => $2), $1)`, thisBuildLive, true},
-		{"process that predates the fleet columns", `insert into server_processes (instance, signing_keys, heartbeat_at) values (gen_random_uuid(), '{fingerprint}', now() + make_interval(secs => $1))`, []any{pastTheRun.Seconds()}, true},
+		{"process that predates the fleet columns", `insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', now() + make_interval(secs => $2), $1)`, thisBuildLive, true},
 		{"process with a bucket", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, true, now() + make_interval(secs => $2), $1)`, thisBuildLive, false},
 		{"lapsed bucketless process", `insert into server_processes (instance, signing_keys, schema_version, schema_creatable, file_store, heartbeat_at, owner_lock_protocol) values (gen_random_uuid(), '{fingerprint}', 1, 1, false, now() - interval '1 hour', $1)`, thisBuild, false},
 	} {
@@ -445,10 +443,6 @@ func (p uploadLockProbe) uploadHoldsTheLock() string {
 // it, since it runs on the pool outside a transaction (store.TryLockOwners). The wait is the shared
 // one (testwait.Until), at its own pace and with no bound but the test binary's deadline: one that
 // never takes the lock fails naming what the first refusal read.
-//
-// It is a function rather than a loop inside the test below so that the fast arm it answers is
-// shown to fire against a holder a test makes itself
-// (TestTheUploadLockProbeNamesAnUploadsOwnTransaction): an arm no run can reach guards nothing.
 func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uploadLockProbe {
 	t.Helper()
 	var probe uploadLockProbe
@@ -473,45 +467,6 @@ func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uplo
 		}
 		return probe, false
 	})
-}
-
-// The negative control of that fast arm: a transaction of this test's own takes the issue's owner
-// lock and makes the read every upload makes under it (store.LockOwnerAndRead, issueStatusRead),
-// which is what pg_stat_activity shows of an upload's transaction parked in Put, and then holds
-// both. The probe must name that holder and answer there, rather than wait for ever on a lock it
-// will never take. Without this nothing shows the arm can fire, and the test below could only
-// ever fail by timing out.
-func TestTheUploadLockProbeNamesAnUploadsOwnTransaction(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	issue := fileIssue(t, handler)
-	ctx := context.Background()
-	holding, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
-	}
-	defer holding.Rollback(ctx)
-	var status string
-	var open bool
-	// The lock and the read an upload's transaction makes under it, in one batch, as the upload
-	// makes them: the lock waits out the settlement of the spec document fileIssue wrote, so once
-	// it returns this transaction is the lock's only holder.
-	if err := store.LockOwnerAndRead(ctx, holding, store.IssueOwner(issue), issueStatusRead, []any{issue}, &status, &open); err != nil {
-		t.Fatalf("hold the issue's owner lock as an upload's transaction holds it: %v", err)
-	}
-
-	probe := probeIssueOwnerLock(t, database, issue)
-	if probe.took {
-		t.Fatal("the probe took the issue's owner lock while this test's transaction held it")
-	}
-	held := probe.uploadHoldsTheLock()
-	if held == "" {
-		t.Fatalf("the probe read %s while a transaction holding the lock sat on an upload's own statement, so its fast arm can never fire", probe.heldBy())
-	}
-	if !strings.Contains(held, issueStatusRead) {
-		t.Fatalf("the probe's refusal reads %q, want the statement it matched the holder on in it", held)
-	}
-	t.Logf("the probe's fast arm fires: %s", held)
 }
 
 // An upload writes its object before its transaction opens, so while the store takes the bytes

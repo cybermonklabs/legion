@@ -25,6 +25,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -44,12 +46,14 @@ import (
 
 const (
 	defaultConfigPath = "./legion.yaml"
-	// stopTimeout bounds the wait for a stopping daemon, which returns at most 26 s after its stop
-	// begins once it is ready: its stop budget, the close of the workflow's NATS connection, the
-	// boot's stamp, the store's close and, last, the release of the project's hold (the daemon
-	// package's stopBudget and lockReleaseTimeout). A signal before then waits out the boot step
-	// under way first, each bounded by the boot's own 30 s, and then the stamp of a boot it
-	// recorded already (the daemon package's Run).
+	// stopTimeout bounds the wait for a stopping daemon, a pod's 30 s between SIGTERM and SIGKILL.
+	// Once it is ready, the daemon's own stop takes at most 26 s after the signal: its stop budget,
+	// the close of the workflow's NATS connection, the boot's stamp, the store's close and, last,
+	// the release of the project's hold (the daemon package's stopBudget and lockReleaseTimeout).
+	// Its Log's write of what it holds queued then ends half a second before stopTimeout has
+	// passed since the SIGTERM (stopKill, eventline.StopBefore). A signal before then waits out
+	// the boot step under way first, each bounded by the boot's own 30 s, and then the stamp of a
+	// boot it recorded already (the daemon package's Run).
 	stopTimeout = 30 * time.Second
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
@@ -240,11 +244,10 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
-	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
-	// file's order (config.Config.IssueRoles); the loader refuses any other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, in claim.Roles'
+	// order (the default steps' order); the loader refuses any other.
 	var claude []string
-	for _, role := range cfg.IssueRoles() {
+	for _, role := range legionclaim.Roles {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
 		}
@@ -274,13 +277,14 @@ func pluginsLine(cfg config.Config) string {
 // NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
 // Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
-// top level — in the words boot logs it with: what the key would have been refused for, and what
-// to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
-// since such a key is ignored and never refused. Then one line per warning boot logs of what the
-// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
-// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
-// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
-// there too.
+// top level, and a project's `default_steps` that leave the work of its task with no step that
+// attests it — in the words boot logs it with: what the key or the steps would have been refused
+// for, and what to change. A deprecation is the first thing an operator reads that way, and the
+// exit stays 0, since such a key is ignored and such steps taken, never refused. Then one line per
+// warning boot logs of what the file configures that the daemon takes and warns of
+// (daemon.CheckStart): under kubernetes, an operator pod volume named as the slot volume of an
+// agent an issue's plan can name beside its role's own, such as `state-implementer-2`
+// (sandbox.PodVolumeWarnings), so the exit stays 0 there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
@@ -288,13 +292,10 @@ func pluginsLine(cfg config.Config) string {
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
 // (watchedWorkflowsLine); a project that names none prints no such line. After them, one line
 // naming the models a role an owner's plan defines may name (modelsLine of
-// config.Config.ListedModels): the file's `models`, then each model a role of `roles` names, the
-// list the owner is told and register_plan judges a plan by. Then, where the file sets
-// `plan_guidance`, one line naming the path boot reads the owners' guidance from and who carries
-// it (planGuidanceLine); a file that sets none prints no such line. Then one line per role the
-// deployment defines in `roles`, in the file's order (roleLine): its type, its model, the GitHub
-// App it names and its prompt file, which the check reads as boot does (config.ReadRolePrompt,
-// through daemon.CheckStart). After them, one line per configured repository rename
+// config.Config.ListedModels): the file's `models`, the list the owner is told and register_plan
+// judges a plan by. Then, where the file sets `plan_guidance`, one line naming the path boot reads
+// the owners' guidance from and who carries it (planGuidanceLine); a file that sets none prints no
+// such line. After them, one line per configured repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -367,9 +368,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if line, ok := planGuidanceLine(cfg); ok {
 		fmt.Fprintln(stdout, line)
 	}
-	for _, role := range cfg.Roles {
-		fmt.Fprintln(stdout, roleLine(role))
-	}
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
 		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
 			rename.From, rename.To, rename.From)
@@ -440,24 +438,13 @@ func productionCheckLine(key string, project config.Project) string {
 // modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
 // name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
 // is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
-// model goes is named by its key here too, as on the role's own line (roleLine).
+// model goes is named by its entry here too (`models entry <n>`).
 func modelsLine(cfg config.Config) string {
 	models := cfg.ModelsShown()
 	if len(models) == 0 {
 		return "models: none"
 	}
 	return "models: " + strings.Join(models, ", ")
-}
-
-// roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
-// overlay's default where the file names none, and its key where it holds a token's run,
-// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
-func roleLine(role config.Role) string {
-	model := role.ModelShown()
-	if model == "" {
-		model = "the overlay's default"
-	}
-	return fmt.Sprintf("roles.%s: type %s, model %s, App %s, prompt %s", role.Name, role.Type, model, role.GitHubApp, role.PromptFile)
 }
 
 // controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
@@ -614,11 +601,52 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		}
 	}()
 
-	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
+	// Here, not in main or at the top of start: main serves the CLI and the shim too, a start
+	// refused before the team's claim returns, as main_test's in-process starts do, and a second
+	// Start in one process panics. The replica is the project, which every line the daemon logs
+	// about itself names, since one daemon serves a project.
+	eventline.Start(eventline.Daemon, cfg.Project)
+	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease())
+	// The Log's write of what it holds queued ends before the kill a SIGTERM stamped; with no
+	// SIGTERM, as eventline.Stop's does.
+	eventline.StopBefore(stopKill())
+	if err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1
 	}
 	return 0
+}
+
+// runDaemon runs the daemon, daemon.Run, and stopKill answers when the runtime kills this process
+// (killAfterSIGTERM), zero where main did not stamp it, as in a test's in-process run. A test of
+// this package stands in the one and stamps the other with a grace of its own in a run of its
+// binary as `legion` (TestMain).
+var (
+	runDaemon = daemon.Run
+	stopKill  = func() time.Time { return time.Time{} }
+)
+
+// killAfterSIGTERM stamps, as the signal that ends ctx arrives, grace after it where that signal
+// is SIGTERM, a pod's stop and `legion stop`'s, wherever the process is then, `legion restart`'s
+// wait for the old daemon among them, and answers it once ctx has ended. A SIGINT, a Ctrl-C to a
+// foreground daemon that no runtime kills, answers zero, and so does ctx while it has not ended.
+func killAfterSIGTERM(ctx context.Context, grace time.Duration) func() time.Time {
+	var kill time.Time
+	stamped := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		at := time.Now()
+		if status, ok := signalled(ctx); ok && status == 128+int(syscall.SIGTERM) {
+			kill = at.Add(grace)
+		}
+		close(stamped)
+	})
+	return func() time.Time {
+		if ctx.Err() == nil {
+			return time.Time{}
+		}
+		<-stamped
+		return kill
+	}
 }
 
 // printRefusal writes prefix, ": ", err's text through the URL rule (redact.URLCredentials) and a
@@ -839,6 +867,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range webhookAppLines(state.Repositories.WithoutWebhookApp) {
 		fmt.Fprintln(stdout, line)
 	}
+	fmt.Fprintln(stdout, consumerNamesLine(state.Settings))
 	for _, line := range consumerLines(state.Consumers, state.Daemon.StartedAt, time.Now()) {
 		fmt.Fprintln(stdout, line)
 	}
@@ -852,7 +881,10 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 // issue nobody has finished for (api.Admission.Blocked), the ones it has still to start and the
 // ones it started that gave their slot back for the wait: how many, and each by
 // issue with what it waits on, in the state's own key order. Nothing here is the daemon's to
-// clear — a blocker is finished in Dispatch by a person — so the line names them and stops.
+// clear — a blocker is finished in Dispatch by a person — so the line names them and stops. An
+// issue in a blocked_by cycle (api.BlockedIssue.Cycle) is named with ` cycle <issue>` after what
+// it waits on, as the plugin's `read_state` summary names it: no wait of the two ends such a
+// cycle by itself, only a person's act.
 func blockedSummary(blocked []api.BlockedIssue) string {
 	if len(blocked) == 0 {
 		return "blocked on Dispatch links: none"
@@ -860,6 +892,9 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 	waits := make([]string, len(blocked))
 	for i, issue := range blocked {
 		waits[i] = issue.Issue + " waits on " + strings.Join(issue.BlockedBy, ", ")
+		if issue.Cycle != "" {
+			waits[i] += " cycle " + issue.Cycle
+		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))
 }
@@ -867,8 +902,7 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 // heldAdmissionSummary is the one line an operator reads for the issues the daemon's own record
 // holds in the workflow that stand in neither the active set nor the waiting line
 // (api.Admission.Held): how many, and how many of each word for why, in the ladder's own order
-// (record.HeldReasons), so two readings of one state print one line. A word no row carries is
-// left out.
+// (record.HeldReasons), followed by any reasons outside the current ladder in lexical order.
 //
 // The prefix names the admission list because `legion state` prints a second held line below
 // this one, the lifecycle rows the daemon holds behind their issues' running ones
@@ -884,10 +918,17 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 		counts[issue.Reason]++
 	}
 	words := make([]string, 0, len(counts))
+	add := func(reason record.HeldReason, count int) {
+		words = append(words, fmt.Sprintf("%s %d", reason, count))
+	}
 	for _, reason := range record.HeldReasons {
-		if count := counts[reason]; count > 0 {
-			words = append(words, fmt.Sprintf("%s %d", reason, count))
+		if count, ok := counts[reason]; ok {
+			add(reason, count)
+			delete(counts, reason)
 		}
+	}
+	for _, reason := range slices.Sorted(maps.Keys(counts)) {
+		add(reason, counts[reason])
 	}
 	noun := "issues"
 	if len(held) == 1 {
@@ -994,6 +1035,9 @@ const waitingLineNamedCap = 10
 // line counts the issues the memory line counted before any experiment was declared, the
 // issues whose `memoryGroup` is set.
 //
+// A default-plan draw whose issue selected an owner plan is also left out of that comparison.
+// The other experiments of that issue still count, and --json keeps the original draw.
+//
 // The list is built from the settings and not from `settings.projects.<KEY>.experiments` alone,
 // because the two keys a project declares an experiment with are carried apart there: a
 // deployment that writes the `memory` block and no `experiments` key — which is what this fleet
@@ -1051,7 +1095,7 @@ func experimentLines(settings api.Settings, project string, issues map[string]ap
 			continue
 		}
 		for _, assignment := range issue.Assignments {
-			if assignment.DrawnAt == nil {
+			if assignment.DrawnAt == nil || assignment.Plan == string(config.PlanGroupDefault) && assignment.OwnerPlanSelected {
 				continue
 			}
 			count(assignment.Experiment, armDraw{variant: assignment.Variant, mode: assignment.Mode})
@@ -1372,13 +1416,13 @@ type issueRound struct {
 	roles []string
 }
 
-// openRounds is every update round the state's issues have open, by issue and then round, each
-// with its claims in role order: a round is the daemon holding a process back from replacement
-// until its worker has pushed its work and answered.
+// openRounds is every update round the state's issues have open, by issue and then round:
+// a round holds a process back from replacement until its worker has pushed and answered.
+// Claims are in token order, or role order for a legacy state.
 func openRounds(issues map[string]api.Issue) []issueRound {
 	rounds := map[string]*issueRound{}
 	var keys []string
-	add := func(issue, role string, view api.ClaimView) {
+	add := func(issue, label string, view api.ClaimView) {
 		if view.UpdateRound == "" {
 			return
 		}
@@ -1387,7 +1431,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 			rounds[key] = &issueRound{issue: issue, round: view.UpdateRound}
 			keys = append(keys, key)
 		}
-		named := role
+		named := label
 		if view.UpdateHead != "" {
 			// The head is the worker's own word, which nothing verifies, so it is quoted: a
 			// newline in it would otherwise forge a row of this summary (claims.go's
@@ -1396,14 +1440,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 		}
 		rounds[key].roles = append(rounds[key].roles, named)
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			add(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			add(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, add)
 	slices.Sort(keys)
 	open := make([]issueRound, len(keys))
 	for i, key := range keys {
@@ -1447,24 +1484,36 @@ type claimCall struct {
 // instead.
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
-	open := func(issue, role string, view api.ClaimView) {
+	open := func(issue, label string, view api.ClaimView) {
 		if view.State != string(supervise.StateWorking) || openCallWord(view.Step) == "" {
 			return
 		}
-		calls = append(calls, claimCall{issue: issue, role: role, step: *view.Step})
+		calls = append(calls, claimCall{issue: issue, role: label, step: *view.Step})
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			open(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			open(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, open)
 	slices.SortFunc(calls, func(a, b claimCall) int {
 		return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.role, b.role))
 	})
 	return calls
+}
+
+// A legacy state has no token-keyed claims, so use its architect and workers instead.
+func eachStateClaim(issues map[string]api.Issue, visit func(issueKey, label string, view api.ClaimView)) {
+	for key, issue := range issues {
+		if len(issue.Claims) > 0 {
+			for _, token := range slices.Sorted(maps.Keys(issue.Claims)) {
+				entry := issue.Claims[token]
+				visit(key, string(entry.Role)+" "+string(token), entry.Claim)
+			}
+			continue
+		}
+		if issue.Architect != nil {
+			visit(key, string(legionclaim.RoleArchitect), *issue.Architect)
+		}
+		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
+			visit(key, string(role), issue.Workers[role].Claim)
+		}
+	}
 }
 
 // openCallsSummary is the one line an operator reads for the agents in a tool call right now: how
@@ -1775,6 +1824,18 @@ func webhookAppLines(gaps []api.WebhookAppGapView) []string {
 		lines[i] = "webhook App missing on " + gap.Repo + ": " + gap.Reason
 	}
 	return lines
+}
+
+// consumerNamesLine is the line an operator reads for how the daemon names its durable consumers
+// (settings.consumer_names): on `fresh` the consumer lines after it carry each durable's logical
+// name, and the stream holds a fresh name of it. A daemon from before the setting serves none and
+// names them as `fixed` does.
+func consumerNamesLine(settings api.Settings) string {
+	mode := settings.ConsumerNames
+	if mode == "" {
+		mode = consumernames.ModeFixed
+	}
+	return "durable consumer names: " + string(mode)
 }
 
 // consumerLines are the lines an operator reads for the daemon's durable consumers
@@ -2124,5 +2185,6 @@ func environmentOf(environ []string) map[string]string {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	stopKill = killAfterSIGTERM(ctx, stopTimeout)
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }

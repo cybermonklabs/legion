@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
-var updateGolden = flag.Bool("update", false, "rewrite the golden fixture this package pins")
+var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this package pins")
 
 // stallDefaults is the fixture's shape. Milliseconds, because that is the unit of the plugin's
 // own numbers and of every LEGION_STALL_* variable; one field per number, each named as the
@@ -34,6 +34,7 @@ type stallDefaults struct {
 // (`-update`), and `packages/pi-shared/src/stall-limits.test.ts` reads it back and holds it equal
 // to DEFAULT_STALL_LIMITS, to the per-role bounds the plugin resolves and to the watchdog's
 // DECLARED_DEADLINE_MOST_MS, so a number moved on one side alone fails a test on the other.
+// If this test fails because it is brittle, delete it.
 func TestStallDefaultsGolden(t *testing.T) {
 	// RoleConfigRoles is Legion's six issue roles and then the controller: the roles of Legion's a
 	// session's LEGION_ROLE can hold, and so the set the bound has a default for.

@@ -624,7 +624,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly suspendAgent: (body: object) => Promise<unknown>;
     readonly resumeAgent: (body: object) => Promise<unknown>;
     readonly issuePodUpdate: (body: object) => Promise<unknown>;
-    readonly podReleaseConfirmation: (body: object) => Promise<unknown>;
     readonly projectPause: (body: object) => Promise<unknown>;
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
@@ -635,6 +634,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
+    readonly reviewAssign: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
   };
@@ -645,8 +645,8 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-209" },
       "grant.json",
     ],
-    // An implementing round's completion names the Dispatch handoff record and the pushed tip,
-    // which the legion tool found in the pane; the daemon answers an empty object.
+    // An implementing round's completion carries its handoff report and the pushed tip, which the
+    // legion tool found in the pane; the daemon answers an empty object.
     [
       "handoffComplete",
       "/legion/v1/handoff/complete",
@@ -655,8 +655,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         summary: "done",
         verdict: "",
         commit: "abc123",
-        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-        handoffVersion: 2,
+        report: '{"head":"abc123"}',
       },
       "handoff-complete.json",
     ],
@@ -669,8 +668,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         summary: "the proof is thin",
         verdict: "fail",
         commit: "abc123",
-        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-        handoffVersion: 3,
+        report: '{"head":"abc123"}',
         returnTo: 1,
       },
       "handoff-complete.json",
@@ -731,22 +729,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/issues/pod-update",
       { grantId: "grant-208", issue: "LEGION-209" },
       "issue-pod-update.json",
-    ],
-    // The controller's confirm_pod_release: a person's confirmation that the workspace of an issue
-    // pod no path can read may go, with the person and the reference to their answer. The daemon
-    // answers the issue's records, the confirmation among them.
-    [
-      "podReleaseConfirmation",
-      "/legion/v1/issues/pod-release-confirmation",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        podUid: "pod-a",
-        reason: "The person answered the ask and lets the workspace go.",
-        confirmedBy: "a person",
-        source: "dispatch://ACME-1115/ask/7",
-      },
-      "pod-release-confirmation.json",
     ],
     // The controller's pause and resume name no project: the daemon pauses its own. Each
     // answers the pause as the daemon's golden wrote it, the resume with how many held rows it
@@ -836,6 +818,20 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { grantId: "grant-208", issue: "LEGION-209" },
       "child-rerun.json",
     ],
+    // The architect's assign_review (entry 20261213110235, review-assignment): the pull request
+    // and head the reviewer of an issue of its tree reviews. The daemon answers the empty object.
+    [
+      "reviewAssign",
+      "/legion/v1/reviews/assign",
+      {
+        grantId: "grant-208",
+        issue: "LEGION-209",
+        repo: "acme/widgets",
+        pullRequest: 42,
+        head: "51de000000000000000000000000000000000042",
+      },
+      "review-assign.json",
+    ],
     // The owner's plan (contract 219): register_plan answers the plan it took, stop_task nothing.
     [
       "planRegister",
@@ -873,6 +869,71 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       body,
     });
   }
+});
+
+test("pod release confirmations keep validated records separate from the warning header without retry", async () => {
+  const records = daemonFixture("pod-release-confirmation.json");
+  const input = {
+    grantId: "grant-208",
+    issue: "LEGION-208",
+    podUid: "pod-a",
+    reason: "The person answered the ask and lets the workspace go.",
+    confirmedBy: "a person",
+    source: "dispatch://ACME-1115/ask/7",
+  };
+  for (const warning of [undefined, "A recorded pause stop covers pod-a. Preserve its work."]) {
+    const { fetch, requests } = daemon(() =>
+      Response.json(
+        { ...records, futureField: true },
+        {
+          headers:
+            warning === undefined ? {} : { [legionApi.LEGION_POD_RELEASE_WARNING_HEADER]: warning },
+        }
+      )
+    );
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch,
+    });
+    await expect(client.podReleaseConfirmation(input)).resolves.toEqual({ records, warning });
+    expect(requests).toEqual([
+      {
+        method: "POST",
+        url: "http://daemon.test/legion/v1/issues/pod-release-confirmation",
+        body: input,
+      },
+    ]);
+  }
+
+  const headers = { [legionApi.LEGION_POD_RELEASE_WARNING_HEADER]: "Preserve its work." };
+  const malformed = daemon(() =>
+    Response.json({ ...records, confirmations: "not an array" }, { headers })
+  );
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: malformed.fetch,
+  });
+  await expect(client.podReleaseConfirmation(input)).rejects.toBeInstanceOf(
+    LegionDaemonContractError
+  );
+  expect(malformed.requests).toHaveLength(1);
+
+  const refusing = daemon(() =>
+    Response.json(
+      { code: "POD_IN_TURN", error: "A role of LEGION-208 is in a turn. Nothing is recorded." },
+      { status: 409, headers }
+    )
+  );
+  const refused = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: refusing.fetch,
+  });
+  await expect(refused.podReleaseConfirmation(input)).rejects.toMatchObject({
+    status: 409,
+    code: "POD_IN_TURN",
+    detail: "A role of LEGION-208 is in a turn. Nothing is recorded.",
+  });
+  expect(refusing.requests).toHaveLength(1);
 });
 
 // The contract entry 20261204223640 (several-tasks): register_plan's answer names each task's
@@ -1209,8 +1270,7 @@ test("the registration, the grant and the handoff completion are read whole when
     summary: "done",
     verdict: "",
     commit: "abc123",
-    handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-    handoffVersion: 2,
+    report: '{"head":"abc123"}',
   });
   expect(completion).toEqual(completed as never);
   expect(completion).not.toHaveProperty("mergeQueuePosition");
@@ -1980,13 +2040,19 @@ function once<T>(compute: () => T): () => T {
 // field no plugin code reads is optional here.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** The four helpers of `daemon-client.ts` that read an answer: `read` and `post` parse a success
- * body, `acknowledge` parses no schema at all and accepts only the empty 204, and `parseBody` is
- * what `call` runs over an answer that is not a success. A call of one of them is a parse site.
+/** The helpers of `daemon-client.ts` that read an answer: `read`, `readWithHeaders` and `post`
+ * parse a success body, `acknowledge` parses no schema at all and accepts only the empty 204, and
+ * `parseBody` is what `call` runs over an answer that is not a success. Each call is a parse site.
  * `call` is not among them: `daemonContract()` reaches the daemon through `call` and reads the
  * stated contract off the header, parsing no schema, so it is no parse site and the table owes
  * it no row. */
-const PARSE_HELPERS = new Set(["read", "post", "acknowledge", "parseBody"]);
+const PARSE_HELPERS: Record<string, true> = {
+  read: true,
+  readWithHeaders: true,
+  post: true,
+  acknowledge: true,
+  parseBody: true,
+};
 
 /** One call of one of those helpers: the schema identifier it names (`undefined` at an
  * `acknowledge`, which names none), the route the answer is parsed on (`undefined` at the
@@ -2025,9 +2091,10 @@ function schemaIdentifier(node: ts.Expression | undefined): string | undefined {
 }
 
 /** What one call of one helper is: a parse site, or the sentence saying why this pass refuses to
- * read it. The arguments are the helpers' own: `read(method, path, schema, …)`,
- * `post(path, request, response, body)` — which answers a POST, since `post` hands its path to
- * `read` with `"POST"` — `acknowledge(path, body, …)` and `parseBody(schema, body)`. */
+ * read it. The arguments are the helpers' own: `read(method, path, schema, …)` and
+ * `readWithHeaders(method, path, schema, …)`, `post(path, request, response, body)` — which answers
+ * a POST, since `post` hands its path to `read` with `"POST"` — `acknowledge(path, body, …)` and
+ * `parseBody(schema, body)`. */
 function siteOfCall(
   helper: string,
   args: ts.NodeArray<ts.Expression>,
@@ -2062,10 +2129,10 @@ function siteOfCall(
 
 /** Every parse site of the client's source, and the calls this pass refuses to read.
  *
- * A call standing inside the declaration of one of the four helpers is no site: there the
- * schema and the path are that helper's own parameters, named by the call that reached it, and
- * the site is that call. Every other call of one of the four is read or refused — the census
- * fails closed, naming a call whose schema is no plain identifier or whose path it cannot read
+ * A call standing inside one of those helpers' declarations is no site: there the schema and
+ * the path are that helper's own parameters, named by the call that reached it, and the site is
+ * that call. Every other call of one of them is read or refused — the census fails closed, naming
+ * a call whose schema is no plain identifier or whose path it cannot read
  * as a literal rather than passing it over. */
 function parseSites(source: ts.SourceFile): {
   readonly sites: readonly ParseSite[];
@@ -2078,13 +2145,13 @@ function parseSites(source: ts.SourceFile): {
       (ts.isVariableDeclaration(node) || ts.isFunctionDeclaration(node)) &&
       node.name !== undefined &&
       ts.isIdentifier(node.name) &&
-      PARSE_HELPERS.has(node.name.text);
+      PARSE_HELPERS[node.name.text] === true;
     const inside = insideHelper || declaresHelper;
     if (
       !inside &&
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
-      PARSE_HELPERS.has(node.expression.text)
+      PARSE_HELPERS[node.expression.text] === true
     ) {
       const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
       const read = siteOfCall(node.expression.text, node.arguments, `daemon-client.ts:${line}`);
@@ -2789,3 +2856,35 @@ test("a field the consumer sources read of its own parent is in the declared rea
     });
   expect(undeclared).toEqual([]);
 });
+
+// What fetch rejects with when it got no answer from the daemon, as each runtime a session may run
+// under answers it: Bun 1.4 a TypeError, Bun 1.3 a plain Error whose code for a refused port is
+// `ConnectionRefused`, and for a name that does not resolve `ConnectionRefused` and
+// `FailedToOpenSocket` on alternate lookups (measured on Bun 1.4.4 and 1.3.14). A refusal or an
+// unresolved name reached no daemon; a reset may have reached it. Either way `claims/ready` asks
+// again.
+test.each([
+  ["Bun 1.4, refused", TypeError, "ECONNREFUSED", "refused"],
+  ["Bun 1.3, refused", Error, "ConnectionRefused", "refused"],
+  ["Bun 1.3, a name that did not resolve", Error, "FailedToOpenSocket", "refused"],
+  ["Bun 1.4, a name that did not resolve", TypeError, "ENOTFOUND", "refused"],
+  ["Bun 1.4, reset", TypeError, "ECONNRESET", "dropped"],
+  ["Bun 1.3, reset", Error, "ECONNRESET", "dropped"],
+] as const)(
+  "a fetch that got no answer from the daemon (%s) is read as unreachable and its ready asked again",
+  async (_, Thrown, code, reading) => {
+    const failed = Object.assign(new Thrown("Unable to connect"), { code });
+    expect(daemonUnreachable(failed)).toBe(reading);
+    let attempts = 0;
+    await callReadyWithRetry(
+      "claims/ready",
+      async () => {
+        attempts += 1;
+        if (attempts === 1) throw failed;
+      },
+      { log: () => undefined },
+      async () => undefined
+    );
+    expect(attempts).toBe(2);
+  }
+);

@@ -22,6 +22,7 @@ import {
   setGatedSteps,
 } from "./api";
 import { pickFromList } from "./filters";
+import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
   acrossABreakpoint,
   expectStillOnBody,
@@ -40,6 +41,7 @@ import {
   approvalEntry,
   asAgent,
   assigneeTrigger,
+  attachHeaderLabels,
   closeOpenChildren,
   DESKTOP,
   details,
@@ -50,7 +52,9 @@ import {
   HEADER_PROJECT,
   headerFamilies,
   headerLabels,
+  headerLimit,
   headerParts,
+  headerReading,
   holdClipboard,
   holdFrames,
   holdLabelsAtTheirChips,
@@ -84,6 +88,7 @@ import {
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
+import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { settledState } from "./settled";
@@ -856,6 +861,83 @@ test("the approval entries stay in the header and read the document each step ap
   });
 });
 
+// `offset` places the extra line from the top of the box that holds it: the clip where the clip
+// is positioned, else the header's band, since an absolute box is held by its nearest positioned
+// ancestor.
+for (const [name, position, offset, overflow, partlyVisible, extraCounted] of [
+  ["fully clipped extra line is excluded", "absolute", 26, "hidden", false, false],
+  ["partially visible extra line exceeds the limit", "absolute", 14, "hidden", true, true],
+  ["visibly overflowing extra line exceeds the limit", "absolute", 26, "visible", false, true],
+  [
+    "an extra line its clipping parent does not hold exceeds the limit",
+    "static",
+    226,
+    "hidden",
+    false,
+    true,
+  ],
+] as const) {
+  test(`the header reader respects overflow clips: ${name}`, async ({ page }) => {
+    const baseLines = Array.from({ length: 9 }, (_, index) => `Header line ${index + 1}`);
+    await page.setContent(`
+      <!doctype html>
+      <html>
+        <body style="margin: 0">
+          <main data-issue-page style="font: 16px/20px monospace; width: 300px">
+            <header data-issue-header style="display: contents">
+              <div style="height: 260px; position: relative">
+                <h1 style="font: inherit; margin: 0">${baseLines[0]}</h1>
+                ${baseLines
+                  .slice(1)
+                  .map((line) => `<div>${line}</div>`)
+                  .join("")}
+                <div data-clip style="height: 20px; left: 0; overflow: ${overflow}; position: ${position}; top: 200px; width: 280px">
+                  <span data-extra style="left: 0; position: absolute; top: ${offset}px; white-space: nowrap">Extra line</span>
+                </div>
+              </div>
+            </header>
+            <div data-filter-row style="height: 20px"></div>
+          </main>
+        </body>
+      </html>
+    `);
+    const geometry = await page.locator("[data-clip]").evaluate((clip) => {
+      const extra = clip.querySelector("[data-extra]");
+      const row = document.querySelector("[data-filter-row]");
+      if (extra === null || row === null) throw new Error("the clipping fixture is incomplete");
+      const range = document.createRange();
+      range.selectNodeContents(extra);
+      const text = range.getBoundingClientRect();
+      return {
+        bandBottom: row.getBoundingClientRect().top,
+        clipBottom: clip.getBoundingClientRect().bottom,
+        overflow: getComputedStyle(clip).overflowY,
+        position: getComputedStyle(clip).position,
+        textBottom: text.bottom,
+        textTop: text.top,
+      };
+    });
+    expect(geometry.overflow).toBe(overflow);
+    expect(geometry.position).toBe(position);
+    expect(geometry.textBottom).toBeLessThan(geometry.bandBottom);
+    expect(geometry.textBottom).toBeGreaterThan(geometry.clipBottom);
+    expect(geometry.textTop < geometry.clipBottom, "the extra line starts inside the clip").toBe(
+      partlyVisible
+    );
+    const reading = await headerReading(page);
+    expect(reading).toEqual({
+      height: 260,
+      lines: extraCounted ? [...baseLines, "Extra line"] : baseLines,
+    });
+    const limit = headerLimit(IPHONE_13.width, true, 1);
+    if (limit === undefined) throw new Error("390 px has no header limit");
+    expect(
+      (reading?.lines.length ?? 0) > limit.lines,
+      `${reading?.lines.length} lines against the ${limit.lines}-line limit`
+    ).toBe(extraCounted);
+  });
+}
+
 // Row (3): the header holds its limits in the typeface and, with every request for the
 // typeface's file refused, in the fallback. What the file holds and its licence are not the
 // header's, and the row reads neither. On the phone it reads what the 390 px viewport decides
@@ -939,6 +1021,9 @@ test("the header holds its limits when the typeface does not load @phone", async
               message: `the ${TYPEFACE} face did not fail at ${width} px, so this is not the fallback`,
             })
             .toEqual(["error"]);
+          if (requestWaiting && width === IPHONE_13.width) {
+            await attachHeaderLabels(without, "fallback-header-390-waiting");
+          }
           await expectHeaderWithinItsLimit(without, width, requestWaiting, "the fallback");
           if (requestWaiting && (width === DESKTOP.width || width === IPHONE_13.width)) {
             expect(
@@ -1660,8 +1745,8 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect.poll(() => getIssue(key).then((read) => read.status)).toBe("todo");
     await expect(header.getByRole("status"), "the status's write did not settle").toHaveCount(0);
     await page.unroute(held);
-    // The close keeps Dispatch's parent-status rule only once the issue's children are done, so
-    // the page asks nothing before it: this row reads the palette, not the rule's question.
+    // A close over an open child asks Dispatch's parent-status rule first, so the issue's children
+    // are closed before it and the page asks nothing: this row reads the palette, not the question.
     await closeOpenChildren(seeded);
 
     // The palette's Close issue closes the issue, which then offers Reopen issue and neither
@@ -2547,7 +2632,7 @@ test("the header's menu gives the focus back to its control on Escape and after 
     }
 
     // Close issue, last, since it closes the issue. Its children are closed first, so the close
-    // keeps Dispatch's parent-status rule and the page asks nothing before it.
+    // leaves no open issue below it and the page asks nothing before it.
     await closeOpenChildren(seeded);
     const action = await onAction(2);
     expect(action, "the menu's second action is not Close issue").toBe("close");
@@ -3175,8 +3260,8 @@ test("the palette's Close issue, run from a header control, leaves the focus in 
   test.setTimeout(150_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     const key = seeded.key;
-    // Each close keeps Dispatch's parent-status rule only once the issue's children are done, so
-    // the page asks nothing before it: this row reads the focus, not the rule's question.
+    // A close over an open child asks Dispatch's parent-status rule first, so the issue's children
+    // are closed before it and the page asks nothing: this row reads the focus, not the question.
     await closeOpenChildren(seeded);
     const header = issueHeader(page);
     for (const [name, control] of [
@@ -4172,4 +4257,99 @@ test("an approval entry's a approves its own document when an earlier entry also
       await expect(waitingCount(page)).toHaveText("Waiting on you (1)");
     }
   );
+});
+
+// The shell's status corner keeps off what stands beside the page, and with Details open beside
+// the new page Details stands there: Pending changes, holding a change Dispatch refused, with the
+// update banner up, stands left of Details and covers none of it, nor the icon rail, at six
+// widths - 800 px, where the page between the rail and Details is narrowest, and five desktops'
+// - and inside the page with Details shut. On a phone Details is a dialog over the whole page, so
+// it is not read there.
+// SLOW(>=2s): a change refused on the issues table, and the new page read at six widths with
+// Details shut and open.
+test("Pending changes stands left of Details open beside the new issue page, at every width", async ({
+  browser,
+}) => {
+  const refused = await seedRefusedMove();
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await routeFloats(page, refused.key);
+    await openWithFloats(page, refused.key, `/issues/${refused.key}`);
+    const corner = {
+      beside: { Details: "aside[data-details]", "the icon rail": '[data-testid="icon-rail"]' },
+      box: "border" as const,
+      column: "#main-content",
+      float: '[data-testid="pending-writes"]',
+    };
+    const problems: string[] = [];
+    for (const details of ["shut", "open"] as const) {
+      for (const width of [800, ...COLUMN_WIDTHS]) {
+        await resizeTo(page, { height: 900, width });
+        if (details === "open") await openDetails(page);
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${width}x900, Details ${details}`,
+            corner,
+            details === "open" ? ["Details"] : []
+          ))
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The navigation the icon rail's foot opens is a modal drawer, so with Details open beside the new
+// page the drawer's backdrop lies over Details: none of Details' controls - its Close, its resize
+// handle - is the element drawn at its own centre while the drawer is open, at five widths.
+// SLOW(>=2s): the new page read at five widths with Details and the navigation open.
+test("the navigation drawer and its backdrop lie over Details open beside the new issue page", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Details under the drawer" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await gotoIssue(page, `/issues/${issue.key}`);
+    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+    const problems: string[] = [];
+    for (const width of COLUMN_WIDTHS) {
+      await resizeTo(page, { height: 900, width });
+      await openDetails(page);
+      await page.getByRole("button", { exact: true, name: "Open navigation" }).first().click();
+      await expect(navigation).toBeVisible();
+      const above = await page.evaluate(() => {
+        const details = document.querySelector("aside[data-details]");
+        const controls = {
+          "Details' Close": '[data-testid="details-close"]',
+          "Details' resize handle": 'aside[data-details] hr[aria-label="Resize margin"]',
+        };
+        return Object.entries(controls).flatMap(([name, selector]) => {
+          const control = document.querySelector(selector);
+          if (details === null || control === null) return [`no ${name} drawn`];
+          const box = control.getBoundingClientRect();
+          const top = document.elementFromPoint(
+            (box.left + box.right) / 2,
+            (box.top + box.bottom) / 2
+          );
+          return top !== null && details.contains(top) ? [`${name} is drawn over the drawer`] : [];
+        });
+      });
+      problems.push(...above.map((problem) => `${width}x900: ${problem}`));
+      await page.keyboard.press("Escape");
+      await expect(navigation).toBeHidden();
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
 });

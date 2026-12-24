@@ -27,7 +27,10 @@ import (
 // bootReads is what boot reads from the configuration, the daemon's environment and the files they
 // name before it writes anything (readBoot).
 type bootReads struct {
-	project, operatorToken, dispatchToken string
+	project, operatorToken string
+	// paneDispatchToken is the bearer every tmux pane presents to Dispatch, dispatch_token_file's:
+	// never the token the daemon trades for its own session, which is its only Dispatch credential.
+	paneDispatchToken string
 	// stateToken is the read-only bearer state_token_file holds, "" when the file names none.
 	stateToken          string
 	secrets             map[string]string
@@ -47,6 +50,10 @@ type bootReads struct {
 	// (launchProbe.warning).
 	warnings []string
 }
+
+// sharedBearerRefusal is readBoot's refusal of a daemon that configures dispatch_url on the shared
+// dispatch_token_file bearer, naming the setting that fixes it.
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
 // variantInstructions is one declared variant's instructions file as boot read it: the experiment
 // and the arm that name it, and the operator's file verbatim. Boot writes one copy per entry
@@ -83,7 +90,7 @@ type rolePrompt struct {
 // its service token's file, else its own nkey seed, else the pane seed, with their refusals), the
 // instructions file, the owners' plan guidance file, every declared variant's instructions file,
 // the file of every hook that reads its words from one (`hooks[].prompt_file`), the configured
-// role prompt files (`roles.<name>.prompt_file` and `role_prompt_files`), the Dispatch bearer's
+// role prompt files (`role_prompt_files`), the Dispatch bearer's
 // file, or under dispatch_token_broker the transition token's file where the configuration names
 // one, and the runtime's own reads (readTmux, readSandbox).
 // hostOMP is whether boot runs the host's Oh My Pi, false only for a test that replaced the
@@ -179,20 +186,8 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 		r.hookPrompts[hook.Name] = words
 	}
-	// The prompt file of every role of `roles`, read and refused as a hook's is
-	// (config.ReadRolePrompt), so a missing, unreadable or empty one refuses boot, `legion config
-	// check` and `legion probe-boot` alike. Boot writes the words it read to the role's copy
+	// Boot writes the words of each prompt file `role_prompt_files` names to the role's copy
 	// (writeInstructionsCopies), which each launch of the role reads.
-	for _, role := range cfg.Roles {
-		words, err := config.ReadRolePrompt(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{
-			name: role.Name, source: role.PromptFile, words: words,
-			read: func() ([]byte, error) { return config.ReadRolePrompt(role) },
-		})
-	}
 	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
 		file := cfg.RolePromptFiles[role]
 		words, err := file.Read(role)
@@ -221,22 +216,27 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.variantInstructions = append(r.variantInstructions, variantInstructions{experiment: experiment.Name, variant: variant, contents: contents})
 		}
 	}
-	// The loader takes dispatch_token_broker only beside dispatch_url, and the transition file only
-	// beside the broker, so the broker reads no bearer file. A launch's Dispatch credential is the
-	// bearer, or under the broker the role's own trade and the shared token
-	// dispatch_token_transition_file holds ("" with no such file), which a launch into a pod built
-	// before the setting carries and the daemon's own calls never present.
+	// Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the
+	// token it trades at the secrets broker, so a daemon that writes Dispatch is on
+	// dispatch_token_broker; this refusal is where a loaded configuration and a test's own struct
+	// meet it (run, `legion config check` and probe-image all read here). The loader takes the
+	// transition file only beside the broker under kubernetes: a launch into a pod built before the
+	// setting carries that shared token, and the daemon's own calls never present it. Under tmux a
+	// pane has no identity to trade, so dispatch_token_file stays the panes' bearer, which the loader
+	// requires there, and the daemon's own calls never present it.
+	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
+		return bootReads{}, errors.New(sharedBearerRefusal)
+	}
 	credential := sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}
 	switch {
 	case cfg.DispatchTokenBroker && cfg.DispatchTokenTransitionFile != "":
 		if credential.Transition, err = config.ReadSecretPointer("dispatch_token_transition_file", cfg.DispatchTokenTransitionFile); err != nil {
 			return bootReads{}, err
 		}
-	case cfg.DispatchURL != "" && !cfg.DispatchTokenBroker:
-		if r.dispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
+	case cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux":
+		if r.paneDispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
 			return bootReads{}, err
 		}
-		credential.Bearer = r.dispatchToken
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
@@ -458,7 +458,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	return r, nil
 }
 
-// roleOverlay is one Oh My Pi settings overlay a role of this deployment names in its
+// roleOverlay is one Oh My Pi settings overlay one of Legion's roles names in its
 // PI_CONFIG_FILES after the operator's own: the key the operator wrote it under with its path
 // (KeyFile), and who reads it, as a refusal of the file names the two (`<key> names <path>,
 // which <reader>: <why>`).
@@ -475,7 +475,7 @@ type roleOverlay struct {
 // in the experiments'.
 func roleOverlays(cfg config.Config) []roleOverlay {
 	var overlays []roleOverlay
-	for _, role := range cfg.OverlayRoles() {
+	for _, role := range config.RoleConfigRoles {
 		for _, file := range cfg.RoleConfigFiles[role] {
 			overlays = append(overlays, roleOverlay{
 				KeyFile: config.KeyFile{Setting: "role_config_files." + string(role), Path: file},

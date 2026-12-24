@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,7 +41,7 @@ const searchAtCutQuery = "wibbleflorp"
 // (textversions.FillToHorizon): every event committed before the call has its rows after it.
 func fillTextVersions(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 }
@@ -453,7 +454,10 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	const project = "ASVI"
 	const reservedNearest, reservedPast = 2, 3
 	statements := &statementCounter{}
-	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, project, "Rig the schooner", "The rigging plan.")
+	// The test reads its searches' answers and statements, not their speed, so the meaning statement's
+	// 9 s share of the bound at a cut is a product bound it does not mean to race: it takes a value
+	// past any run.
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements, cutStatementBound: pastTheRun}, project, "Rig the schooner", "The rigging plan.")
 	issue := func(title, spec string) string {
 		return asOfIssue(t, w.handler, map[string]any{"project": project, "title": title, "spec": spec}).Key
 	}

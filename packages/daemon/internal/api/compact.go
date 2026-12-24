@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -78,22 +77,12 @@ const (
 // prompt carries (shimwire.Handoff). The handoff writes text whatever the instructions say, so
 // what they are for is what the document keeps.
 //
-// They keep word for word the reviewer's entry (reviewround.EntryLabel): the reviewer copies its
-// number into the footer of its review, and a summary that dropped it leaves the reviewer no entry
-// to write, so its review moves no commit (workflow's review). Only the last sentence of a task is
-// the daemon's (reviewround.Sentences, supervise's Delivery.message): a task's own text can quote
-// `Review entry: 2.` above it, and a task can end with `Review entry: none.`, which does not change
-// the entry of the round. So the instruction first takes the last sentence of each task, and then
-// keeps the newest of those that names a number.
-//
 // A model reads it, so it follows ASD-STE100: one instruction per sentence, active voice, and no
 // word with a second reading.
 const compactInstructions = "Write the summary as text. " +
 	"Keep what the rest of this task needs: the task itself, the decisions you made, the files you changed, " +
 	"the commands you ran and what they answered, and what is still open. " +
 	"Keep every issue key, file path, branch name, commit id and pull request number you still need. " +
-	"Find the last sentence of each task you were given. " +
-	"Of these sentences, keep word for word the newest that starts \"" + reviewround.EntryLabel + ":\" and names a number. " +
 	"Drop the full text of a file you read and the full output of a command that passed."
 
 // compactOp is the compaction in the words its own refusals name it by, which both of its doors
@@ -128,6 +117,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer target.release()
 	answer, ok := s.compact(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return
@@ -147,11 +137,11 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 // shaped to a contract this door never declared.
 func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
-	m, ok := s.supervisor.Machine(token)
+	m, release, ok := s.operatorMachine(w, r, token)
 	if !ok {
-		s.refuse(w, r, http.StatusNotFound, "no claim "+string(token))
 		return
 	}
+	defer release()
 	answer, ok := s.compact(w, r, m, token, supervise.SuspendedByOperator)
 	if !ok {
 		return
@@ -213,14 +203,9 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 //     refuseDeadController);
 //   - a claim whose role runs on the Claude Code backend has no Oh My Pi session to compact at
 //     all, and this route refuses it itself, since no state of the claim says which harness it
-//     runs; a read of that harness that fails is answered 500 RECORD_UNAVAILABLE, and nothing of
-//     the claim changes. Which harness a role runs on is the daemon's configuration and the plan
-//     of the claim's issue rather than anything the claim records, so it is handed to this server
-//     as Options.Backend, which the daemon fills from its one decision of a role's harness
-//     (internal/daemon's roleBackends): what `worker_backends` names against runtime.Backends, but
-//     Oh My Pi for a role the plan of the claim's issue defines. The plan is read only for a role
-//     `worker_backends` puts on another harness than Oh My Pi that is none of Legion's, since only
-//     there can it change the answer.
+//     runs. Which harness a role runs on is the daemon's configuration rather than anything the
+//     claim records, so it is handed to this server as Options.Backend, which the daemon fills
+//     with what `worker_backends` names against runtime.Backends (config.Config.BackendFor).
 //
 // The project's own controller claim is not refused here, where a fresh session of it is
 // (freshSession's NOT_THE_CONTROLLER). The asymmetry is the two operations'
@@ -257,23 +242,17 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // (agentAction.controllerPassesHold) and meets the pause here.
 func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.SuspendSource) (CompactResponse, bool) {
-	if c := m.Claim(); s.backend != nil {
-		backend, err := s.backend(r.Context(), c.Issue, c.Role)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: the harness of a claim to compact")
-			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the harness of "+string(token))
-			return CompactResponse{}, false
-		}
-		if runtime.Of(backend) == runtime.BackendClaude {
-			s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
-				"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
-				token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName))
-			return CompactResponse{}, false
-		}
+	if c := m.Claim(); s.backend != nil && runtime.Of(s.backend(c.Role)) == runtime.BackendClaude {
+		s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
+			"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
+			token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName))
+		return CompactResponse{}, false
 	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
-	if s.stopped(w, r, "compact") {
+	// A compaction runs the agent and then sends it the task it owes, which the project release
+	// holds at both doors.
+	if s.stopped(w, r, "compact") || s.releaseRefused(w, r, "compact") {
 		return CompactResponse{}, false
 	}
 	// A compaction sends the claim's task again once it ends, which is a turn the pause holds

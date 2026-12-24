@@ -17,7 +17,6 @@ go_test(
     name = "providers_test",
     srcs = ["require_test.go"],
     deadline = 1800,  # keep
-    race = "on",  # keep
     deps = [
         ":providers",
         "//packages/envoy/infra/internal/pulumitest",

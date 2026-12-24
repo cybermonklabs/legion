@@ -3,18 +3,22 @@ package github
 import (
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// repositoryPattern is a GitHub repository as its token's `repository` claim names it,
-// <owner>/<name>: the owner a letter or digit, then up to 38 letters, digits, hyphens and
-// underscores, since a managed user's login ends in `_<shortcode>` (`mona-cat_octo`); the name up
-// to 100 of letters, digits, hyphens, underscores and dots.
-var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}$`)
+// validRepository reports whether repository is a GitHub repository as its token's `repository`
+// claim names it, <owner>/<name>, split at its first "/" (githubname.SplitEntry): the owner a
+// login (githubname.ValidLogin), which a managed user's, ending in `_<shortcode>`
+// (`mona-cat_octo`), is too, and the name a repository's own name
+// (githubname.ValidRepositoryName), neither . nor .., which name no repository in a path.
+func validRepository(repository string) bool {
+	owner, name, ok := githubname.SplitEntry(repository)
+	return ok && githubname.ValidLogin(owner) && githubname.ValidRepositoryName(name)
+}
 
 // workflowKey is the triple a workflow run is looked up by: every field of an entry is required,
 // so the key is the whole identity and no partial match exists.
@@ -128,14 +132,12 @@ func (p *Provider) resultRun(token map[string]any, repository, workflow, workflo
 	if !listed {
 		return exchange.Claims{}, p.noResultEntry(repository, workflow, workflowRef, jobRef, ref)
 	}
-	// Every entry under one job names one repository and one path, which resultJob spells first.
 	key := resultKey{entries[0].Repository, entries[0].Workflow}
 	if key.repository != repository {
 		return exchange.Claims{}, fmt.Errorf("%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", exchange.ErrNoEntry, repository, ref, jobRef, key.repository)
 	}
 	var matched []ResultEntry
 	for _, entry := range entries {
-		// New refused every pattern path.Match cannot read, so the error is never set.
 		if ok, _ := path.Match(entry.RefPattern, ref); ok {
 			matched = append(matched, entry)
 		}

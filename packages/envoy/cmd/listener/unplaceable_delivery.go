@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -237,17 +238,26 @@ func (cfg listenerDeliveryHandlerConfig) agentWait() time.Duration {
 // offered it, and any other session's wake is reported. A message that has no wait to take is
 // decided at once: under a window at or below zero; on a core delivery, or a durable one whose
 // metadata does not parse, since nothing bounds its wait; and on a first delivery that finds
-// unplaceableDeferralCap messages already waiting. Every later delivery is decided at once too:
-// the one wait is spent, whether it was this path's or the one an unanswered read took
-// (unreadAgentDelivery).
+// unplaceableDeferralCap messages already waiting, which first writes one WARN naming the cap
+// (agentWaitUnheldLine), as a copy the cap refuses its hold does (consumerCopyUnheldLine). Every
+// later delivery is decided at once too: the one wait is spent, whether it was this path's or the
+// one an unanswered read took (unreadAgentDelivery).
 func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 &&
-		cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
-		sendAgentMessageBack(cfg, message, item, sessionID)
-		return
+	if metadata := message.metadata; metadata != nil && metadata.NumDelivered == 1 && cfg.agentWait() > 0 {
+		if cfg.deferredUnplaceable.take(metadata.Sequence.Stream) {
+			sendAgentMessageBack(cfg, message, item, sessionID)
+			return
+		}
+		cfg.logger.DeliveryLog(slog.LevelWarn, agentWaitUnheldLine, sessionID, item.Topic, item.EventID, "deferral_cap",
+			slog.String("reason", "deferral_cap"), slog.Int("cap", unplaceableDeferralCap))
 	}
 	decideNoRecordAgentMessage(cfg, message, item, sessionID)
 }
+
+// agentWaitUnheldLine is the WARN a first delivery to a session with no record writes when the
+// cap leaves it no slot for the agent wait, before its wake is decided at once. A deployment that
+// logs it often is one whose agent-subject traffic is past what the cap bears.
+const agentWaitUnheldLine = "listener could not hold a message for the agent wait"
 
 // decideNoRecordAgentMessage decides a message on the agent subject of a session with no record
 // whose one wait is spent, or that has none to take. The stopped Legion agent's daemon is offered
@@ -280,6 +290,11 @@ func noRecordAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMe
 // before the read. Leaving the message to those listeners instead would lose its wake wherever
 // none decides it.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	if envoyReceipt(item) {
+		// A receipt wakes nobody and is handed off to nobody (envoyReceipt).
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
+		return
+	}
 	if metadata := message.metadata; metadata != nil && readsSessionConsumers(cfg) {
 		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 		if err != nil {
@@ -318,9 +333,9 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 // attempt-dedupe skip and reports no second wake. A report the stream did not store both copies
 // of sends the message back for the agent wait, so its next delivery reads the record again and
 // tries the report again; it takes a free slot when there is one, and is sent back whether or not
-// it got one. At the stream's last delivery (deliveryMessage.lastDelivery), or with nothing that
-// redelivers or bounds the message - a core delivery, or metadata that does not parse - a report
-// not stored is logged and the message is acknowledged, since the stream sends it no more.
+// it got one. At the stream's last delivery (consumerMaxDeliver), or with nothing that redelivers
+// or bounds the message - a core delivery, or metadata that does not parse - a report not stored
+// is logged and the message is acknowledged, since the stream sends it no more.
 //
 // An edge listener reports no wake (cfg.edge): its grant may not publish the wake topic
 // (natsgrant.Edge), so the stream would never store the report and the message would be sent
@@ -354,7 +369,7 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		message.finalize(false)
 		return
 	}
-	if metadata := message.metadata; metadata != nil && !message.lastDelivery() {
+	if metadata := message.metadata; metadata != nil && metadata.NumDelivered < consumerMaxDeliver {
 		cfg.deferredUnplaceable.take(metadata.Sequence.Stream)
 		sendAgentMessageBack(cfg, message, item, sessionID)
 		return
@@ -369,10 +384,9 @@ func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 // one. It logs first and then decides. The first such answer for a message logs one WARN with the
 // read's error, and no later one does (unplaceableDeferrals.firstUnread), at the last delivery
 // too. A core delivery, or a durable one whose metadata does not parse, has no stream sequence to
-// mark, so it logs the WARN at once. Below the stream's last delivery
-// (deliveryMessage.lastDelivery) the message takes a free slot when there is one, is sent back for
-// the agent wait whether or not it got one, and is decided again at its next delivery. At the last
-// delivery the message is decided
+// mark, so it logs the WARN at once. Below the stream's last delivery (consumerMaxDeliver) the
+// message takes a free slot when there is one, is sent back for the agent wait whether or not it
+// got one, and is decided again at its next delivery. At the last delivery the message is decided
 // as one with no record (decideNoRecordAgentMessage); so is a core delivery, or a durable one whose
 // metadata does not parse, which has no next delivery to decide it. The hand-off that decision
 // offers reads the session from the bucket's leader itself, and hands nothing off for a session
@@ -386,7 +400,7 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 		cfg.logger.DeliveryLog(slog.LevelWarn, "listener agent record unread", sessionID, item.Topic, item.EventID, "record_unread",
 			slog.String("error", readErr.Error()))
 	}
-	if metadata == nil || message.lastDelivery() {
+	if metadata == nil || metadata.NumDelivered >= consumerMaxDeliver {
 		decideNoRecordAgentMessage(cfg, message, item, sessionID)
 		return
 	}
@@ -398,7 +412,7 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 // attempt entry agentSubjectDelivery recorded goes first, or the redelivery would be skipped as one
 // already on its way, and the message is counted NAKed.
 func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+	cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 	cfg.messagesNAKed.Inc()
 	message.finalizeAfter(cfg.agentWait())
 }

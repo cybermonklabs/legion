@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // ConsumerInfoWithTime is c.JS().ConsumerInfo(stream, consumer, opts...), the read of a durable
@@ -26,7 +28,9 @@ import (
 // (StreamInfoTime), never its own clock. A successful answer with no "ts" returns the zero time.
 func (c *Client) ConsumerInfoWithTime(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, time.Time, error) {
 	return stampedRead(c, func(js nats.JetStreamContext) (*nats.ConsumerInfo, error) {
-		return js.ConsumerInfo(stream, consumer, opts...)
+		info, err := js.ConsumerInfo(stream, consumer, opts...)
+		eventline.APIError("Client.ConsumerInfoWithTime", "CONSUMER.INFO", err)
+		return info, err
 	})
 }
 
@@ -39,7 +43,9 @@ func (c *Client) ConsumerInfoWithTime(stream, consumer string, opts ...nats.JSOp
 // successful answer with no "ts" returns the zero time.
 func (c *Client) StreamInfoTime(stream string, opts ...nats.JSOpt) (time.Time, error) {
 	_, at, err := stampedRead(c, func(js nats.JetStreamContext) (*nats.StreamInfo, error) {
-		return js.StreamInfo(stream, opts...)
+		info, err := js.StreamInfo(stream, opts...)
+		eventline.APIError("Client.StreamInfoTime", "STREAM.INFO", err)
+		return info, err
 	})
 	return at, err
 }
@@ -51,14 +57,12 @@ func (c *Client) StreamInfoTime(stream string, opts ...nats.JSOpt) (time.Time, e
 // only once read has returned its answer with no error: nats.go hands them to the trace on the
 // goroutine that then returns that answer, which reaches this one through the waits that carried
 // it (Bounded, refusedBy), so the read of them follows the write. A read whose ctx ended or whose
-// grant refused it first returns its error and leaves them unread. The client's bank counts the
-// request and the read's outcome as for any request of the client's own context: its trace runs
-// beside this one, which hears each answer first (observedBy).
+// grant refused it first returns its error and leaves them unread.
 func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) (T, time.Time, error) {
 	var none T
 	var answer []byte
 	conn := c.Connection()
-	js, err := jetStreamObservedBy(c.apiBank(), conn, nats.MaxWait(c.jetStreamWait()), nats.ClientTrace{
+	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()), nats.ClientTrace{
 		ResponseReceived: func(_ string, payload []byte, _ nats.Header) { answer = payload },
 	})
 	if err != nil {

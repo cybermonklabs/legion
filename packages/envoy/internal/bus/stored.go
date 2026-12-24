@@ -7,20 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
-// storedMessageAPI is the JetStream API subject of a stored-message read of the notification
-// stream. It is the one grant the read needs beyond STREAM.INFO: a read that cannot create, change
-// or delete anything (packages/envoy/infra/core/permissions.go, ListenerPermissions).
 const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
-// storedMessageWait bounds a requestConfirmed whose ctx has no deadline, on a client that set no
-// WithRequestWait (confirmedWait). It also bounds a RequestCore whose ctx has none.
 const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete
@@ -53,14 +48,7 @@ type StoredMessage struct {
 // ErrReconnecting when ctx ends first or when the read fails while the connection is still not
 // connected (requestConfirmed).
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
-	return c.NextStoredMessageBy(ctx, CallerStoredRead, subject, seq)
-}
-
-// NextStoredMessageBy is NextStoredMessage's read made by caller, whose raw request and operation
-// count under caller in place of stored_read: the listener's kept lane passes CallerKeptLane
-// (docs/architecture.md, "JetStream API families and callers").
-func (c *Client) NextStoredMessageBy(ctx context.Context, caller JetStreamCaller, subject string, seq uint64) (StoredMessage, error) {
-	return c.storedMessage(ctx, caller, struct {
+	return c.storedMessage(ctx, struct {
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
 	}{Seq: seq, NextFor: subject})
@@ -87,57 +75,13 @@ type lastStoredMessageRequest struct {
 // first, unless the read's publish could not be confirmed, which then answers the error wrapping
 // ErrPublishUnconfirmed; and ErrReconnecting while NATS is reconnecting (requestConfirmed).
 func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error) {
-	return c.LastStoredMessageBy(ctx, CallerStoredRead, subject)
-}
-
-// LastStoredMessageBy is LastStoredMessage's read made by caller, whose raw request and operation
-// count under caller in place of stored_read: the kept lane's lane-head and cursor reads pass
-// CallerKeptLane.
-func (c *Client) LastStoredMessageBy(ctx context.Context, caller JetStreamCaller, subject string) (StoredMessage, error) {
-	return c.storedMessage(ctx, caller, lastStoredMessageRequest{LastFor: subject})
+	return c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
 }
 
 // LastStoredSequence returns the newest stored sequence on subject (wildcards allowed), or zero
 // when it holds no messages. Filtered stream info distinguishes an empty subject from a failed
-// read without sending a message request that JetStream would count as an error. Its two requests
-// are raw requests of the caller stored_read, each with an operation of its own: the info's
-// (storedSubjectTotal) and the message's (requestStoredMessage).
+// read without sending a message request that JetStream would count as an error.
 func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
-	return c.LastStoredSequenceBy(ctx, CallerStoredRead, subject)
-}
-
-// LastStoredSequenceBy is LastStoredSequence's read made by caller: both of its requests, and
-// their operations, count under caller in place of stored_read. The kept-role sweep's walk of the
-// kept copies passes CallerKeptLane.
-func (c *Client) LastStoredSequenceBy(ctx context.Context, caller JetStreamCaller, subject string) (uint64, error) {
-	total, err := c.storedSubjectTotal(ctx, caller, subject)
-	if err != nil || total == 0 {
-		return 0, err
-	}
-	type sequenceOnly struct {
-		Sequence uint64 `json:"seq"`
-	}
-	last, err := requestStoredMessage[sequenceOnly](ctx, c, caller, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		// Retention can remove the last matching message after the info read.
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	if last.Sequence == 0 {
-		return 0, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
-	}
-	return last.Sequence, nil
-}
-
-// storedSubjectTotal is LastStoredSequence's filtered stream info: how many of the stream's
-// subjects subject matches, one operation of caller, stored_read unless the read's caller passed
-// its own (LastStoredSequenceBy).
-func (c *Client) storedSubjectTotal(ctx context.Context, caller JetStreamCaller, subject string) (total int, err error) {
-	defer func() { c.apiBank().operationReturned(caller, OperationAPI, err) }()
-	// The server reports the total number of matching subjects even past the last page.
-	// Skip the subject list, which can otherwise hold up to 100,000 entries in one reply.
 	request := struct {
 		Filter string `json:"subjects_filter"`
 		Offset int    `json:"offset"`
@@ -146,7 +90,7 @@ func (c *Client) storedSubjectTotal(ctx context.Context, caller JetStreamCaller,
 	if err != nil {
 		return 0, err
 	}
-	reply, err := c.requestConfirmed(ctx, caller, streamInfoSubject, data)
+	reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
 	if err != nil {
 		return 0, err
 	}
@@ -158,12 +102,29 @@ func (c *Client) storedSubjectTotal(ctx context.Context, caller JetStreamCaller,
 		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
 	}
 	if info.Error != nil {
+		eventline.APIErrorCode("Client.LastStoredSequence", "STREAM.INFO", int(info.Error.ErrorCode))
 		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
 	}
 	if info.Total == nil || *info.Total < 0 {
 		return 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
 	}
-	return *info.Total, nil
+	if *info.Total == 0 {
+		return 0, nil
+	}
+	type sequenceOnly struct {
+		Sequence uint64 `json:"seq"`
+	}
+	last, err := requestStoredMessage[sequenceOnly](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if last.Sequence == 0 {
+		return 0, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
+	}
+	return last.Sequence, nil
 }
 
 // StoredMessageExists reports whether the notification stream still holds the message at stream
@@ -181,7 +142,7 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
 	}
-	stored, err := requestStoredMessage[sequenceOnly](ctx, c, CallerStoredRead, struct {
+	stored, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
 		Seq      uint64 `json:"seq"`
 		NoHeader bool   `json:"no_hdr"`
 	}{Seq: seq, NoHeader: true})
@@ -201,24 +162,17 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 // has at most 180 valid keep-time subjects, so they fit in one filtered stream info response.
 // The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
 // TakeoverRecords' does: nats.go fails no request whose connection drops, so a read whose answer
-// was lost with its connection fails at the reconnect with ErrRequestLostWithConnection rather
-// than holding its caller to ctx's end. Its one wait for the connection is RequestOnConnection's
-// (connForRequest), so a caller holding the role's guard, which marks ctx so (WithLockHeld), hears
-// the loss at once, unsent, while the connection is down, and waits for it with the guard let go
-// (Reconnected). The listener bounds this read by roleKeepDrainWindow, one KeptRoleClaimWindow.
+// was lost with its connection fails at nats.go's report of the drop with
+// ErrRequestLostWithConnection rather than holding its caller to ctx's end. Its one wait for the
+// connection is RequestOnConnection's (connForRequest), so a caller holding the role's guard,
+// which marks ctx so (WithLockHeld), hears the loss at once, unsent, while the connection is down,
+// and waits for it with the guard let go (Reconnected). The listener bounds this read by
+// roleKeepDrainWindow, one KeptRoleClaimWindow.
 func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[string]uint64, error) {
-	return c.KeptRoleForLaneSubjectsBy(ctx, CallerStreamSubjects, role)
-}
-
-// KeptRoleForLaneSubjectsBy keeps KeptRoleForLaneSubjects' SDK request at caller none, but counts
-// its StreamInfo operation under caller instead of stream_subjects. The listener's kept lane
-// passes CallerKeptLane.
-func (c *Client) KeptRoleForLaneSubjectsBy(ctx context.Context, caller JetStreamCaller, role string) (map[string]uint64, error) {
 	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
-		js, bank := withoutOperations(c.JS())
-		info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
-		return countedOperation(bank, caller, info, err)
+		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
 	})
+	eventline.APIError("Client.KeptRoleForLaneSubjects", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("bus: list role %s's keep-time lanes: %w", role, err)
 	}
@@ -268,45 +222,11 @@ const KeptRoleClaimWindow = 60 * time.Second
 // leads every handover astray. A writer of this body writes every field at once, since a reader
 // of any takes the whole body as one answer.
 type KeptRoleCursor struct {
-	Kept     uint64 `json:"kept"`
-	Claiming uint64 `json:"claiming"`
-	// DeadLetter names the terminal claim's reason: "delivery_mode", "expired" or "key_conflict".
-	// The optional "_unconfirmed" suffix means an earlier forward may have reached a holder.
-	// An older listener treats an unknown reason as expiry. See keptRoleDrop.claimReason and
-	// keptCopyClaimOf in cmd/listener/role_keep.go.
-	//
-	// An empty value is a forward's claim where Claiming names a copy, and no claim at all where
-	// it is 0, and it is left out of the body then, so those bodies are written exactly as before
-	// the field existed. Dispatch's outbox decodes this same struct, so it compiles the field, but
-	// it reads only Kept and Claiming; an earlier listener's struct has no such field, and
-	// encoding/json drops it when that listener decodes the body.
-	DeadLetter string `json:"dead_letter,omitempty"`
-	// ForwardUnconfirmed is the copy after Kept, by its stream sequence, whose forward a walk
-	// began and no walk confirmed, once the claim that showed it was given up: a walk whose
-	// forward failed releases its claim with Claiming 0 so the next walk reads the copy at once,
-	// and writes this where the stream may hold a forward of the copy - the walk took over a
-	// forward's claim, or its own forward may have stored the copy - so the next walk still
-	// judges the copy as one under a forward's claim, and the dead letter or the expiry notice
-	// the copy turns out to be owed says that it may have reached the session that held the role
-	// then (cmd/listener/role_keep.go: roleKeepLaneCursor.release, keptCopyClaimOf). Every write
-	// that moves Kept past the copy, or claims it, leaves it out. It is no claim: ClaimOutstanding
-	// reads Claiming alone, so the lane is not held by it.
-	//
-	// 0 names no copy, and it is left out of the body then, so every other body is written
-	// exactly as before the field existed. Dispatch's outbox reads only Kept and Claiming; an
-	// earlier listener's struct has no such field and drops it, and a walk of that listener judges
-	// the copy as one no walk claimed.
+	Kept               uint64 `json:"kept"`
+	Claiming           uint64 `json:"claiming"`
+	DeadLetter         string `json:"dead_letter,omitempty"`
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
-	// EndID is the id of the one write that finished a copy no walk claimed
-	// (cmd/listener/role_keep.go: roleKeepLaneCursor.end), so the walk that wrote it can tell its
-	// own write from another walk's when the stream's answer to it was lost: two walks that end one
-	// copy from one cursor write the same Kept and Claiming, and only one of the two writes lands
-	// (Client.PublishCursorAt). Every other write leaves it out.
-	//
-	// An empty value is left out of the body, so every other body is written exactly as before
-	// the field existed. Dispatch's outbox reads only Kept and Claiming; an earlier listener's
-	// struct has no such field, and encoding/json drops it when that listener decodes the body.
-	EndID string `json:"end_id,omitempty"`
+	EndID              string `json:"end_id,omitempty"`
 }
 
 // ClaimOutstanding reports whether the copy this cursor claims is still one walk's to forward: a
@@ -323,15 +243,9 @@ func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time
 
 // StoredKeptRoleCursor is a role's drain cursor as the stream holds it (Client.ReadKeptRoleCursor).
 type StoredKeptRoleCursor struct {
-	// Cursor is the cursor's body, its zero value for a lane that has never been drained.
-	Cursor KeptRoleCursor
-	// Sequence is the stream sequence of the cursor message itself, which the next
-	// compare-and-swap write of the cursor must name (Client.PublishCursorAt); 0 for a lane
-	// whose cursor has never been written.
+	Cursor   KeptRoleCursor
 	Sequence uint64
-	// Written is the time the stream stored the cursor, which is how old the claim it carries is
-	// (KeptRoleCursor.ClaimOutstanding); the zero time when there is no cursor.
-	Written time.Time
+	Written  time.Time
 }
 
 // ReadKeptRoleCursor reads role's default drain cursor: the one read of it both writers of that
@@ -351,14 +265,7 @@ func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKep
 // ReadKeptRoleCursorAt reads a default or keep-time drain cursor by subject, with the same
 // interpretation of absence, stored time and cursor body as ReadKeptRoleCursor.
 func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string) (StoredKeptRoleCursor, error) {
-	return c.ReadKeptRoleCursorAtBy(ctx, CallerStoredRead, role, subject)
-}
-
-// ReadKeptRoleCursorAtBy is ReadKeptRoleCursorAt's read made by caller, whose raw request and
-// operation count under caller in place of stored_read: the listener's kept lane passes
-// CallerKeptLane, and Dispatch's outbox reads through ReadKeptRoleCursor as stored_read.
-func (c *Client) ReadKeptRoleCursorAtBy(ctx context.Context, caller JetStreamCaller, role, subject string) (StoredKeptRoleCursor, error) {
-	stored, err := c.LastStoredMessageBy(ctx, caller, subject)
+	stored, err := c.LastStoredMessage(ctx, subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredKeptRoleCursor{}, nil
 	}
@@ -372,9 +279,7 @@ func (c *Client) ReadKeptRoleCursorAtBy(ctx context.Context, caller JetStreamCal
 	return read, nil
 }
 
-// storedMessage reads the full message for NextStoredMessage, LastStoredMessage,
-// and FirstStoredMessageSince, as a read of caller (requestStoredMessage).
-func (c *Client) storedMessage(ctx context.Context, caller JetStreamCaller, request any) (StoredMessage, error) {
+func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage, error) {
 	type fullMessage struct {
 		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
@@ -382,7 +287,7 @@ func (c *Client) storedMessage(ctx context.Context, caller JetStreamCaller, requ
 		Data     []byte    `json:"data"`
 		Time     time.Time `json:"time"`
 	}
-	message, err := requestStoredMessage[fullMessage](ctx, c, caller, request)
+	message, err := requestStoredMessage[fullMessage](ctx, c, request)
 	if err != nil {
 		return StoredMessage{}, err
 	}
@@ -392,10 +297,6 @@ func (c *Client) storedMessage(ctx context.Context, caller JetStreamCaller, requ
 		Time:     message.Time,
 		Data:     message.Data,
 	}
-	// A header that does not decode leaves the message id empty, as a message published under
-	// none has it. The id of a takeover's copy names the key of the frame it was taken from, and
-	// the only reader is cmd/listener's walk, which names the message by that key in an exception
-	// about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or dead letter by it.
 	if len(message.Header) > 0 {
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
@@ -405,19 +306,12 @@ func (c *Client) storedMessage(ctx context.Context, caller JetStreamCaller, requ
 	return stored, nil
 }
 
-// requestStoredMessage decodes the fields the caller needs from a stored-message reply.
-// It returns the stream's API error as-is and rejects a reply with neither a message nor an error.
-// Its request is a raw request of caller, and what it returns one operation of that caller: every
-// stored-message read is one (storedMessage, StoredMessageExists, LastStoredSequence). caller is
-// stored_read but for a read whose caller passed its own (NextStoredMessageBy,
-// LastStoredMessageBy, LastStoredSequenceBy, ReadKeptRoleCursorAtBy).
-func requestStoredMessage[T any](ctx context.Context, c *Client, caller JetStreamCaller, request any) (message *T, err error) {
-	defer func() { c.apiBank().operationReturned(caller, OperationAPI, err) }()
+func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*T, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	reply, err := c.requestConfirmed(ctx, caller, storedMessageAPI, body)
+	reply, err := c.requestConfirmed(ctx, storedMessageAPI, body)
 	if err != nil {
 		return nil, err
 	}
@@ -429,6 +323,7 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, caller JetStrea
 		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("requestStoredMessage", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		return nil, response.Error
 	}
 	if response.Message == nil {
@@ -437,68 +332,19 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, caller JetStrea
 	return response.Message, nil
 }
 
-// requestConfirmed sends data to subject as a request and returns its one reply. The publish is
-// confirmed as a forward's publish is (publishConfirmed), so a request the server refuses under the
-// connection's publish permissions returns ErrPublishDenied at once; a plain request would wait
-// out its whole deadline, since core NATS answers a denied publish to no one but the async error
-// callback. One publishConfirmed cannot confirm for another reason still waits for its reply, and
-// returns that reason if ctx ends first. A no-responders status reply is nats.ErrNoResponders.
-//
-// A request whose connection is lost before its reply comes - nats.go reporting the connection
-// dropped, or the connection replaced, closed, or reconnected in place (connWatch) - returns
-// ErrRequestLostWithConnection at that loss rather than waiting out ctx: the server holds the old
-// connection's subscriptions, the reply's route among them, until it reads that connection's
-// close, so the reply can go into a socket nobody reads, and nats.go wakes no sync subscription
-// when its connection drops, so the reply may never come. That covers the request whose publish
-// and flush passed before the connection dropped, which nothing else fails, and a flush the drop
-// failed is the same loss, sent (publishConfirmedOn). nats.go's close does wake the sync
-// subscription itself, and NextMsgWithContext returns nats.ErrConnectionClosed before nats.go
-// reports the close: on a running client that answer is the same loss (connWatch.lossOf,
-// closedUnder). On a client that was stopped (Close, Drain) the request answers
-// nats.ErrConnectionClosed instead, which its caller reads as lasting (lostOrClosed), as a request
-// made on a stopped client does (closedIfStopped). A responder message already queued in the inbox
-// when the loss ends the wait is returned rather than the loss (readyReply). A request whose
-// connection drops or closes between its wait for the connection and its send sends nothing: while
-// the connection is down it waits for it again and sends once it is back, as a request made while
-// the connection is down does (sentNothingWhileDown); once the connection is closed it answers the
-// loss, unsent (RequestUnsent), on a running client, and nats.ErrConnectionClosed on a stopped one
-// (unsentAtLoss, refusedAtSend, publishConfirmedOn).
-//
-// Every request SessionConsumers sends goes through it or through its gated form (request with
-// gated set, consumerRequest), and so does each stored-message read (storedMessage): both send
-// through request, so it is the one place their errors are named when NATS is reconnecting. A
-// request made while nats.go connects or reconnects the connection waits for it within ctx
-// (ensureConnWithContext) and sends once it is back, and a ctx that ends first is
-// `bus: NATS is reconnecting: context deadline exceeded`, with nothing sent. So is a request made
-// while nats.go holds its connection lock through a reconnect's handshake: the wait reads the
-// connection's state within ctx (readWithin), and ends at ctx's end. On the session consumers'
-// client none of that waits: a request made while the connection is down, before its first send or
-// again after a send nats.go refused, answers the loss at once, unsent, and the wait for the
-// connection is its caller's to make with what it holds let go (withLossAtOnce, connForRequest,
-// Reconnected). Any error the request returns once it is made, while the connection reports that
-// state, or while a read of that state within ctx has not answered, is `bus: NATS is reconnecting`
-// (namedOn), with nats.go's error kept in the chain; a request lost with its connection answers
-// that loss as it is, unnamed (namedOn). A ctx with no deadline waits the client's confirmedWait:
-// WithRequestWait's, or storedMessageWait.
-//
-// Each request is a JetStream API request of caller, the fixed caller of the method that sends it,
-// a raw request the client's bank counts at its send and reply (requestConfirmedOn).
-func (c *Client) requestConfirmed(ctx context.Context, caller JetStreamCaller, subject string, data []byte) (*nats.Msg, error) {
-	return c.requestConfirmedMsg(ctx, caller, &nats.Msg{Subject: subject, Data: data})
+func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return c.requestConfirmedMsg(ctx, &nats.Msg{Subject: subject, Data: data})
 }
 
-// requestConfirmedMsg is requestConfirmed of msg, whose header it sends: the conditional write of
-// a selection record carries its expected last sequence there (consumernames.KVStore). msg's
-// reply subject is set to the request's own inbox.
-func (c *Client) requestConfirmedMsg(ctx context.Context, caller JetStreamCaller, msg *nats.Msg) (*nats.Msg, error) {
-	return c.request(ctx, caller, msg, false)
+func (c *Client) requestConfirmedMsg(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return c.request(ctx, msg, false)
 }
 
-// request is requestConfirmedMsg, and when gated is set the request of a consumer call
-// (consumerRequest): on a client with a marker gate (GateOnMarker) that one is refused with
-// ErrMarkerUnread, unsent, unless the gate is open for the connection it would go out on, as that
-// connection is right before the publish.
-func (c *Client) request(ctx context.Context, caller JetStreamCaller, msg *nats.Msg, gated bool) (*nats.Msg, error) {
+func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return c.request(ctx, msg, true)
+}
+
+func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
@@ -509,17 +355,13 @@ func (c *Client) request(ctx context.Context, caller JetStreamCaller, msg *nats.
 		if err != nil {
 			return nil, err
 		}
-		reply, err := c.requestConfirmedOn(ctx, watch, caller, msg, gated)
+		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated)
 		if !sentNothingWhileDown(ctx, err) {
 			return reply, namedOn(ctx, watch.conn, err)
 		}
 	}
 }
 
-// watchForSend waits within ctx for c's connection to take a request (connForRequest, which on a
-// client that answers the loss at once waits for nothing), watches it, and runs
-// beforeRequestSend. A wait on a stopped client answers nats.ErrConnectionClosed too
-// (closedIfStopped).
 func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	if err := c.connForRequest(ctx); err != nil {
 		return connWatch{}, closedIfStopped(err)
@@ -572,9 +414,7 @@ func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string
 //
 // Each request subscribes its own inbox, flushes its publish and unsubscribes the inbox, where
 // nats.Conn.RequestWithContext shares one subscription among a connection's requests: that
-// subscription's reply waits are none this package can end at the loss. It counts nothing in any
-// client's bank, having no client (requestConfirmedOn), so a caller that counts its request, such
-// as kvrecords, counts it at its own boundary.
+// subscription's reply waits are none this package can end at the loss.
 func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	var unowned *Client
 	if _, ok := ctx.Deadline(); !ok {
@@ -590,7 +430,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		if !read {
 			return nil, reconnectWaitEnded(ctx)
 		}
-		reply, err := unowned.requestConfirmedOn(ctx, watch, callerNone, msg, false)
+		reply, err := unowned.requestConfirmedOn(ctx, watch, msg, false)
 		if sentNothingWhileDown(ctx, err) {
 			continue
 		}
@@ -598,42 +438,13 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 	}
 }
 
-// watchUnowned is the watch of a request on conn, a connection no client owns
-// (RequestConfirmedOnConn): conn's life (lifeOf), taken before its reconnect count is read, as
-// watchConnection takes them, with no client and no client's connection events. Both reads wait
-// for nats.go's connection lock, so its caller makes them within ctx (readWithin).
 func watchUnowned(conn *nats.Conn) connWatch {
 	watch := connWatch{conn: conn, life: lifeOf(conn).current()}
 	watch.reconnects = conn.Stats().Reconnects
 	return watch
 }
 
-// requestConfirmedOn is request's request of msg on the connection watch follows, once that
-// connection can take it, with its publish's flush and its wait for the reply ended by that
-// connection's loss (connWatch.bound, publishConfirmedOn), and when gated is set it is refused
-// with ErrMarkerUnread, unsent, unless the marker gate (GateOnMarker) admits that connection. Its
-// error is left for request to name. A nil c is a connection no client owns
-// (RequestConfirmedOnConn), whose watch has no client either. A send nats.go refuses while the
-// connection is down is retried there within ctx (sentNothingWhileDown). Its reply subscription
-// ends with the wait (endReplies). The request unsubscribes on the caller's goroutine only for a
-// reply it took while the connection was still in the life the watch took before the subscribe
-// (connWatch.life). Once nats.go reports the connection lost, a reconnect's handshake can hold
-// nats.go's connection lock, which the unsubscribe waits for. So a reply taken then, also one that
-// was waiting in the inbox, ends the inbox off the caller's goroutine. A responder message already
-// queued in the inbox when the loss ends the wait is the server's answer, and the request answers
-// it rather than the loss (readyReply).
-//
-// It is the raw boundary of the request in the client's bank, under caller: the attempt counts as
-// the request is published (rawSend), past every check publishConfirmed makes first and past the
-// marker gate, so a request the gate refuses unsent is no attempt, and so does a refusal nats.go's
-// own send proves, before the client names it (Client.refused); the answer counts as it is taken,
-// a queued reply the loss did not keep from being answered among them, unless it is the
-// no-responders status, which is no answer, as it is none of the SDK's. A request on a subject
-// outside $JS.API. (apiRequest), a selection record's write to its key that the bucket's stream
-// acknowledges, is no API request and counts nothing here; its caller counts its operation as a
-// publish. publishConfirmed's other sends, a core publish's, a forward's and a core request's, are
-// no API requests and count nothing. A nil c counts nothing.
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller JetStreamCaller, msg *nats.Msg, gated bool) (*nats.Msg, error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
@@ -646,28 +457,16 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
 	if gated {
-		if err := c.markerUnreadOn(conn); err != nil {
+		if err := c.markerUnreadWithin(ctx, conn); err != nil {
 			return nil, err
 		}
 	}
-	var send *rawSend
-	if apiRequest(msg.Subject) {
-		send = newRawSend(c.apiBank(), caller, conn)
-	}
-	publish := conn.PublishMsg
-	if send != nil {
-		publish = send.publishMsg
-	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, publish)
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		// A reply already queued answers a request the connection's loss cut off in its flush.
-		// replied stays false: the connection was lost, so the inbox ends off the caller's
-		// goroutine (endReplies).
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			if reply := readyReply(replies); reply != nil {
-				send.answered(reply)
 				return reply, nil
 			}
 		}
@@ -692,15 +491,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 		}
 	}
 	replied = true
-	send.answered(reply)
 	return reply, nil
 }
 
-// readyReply returns a responder message nats.go can take from the inbox now, or nil when it
-// reports no message or an error. A no-responders status is an error, not a responder message.
-// NextMsgWithContext checks ctx.Err() before its inbox, so a loss-cancelled wait can miss a
-// queued answer. NextMsg(0) reads the queue without nats.go's connection lock or waiting for
-// a reconnect's handshake.
 func readyReply(replies *nats.Subscription) *nats.Msg {
 	if reply, err := replies.NextMsg(0); err == nil {
 		return reply
@@ -768,8 +561,6 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 	}
 }
 
-// requestCoreOn is RequestCore's request on the connection watch follows, once that connection can
-// take it, as requestConfirmedOn is requestConfirmed's.
 func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, reply string, header nats.Header) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
@@ -784,10 +575,8 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header}, watch.conn.PublishMsg)
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		// A reply already queued answers a request the connection's loss cut off in its flush, as
-		// requestConfirmedOn's does.
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {
 			case answer := <-replies:
@@ -824,204 +613,4 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, nats.ErrNoResponders
 	}
 	return answer, nil
-}
-
-// CheckFilterSubject refuses a subject a stored-message read cannot filter on: one NATS does not
-// accept in a subject (checkSubject), or one with a `>` anywhere but as its last token.
-func CheckFilterSubject(subject string) error {
-	if err := checkSubject(subject); err != nil {
-		return err
-	}
-	tokens := strings.Split(subject, ".")
-	for _, token := range tokens[:len(tokens)-1] {
-		if token == ">" {
-			return fmt.Errorf("%w: %q has a `>` before its last token", ErrInvalidSubject, subject)
-		}
-	}
-	return nil
-}
-
-// CanFilterOn reports whether a session's consumer filters on topic, a topic its interest row
-// holds: a notification topic (NotificationTopicPrefix) a stored-message read can filter on
-// (CheckFilterSubject) that is no role lane or exception lane of one. It asks nothing of the
-// stream's subjects. nats-server (v2.15.1) takes a consumer filter subject no stream subject
-// captures, on create and on update alike, since its consumer check (checkConsumerCfg) asks only
-// that each filter be a valid subject that overlaps no other, and such a filter matches what the
-// stream stores on it once a subject captures it. A topic out of the filter when that happens
-// would lose every message stored on it before the filter took it in, because the consumer moves
-// past a message its filter does not match as soon as it looks for its next one, at a pull request
-// or a message on a subject it does filter on, and a filter update keeps that position. A role
-// lane reaches its holder as a forward on the holder's agent subject, which the filter carries, and
-// the stream never stores a role lane itself. Each topic it takes is filtered on in every form a
-// reader takes it in (SessionConsumerFilters).
-func CanFilterOn(topic string) bool {
-	return strings.HasPrefix(topic, NotificationTopicPrefix) && CheckFilterSubject(topic) == nil &&
-		!subjectsCapture(roleLaneSubjects, topic)
-}
-
-// SubjectContains reports whether every subject that subject matches is also matched by pattern,
-// under NATS wildcard rules: `*` matches one token and `>`, as the last token, one or more. Either
-// may hold wildcards; a wildcard in subject is contained only by a wildcard in pattern at least as
-// wide (`a.>` contains `a.*.b` and `a.>`, `a.*` contains `a.*` but not `a.>`).
-func SubjectContains(pattern, subject string) bool {
-	return tokensContain(strings.Split(pattern, "."), strings.Split(subject, "."))
-}
-
-// tokensContain is SubjectContains on two subjects already split into their tokens, for a caller
-// that weighs each subject against many others and splits it once.
-func tokensContain(patternTokens, subjectTokens []string) bool {
-	for index, patternToken := range patternTokens {
-		if patternToken == ">" {
-			return index < len(subjectTokens)
-		}
-		if index >= len(subjectTokens) {
-			return false
-		}
-		subjectToken := subjectTokens[index]
-		if subjectToken == ">" {
-			return false
-		}
-		if patternToken != "*" && patternToken != subjectToken {
-			return false
-		}
-	}
-	return len(patternTokens) == len(subjectTokens)
-}
-
-// ReduceFilterSubjects returns subjects as a set of consumer filters no two of which overlap, which
-// JetStream requires of one consumer's filters, matching every subject any of them matched: a
-// subject another contains (SubjectContains) is dropped, and two that overlap without either
-// containing the other are replaced by their longest common prefix of whole tokens followed by `>`
-// (`>` alone when the first tokens differ), until no two overlap. `X` and `X.>` do not overlap (one
-// matches X alone, the other only what lies under X), so both stay. The result is sorted and holds
-// each subject once, so the same set always reduces to the same list.
-//
-// A registration reduces its topics twice (sessionConsumerTarget), inside the request's own time
-// budget, and a session can register hundreds of them. So each subject is split into its tokens
-// once, and every pair is weighed on those tokens; a drop does not restart the scan of the pairs
-// (reduceFilterPairs). SessionConsumerReduction makes the same reduction, through the same body
-// (reduceFilters), and says which subjects fed each filter.
-func ReduceFilterSubjects(subjects []string) []string {
-	// An empty list reduces to itself, given back nil or empty as it came.
-	if len(subjects) == 0 {
-		return slices.Clone(subjects)
-	}
-	reduced := reduceFilters(subjects, nil)
-	filters := make([]string, len(reduced))
-	for index, filter := range reduced {
-		filters[index] = filter.subject
-	}
-	return filters
-}
-
-// reduceFilters is the reduction ReduceFilterSubjects makes of subjects, which are not empty, with
-// the provenance of each filter when fedBy is given: fedBy[i] is what subjects[i] stands for, and
-// a filter's fed holds the fedBy of each subject it stands for, its own where it is that subject
-// as it came, and every one each merge that made it took in, through each merge before it. A
-// subject another contains is dropped with its provenance, since nothing of it went into the
-// filter that contains it, and two equal subjects are kept once with the provenance of both
-// (compactFilters). With a nil fedBy every fed stays nil, and the reduction allocates nothing for
-// it.
-func reduceFilters(subjects []string, fedBy []int) []filterSubject {
-	reduced := make([]filterSubject, 0, len(subjects))
-	for index, subject := range subjects {
-		filter := filterSubject{subject: subject, tokens: strings.Split(subject, ".")}
-		if fedBy != nil {
-			filter.fed = []int{fedBy[index]}
-		}
-		reduced = append(reduced, filter)
-	}
-	for merged := true; merged; {
-		slices.SortFunc(reduced, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
-		reduced = compactFilters(reduced)
-		reduced, merged, _ = reduceFilterPairs(reduced)
-	}
-	return reduced
-}
-
-// filterSubject is one subject ReduceFilterSubjects weighs, with its tokens and, where its caller
-// asks for it, its provenance (reduceFilters).
-type filterSubject struct {
-	subject string
-	tokens  []string
-	fed     []int
-}
-
-// compactFilters keeps each subject of subjects, which are sorted, once, with the provenance of
-// every copy of it on the one kept. It changes subjects in place.
-func compactFilters(subjects []filterSubject) []filterSubject {
-	kept := 0
-	for _, subject := range subjects {
-		if kept > 0 && subjects[kept-1].subject == subject.subject {
-			if subject.fed != nil {
-				subjects[kept-1].fed = slices.Concat(subjects[kept-1].fed, subject.fed)
-			}
-			continue
-		}
-		subjects[kept] = subject
-		kept++
-	}
-	clear(subjects[kept:])
-	return subjects[:kept]
-}
-
-// reduceFilterPairs weighs the pairs of subjects, which are sorted and each held once, in order:
-// it drops each subject another contains, and at the first pair that overlaps without either
-// containing the other it merges that pair, with the provenance of both, and reports true, or
-// reports false when it reaches the last pair with no merge. It changes subjects in place.
-//
-// It reports beside them how many pairs it weighed, which reduceFilters drops and
-// TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce reads. That number is the
-// pass's work counted the same way on every machine: a clock reads the machine the test ran on as
-// much as the reduction, and a count of allocations misses a scan that weighs pairs again on tokens
-// already split, which allocates nothing.
-//
-// A pair that does not overlap is weighed by that test alone, which settles most pairs: a subject
-// that contains another overlaps it, so such a pair is neither a drop nor a merge.
-//
-// A drop does not restart the scan. Every pair before the one that dropped a subject was weighed
-// and holds no overlap, and a drop changes no other subject and keeps the rest in their order, so
-// a scan from the first pair would weigh those pairs again to the same end. The scan goes on at
-// the dropped subject's place instead: with the same first subject when the second went, and with
-// the subject that follows when the first went. A merge does restart it, from a sorted list: the
-// merged subject is new, so every subject must be weighed against it, and it takes its own place
-// in the order.
-func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
-	weighed := 0
-	for i := 0; i < len(subjects); i++ {
-		for j := i + 1; j < len(subjects); {
-			a, b := subjects[i], subjects[j]
-			weighed++
-			switch {
-			case !tokensOverlap(a.tokens, b.tokens):
-				j++
-			case tokensContain(a.tokens, b.tokens):
-				subjects = slices.Delete(subjects, j, j+1)
-			case tokensContain(b.tokens, a.tokens):
-				subjects = slices.Delete(subjects, i, i+1)
-				j = i + 1
-			default:
-				tokens := append(commonTokenPrefix(a.tokens, b.tokens), ">")
-				merged := filterSubject{subject: strings.Join(tokens, "."), tokens: tokens}
-				if a.fed != nil || b.fed != nil {
-					merged.fed = slices.Concat(a.fed, b.fed)
-				}
-				subjects = slices.Delete(subjects, j, j+1)
-				subjects = slices.Delete(subjects, i, i+1)
-				return append(subjects, merged), true, weighed
-			}
-		}
-	}
-	return subjects, false, weighed
-}
-
-// commonTokenPrefix is the tokens a and b begin with alike, up to the first that differs or is `>`,
-// none when their first tokens differ. It is a's own leading tokens with no room past them, so an
-// append to it copies them rather than writing over a.
-func commonTokenPrefix(a, b []string) []string {
-	index := 0
-	for index < len(a) && index < len(b) && a[index] == b[index] && a[index] != ">" {
-		index++
-	}
-	return a[:index:index]
 }

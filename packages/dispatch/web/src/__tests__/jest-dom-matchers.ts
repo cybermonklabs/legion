@@ -21,9 +21,6 @@
  * `this.utils.diff is not a function` when they fail. No row of this suite calls either, and the
  * first row that wants one supplies that `diff` here rather than finding out the way this was
  * found out.
- *
- * `web/src/__tests__/jest-dom-messages.test.ts` holds the cured path in place by reading the
- * message a failing `toHaveAttribute` throws.
  */
 
 import * as jestDomMatchers from "@testing-library/jest-dom/matchers";

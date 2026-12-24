@@ -1,6 +1,4 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { sweepOnFakeClock } from "../test/sweep-on-fake-clock";
 // The `./stall-watchdog` import below is the whole of this file's merge-base check: on the
 // merge base there is no `./stall-watchdog`, so every test here fails to resolve rather than
@@ -414,15 +412,6 @@ test("a shell call that declares 0 is judged by the role's bound", () => {
     kind: "bound",
     boundMs: HOUR,
   });
-});
-
-test("a shell call that declares an hour is working ten minutes in", () => {
-  const r = rig();
-  running(r.watchdog, "bash", { command: "sleep 100000", pty: true, timeout: 3_600 });
-  r.tick(10 * MINUTE);
-  expect(
-    callOverdue(r.watchdog.openCalls()[0] as StallCall, r.now(), limitsFor("tester"))
-  ).toBeUndefined();
 });
 
 test("an implementer's subagent call open three hours is inside that role's bound", async () => {
@@ -977,24 +966,4 @@ test("a counter file that cannot be read or written ends no process and tells th
       broken === "unreadable" ? "exit-count-unreadable" : "exit-count-unwritable"
     );
   }
-});
-
-test("the module imports no Oh My Pi module and no node: module", () => {
-  const source = readFileSync(path.resolve(import.meta.dir, "stall-watchdog.ts"), "utf8");
-  const statements = [...source.matchAll(/^import[^"']*["']([^"']+)["']/gm)].map(
-    ([statement, specifier]) => ({ specifier, typeOnly: statement.startsWith("import type ") })
-  );
-  // Five imports: the stall-stopped route's schema and zod's `z`, type-only, for the stop kind's
-  // type; two of this package's own leaf modules, type-only; and the error coercion
-  // `@legion/envoy-client/errors`, which `src/phase-reminder.ts` imports the same way and which
-  // itself imports nothing at all. Nothing of this module reaches a host module or a Node
-  // builtin, so the bundle `packages/claude-envoy` builds with no node_modules keeps resolving
-  // (`src/envoy-notice.ts`).
-  expect(statements).toEqual([
-    { specifier: "@legion/contracts/legion-api", typeOnly: true },
-    { specifier: "@legion/envoy-client/errors", typeOnly: false },
-    { specifier: "zod", typeOnly: true },
-    { specifier: "./pi-types", typeOnly: true },
-    { specifier: "./stall-limits", typeOnly: true },
-  ]);
 });

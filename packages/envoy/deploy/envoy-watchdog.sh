@@ -47,10 +47,12 @@ recover_container() {
         missing)
             echo "Container $CONTAINER_NAME is missing — recreating"
 
-            # Build docker run args from config
+            # Build docker run args from config. The listener takes up to 28 s to exit once a
+            # stop begins; without --stop-timeout Docker kills it after 10 s.
             local -a args=(
                 --name "$CONTAINER_NAME"
                 --restart unless-stopped
+                --stop-timeout 30
                 --network "$NETWORK_MODE"
                 --env-file "$ENV_FILE"
             )

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -291,14 +292,14 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 	}
 }
 
-// typeHoldsIssue reports whether typ is or recursively contains model.Issue or model.IssueSummary
+// typeHoldsIssue reports whether typ is or recursively contains model.Issue or displaymodel.IssueSummary
 // through pointers, slices, arrays, maps, struct fields, and embedded structs.
 func typeHoldsIssue(typ reflect.Type, seen map[reflect.Type]bool) bool {
 	if typ == nil {
 		return false
 	}
 	issueType := reflect.TypeOf(model.Issue{})
-	summaryType := reflect.TypeOf(model.IssueSummary{})
+	summaryType := reflect.TypeOf(displaymodel.IssueSummary{})
 	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array || typ.Kind() == reflect.Map {
 		if typ.Kind() == reflect.Map && typeHoldsIssue(typ.Key(), seen) {
 			return true
@@ -328,7 +329,7 @@ func typeHoldsIssue(typ reflect.Type, seen map[reflect.Type]bool) bool {
 }
 
 // TestEveryRouteAnsweringAnIssueCarriesItsDueDate walks every declared route whose Response type
-// holds model.Issue or model.IssueSummary (through slices, page[T], and embedding) and proves that
+// holds model.Issue or displaymodel.IssueSummary (through slices, page[T], and embedding) and proves that
 // every such route — including every listing form — carries due_date "2026-12-03" for an issue
 // holding that day.
 func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
@@ -617,7 +618,7 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 	}
 	for name := range walked {
 		if !covered[name] {
-			t.Errorf("route %s returns model.Issue or model.IssueSummary, but TestEveryRouteAnsweringAnIssueCarriesItsDueDate has no row for it", name)
+			t.Errorf("route %s returns model.Issue or displaymodel.IssueSummary, but TestEveryRouteAnsweringAnIssueCarriesItsDueDate has no row for it", name)
 		}
 	}
 	for name := range covered {

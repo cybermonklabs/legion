@@ -24,7 +24,8 @@ import (
 // (apiRoute.Successor): the successor of a row postCalls calls as a create, or as a write of a
 // document's text, must be a route v2CreateCalls holds a request for, and every other /api/v2 POST
 // row must answer for a row postCalls calls with the empty body (noObject), or be one v2CreateCalls
-// names as noObject with its reason. Either miss fails the test by name. On a server seeded
+// holds a request for: noObject with its reason, or, for a create /api/v2 alone serves, the request
+// that makes its objects. Either miss fails the test by name. On a server seeded
 // (seedEveryKind), it calls each
 // route v2CreateCalls holds with its request, held to a 2xx, and every other /api/v2 POST row with
 // the empty body, whose answer it does not read; it settles every document the calls left owing a
@@ -77,7 +78,7 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 		if call.id != nil {
 			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
 		}
-		response := call.sendAs(t, rig.handler, method, fixture.path(pattern))
+		response := call.sendAs(t, rig, fixture.project, method, fixture.path(pattern))
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
 			continue
@@ -104,21 +105,40 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 type v2CreateCall struct {
 	postCall
 	id func(everyKindFixture) string
+	// daemon sends the request as the proven Legion daemon of the fixture's project
+	// (storeWriterRig.asProjectDaemon), the one caller the outage route takes, rather than as alice.
+	daemon bool
 }
 
-// sendAs sends the call as method to path: a POST as postCall.send sends it, and any other
-// method's JSON body from alice, which is how each /api/v2 PATCH and PUT v2CreateCalls holds is
-// sent.
-func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path string) *httptest.ResponseRecorder {
+// sendAs sends the call as method to path: as the project's daemon where the call says so, a
+// POST as postCall.send sends it, and any other method's JSON body from alice, which is how each
+// /api/v2 PATCH and PUT v2CreateCalls holds is sent.
+func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, project, method, path string) *httptest.ResponseRecorder {
 	t.Helper()
+	if c.daemon {
+		return rig.asProjectDaemon(t, method, path, project, c.body)
+	}
 	if method == http.MethodPost {
-		return c.send(t, handler, path)
+		return c.send(t, rig.handler, path)
 	}
 	body := c.body
 	if body == nil {
 		body = map[string]any{}
 	}
-	return dispatchRequest(t, handler, method, path, body, "alice")
+	return dispatchRequest(t, rig.handler, method, path, body, "alice")
+}
+
+// asProjectDaemon is the request for path as project's own proven Legion daemon: a broker token
+// that proves the session legion-daemon:<project>, names project and holds legion-status
+// (liveDaemonTokenOf), presented with a fresh proof of its caller's key.
+func (r *storeWriterRig) asProjectDaemon(t *testing.T, method, path, project string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	token := r.fresh("a-store-writer-daemon-token")
+	r.broker.Says(token, liveDaemonTokenOf(caller.jkt, project))
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, caller.presenting(t, method, path, token, body))
+	return response
 }
 
 // v2CreateCalls is the request of each /api/v2 route that answers for an /api/v1 row postCalls
@@ -129,7 +149,7 @@ func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path st
 // takes the fixture's suggestion and the rebuild its unloadable document, as their /api/v1 rows
 // do (everyKindFixture.path). It also holds each /api/v2 POST row that answers for no /api/v1 row
 // postCalls calls and can create no row of a project-owned kind, called as noObject is, each with
-// its reason.
+// its reason, and each create that /api/v2 alone serves, with the request that makes its objects.
 var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
@@ -174,4 +194,22 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// postCalls holds, and no /api/v1 row there answers for it: it is called with the empty body,
 	// as every row that can create no such row is (noObject).
 	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
+	// The outage route opens the project's one outage issue, with its spec, and records the
+	// obligation as a comment on it. Only /api/v2 serves it (declareRow, onlyV2), and only the
+	// project's own proven daemon may call it, so a join is sent as the daemon of the fixture's
+	// project, held to a 2xx, and the issue, its spec and the comment are held to their nodes.
+	"POST /api/v2/projects/{key}/legion-outages": {
+		postCall: postCall{succeeds: true, body: map[string]any{
+			"action": "join", "item": 1, "effect": 1, "kind": "step",
+			"subject": "LOCK-1/a/1/tester/1", "episode": 1, "last_error": "launch refused",
+		}},
+		daemon: true,
+	},
+	// A command-bar run is a create only /api/v2 serves (declareRow, onlyV2): it records the run
+	// and its interaction node, in the project its context names (goingrun.Create). It is sent as
+	// alice, whose header sign-in is the grant a run takes, with the fixture's project in its
+	// context, and held to a 2xx.
+	"POST /api/v2/going-runs": {postCall: postCall{succeeds: true, body: map[string]any{
+		"words": "Which create stores its node?", "context": map[string]any{"project": "LOCK"},
+	}}},
 }

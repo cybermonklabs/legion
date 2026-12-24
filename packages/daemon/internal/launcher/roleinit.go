@@ -45,7 +45,8 @@ func systemPath(path string) string { return filepath.Join(roleSystemRoot, path)
 // directory, where the container mounts the pod's shared config home and an operator's mount
 // (layout.go); the home, whose files are the lower layer each role's own home overlays; and the
 // fixed root, under which the role's own directories are bound back at the paths every role is
-// told.
+// told; and, in a virtual-mode pod, vwsd's admin directory, which every namespace built from it
+// covers.
 //
 // It is one value rather than a field of each caller's own: the launcher builds it once
 // (roleCoverFor), role-init carries it (RoleInitConfig), every sweep's deleter is given it
@@ -60,18 +61,24 @@ type RoleCover struct {
 	Home       string `json:"home"`
 	HomeMounts string `json:"homeMounts"`
 	FixedRoot  string `json:"fixedRoot"`
+	// AdminDir is the directory vwsd serves its admin socket in, in a virtual-mode pod, which
+	// every namespace built from the cover is given an empty read-only filesystem over (roleAdmin);
+	// "" in a pod with no vwsd.
+	AdminDir string `json:"adminDir"`
 }
 
 // roleCoverFlags is the one table that carries a cover on a command line: the flag each directory
 // is named by, what an error calls it, the help the flag prints, the default the worker image
 // lays out, and where the directory sits in the value. `legion launcher role-init`,
-// `volume-trim-delete`, `workspace-read` and `pack-refs` register their cover from it
+// `volume-trim-delete`, `workspace-read`, `pack-refs` and `watchman` register their cover from it
 // (RoleCoverFlags) and the command line of each is written from it (RoleCover.flags), so a
 // directory one is told and another is not is a directory none of them can be given.
 var roleCoverFlags = []struct {
 	flag, what, usage string
 	def               func() string
 	at                func(*RoleCover) *string
+	// optional is a directory a pod may not have, which "" says it has not.
+	optional bool
 }{
 	{
 		flag: "roles-dir", what: "roles directory",
@@ -96,6 +103,13 @@ var roleCoverFlags = []struct {
 		usage: "the root the role's own directories are bound back under",
 		def:   func() string { return roleFixedRoot },
 		at:    func(c *RoleCover) *string { return &c.FixedRoot },
+	},
+	{
+		flag: "admin-dir", what: "vwsd admin directory",
+		usage:    "the directory vwsd serves its admin socket in, in a virtual-mode pod: every namespace built from the cover is given an empty read-only filesystem over it; empty in a pod with no vwsd",
+		def:      func() string { return "" },
+		at:       func(c *RoleCover) *string { return &c.AdminDir },
+		optional: true,
 	},
 }
 
@@ -132,7 +146,7 @@ func (c RoleCover) flags() []string {
 // the home, which would leave the overlay's lower layer carrying a mount.
 func (c RoleCover) validate(command string) error {
 	for _, named := range roleCoverFlags {
-		if path := *named.at(&c); !filepath.IsAbs(path) {
+		if path := *named.at(&c); !filepath.IsAbs(path) && !(named.optional && path == "") {
 			return fmt.Errorf("%s: %s %q is not absolute", command, named.what, path)
 		}
 	}
@@ -145,10 +159,16 @@ func (c RoleCover) validate(command string) error {
 // roleCoverFor is the cover of a pod whose roles container is laid out as the worker image is:
 // the launcher's own --roles-dir, with the home, the home mounts directory and the fixed root as
 // role-init is given them (roleHome, roleHomeMounts, roleFixedRoot), which a test points at a
-// layout of its own (useRoleLayout). It is the one construction of a pod's cover: the launcher
-// builds role-init's with it and the trimmer builds every sweep's deleter's with it.
-func roleCoverFor(rolesDir string) RoleCover {
-	return RoleCover{RolesDir: rolesDir, Home: roleHome, HomeMounts: roleHomeMounts, FixedRoot: roleFixedRoot}
+// layout of its own (useRoleLayout), and, in a virtual-mode pod (virtualPod), vwsd's admin
+// directory (vwsAdminDir). It is the one construction of a pod's cover: the launcher builds
+// role-init's with it, the trimmer every sweep's deleter's, and each launcher child that runs a
+// tool over the issue's workspace or clone its own.
+func roleCoverFor(rolesDir string, virtualPod bool) RoleCover {
+	cover := RoleCover{RolesDir: rolesDir, Home: roleHome, HomeMounts: roleHomeMounts, FixedRoot: roleFixedRoot}
+	if virtualPod {
+		cover.AdminDir = vwsAdminDir
+	}
+	return cover
 }
 
 // roleReplacementKind is what a role's own mount namespace puts at one of the paths it replaces.
@@ -179,6 +199,11 @@ const (
 	// container's own, which is what the deleter puts at every path of this list but a gVisor
 	// pod's /proc.
 	roleHidden
+	// roleAdmin is vwsd's admin directory in a virtual-mode pod (RoleCover.AdminDir): every
+	// namespace built from the cover, a role's and each launcher child's that runs a tool over
+	// role-written files, is given an empty read-only filesystem over it (hideAdminSocket), so no
+	// program that runs there reaches the socket that mounts and unmounts the pod's workspaces.
+	roleAdmin
 )
 
 // roleReplacement is one path of an issue pod's roles container that a role's own mount namespace
@@ -237,7 +262,7 @@ func (c RoleCover) replaced() []roleReplacement {
 	memory := func(path string) roleReplacement {
 		return roleReplacement{path: systemPath(path), kind: roleMemory, carried: true, optional: true}
 	}
-	return []roleReplacement{
+	replaced := []roleReplacement{
 		fixed(RoleGHDir, false),
 		fixed(RolePrivateDir, false),
 		fixed(RoleStateDir, false),
@@ -256,8 +281,13 @@ func (c RoleCover) replaced() []roleReplacement {
 		{path: systemPath("dev/mqueue"), kind: roleQueues, optional: true},
 		{path: c.RolesDir, kind: roleHidden},
 		{path: c.HomeMounts, kind: roleHidden},
-		{path: systemPath("proc"), kind: roleProc},
 	}
+	// vwsd makes its admin directory before workspace-init runs and never removes it, so in a
+	// virtual-mode pod one that is not there is a refusal, as for every required path.
+	if c.AdminDir != "" {
+		replaced = append(replaced, roleReplacement{path: c.AdminDir, kind: roleAdmin})
+	}
+	return append(replaced, roleReplacement{path: systemPath("proc"), kind: roleProc})
 }
 
 // eachReplaced walks the paths a namespace of cover's replaces, in the order replaced names them,
@@ -322,12 +352,13 @@ type RoleInitConfig struct {
 }
 
 // MicroVMFlag is the flag `legion launcher` itself, `legion launcher role-init`, `legion launcher
-// volume-trim-delete`, `legion launcher workspace-read` and `legion launcher pack-refs` are each
-// told a microVM pod by: the pod builder renders it on a microVM pod's launcher (runtime/sandbox's
-// microVMLauncher), the launcher writes it on each of its subcommands' command lines from
-// Config.MicroVM (roleInitLaunch, trimDeleteLaunch, workspaceReadLaunch, packLaunch), and all five
-// commands register it under this name with MicroVMFlagUsage, the subcommands beside their cover
-// (RoleCoverFlags). It is a bool, which CoverFlagSet, a table of directories, does not register.
+// volume-trim-delete`, `legion launcher workspace-read`, `legion launcher pack-refs` and `legion
+// launcher watchman` are each told a microVM pod by: the pod builder renders it on a microVM pod's
+// launcher (runtime/sandbox's microVMLauncher), the launcher writes it on each of its subcommands'
+// command lines from Config.MicroVM (roleInitLaunch, trimDeleteLaunch, workspaceReadLaunch,
+// packLaunch, watchmanLaunch), and all six commands register it under this name with
+// MicroVMFlagUsage, the subcommands beside their cover (RoleCoverFlags). It is a bool, which
+// CoverFlagSet, a table of directories, does not register.
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
@@ -376,11 +407,12 @@ func requireLauncherNamespace(command string) error {
 }
 
 // requireLaunched refuses, naming command, a process run anywhere but where the launcher starts
-// it: role-init, the cache trimmer's deleter, the launcher's workspace read and the init of the git
-// lock sweep's pack each make this check before they mount anything, so none run by hand mounts
-// anything or starts anything. Told it runs in a microVM pod (microVM, MicroVMFlag), where it is
-// no init, it refuses unless it runs in the one-uid user namespace the launcher's clone makes
-// (requireLauncherNamespace); otherwise unless it is the init of a PID namespace of its own.
+// it: role-init, the cache trimmer's deleter, the launcher's workspace read, the init of the git
+// lock sweep's pack and the init of the pod's watchman each make this check before they mount
+// anything, so none run by hand mounts anything or starts anything. Told it runs in a microVM pod
+// (microVM, MicroVMFlag), where it is no init, it refuses unless it runs in the one-uid user
+// namespace the launcher's clone makes (requireLauncherNamespace); otherwise unless it is the init
+// of a PID namespace of its own.
 func requireLaunched(command string, microVM bool) error {
 	if microVM {
 		return requireLauncherNamespace(command)
@@ -417,6 +449,10 @@ const roleNamespaceDrain = 2 * time.Second
 // helper alone (TestRoleInitHelper), whose drain row sets a bound no stall of its own rig reaches:
 // under load the row's descendant can take longer than two seconds to run the trap the row reads.
 var roleDrainBound = roleNamespaceDrain
+
+// coverAdminDir is the platform's admin-directory cover. A role-init control leaves it
+// reachable to prove that verification refuses an unmasked admin socket before starting a role.
+var coverAdminDir = mountAdminDir
 
 // roleDrainEmptied and roleDrainBounded begin the line role-init logs when its wait over a role's
 // namespace ends (endRoleProcesses): the role's processes left on its SIGTERM, or the bound,

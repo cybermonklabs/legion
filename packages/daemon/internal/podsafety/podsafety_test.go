@@ -11,21 +11,12 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// Variables are two of the variables that place a pod's sessions, both reserved to the runtime,
-// and nothing else: another, OMP_CONFIG_ROOT, is not set (the package doc says why), nothing else
-// is set on a pod's agent, so nothing of a repository's .env is held off beyond those two, and no
-// settings overlay of Legion's reaches PI_CONFIG_FILES.
-func TestVariablesAreTheTwoThatPlaceSessions(t *testing.T) {
-	want := []Variable{{Name: "PI_CONFIG_DIR", Reserved: placesSessions}, {Name: "OMP_SESSION_STORAGE", Reserved: placesSessions}}
-	if got := Variables(); !slices.Equal(got, want) {
-		t.Errorf("Variables() = %v, want %v", got, want)
-	}
-}
 
 func envMap(environ []string) map[string]string {
 	env := map[string]string{}
@@ -433,7 +424,7 @@ func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
 			if !tc.noApply {
 				env = Apply(env)
 			}
-			cmd := exec.Command(omp, "config", "get", tc.setting, "--json")
+			cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", tc.setting, "--json")
 			cmd.Dir, cmd.Env = repo, env
 			out, err := cmd.Output()
 			if err != nil {
@@ -495,7 +486,7 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 				env = append(env, "OMP_CONFIG_ROOT="+configRoot, "PI_NATIVES_DIR="+filepath.Join(home, ".omp", "natives"))
 				want, others = filepath.Join(configRoot, "profiles", "legion"), []string{underStateHome, underHome}
 			}
-			cmd := exec.Command(omp, "models", "list")
+			cmd := exec.CommandContext(testwait.Context(t), omp, "models", "list")
 			cmd.Dir, cmd.Env = work, env
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("omp models list: %v\n%s", err, out)
@@ -650,7 +641,10 @@ func TestTheRealGhRunsALinkedExtension(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(data string) (string, error) {
-		cmd := exec.Command(gh, "hello", "stacked")
+		cmd := exec.CommandContext(testwait.Context(t), gh, "hello", "stacked")
+		// The extension is gh's child: a second after gh's end or kill, the output it may still
+		// hold is closed, so the run ends with gh.
+		cmd.WaitDelay = time.Second
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "XDG_DATA_HOME=" + data, "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
 			"XDG_STATE_HOME=" + filepath.Join(dir, "state"), "XDG_CACHE_HOME=" + filepath.Join(dir, "cache"),
 			"GH_CONFIG_DIR=" + filepath.Join(dir, "gh-config"), "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=0"}
@@ -662,18 +656,5 @@ func TestTheRealGhRunsALinkedExtension(t *testing.T) {
 	}
 	if out, err := run(filepath.Join(dir, "empty")); err == nil || strings.Contains(out, "hello stacked") {
 		t.Errorf("gh hello with an empty data home printed %q (%v), want gh to know no such command", out, err)
-	}
-}
-
-// The worker image installs its gh extensions at GhExtensionsDir, the one directory the shim
-// links from, so a move of either is a move of both.
-func TestTheWorkerImageShipsItsGhExtensionsWhereTheShimLinksFrom(t *testing.T) {
-	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "COPY --from=tools /opt/tools/gh-extensions " + GhExtensionsDir + "\n"
-	if got := strings.Count(string(dockerfile), want); got != 1 {
-		t.Errorf("worker.Dockerfile holds %q %d times, want once", strings.TrimSpace(want), got)
 	}
 }

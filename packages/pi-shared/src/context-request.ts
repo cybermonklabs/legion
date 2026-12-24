@@ -6,6 +6,9 @@
  * read it this one way.
  */
 
+import { grownWalk } from "./grown-fold";
+import { readOnce } from "./read-once";
+
 /** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
  *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
 export const SIDE_TURN_NOTICE = "Ephemeral side-channel turn; reuses current conversation context.";
@@ -86,24 +89,45 @@ export function messageKey(message: unknown): string {
 }
 
 /**
- * Whether the request is a side turn: Oh My Pi's `runEphemeralTurn` (a Dispatch BTW, the stop-time
- * self-check, `/btw`, the idle recap) converts `[...conversation, notice, ...history, prompt]`,
- * where the notice is a host `developer` message, the history `/btw`'s earlier questions and
- * answers, and the prompt a host user message.
+ * Where a side turn's own messages start: the index of its notice. Oh My Pi's `runEphemeralTurn`
+ * (a Dispatch BTW, the stop-time self-check, `/btw`, the idle recap) converts
+ * `[...conversation, notice, ...history, prompt]`, where the notice is a host `developer` message,
+ * the history `/btw`'s earlier questions, answers and image descriptions, and the prompt a host
+ * user message. Request-local messages other handlers add do not hide that boundary. A tool
+ * result or any other conversation role still ends the backward scan.
+ * Undefined when the request is no side turn.
  */
-export function isSideTurn(messages: readonly unknown[]): boolean {
-  if (hostText(messages.at(-1), "user") === undefined) return false;
-  for (let index = messages.length - 2; index >= 0; index -= 1) {
+export function sideTurnStart(messages: readonly unknown[]): number | undefined {
+  let prompt = messages.length - 1;
+  while (prompt >= 0 && isPerRequestMessage(messages[prompt])) prompt -= 1;
+  if (hostText(messages[prompt], "user") === undefined) return undefined;
+  for (let index = prompt - 1; index >= 0; index -= 1) {
     const message = messages[index];
     const role =
       typeof message === "object" && message !== null && "role" in message
         ? message.role
         : undefined;
-    if (role !== "user" && role !== "assistant") {
-      return hostText(message, "developer")?.includes(SIDE_TURN_NOTICE) === true;
+    if (hostText(message, "developer")?.includes(SIDE_TURN_NOTICE) === true) return index;
+    if (
+      role === "user" ||
+      role === "assistant" ||
+      isPerRequestMessage(message) ||
+      (role === "custom" &&
+        typeof message === "object" &&
+        message !== null &&
+        "customType" in message &&
+        message.customType === "image-attachment-description")
+    ) {
+      continue;
     }
+    return undefined;
   }
-  return false;
+  return undefined;
+}
+
+/** Whether the request is a side turn (`sideTurnStart`). */
+export function isSideTurn(messages: readonly unknown[]): boolean {
+  return sideTurnStart(messages) !== undefined;
 }
 
 /** Whether the request ends with Oh My Pi's handoff prompt, whose last message must stay that
@@ -164,7 +188,8 @@ export type BranchPosition =
   | { readonly at: "last"; readonly tip: string }
   | { readonly at: "absent" };
 
-/** The tool call ids of `message` when it is an assistant reply that failed or was aborted. */
+/** The tool call ids of `message` when it is an assistant reply that failed or was aborted. Its
+ *  role and stop reason stay in memory on an older entry; its content is read once per reply. */
 function failedCalls(message: {
   readonly role?: unknown;
   readonly stopReason?: unknown;
@@ -176,7 +201,12 @@ function failedCalls(message: {
   ) {
     return [];
   }
-  return (Array.isArray(message.content) ? message.content : []).flatMap((block: unknown) =>
+  return replyCallsOnce(message) ?? [];
+}
+
+const replyCallsOnce = readOnce((message: object) => {
+  const content = "content" in message ? message.content : undefined;
+  return (Array.isArray(content) ? content : []).flatMap((block: unknown) =>
     typeof block === "object" &&
     block !== null &&
     "type" in block &&
@@ -185,7 +215,15 @@ function failedCalls(message: {
       ? [String(block.id)]
       : []
   );
-}
+});
+
+/** The tool calls of each failed reply a session's branch holds, walked once as it grows. */
+const failedCallsOf = grownWalk((entry) => {
+  const message = entryMessage(entry);
+  if (message === undefined) return undefined;
+  const calls = failedCalls(message);
+  return calls.length === 0 ? undefined : calls;
+});
 
 /**
  * Where the request's last message sits on the session's branch, matched by role and timestamp.
@@ -204,12 +242,7 @@ export function branchPosition(
   if (typeof last !== "object" || last === null || !("timestamp" in last) || !("role" in last)) {
     return { at: "absent" };
   }
-  const dropped = new Set(
-    entries.flatMap((entry) => {
-      const message = entryMessage(entry);
-      return message === undefined ? [] : failedCalls(message);
-    })
-  );
+  const dropped = new Set(failedCallsOf(entries).flat());
   let later = false;
   let tip: string | undefined;
   for (let index = entries.length - 1; index >= 0; index -= 1) {

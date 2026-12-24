@@ -106,10 +106,10 @@ type Provider struct {
 var _ identity.Provider = (*Provider)(nil)
 
 // New validates every entry and builds the provider. It refuses, naming the entry, a repository
-// that is not <owner>/<name>, an entry missing what it must name, a workflow listed twice, and two
-// workflows whose principals spell alike, since the two could not be told apart as holders of a
-// session name. A session name two entries fix is refused where the registry composes every
-// provider's listings (exchange.NewSet), with the same words.
+// that is not <owner>/<name> (validRepository), an entry missing what it must name, a workflow
+// listed twice, and two workflows whose principals spell alike, since the two could not be told
+// apart as holders of a session name. A session name two entries fix is refused where the registry
+// composes every provider's listings (exchange.NewSet), with the same words.
 //
 // A result entry (Config.Results) is refused on top of that for a workflow ref CheckWorkflowRef
 // refuses, a ref pattern CheckRefPattern refuses, one workflow listed under one pattern twice,
@@ -130,7 +130,7 @@ func New(c Config) (*Provider, error) {
 	exactly := map[resultKey]string{}
 	for i, entry := range c.Workflows {
 		where := fmt.Sprintf("workflow entry %d, %q", i+1, entry.Repository+"/"+entry.Workflow+"@"+entry.Ref)
-		if !repositoryPattern.MatchString(entry.Repository) {
+		if !validRepository(entry.Repository) {
 			return nil, fmt.Errorf("exchange: %s: a repository is <owner>/<name>", where)
 		}
 		if strings.TrimSpace(entry.Workflow) == "" {
@@ -163,7 +163,7 @@ func New(c Config) (*Provider, error) {
 	takenBy := map[resultKey]string{}
 	for i, entry := range c.Results {
 		where := fmt.Sprintf("result entry %d, %q on %q", i+1, resultJob(entry), entry.RefPattern)
-		if !repositoryPattern.MatchString(entry.Repository) {
+		if !validRepository(entry.Repository) {
 			return nil, fmt.Errorf("exchange: %s: a repository is <owner>/<name>", where)
 		}
 		if strings.TrimSpace(entry.Workflow) == "" {
@@ -238,13 +238,5 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	return p.workflow(trade.Subject, trade.Session, trade.Projects)
 }
 
-// This provider mints no launcher credential, so it is no identity.LauncherProvider: its trades
-// write no launcher subject, and the registry reads none from it.
-
 // Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }
-
-// This provider verifies no caller of the broker's own, so it has no CallerVerifier: no setting
-// names a GitHub account as an API caller or a service of the NATS auth service. A workflow run's
-// token reaches the broker at the token exchange, which verifies it against the issuer and
-// audience its token type names.

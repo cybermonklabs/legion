@@ -36,7 +36,6 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 		{Name: "slack-only", FilterSubjects: []string{"notifications.slack.>"}, Active: true},
 		{Name: "everything", Active: true},
 		{Name: "s-ses_x", FilterSubjects: []string{"notifications.github.>"}, Active: true},
-		{Name: bus.CensusDurable, Active: true},
 		{Name: "p-0001", FilterSubjects: []string{"notifications.github.acme.>"}, Active: true},
 		{Name: "", FilterSubjects: []string{"notifications.github.>"}, Active: true},
 		{Name: "paused", FilterSubjects: []string{"notifications.github.>"}},
@@ -174,7 +173,7 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			want:           map[string]int{RecipientServiceDurable: 2},
 			wantRecipients: []string{"service_durable/everything", "service_durable/intake"},
 			wantExcluded: map[string]string{
-				"service_durable/": exclusionEphemeral, "service_durable/" + bus.CensusDurable: exclusionCensus,
+				"service_durable/":       exclusionEphemeral,
 				"service_durable/p-0001": exclusionPassedOver, "service_durable/paused": exclusionInactive,
 				"service_durable/s-ses_x": exclusionSessionDurable,
 			},

@@ -77,7 +77,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	if after := f.count(t, "oauth_access_tokens"); after != before {
 		t.Fatalf("the trade stored %d access tokens; want none", after-before)
 	}
-	if answer, err := f.provider.Introspect(context.Background(), held); err != nil || answer.Active {
+	if answer, err := f.provider.IntrospectAs(context.Background(), held, testReader); err != nil || answer.Active {
 		t.Fatalf("the placeholder introspects as %+v, %v; want not live", answer, err)
 	}
 
@@ -99,7 +99,7 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := f.provider.Introspect(context.Background(), minted)
+	answer, err := f.provider.IntrospectAs(context.Background(), minted, testReader)
 	if err != nil || !answer.Active || answer.Scope != "approve" || answer.ProjectScope != oauthwire.ProjectScopePerson ||
 		answer.Person != person || answer.Session != "ada-box-1" || len(answer.Projects) != 0 || answer.Thumbprint != thumbprint(t, pod) {
 		t.Fatalf("the minted token introspects as %+v, %v; want an approve-only token of %s bound to the pod's key", answer, err, person)
@@ -139,7 +139,7 @@ func TestAnApproveGrantNamesNoProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if answer, err := f.provider.Introspect(context.Background(), minted); err != nil || !answer.Active || len(answer.Projects) != 0 || answer.Scope != "approve" {
+	if answer, err := f.provider.IntrospectAs(context.Background(), minted, testReader); err != nil || !answer.Active || len(answer.Projects) != 0 || answer.Scope != "approve" {
 		t.Fatalf("the minted token introspects as %+v, %v; want live, scope approve, no project", answer, err)
 	}
 }
@@ -381,8 +381,9 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 // every exchange does (claimSession), so a claim that takes the name from the account paired with
 // its own writes the warning the exchange writes for the same take, once the claim has committed,
 // naming the session, whom it took the name from and who has it now.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
-	// Not parallel: logtest.SetDefault
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session, holder = "ada-box-paired", "account:system:serviceaccount:legion:earlier"
 	ctx := context.Background()

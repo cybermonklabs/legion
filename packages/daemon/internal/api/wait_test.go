@@ -84,7 +84,6 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 	}{
 		{name: "empty text", text: "  ", code: "WAIT_TEXT_REQUIRED", status: http.StatusBadRequest},
 		{name: "invalid time", text: "the check", wake: "tomorrow", code: "WAIT_TIME_INVALID", status: http.StatusBadRequest},
-		{name: "too soon", text: "the check", wake: time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339), code: "WAIT_TOO_SOON", status: http.StatusBadRequest},
 		{name: "too far", text: "the check", wake: time.Now().UTC().Add(24*time.Hour + time.Minute).Format(time.RFC3339), code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
 		{name: "another session", text: "the check", session: "another-session", message: claim.SameAgentRefusal.Message, status: claim.SameAgentRefusal.Status},
 	} {
@@ -111,6 +110,52 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 			var timers int
 			if err := h.store.Pool().QueryRow(t.Context(), "select count(*) from outbox where kind = 'wait_due'").Scan(&timers); err != nil || timers != 0 {
 				t.Fatalf("refused declaration queued %d timers, error %v", timers, err)
+			}
+		})
+	}
+}
+
+// A wake time under a minute after the declaration is taken, and so is one that had passed by the
+// declaration: each is recorded on the worker's run with the wake time it names, and its timer is
+// due at that time, or at the declaration where the time had passed, so that its time comes at once.
+func TestAWaitUnderAMinuteAheadOrAlreadyPastIsTaken(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		ahead         time.Duration
+		dueAtDeclared bool
+	}{
+		{name: "thirty seconds ahead", ahead: 30 * time.Second},
+		{name: "a minute past", ahead: -time.Minute, dueAtDeclared: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, worker := newWaitWorker(t)
+			wakeAt := time.Now().UTC().Add(tc.ahead).Truncate(time.Second)
+			response := h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+				ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check", WakeAt: wakeAt.Format(time.RFC3339),
+			}, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("a wait until %s = %d: %s, want it taken", wakeAt, response.Code, response.Body)
+			}
+			var answer WaitResponse
+			decodeInto(t, response, &answer)
+			if answer.Wait == nil || !answer.Wait.WakeAt.Equal(wakeAt) {
+				t.Fatalf("the declaration answered %+v, want a wait until %s", answer.Wait, wakeAt)
+			}
+			if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != answer.Wait.ID || !run.Wait.WakeAt.Equal(wakeAt) || run.Wait.EndedAt != nil {
+				t.Fatalf("the stored wait is %+v, want %s until %s standing", run.Wait, answer.Wait.ID, wakeAt)
+			}
+			due := wakeAt
+			if tc.dueAtDeclared {
+				due = answer.Wait.DeclaredAt
+			}
+			var timers int
+			var at *time.Time
+			if err := h.store.Pool().QueryRow(t.Context(), "select count(*), min(next_at) from outbox where kind = 'wait_due' and payload->>'id' = $1",
+				answer.Wait.ID).Scan(&timers, &at); err != nil {
+				t.Fatal(err)
+			}
+			if timers != 1 || at == nil || !at.Equal(due) {
+				t.Fatalf("the wait %s has %d timers due at %v, want one due at %s", answer.Wait.ID, timers, at, due)
 			}
 		})
 	}
@@ -146,6 +191,48 @@ func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
 	}
 }
 
+// A wait id is matched whole, whatever it holds, a slash among it: news of the id's part before its
+// slash, or of the id and more, ends nothing, and news of the whole id ends exactly that wait.
+func TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	run := storedWorkerRun(t, worker)
+	const id = "news/for-the-check"
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutRunWait(ctx, tx, run.Ref, worker.token, record.RunWait{ID: id, WaitingOn: "the check result",
+			WakeAt: at.Add(time.Hour), DeclaredAt: at, Session: worker.session, TakenEntry: run.Entry.Entry})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	news := func(waitID string) WaitNewsResponse {
+		t.Helper()
+		response := h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitID: waitID,
+		}, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("news of %q = %d: %s, want 200", waitID, response.Code, response.Body)
+		}
+		var answer WaitNewsResponse
+		decodeInto(t, response, &answer)
+		return answer
+	}
+	for _, other := range []string{"news", id + "/" + id} {
+		if answer := news(other); answer.Ended {
+			t.Fatalf("news of %q = %+v, want no wait ended: no wait's whole id is %q", other, answer, other)
+		}
+		if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != id || run.Wait.EndedAt != nil {
+			t.Fatalf("news of %q changed the stored wait: %+v", other, run.Wait)
+		}
+	}
+	if answer := news(id); !answer.Ended {
+		t.Fatalf("news of %q = %+v, want its wait ended", id, answer)
+	}
+	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != id || run.Wait.EndedAt == nil ||
+		run.Wait.EndCause != "news reached the session" || run.Wait.EndedBy != "news:"+id {
+		t.Fatalf("the stored wait after its news is %+v, want %q ended by that news", run.Wait, id)
+	}
+}
+
 // An update ask reaches a waiting worker under the key the daemon publishes it with
 // (record.UpdateAskKey, the outbox's updateAsk), and the listener's role arbiter forwards it to the
 // holder under that key behind its own prefix (envoy.role.forward.). The worker's news report names
@@ -173,8 +260,11 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 		return answer
 	}
 
-	own := record.UpdateAskKey(worker.token, 71)
-	for _, key := range []string{own, "envoy.role.forward." + own} {
+	// The key names the claim, the row and the row's created_at, in microseconds since the epoch;
+	// an ask in flight across the upgrade to that form names the claim and the row alone.
+	own := "legion-update-ask:" + string(worker.token) + ":71:1797665400123456"
+	before := "legion-update-ask:" + string(worker.token) + ":71"
+	for _, key := range []string{own, "envoy.role.forward." + own, before, "envoy.role.forward." + before} {
 		if answer := news(key); !answer.UpdateAsk || answer.Ended {
 			t.Fatalf("the claim's own update ask under %q = %+v, want it answered as an update ask with the wait not ended", key, answer)
 		}
@@ -186,7 +276,7 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 		}
 	}
 
-	if answer := news("envoy.role.forward." + record.UpdateAskKey(other, 71)); answer.UpdateAsk || !answer.Ended {
+	if answer := news("envoy.role.forward.legion-update-ask:" + string(other) + ":71:1797665400123456"); answer.UpdateAsk || !answer.Ended {
 		t.Fatalf("another claim's update-ask key = %+v, want ordinary news that ends the wait", answer)
 	}
 	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt == nil ||
@@ -238,7 +328,7 @@ func TestAWaitOneMinuteInsideTheMaximumIsRecorded(t *testing.T) {
 func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *testing.T) {
 	now := time.Now().UTC()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{
-		Project: testProject, Repositories: testRepositories, ReviewRoundCap: 3,
+		Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(),
 		Clock: func() time.Time { return now },
 	})

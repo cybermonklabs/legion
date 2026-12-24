@@ -23,13 +23,15 @@ go_test(
     srcs = [
         "browser_principals_test.go",
         "main_test.go",
-        "parallel_rule_test.go",
         "people_name_test.go",
         "people_test.go",
         "refresh_token_seal_test.go",
         "sessions_test.go",
     ],
     embed = [":peoplestore"],
+    race = "on",  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/store",
@@ -38,6 +40,5 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
     ],
 )

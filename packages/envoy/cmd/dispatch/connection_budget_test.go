@@ -17,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
@@ -81,10 +83,9 @@ const budgetTakeOverWithin = 15 * time.Second
 //
 // None of the processes' logs may show the server out of connections (SQLSTATE 53300,
 // outOfConnections).
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within
-	// which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take
-	// every slot of dispatchSlots.
 	phase := time.Now()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -129,7 +130,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	// key holds: every start's lookup finds the binary built here.
 	dispatchSlots.reserve(t, testlimits.MaxProcessesAtOnce)
 	phase = time.Now()
-	cmdtest.Build(t, "envoy-dispatch")
+	cmdtest.Build(t, "envoy-dispatch", serverTag)
 	t.Logf("shared envoy-dispatch binary resolved in %v", time.Since(phase).Round(time.Millisecond))
 	start := func(i int, extra map[string]string) *dispatchProcess {
 		started := time.Now()
@@ -325,11 +326,12 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 
 // outOfConnections reports whether a Dispatch process's output shows Postgres refusing it a
 // connection because the server had no slot left for it: pgx's error for that, which ends in its
-// SQLSTATE (tooManyConnections), or Postgres's message that the remaining slots are reserved, in
-// whatever form the output carries it. The digits 53300 alone are no such sign, since a
-// timestamp's nanoseconds, a port, an id or a count can hold them.
+// SQLSTATE (pgerrcode.TooManyConnections, read with store.TextNamesSQLState), or Postgres's
+// message that the remaining slots are reserved, in whatever form the output carries it. The
+// digits 53300 alone are no such sign, since a timestamp's nanoseconds, a port, an id or a count
+// can hold them.
 func outOfConnections(output string) bool {
-	return strings.Contains(output, tooManyConnections) || strings.Contains(output, "remaining connection slots")
+	return store.TextNamesSQLState(output, pgerrcode.TooManyConnections) || strings.Contains(output, "remaining connection slots")
 }
 
 // outOfConnections, which the budget row's guard calls, reads a connection Postgres refused for
@@ -353,25 +355,25 @@ func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *t
 		out          bool
 	}{
 		{
-			name:   "a leased pass's due time, whose nanoseconds hold 53300",
+			name:   "a leased pass's due time, whose nanoseconds hold " + pgerrcode.TooManyConnections,
 			output: `time=2026-12-09T18:39:07.979Z level=INFO msg="dispatch duty: leased pass skipped" lease=document-compaction due=2026-12-09T18:39:07.841533005Z period=2026-12-09T18:00:00Z`,
 		},
 		{
-			name:   "an artifact id that holds 53300",
+			name:   "an artifact id that holds " + pgerrcode.TooManyConnections,
 			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/artifacts/{id}/text path=/api/v1/artifacts/6fcbda5b-fb97-479d-8628-da5653300d22/text caller_kind=user caller=alice status=200`,
 		},
 		{
-			name:   "a port and a count that hold 53300",
+			name:   "a port and a count that hold " + pgerrcode.TooManyConnections,
 			output: `time=2026-12-09T18:39:29.656Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} host=127.0.0.1:53300 status=200 elapsed_ms=86 bytes=1533004`,
 		},
 		{
 			name:   "pgx's refused connect when every slot is taken",
-			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE 53300)\"",
+			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: sorry, too many clients already (SQLSTATE " + pgerrcode.TooManyConnections + ")\"",
 			out:    true,
 		},
 		{
 			name:   "pgx's refused connect when only the superuser reserve is left",
-			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute (SQLSTATE 53300)\"",
+			output: `level=ERROR msg="dispatch: register this server process" error="probe the database: failed to connect to ` + "`user=postgres database=dispatch_test_0`: 127.0.0.1:5432 (127.0.0.1): server error: FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute (SQLSTATE " + pgerrcode.TooManyConnections + ")\"",
 			out:    true,
 		},
 		{
@@ -380,8 +382,8 @@ func TestOnlyAConnectionRefusedForWantOfASlotReadsAsAServerOutOfConnections(t *t
 			out:    true,
 		},
 	} {
-		if !row.out && !strings.Contains(row.output, "53300") {
-			t.Fatalf("%s: the output holds no 53300, so it says nothing of the digits alone:\n%s", row.name, row.output)
+		if !row.out && !strings.Contains(row.output, pgerrcode.TooManyConnections) {
+			t.Fatalf("%s: the output holds no %s, so it says nothing of the digits alone:\n%s", row.name, pgerrcode.TooManyConnections, row.output)
 		}
 		if got := outOfConnections(row.output); got != row.out {
 			t.Errorf("%s: outOfConnections = %v, want %v:\n%s", row.name, got, row.out, row.output)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/agentloop"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -57,15 +58,32 @@ func (s *server) sideQuestionSession(ctx context.Context, writer string) bool {
 	return hasCapability(session.Capabilities, "btw")
 }
 
-// modelAidRecord is the run record (modelrun.Record) of the run run of aid, naming the build this
-// process serves and the tokens its model calls used; the caller sets its outcome and its times.
-func (s *server) modelAidRecord(aid, run string, calls []reviewer.Call) modelrun.Record {
-	record := modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit}
+// modelAidRecord records the build, start, queue time, first piece, and token usage of an aid run.
+// The first-piece time is zero if no piece arrived. The caller sets the outcome and storage times.
+func (s *server) modelAidRecord(aid, run string, started time.Time, calls []reviewer.Call) modelrun.Record {
+	record := modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit, Started: started}
+	var queued, firstPiece time.Duration
+	var used agentloop.Usage
 	for _, call := range calls {
-		record.InputTokens += call.Usage.Input
-		record.OutputTokens += call.Usage.Output
-		record.CacheWriteTokens += call.Usage.CacheWrite
-		record.CacheReadTokens += call.Usage.CacheRead
+		queued += call.Queued
+		used = agentloop.SumUsage(used, call.Usage)
+		// The first call that got a piece is the one the person waited on; a later call of the
+		// same run, a refine, comes once the page already shows the words.
+		if firstPiece == 0 && call.FirstPiece.After(started) {
+			firstPiece = call.FirstPiece.Sub(started)
+		}
+	}
+	record.Queued, record.FirstPiece = &queued, &firstPiece
+	return withUsage(record, used)
+}
+
+// withUsage is record with the token counts of used, what a run's model calls used summed
+// (agentloop.SumUsage): the thinking tokens only where a call's provider reported them.
+func withUsage(record modelrun.Record, used agentloop.Usage) modelrun.Record {
+	record.InputTokens, record.OutputTokens = used.Input, used.Output
+	record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
+	if used.ReasoningReported {
+		record.ThinkingTokens = &used.Reasoning
 	}
 	return record
 }

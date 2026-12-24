@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -330,9 +331,19 @@ type replayTestSink struct {
 	checks    atomic.Int64
 }
 
-func (s *replayTestSink) PublishEachWithin(_ context.Context, _ contracts.Envelope, _ func(string, bool, bool)) error {
+// PublishEachWithin answers as the stream does that stores item on its topic: a webhook line's
+// stored result is read from that answer.
+func (s *replayTestSink) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(string, bool, bool)) error {
 	s.published.Add(1)
+	if published != nil {
+		published(item.Topic, false, false)
+	}
 	return nil
+}
+
+// MaxPayload answers no limit known, so the route weighs no envelope before its publish.
+func (s *replayTestSink) MaxPayload(context.Context) (int64, bool) {
+	return 0, false
 }
 
 func (s *replayTestSink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
@@ -343,6 +354,11 @@ func (s *replayTestSink) Record(context.Context, contracts.CIObservation) (cisto
 func (s *replayTestSink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	s.checks.Add(1)
 	return cistore.DecisionNew, nil
+}
+
+// RecordHeld holds no commit's record, so an observation that names no pull request changes none.
+func (s *replayTestSink) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+	return nil, nil
 }
 
 type replayTestClock struct {
@@ -378,7 +394,7 @@ func TestTheReplaySignsEachDeliveryWithTheRunsSecret(t *testing.T) {
 	writeReplayManifest(t, dir, manifest)
 	githubSecret, slackSecret, foreignSecret := "g", "s", "f"
 	sink := &replayTestSink{}
-	budget := webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)
+	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/webhook/github", webhook.GitHubHandler(githubSecret, "@legion", "", sink, sink, budget))
 	mux.HandleFunc("/webhook/slack", webhook.SlackHandler(slackSecret, sink, budget))

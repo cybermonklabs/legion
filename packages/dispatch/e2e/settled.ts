@@ -69,9 +69,7 @@ export function expandedState(what: string, control: Locator): Promise<"open" | 
 }
 
 /** The bounds the click helpers below keep, in milliseconds. `clickBounds` holds the suite's, which
- *  every helper takes unless its caller passes others: `e2e/issue-details.diagnostic.stub.e2e.ts`
- *  passes shorter ones, so each of its rows meets the failure a bound ends in seconds rather than
- *  waits out the suite's. */
+ *  every helper takes unless its caller passes others. */
 export interface ClickBounds {
   /** A real click's own action timeout. */
   readonly clickActionTimeoutMs: number;
@@ -114,12 +112,12 @@ function remainingTime(bounds: ClickBounds, deadline: number, timeoutMs: number)
   return left < bounds.preflightWindowMs ? 0 : Math.min(timeoutMs, left);
 }
 
-type Bounded<Value> =
+export type Bounded<Value> =
   | { readonly state: "finished"; readonly value: Value }
   | { readonly state: "failed"; readonly error: unknown }
   | { readonly state: "timed-out" };
 
-async function settlesWithin<Value>(
+export async function settlesWithin<Value>(
   action: Promise<Value>,
   timeoutMs: number
 ): Promise<Bounded<Value>> {

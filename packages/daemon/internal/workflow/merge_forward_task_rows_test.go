@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -148,7 +147,7 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 			var pr *record.PullRequest
 			var left string
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, plan.Deployment{}, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
+				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
 				return err
 			})
 			if pr == nil || pr.Number != row.want {
@@ -203,7 +202,7 @@ func TestAMergeForwardMessageKeepsItsRepositoryThroughItsFenceAndEnd(t *testing.
 				t.Fatalf("the queued merge-forward messages = %+v, want the selected ask alone", messages)
 			}
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				_, pr, left, err := MergeForwardAt(t.Context(), engine.store, tx, plan.Deployment{}, issue.Key, messages[0])
+				_, pr, left, err := MergeForwardAt(t.Context(), engine.store, tx, issue.Key, messages[0])
 				if err != nil {
 					return err
 				}
@@ -322,7 +321,7 @@ func TestADeliveredAskOfALinkedPullRequestOfAnotherRepositoryRecordsItsLaunchOnT
 		if err != nil {
 			return err
 		}
-		_, err = MergeForwardAskEnded(ctx, engine.store, tx, "LEGION-209", ask, token, true, 3, 3, engine.now())
+		_, err = MergeForwardAskEnded(ctx, engine.store, engine.log, tx, "LEGION-209", ask, token, true, 3, 3, engine.now())
 		return err
 	})
 	if got := storedPullRequest(t, pool, "acme/gadgets", 42); got == nil || got.MergeForward == nil || got.MergeForward.SentLaunch != 3 {

@@ -17,23 +17,52 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// relayForgottenTokensKept is how many reply tokens of a message's copies a restart forgot the
-// record keeps, the newest: a reply to one of them counts in the record once and moves no
-// acknowledgement (onReply). A session that never answers is sent its unacknowledged messages
-// again at each pause, up to the consumer's MaxAckPending of them every 3 s and a backoff, so
-// keeping every copy's token for the relay's life would grow without bound while the session
-// sleeps; a session that wakes answers the copies it read, the newest among them, and one answer
-// is all a receipt needs. No identity is dropped for this: only the tokens of its older copies.
+// relayForgottenTokensKept is how many reply tokens of a message's copies, and of the notices
+// sent in their place, a forget dropped the record keeps, the newest: a reply to one of them
+// counts in the record once and moves no acknowledgement (onReply). Each rewind or restart at the
+// ack floor sends the session its unacknowledged messages again under new tokens, up to the
+// consumer's MaxAckPending of them, so keeping every copy's token for the relay's life would grow
+// without bound across a stalled session's rewinds; a session that wakes answers the copies it
+// read, the newest among them, and one answer is all a receipt needs. No identity is dropped for
+// this: only the tokens of its older copies and notices.
 const relayForgottenTokensKept = 4
+
+// relayDoneRangesBound is how many done ranges of one stream a relay's record holds before the
+// relay reads its own consumer for a floor to prune them to (floorReadDueLocked): 256, 4 KiB at 16
+// bytes a range. A session that completes its messages in order holds a range for each run of them
+// that no other subject's message interrupts (seqRanges), so only one whose messages fall between
+// other subjects' adds a range at each completion, and a relay start or a full registration prunes
+// those too. The bound keeps such a record a few KiB, and the prune drops every range at or below
+// the consumer's ack floor, so a session that completes in order passes the bound again only after
+// about as many completions more. It does not hold for a session that leaves an early frame
+// unanswered and completes later ones: the unanswered message pins the ack floor below it, and the
+// prune keeps every range above the ack floor, since the consumer can still deliver those messages
+// again, so the session's ranges pass the bound until it completes that message, or until the
+// stream's age limit removes the message and the server moves the floor past it, which the limit
+// does under interest retention as under limits retention. The relay's end drops them all.
+const relayDoneRangesBound = 256
+
+// relayFloorReadInterval is the least time, on the relays' clock, from one start of a relay's read
+// of its own consumer to its next (floorReadDueLocked): 90 s, a session's heartbeat
+// (contracts.SessionHeartbeat). A relay past its bound reads its consumer no more often than a full
+// registration at each of its session's heartbeats would, and a relay within it reads none, so the
+// reads grow with the relays whose sessions complete that much, not with the sessions. Between two
+// reads a record grows by what its session completes in one interval.
+const relayFloorReadInterval = contracts.SessionHeartbeat
 
 // relayRecord is the identity record of one relay of a session.
 type relayRecord struct {
@@ -65,12 +94,17 @@ type relayRecord struct {
 	identities map[relayIdentityKey]*relayIdentity
 	done       map[string]*seqRanges
 	// generation is when the server created the consumer the relay's latest successful start left
-	// standing (bus.SessionConsumerStart.ConsumerCreated), zero before the first. pending is a
-	// floor of that consumer a registration read since that start (floorOffered), which the record
-	// prunes its done ranges to once a frame shows the consumer delivered past it
+	// standing (bus.SessionConsumerStart.CreatedAt), zero before the first. pending is a floor of
+	// that consumer, read since that start by a registration or by the relay itself (floorOffered),
+	// which the record prunes its done ranges to once a frame shows the consumer delivered past it
 	// (floorPassedLocked); zero for none.
 	generation time.Time
 	pending    relayConsumerFloor
+	// floorReadAt is when, on the relays' clock, the relay last started a read of its own consumer
+	// (floorReadDueLocked), zero before the first; endFloorRead ends the read in flight, nil while
+	// none is.
+	floorReadAt  time.Time
+	endFloorRead context.CancelFunc
 	// open is the receipts the relay took and saw no completion for; awaiting is its framed
 	// messages with no receipt yet.
 	open, awaiting int
@@ -82,21 +116,29 @@ type relayPositions struct {
 	boundary, priorDelivered uint64
 }
 
-// relayReceipt is all a forgotten token needs to count a late reply. It retains neither the
-// frame's payload-bearing acker nor its run; release still owns the complete forgotten frames.
+// relayReceipt is all a reply's token needs to count the reply: a live frame's (onReply), or a
+// forgotten token's, which retains neither the frame's payload-bearing acker nor its run; release
+// still owns the complete forgotten frames. delivered is the delivery count of the copy the token
+// was sent on, which the reply's lines name, whatever copy of the message the relay framed since.
+// notice marks the token of a frame's too-large notice (relayFrame.noticeReply), whose answers
+// count no receipt or completion: the notice's publish counted the message's refusal, and a nak
+// of it counts as a nak (onReply).
 type relayReceipt struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
+	delivered uint64
+	notice    bool
 }
 
 // relayConsumerFloor is what a registration's consumer call read of a session consumer it found
-// standing and left standing (bus.SessionConsumers.Ensure), which the session's relay may prune its
-// record's done ranges to in the middle of a pass (sessionRelays.floorOffered): the stream's
-// identity the registration read, when the server created the consumer, the stream sequence the
-// consumer had every message acknowledged through (ackFloor) and the last it had delivered
-// (delivered). The zero value is no floor, which a registration whose call created the consumer
-// and an edge role claim hand on; a call that failed hands on nothing.
+// standing and left standing (bus.SessionConsumers.Ensure), or the relay's own read of its consumer
+// (sessionRelays.readFloor), which the session's relay may prune its record's done ranges to in the
+// middle of a pass (sessionRelays.floorOffered): the stream's identity the registration read, or
+// the one whose done ranges the relay's read is for, when the server created the consumer, the
+// stream sequence the consumer had every message acknowledged through (ackFloor) and the last it
+// had delivered (delivered). The zero value is no floor, which a registration whose call created
+// the consumer and an edge role claim hand on; a call that failed hands on nothing.
 type relayConsumerFloor struct {
 	streamID            string
 	created             time.Time
@@ -115,6 +157,11 @@ type relayIdentity struct {
 	key relayIdentityKey
 	// storedAt is when the stream stored the message.
 	storedAt time.Time
+	// subject and role are what its outcomes' lines name (countedDelivery): the message's subject
+	// and the role whose message it is, empty for a session's own. Each line names the delivery
+	// count of the copy it is about: a frame's, a reply's copy (relayReceipt), or a refusal's.
+	subject string
+	role    string
 	// sends counts the copies the relay published.
 	sends int
 	// received is set at the relay's first receipt of the message, which opens it until its
@@ -128,8 +175,8 @@ type relayIdentity struct {
 	// settled is set once the record let the message go: its completion, or a refusal the relay
 	// acknowledged.
 	settled bool
-	// forgotten is the reply tokens of its copies a restart forgot, oldest first, at most
-	// relayForgottenTokensKept (sessionRelays.forgotten).
+	// forgotten is the reply tokens of its copies, and of the notices sent in their place, a forget
+	// dropped, oldest first, at most relayForgottenTokensKept (sessionRelays.forgotten).
 	forgotten []string
 }
 
@@ -137,7 +184,8 @@ type relayIdentity struct {
 // join one range only where they are adjacent in the stream, so a relay whose session completes
 // its messages in order still holds a range for each run of them that no other session's message
 // interrupts: a session whose messages fall between another's holds one range per completion until
-// a prune at the consumer's ack floor drops them (relayStarted, floorPassedLocked).
+// a prune at the consumer's ack floor drops them (relayStarted, floorPassedLocked), whose floor the
+// relay reads itself once they pass relayDoneRangesBound (floorReadDueLocked).
 type seqRanges []seqRange
 
 type seqRange struct{ first, last uint64 }
@@ -209,15 +257,19 @@ func relayEndedBy(cause relayCancelReason) bool {
 }
 
 // relayFor makes run the owner of sessionID's relay: the relay of previous, the run it replaces,
-// unless the finisher ended that relay or is about to, and a new relay with a new id and record,
-// made for cause, otherwise. It reports whether run joined a relay that had started, so that it
-// replaced a run of that relay (run_replaced); a run that joins a relay no start of which
-// succeeded replaces none that relayed anything, and writes no record.
+// unless the finisher ended that relay or is about to, or previous's end was decided for a cause
+// that ends it (relayRun.decideEnd, relayEndedBy), and a new relay with a new id and record, made
+// for cause, otherwise. A relay whose end previous's own lookup, or a stop that read the
+// listener's stop, decided is that run's to finish at its exit (runExited), for that cause, even
+// where a registration of a new epoch is heard before that exit. It reports whether run joined a
+// relay that had started, so that it replaced a run of that relay (run_replaced); a run that joins
+// a relay no start of which succeeded replaces none that relayed anything, and writes no record.
 func (m *sessionRelays) relayFor(sessionID string, previous, run *relayRun, cause relayStartCause) (*relayRecord, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	var record *relayRecord
-	if previous != nil && previous.relay != nil && !previous.relay.ended && !previous.relay.ending {
+	if previous != nil && previous.relay != nil && !previous.relay.ended && !previous.relay.ending &&
+		!relayEndedBy(relayCancelReason(previous.endedFor.Load())) {
 		record = previous.relay
 	} else {
 		record = &relayRecord{id: nuid.Next(), sessionID: sessionID, gain: run.gain, cause: cause}
@@ -272,7 +324,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 			m.outcomes().moved(record.move.kind)
 		}
 	}
-	record.generation, record.pending = start.ConsumerCreated, relayConsumerFloor{}
+	record.generation, record.pending = start.CreatedAt, relayConsumerFloor{}
 	for streamID, done := range record.done {
 		if start.StreamID != "" && streamID != start.StreamID {
 			delete(record.done, streamID)
@@ -307,21 +359,23 @@ func (m *sessionRelays) startRecordHold(r relayStartRecord) {
 	}
 }
 
-// floorOffered takes floor, what a registration of run's session read of its consumer
-// (relayConsumerFloor), as the pending floor of run's relay, where it is a floor of the consumer
-// the relay's latest start left standing: one the server created at the instant that start reported
-// (relayRecord.generation). It drops a floor of no consumer, one of another consumer of the same
-// name, which frames of the consumer the start left standing can still be queued behind, and any
-// floor of a relay no start of which succeeded.
+// floorOffered takes floor, which a full registration of run's session or the relay's own
+// consumer read made (relayConsumerFloor), as the pending floor of run's relay, where it is a
+// floor of the consumer the relay's latest start left standing: one the server created at the
+// instant that start reported (relayRecord.generation). It drops a floor of no consumer, one of
+// another consumer of the same name, which frames of the consumer the start left standing can
+// still be queued behind, and any floor of a relay no start of which succeeded.
 //
 // A floor of the same stream as the one pending is dropped too, and the pending one kept until a
 // frame crosses it: the first message the consumer delivered after that read crosses it, while
 // each later read names a delivered position the pass may not have reached yet. Taking every
-// heartbeat's floor in place of the one pending would move the crossing ahead of a pass that lags
-// its consumer by a heartbeat's deliveries at each heartbeat, and no floor would ever be applied.
+// offered floor in place of the one pending would move the crossing ahead of a pass that lags its
+// consumer by the deliveries between two offers at each offer, and no floor would ever be applied.
 // The floor kept is no less true for being older, since the consumer delivers nothing at or below
-// its ack floor again, and the next registration after it is applied offers a newer one. A floor
-// of another stream replaces the one pending, which no frame of the pass's stream would cross.
+// its ack floor again. A newer one comes from a full registration after it is applied, or from the
+// relay's own read of its consumer once the record's done ranges pass their bound; a heartbeat on
+// the unchanged path reads no consumer and offers none. A floor of another stream replaces the one
+// pending, which no frame of the pass's stream would cross.
 // Nothing is pruned here: the record prunes to the floor once a frame shows the consumer delivered
 // past it (floorPassedLocked). A start after it drops it (relayStarted).
 func (m *sessionRelays) floorOffered(run *relayRun, floor relayConsumerFloor) {
@@ -342,9 +396,9 @@ func (m *sessionRelays) floorOffered(run *relayRun, floor relayConsumerFloor) {
 
 // floorPassedLocked prunes record to its pending floor once key, a message of that floor's stream
 // the relay's pass took, lies above both the floor's ack floor and the last sequence the consumer
-// had delivered when the registration read it: the done ranges of that stream at or below the ack
-// floor go, and so does the pending floor. The consumer hands on no message at or below its ack
-// floor again, and every copy of one that it delivered before the registration's read reaches the
+// had delivered when the read that offered the floor read it: the done ranges of that stream at or
+// below the ack floor go, and so does the pending floor. The consumer hands on no message at or
+// below its ack floor again, and every copy of one that it delivered before that read reaches the
 // pass ahead of key, since the server delivers in order and the pull hands on what it received in
 // order (bus.SessionPull): so each such copy was judged against those ranges before they went. A
 // completion above the ack floor stays done, since the consumer can still deliver it again, and
@@ -399,6 +453,7 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if identity.storedAt.IsZero() {
 		identity.storedAt = msg.StoredAt
 	}
+	identity.subject, identity.role = frame.subject, frame.role
 	switch {
 	case identity.nakPending:
 		identity.nakPending, frame.afterNak = false, true
@@ -428,7 +483,8 @@ func (m *sessionRelays) framePublished(frame *relayFrame) {
 			m.awaitingReceipts++
 		}
 	}
-	m.outcomes().sent(frame.again)
+	m.outcomes().sent(countedDelivery{streamSeq: frame.streamSeq, subject: frame.subject, role: frame.role,
+		session: record.sessionID, deliveryCount: frame.delivered}, frame.again)
 }
 
 // framePublishFailed hands back the nak a copy that did not go out took (frameRecordedLocked), so
@@ -444,9 +500,10 @@ func (m *sessionRelays) framePublishFailed(frame *relayFrame) {
 	}
 }
 
-// receiptLocked counts identity's first receipt in record: as a receipt after a hand-over at or
-// below the relay's boundary, as received above it. The receipt is open until its completion.
-func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdentity) {
+// receiptLocked counts identity's first receipt in record, from a reply to the copy whose delivery
+// count is delivered: as a receipt after a hand-over at or below the relay's boundary, as received
+// above it. The receipt is open until its completion.
+func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdentity, delivered uint64) {
 	if identity.received {
 		return
 	}
@@ -455,7 +512,14 @@ func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdenti
 	identity.open = true
 	record.open++
 	m.openReceipts++
-	m.outcomes().received(identity.key.seq <= record.positions[identity.key.streamID].boundary)
+	m.outcomes().received(identity.delivery(record, delivered), identity.key.seq <= record.positions[identity.key.streamID].boundary)
+}
+
+// delivery is identity as its outcomes' lines name it, a message of record's session, at the copy
+// whose delivery count is delivered.
+func (identity *relayIdentity) delivery(record *relayRecord, delivered uint64) countedDelivery {
+	return countedDelivery{streamSeq: identity.key.seq, subject: identity.subject, role: identity.role,
+		session: record.sessionID, deliveryCount: delivered}
 }
 
 func (m *sessionRelays) stopAwaitingLocked(record *relayRecord, identity *relayIdentity) {
@@ -468,7 +532,8 @@ func (m *sessionRelays) stopAwaitingLocked(record *relayRecord, identity *relayI
 
 // settleLocked lets identity go: it leaves the record (retireLocked), and its sequence joins the
 // record's done ranges, so a later copy of it counts no receipt again. An open receipt a
-// listener's own answer settled stays open: no completion of the session's closed it.
+// listener's own answer settled stays open: no completion of the session's closed it. Ranges past
+// their bound start the relay's read of its consumer (floorReadDueLocked).
 func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentity) {
 	if identity.settled {
 		return
@@ -483,6 +548,63 @@ func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentit
 		record.done[identity.key.streamID] = done
 	}
 	done.add(identity.key.seq)
+	m.floorReadDueLocked(record, identity.key.streamID, len(*done))
+}
+
+// floorReadDueLocked starts the relay's own read of its consumer (readFloor) once record holds
+// more than doneRangesBound done ranges of streamID (ranges), unless a read of the relay's is in
+// flight, one started less than floorReadInterval ago on the relays' clock, or a floor of
+// streamID is pending already, which floorOffered would keep in place of the read's. The read
+// runs on a goroutine of its own, off framesMu, which the caller holds, so neither the reply
+// callback nor a registration waits for it, and it ends with the relay (finishLocked) or the
+// listener's stop.
+func (m *sessionRelays) floorReadDueLocked(record *relayRecord, streamID string, ranges int) {
+	if m.doneRangesBound == 0 || ranges <= m.doneRangesBound || record.endFloorRead != nil ||
+		!record.pending.created.IsZero() && record.pending.streamID == streamID {
+		return
+	}
+	now := m.clk().Now()
+	if !record.floorReadAt.IsZero() && now.Sub(record.floorReadAt) < m.floorReadInterval {
+		return
+	}
+	ctx, end := context.WithCancel(m.ctx)
+	record.floorReadAt, record.endFloorRead = now, end
+	run, generation := record.owner, record.generation
+	m.runs.Go(func() {
+		m.readFloor(ctx, run, streamID, generation)
+		m.framesMu.Lock()
+		record.endFloorRead = nil
+		m.framesMu.Unlock()
+		end()
+	})
+}
+
+// readFloor reads run's consumer within ctx and relayRestartCallBudget on the relays' clock, for
+// the done ranges of streamID (floorReadDueLocked), and offers the floor it read, by the rule a
+// registration's consumer call reads one by (bus.AckFloor), as the relay's pending floor
+// (floorOffered). It offers only a floor of generation, the consumer the relay's latest start
+// left standing when the read began, which stands on the stream of those ranges: a start on a
+// stream made again while the read waits leaves a consumer of another stream that floorOffered's
+// own check, made when the read lands, would take under streamID's name. A read that fails offers
+// nothing, and is logged unless ctx ended, which the relay's end and the listener's stop do, or
+// the read found no consumer, which the relay's next restart finds too.
+func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, streamID string, generation time.Time) {
+	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	info, err := m.delivery.consumers.Info(callCtx, run.sessionID)
+	cancel()
+	switch {
+	case err == nil && info.Created.Equal(generation):
+		m.floorOffered(run, relayConsumerFloor{streamID: streamID, created: info.Created, delivered: info.Delivered.Stream,
+			ackFloor: bus.AckFloor(bus.ConsumerPosition{
+				AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
+				OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,
+				NumAckPending: info.NumAckPending,
+			})})
+	case err == nil, ctx.Err() != nil, errors.Is(err, bus.ErrSessionConsumerNotFound), errors.Is(err, bus.ErrNoSessionConsumerName):
+	default:
+		m.logger.Warn("session relay could not read its consumer for a floor to prune its record to",
+			slog.String("session_id", run.sessionID), slog.String("error", err.Error()))
+	}
 }
 
 // retireLocked takes identity out of record: it is settled, leaves the messages awaiting a
@@ -498,14 +620,20 @@ func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentit
 	delete(record.identities, identity.key)
 }
 
-// replyCountedLocked counts reply in the message's relay record. A received, or a done with no
+// replyCountedLocked counts reply, heard on receipt's token, in the message's relay record, each
+// line at the delivery count of the copy that token was sent on. A received, or a done with no
 // received before it, is the message's receipt, and a done its completion; a nak is the session's
-// nak. A reply the socket bridge wrote itself for a frame the edge withholds (withheld, its
-// reason beside it) is a refusal and none of those; its done lets the message go.
-func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayIdentity, reply string, withheld bool, reason string) {
+// nak, of the message the receipt's identity names even where the record settled it, and of one
+// message of the session where the reply's copy carried no identity. A reply the socket bridge
+// wrote itself for a frame the edge withholds, and a session's answer other than a nak to a
+// too-large notice (withheld, its reason beside it; onReply), is a refusal and none of those; its
+// done lets the message go.
+func (m *sessionRelays) replyCountedLocked(receipt relayReceipt, reply string, withheld bool, reason string) {
+	record, identity, delivered := receipt.relay, receipt.identity, receipt.delivered
 	if record == nil || record.ended {
 		return
 	}
+	naked := identity
 	if identity != nil && identity.settled {
 		identity = nil
 	}
@@ -513,7 +641,7 @@ func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayI
 		if identity == nil {
 			return
 		}
-		m.refusedLocked(identity, reason)
+		m.refusedLocked(record, identity, reason, delivered)
 		if reply == bus.RelayReplyDone {
 			m.settleLocked(record, identity)
 		}
@@ -521,20 +649,24 @@ func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayI
 	}
 	switch reply {
 	case bus.RelayReplyNak:
-		m.outcomes().count(outcomeNak)
+		if naked != nil {
+			m.outcomes().nak(naked.delivery(record, delivered))
+		} else {
+			m.outcomes().nakOf(record.sessionID)
+		}
 		if identity != nil {
 			identity.nakPending = true
 		}
 	case bus.RelayReplyReceived:
 		if identity != nil {
-			m.receiptLocked(record, identity)
+			m.receiptLocked(record, identity, delivered)
 		}
 	case bus.RelayReplyDone:
 		if identity == nil {
 			return
 		}
-		m.receiptLocked(record, identity)
-		m.outcomes().count(outcomeDone)
+		m.receiptLocked(record, identity, delivered)
+		m.outcomes().done(identity.delivery(record, delivered))
 		if identity.open {
 			identity.open = false
 			record.open--
@@ -544,20 +676,22 @@ func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayI
 	}
 }
 
-// refusedLocked counts identity's first refusal, under reason.
-func (m *sessionRelays) refusedLocked(identity *relayIdentity, reason string) {
+// refusedLocked counts identity's first refusal in record, under reason, of the copy whose delivery
+// count is delivered.
+func (m *sessionRelays) refusedLocked(record *relayRecord, identity *relayIdentity, reason string, delivered uint64) {
 	if identity.refused {
 		return
 	}
 	identity.refused = true
-	m.outcomes().refused(reason)
+	m.outcomes().refused(identity.delivery(record, delivered), reason)
 }
 
 // refuse counts the relay's refusal of msg, a message of the stream streamID that run did not
-// frame or whose frame NATS refused: once for the message in the relay, under reason. acked says
-// the relay acknowledged it, which lets the message go; one whose acknowledgement failed comes
-// again, and its refusal counts nothing more.
-func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMessage, reason string, acked bool) {
+// frame or whose frame NATS refused: once for the message in the relay, under reason. role is the
+// role whose message msg is, which the record takes where msg has no identity yet (a frame takes
+// its own, frameRecordedLocked). acked says the relay acknowledged it, which lets the message go;
+// one whose acknowledgement failed comes again, and its refusal counts nothing more.
+func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMessage, role, reason string, acked bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record := run.relay
@@ -571,15 +705,19 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 	if identity.storedAt.IsZero() {
 		identity.storedAt = msg.StoredAt
 	}
-	m.refusedLocked(identity, reason)
+	if identity.subject == "" {
+		identity.subject, identity.role = msg.Subject, role
+	}
+	m.refusedLocked(record, identity, reason, msg.Delivered)
 	if acked {
 		m.settleLocked(record, identity)
 	}
 }
 
-// forgottenLocked keeps token, the reply token of frame, which a restart's forget dropped, so a
-// reply to it still counts once in its relay's record: for a message the record has not settled,
-// and only the newest relayForgottenTokensKept of its copies.
+// forgottenLocked keeps token, the reply token of frame, which a forget dropped, and the token of
+// the frame's too-large notice where one went out, so a reply to either still counts once in its
+// relay's record: for a message the record has not settled, and only the newest
+// relayForgottenTokensKept of its tokens.
 func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	identity := frame.identity
 	if frame.relay == nil || frame.relay.ended || identity == nil || identity.settled {
@@ -588,8 +726,12 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	if m.forgotten == nil {
 		m.forgotten = map[string]relayReceipt{}
 	}
-	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity}
+	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivered: frame.delivered}
 	identity.forgotten = append(identity.forgotten, token)
+	if notice := frame.noticeToken(); notice != "" {
+		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivered: frame.delivered, notice: true}
+		identity.forgotten = append(identity.forgotten, notice)
+	}
 	if drop := len(identity.forgotten) - relayForgottenTokensKept; drop > 0 {
 		for _, old := range identity.forgotten[:drop] {
 			delete(m.forgotten, old)
@@ -618,10 +760,10 @@ func (m *sessionRelays) endRelayOf(run *relayRun, cause relayCancelReason) {
 }
 
 // runExited is the relay finisher's call from run's exit: run has returned for cause, the cause
-// its context carries or that its own check of the session gave. It finishes run's relay when run
-// still holds it and the relay was marked ending, for the cause it was marked for, or cause ends
-// it; a run a new run replaced leaves the relay to that run, and a relay already finished counts
-// nothing more.
+// that decided its end (relayRun.endedFor), or else the one its context carries. It finishes
+// run's relay when run still holds it and the relay was marked ending, for the cause it was marked
+// for, or cause ends it; a run a new run replaced leaves the relay to that run, and a relay
+// already finished counts nothing more.
 func (m *sessionRelays) runExited(run *relayRun, cause relayCancelReason) {
 	m.framesMu.Lock()
 	run.returned = true
@@ -651,9 +793,13 @@ func (m *sessionRelays) finish(record *relayRecord, cause relayCancelReason) {
 }
 
 // finishLocked ends record, once: it answers the open receipts its end counts, takes them and its
-// messages awaiting a receipt off the relays' totals, and drops the record.
+// messages awaiting a receipt off the relays' totals, ends its read of its consumer in flight, and
+// drops the record.
 func (m *sessionRelays) finishLocked(record *relayRecord) int {
 	record.ended = true
+	if record.endFloorRead != nil {
+		record.endFloorRead()
+	}
 	open := record.open
 	m.openReceipts -= record.open
 	m.awaitingReceipts -= record.awaiting

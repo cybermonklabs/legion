@@ -1,0 +1,80 @@
+# The Envoy image's own build-context filter. BuildKit reads <Dockerfile>.dockerignore beside the
+# Dockerfile in place of the context's root .dockerignore, and every build of this Dockerfile is a
+# BuildKit one (release-envoy-listener.yaml, //packages/envoy:smoke_image and docker compose).
+# Unlike the worker image's root .dockerignore, this file keeps the envoy-infra module's go.mod,
+# go.sum and non-test Go sources because the image builds /usr/local/bin/envoy-infra from them.
+# The worker image keeps using the root file, which leaves the module out.
+.git
+.jj
+**/node_modules
+**/dist
+**/build
+**/coverage
+# The Dispatch API aggregates that a developer's root `bun install` writes (its postinstall runs
+# packages/contracts/scripts/gen-api.ts), which no build of this image reads; the root .dockerignore
+# leaves them out too.
+packages/contracts/schemas/dispatch-openapi.json
+packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/src/dispatch-api.generated.ts
+packages/contracts/src/dispatch-api-v2.generated.ts
+*.log
+# An operator's untracked environment files (.env, .env.local and the like, which .gitignore
+# ignores anywhere), at the root and under every directory a COPY takes whole.
+**/.env
+**/.env.*
+.vscode
+.idea
+**/docker-data
+tmp
+docs
+# The documentation site is a root workspace, so every frozen Bun install needs its manifest
+# (.github/scripts/check-bun-workspace-manifests.sh).
+!docs/site/package.json
+skills/AGENTS.md
+
+# Every folder named out, which .gitignore ignores anywhere and no build reads from the context
+# (the root .dockerignore says why).
+**/out
+
+# Test fixtures are not compiled into the image's binaries or web assets.
+**/testdata/**
+
+# Envoy: test files and deploy tooling not needed in the image.
+packages/envoy/**/*_test.go
+packages/envoy/internal/integration/
+packages/envoy/internal/smoke/
+packages/envoy/deploy/
+# The envoy-infra command needs its module files and non-test Go sources, not its guides, scripts
+# or the held-port wrapper's Dockerfile. Excluding those files by name avoids wildcard
+# negations, which make BuildKit walk otherwise excluded .git and node_modules directories.
+packages/envoy/infra/*.md
+packages/envoy/infra/check-plugin-schema.sh
+packages/envoy/infra/docs/
+packages/envoy/infra/scripts/
+packages/envoy/infra/host/heldportwrapper/Dockerfile
+packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
+# The front-door Tailscale image's recipe, which no build of this image compiles: its servetest is
+# a Go module of its own, and frontdoor-tailscale-image.yaml builds that image.
+packages/envoy/infra/frontdoor-tailscale/
+# The NATS chart the Pulumi plugin's gcp package embeds, with its licence: envoy-infra does not
+# import package natschart (go list -deps ./cmd/envoy-infra), so no build of this image reads them.
+packages/envoy/infra/internal/natschart/LICENSE
+packages/envoy/infra/internal/natschart/nats-2.15.1.tgz
+# The Bazel build files, which go build never reads, and the files package aws embeds: envoy-infra
+# does not import package aws (go list -deps ./cmd/envoy-infra), so no build of this image reads them.
+packages/envoy/infra/**/BUILD.bazel
+packages/envoy/infra/aws/dispatch_bootstrap.sh.tmpl
+packages/envoy/infra/aws/rds-global-bundle.pem
+packages/envoy/infra/aws/secretsbroker_bootstrap.sql
+# The corrected AWS plugin's build inputs and the pin file package awsprovider embeds: only package
+# aws imports awsprovider, and envoy-infra imports neither (go list -deps ./cmd/envoy-infra), so no
+# build of this image reads them.
+packages/envoy/infra/aws-provider/build.sh
+packages/envoy/infra/aws-provider/cloudmap-computed.patch
+packages/envoy/infra/aws-provider/controls.json
+packages/envoy/infra/aws-provider/pins.json
+packages/envoy/infra/aws-provider/schema-tools.json
+packages/envoy/infra/aws-provider/schema.jq
+
+# Every package's changelog fragments, which no build reads.
+packages/*/.changes/

@@ -27,6 +27,11 @@ const (
 	// waitTimeout is how long, in seconds, the docker provider waits for a new container's
 	// health check to pass.
 	waitTimeout = 90
+	// stopTimeout is how long, in seconds, Docker waits after the listener's stop signal before it
+	// kills the container, where Pulumi makes it and where the watchdog makes it again: longer
+	// than the 28 s the listener takes to exit once a stop begins (stopBudget in cmd/listener).
+	// Docker's default for a container created without one is 10 s.
+	stopTimeout = 30
 )
 
 // ListenerArgs are the inputs of an envoy-infra:host:Listener.
@@ -242,7 +247,7 @@ func NewListener(ctx *pulumi.Context, name string, args *ListenerArgs, opts ...p
 		Image:               image.ImageId,
 		Command:             pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-listener")},
 		Restart:             pulumi.String("unless-stopped"),
-		StopTimeout:         pulumi.Int(30),
+		StopTimeout:         pulumi.Int(stopTimeout),
 		DestroyGraceSeconds: pulumi.Int(30),
 		NetworkMode:         pulumi.String("host"),
 		LogOpts:             pulumi.StringMap{"max-file": pulumi.String("5"), "max-size": pulumi.String("20m")},

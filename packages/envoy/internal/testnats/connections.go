@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// clientKind is the kind nats-server's connection listings give a client connection (ConnInfo.Kind,
-// kindStringMap in nats-server v2.15.1 client.go), as against a leaf node's, which they list too.
 const clientKind = "Client"
 
 // Connections is every client connection the server has taken since it last started, open and
@@ -65,8 +63,34 @@ func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 	}).connections
 }
 
-// takenConnections is how many client connections srv has accepted since it started (varz's
-// total_connections): each connection counts once, from the moment the server accepted it.
+// DisconnectClient closes the server's end of each open client connection named name, as
+// nats-server's kick does (Server.DisconnectClientByID), and answers how many it closed. Each such
+// client reads its connection's end and reconnects through the relay to the server, which runs
+// on, so a request the client had in flight is lost with the connection while every other
+// connection, and the cut client's once it has reconnected, carries on.
+func (s *Server) DisconnectClient(t testing.TB, name string) int {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("testnats: disconnect %s from the server at %s, which is stopped", name, s.url)
+	}
+	connz, err := srv.Connz(&natsserver.ConnzOptions{State: natsserver.ConnOpen, Limit: math.MaxInt})
+	if err != nil {
+		t.Fatalf("testnats: list the open connections of the server at %s: %v", s.url, err)
+	}
+	closed := 0
+	for _, connection := range connz.Conns {
+		if connection.Kind != clientKind || connection.Name != name {
+			continue
+		}
+		if err := srv.DisconnectClientByID(connection.Cid); err != nil {
+			t.Fatalf("testnats: disconnect %s's connection %d: %v", name, connection.Cid, err)
+		}
+		closed++
+	}
+	return closed
+}
+
 func takenConnections(t *testing.T, srv *natsserver.Server) uint64 {
 	t.Helper()
 	varz, err := srv.Varz(nil)
@@ -76,16 +100,12 @@ func takenConnections(t *testing.T, srv *natsserver.Server) uint64 {
 	return varz.TotalConnections
 }
 
-// connectionRecord is one read of a server's connection listings: the client connections it
-// listed, each once in the order it took them, how many times it listed each, and how many it had
-// taken when the read began.
 type connectionRecord struct {
 	taken       uint64
 	listed      map[uint64]int
 	connections []*natsserver.ConnInfo
 }
 
-// twice is the client id of each connection the read listed more than once.
 func (r connectionRecord) twice() []uint64 {
 	var ids []uint64
 	for _, connection := range r.connections {

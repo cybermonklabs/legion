@@ -135,7 +135,7 @@ func (r *roleClaimRenewalRig) seed(role string, claim store.RoleClaim) store.Rol
 	if _, err := r.roleKV.Put(role, record); err != nil {
 		r.t.Fatalf("store %s's claim: %v", role, err)
 	}
-	if _, err := r.registry.UpsertWithin(testwait.Context(r.t), store.Interest{SessionID: claim.HolderSessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
+	if _, err := r.registry.UpsertWithin(testwait.Context(r.t), store.Interest{SessionID: claim.HolderSessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 		r.t.Fatalf("register %s's interest in %s's lane: %v", claim.HolderSessionID, role, err)
 	}
 	testwait.Until(r.t, fmt.Sprintf("%s's claim to reach the role claim view", role), func() (string, bool) {
@@ -475,9 +475,9 @@ const reduceAllocsPerTopic = 3
 // tests leave servers and watchers running that allocate meanwhile. The run that starts it only
 // waits, as role_frame_test.go's does, and runs alone with it: one marker then holds for both
 // runs, and the rule needs no reading of a branch.
+//
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
 func TestReducingTheLargestShapeInProductionAllocatesPerSubjectNotPerPair(t *testing.T) {
-	// Not parallel: its run alone counts allocations with testing.AllocsPerRun, which panics
-	// during a parallel test.
 	if !alonetest.Child(reduceAllocsChildEnv) {
 		alonetest.Run(t, reduceAllocsChildEnv, 2)
 		return

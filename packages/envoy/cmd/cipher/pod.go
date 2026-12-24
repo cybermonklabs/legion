@@ -154,10 +154,17 @@ func (c *client) CreatePodEnrollment(ctx context.Context, signer proofSigner, ru
 	return result.EnrollmentID, status == http.StatusOK, nil
 }
 
-// cmdEnrollPod implements "enroll --pod --service <name> [--pod-token-file <file>] [--out <dir>]
+// personLoginService is the service a person's pod logs in as, the broker's
+// podperson.LoginService, which pod_enroll_test holds it to: the client does not import the
+// broker's package, which reads a cluster.
+const personLoginService = "person"
+
+// cmdEnrollPod implements "enroll --pod [--service <name>] [--pod-token-file <file>] [--out <dir>]
 // [--projects <keys>]": the whole of a pod's enrollment, from the projected token to the
 // enrollment file the exec form reads next, naming projects (--projects, or
-// AGENT_SECRETS_PROJECTS) as a person's session does. It is idempotent over one directory: it
+// AGENT_SECRETS_PROJECTS) as a person's session does. With no --service the pod logs in as a
+// person's pod, under personLoginService, the service a pod of a role namespace of the broker's
+// BROKER_PERSON_ROSTER_GROUPS logs in as. It is idempotent over one directory: it
 // keeps key.pem (a new key while the old enrollment is live would be refused ALREADY_ENROLLED),
 // and when the broker answers that this key's enrollment is already live — which it returns
 // without extending the lease — it renews that lease before it answers. Only the enrollment id
@@ -165,11 +172,13 @@ func (c *client) CreatePodEnrollment(ctx context.Context, signer proofSigner, ru
 func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, stderr io.Writer) int {
 	const prefix = "agent-secrets enroll"
 	base := brokerBaseURL()
+	if service == "" {
+		service = personLoginService
+	}
 	for _, missing := range []struct {
 		absent bool
 		say    string
 	}{
-		{service == "", "--service is required: it names the broker-side service this pod's ServiceAccount is bound to"},
 		{tokenFile == "", "--pod-token-file is required: it names the pod's projected service-account token file"},
 		{out == "", "--out (or AGENT_SECRETS_KEY_DIR) is required"},
 		{base.Empty(), brokerURLVar + " is required: it names the secrets broker this pod enrolls at"},
@@ -179,8 +188,6 @@ func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, 
 			return exitUsageError
 		}
 	}
-	// The directory holds key.pem, so it is named by its flag and never by its path, and its
-	// errors print the system's reason alone (redact.File), as key.pem's own do (outKeyFile).
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		fmt.Fprintf(stderr, "%s --pod: make %s: %v\n", prefix, outDir, redact.File(err))
 		return 1
@@ -225,10 +232,6 @@ func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, 
 func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects, base cipheraddr.Address, prefix string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	outages := podOutages{clock: clk, started: clk.Now()}
-	// refuse prints line and, where this directory holds a key, records line beside it. A run
-	// that has not reached enrollSessionKey yet leaves no key of its own, but an earlier run's
-	// is enough: the test is the file, not how far this run got. Each caller returns 1 itself,
-	// so every exit code in this command stays a literal the reference generator can read.
 	refuse := func(line string) {
 		fmt.Fprintln(stderr, line)
 		if !exists(filepath.Join(out, keyFile)) {
@@ -254,10 +257,6 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 		return 1
 	}
 	c := newClient(base)
-	// Each try of the login signs its request object anew, on the wall clock the broker reads it
-	// by: the broker takes one issued within its skew of now, which a wait can outlast. The
-	// identifier names this pod in the signed request object; the broker names the credential it
-	// issues from the token's own subject, never from this.
 	var credentialID string
 	var signErr error
 	err = outages.call(func() error {
@@ -276,7 +275,7 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 		return 1
 	}
 	if err != nil {
-		refuse(podRefusal(prefix, "log in", identity, base, err))
+		refuse(podRefusal(prefix, "log in", identity, base, err) + personLoginRefusal(service, err))
 		return 1
 	}
 	key, err := enrollSessionKey(out)
@@ -301,8 +300,6 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 		return 1
 	}
 	if alreadyLive {
-		// The broker gave back the enrollment this key already holds without extending its
-		// lease, so a pod that only ever re-runs enroll would let that lease lapse.
 		session := &fileSigner{key: key, enrollmentID: enrollmentID}
 		if err := outages.call(func() error {
 			_, err := c.RenewEnrollment(ctx, session, enrollmentID, token)
@@ -316,25 +313,11 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 		refuse(fmt.Sprintf("%s --pod: write %s in %s: %v", prefix, enrollmentFile, outDir, redact.File(err)))
 		return 1
 	}
-	// The id is written, so an earlier run's refusal is spent: selectSigner reads the error file
-	// only where it finds no id, and it now finds one. Removed after the id rather than before
-	// it, so a failed write above never leaves the directory with neither.
 	if err := os.Remove(filepath.Join(out, enrollmentErrorFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(stderr, "%s --pod: remove the earlier refusal in %s in %s: %v\n", prefix, enrollmentErrorFile, outDir, redact.File(err))
 	}
-	// A pod keeps no credential helper to re-run this command, so it needs a renewer: say which
-	// one, on stderr, where it cannot be mistaken for the enrollment id. The key directory is
-	// part of the command because renew finds its identity through AGENT_SECRETS_KEY_DIR, or
-	// else the $XDG_RUNTIME_DIR default (identity.go, keyDir), and never through --out: a pod
-	// that enrolled into a directory named by --out alone would otherwise be handed a command
-	// that exits 1, finding no broker identity for this process (or, on a machine the broker
-	// accepts on its own identity, acting as that machine rather than as this pod). Both words
-	// are shell-quoted (shellword.Word), so the line pastes as it reads whatever the directory and
-	// the token file are named.
 	fmt.Fprintf(stderr, "%s --pod: enrolled; keep this lease alive with: AGENT_SECRETS_KEY_DIR=%s agent-secrets renew --pod-token-file %s\n",
 		prefix, shellword.Word(out), shellword.Word(tokenFile))
-	// The enrollment is the broker's, so it prints as the broker's address lets its answer print
-	// (cipheraddr.Address.Words); the file above keeps it as it came.
 	fmt.Fprintln(stdout, idWords(base, enrollmentID))
 	return 0
 }
@@ -429,7 +412,6 @@ func refusalWords(refused *apiError) string {
 	if refused.withheld {
 		return fmt.Sprintf("HTTP %d: %s", refused.Status, refused.Message)
 	}
-	// The code is the broker's, so it prints on one line as Message does.
 	code := redact.OneLine(refused.Code)
 	if code == "" {
 		code = "UNKNOWN"
@@ -461,6 +443,18 @@ func (p podProjects) refusal(err error) string {
 		return ". The list came from --projects: only a person's pod names projects, so a service's pod enrols without --projects"
 	}
 	return ". The list came from " + cipherclient.ProjectsVar + ": only a person's pod names projects, so unset it for a service's pod"
+}
+
+// personLoginRefusal is what a refused login of a pod that named no service adds to its refusal:
+// the pod logged in as a person's pod, which only a pod of a role namespace of the broker's
+// BROKER_PERSON_ROSTER_GROUPS is, so a pod of a service names its service. Any other answer, and
+// a pod that named a service, add nothing.
+func personLoginRefusal(service string, err error) string {
+	var refused *apiError
+	if service != personLoginService || !errors.As(err, &refused) || refused.Code != "ACCOUNT_NOT_LISTED" {
+		return ""
+	}
+	return ". With no --service the pod logs in as a person's pod (" + personLoginService + "), which only a pod of a role namespace the broker's BROKER_PERSON_ROSTER_GROUPS names is: a pod of a service names its service with --service"
 }
 
 // TokenLogin is POST /v1/launcher-credentials/token, the public route a service logs in at with

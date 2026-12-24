@@ -174,12 +174,10 @@ func TestALineWithNoKindIsADeliveryWhateverElseItCarries(t *testing.T) {
 	}
 }
 
-// One subtest for each state of the bridge a stop line can find. The direct calls below also
-// appear as named tests for the result, clock, connection and initialization behavior so each
-// can be run on its own.
+// One subtest for each state of the bridge a stop line can find that no test of its own holds:
+// an exit of Claude Code, a held first line, a second stop of one turn and a stop before or after
+// the step's init each have a named test.
 func TestAStopLineInEachBridgeState(t *testing.T) {
-	t.Run("Claude Code has exited", TestAStopWhenClaudeCodeHasExitedIsAnError)
-	t.Run("seed or initialize holds the first line", TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize)
 	for _, command := range []bool{false, true} {
 		t.Run(fmt.Sprintf("idle command=%t", command), func(t *testing.T) {
 			var env []string
@@ -223,9 +221,6 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		r.endPrompt("second", false)
 		r.expectInterrupts(0)
 	})
-	t.Run("same turn stop pending", TestASecondStopOfATurnGetsTheFirstsAnswer)
-	t.Run("step before init", func(t *testing.T) { testEarlyStop(t, false) })
-	t.Run("step after init", func(t *testing.T) { testAbortedResult(t, toolStop, 1) })
 	t.Run("self-started", func(t *testing.T) {
 		r := newRigWithEnv(t, []string{"FAKE_CLAUDE_SELF_STARTED=interrupt-self-started.jsonl"}, "--resume", sessionID)
 		w := r.idleWatch()
@@ -241,7 +236,6 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		w.turnState("watch", false)
 		r.expectInterrupts(1)
 	})
-	t.Run("step written behind a command", func(t *testing.T) { testEarlyStop(t, true) })
 	t.Run("shim holds Claude output", func(t *testing.T) {
 		clock := &stopClock{}
 		r := startRig(t, []string{"FAKE_CLAUDE_STOP_BURST=1"}, clock, "--resume", sessionID)
@@ -773,13 +767,13 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		r.endPrompt("next", false)
 		clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
 		r.stopped()
-		if err := w.conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+		if err := w.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 			t.Fatal(err)
 		}
 		select {
 		case code := <-r.done:
 			r.done <- code
-		case <-time.After(deadlineWait(t)):
+		case <-time.After(waitBound(t)):
 			t.Fatal("the unread watch held shutdown")
 		}
 		if _, err := io.Copy(io.Discard, w.conn); !errors.Is(err, io.EOF) && err != nil {
@@ -796,7 +790,7 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 			r.endPrompt("next", false)
 		}
 		r.logged("closing a turn watch that stopped reading")
-		if err := w.conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+		if err := w.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := io.Copy(io.Discard, w.conn); err != nil {

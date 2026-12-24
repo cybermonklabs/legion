@@ -623,10 +623,6 @@
             "pre_counter_baseline",
             "unrelayed_plant",
             "repair_window",
-            "census_eligibility",
-            "census_record_loss",
-            "census_full_erasure",
-            "census_same_sequence",
             "gauge_two_process",
             "gauge_binding_expiry"
           ]
@@ -856,7 +852,7 @@
       }
     },
     "program": {
-      "$comment": "One row of the program map: one process generation, measured or the harness's own. Every connection of a generation uses its one NATS user and inbox prefix, but for a listener generation's operation client (operation_client), which only a run with an observer other than core whose checks hold h-v-traffic and whose listener build is the observation build declares: the second client the generation's observation control opens, as its own NATS user, with its own inbox prefix, both counted as the generation's. A listener generation whose NATS path an observer interposed in (a gauge_binding_expiry run) names the one NATS URL it started with, its user and password left out (interposed_nats_url). A probe generation (program probe) also names the sessions and the role the run made for it, and its observation build's control address, null for any other build; its address is where its /metrics answers, and it has no mode and no machine id.",
+      "$comment": "One row of the program map: one process generation, measured or the harness's own. Every connection of a generation uses its one NATS user and inbox prefix. A listener generation whose NATS path an observer interposed in (a gauge_binding_expiry run) names the one NATS URL it started with, its user and password left out (interposed_nats_url). A probe generation (program probe) also names the sessions and the role the run made for it, and its observation build's control address, null for any other build; its address is where its /metrics answers, and it has no mode and no machine id.",
       "type": "object",
       "required": [
         "program",
@@ -896,16 +892,7 @@
         "sender_id": { "type": "string", "minLength": 1 },
         "role": { "type": "string", "minLength": 1 },
         "control_address": { "type": ["string", "null"], "minLength": 1 },
-        "interposed_nats_url": { "type": "string", "minLength": 1 },
-        "operation_client": {
-          "type": "object",
-          "required": ["nats_user", "inbox_prefix"],
-          "additionalProperties": false,
-          "properties": {
-            "nats_user": { "type": "string", "minLength": 1 },
-            "inbox_prefix": { "type": "string", "minLength": 1 }
-          }
-        }
+        "interposed_nats_url": { "type": "string", "minLength": 1 }
       },
       "if": { "properties": { "program": { "const": "probe" } }, "required": ["program"] },
       "then": {

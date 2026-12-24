@@ -133,10 +133,11 @@ func serverNow(t *testing.T, client *bus.Client) time.Time {
 
 // Every event of a relay's life writes one record of its own with the setting on, each naming the
 // machine, the process, the session, the relay and the run, its cause and its payload, and a
-// reconnect's new pass writes none. Two sessions' events interleave and split by their ids. The
-// causes of a relay start (binding, registration, cache) and of a run replacement (new_epoch,
-// resumed_after_end, returning) each write theirs, every start with the kind of the move it
-// counted, none where it counted none, and a gain's start with its bind's id and its judgment.
+// reconnect's new pass writes no start and no replacement. Two sessions' events interleave and
+// split by their ids. The causes of a relay start (binding, registration, cache) and of a run
+// replacement (new_epoch, resumed_after_end, returning) each write theirs, every start with the
+// kind of the move it counted, none where it counted none, and a gain's start with its bind's id
+// and its judgment.
 // Each relay end of the run-end inventory writes one relay_end, with its cause and the
 // open receipts its counts agree with, and a run end that leaves the relay writes none; a pull
 // that itself ended forgets its frames as pull_end; and a cause outside an event's fixed list is
@@ -175,6 +176,7 @@ type interleavedSession struct {
 	relayID, firstRun  string
 	boundary           uint64
 	openSeq, silentSeq uint64
+	open, silent       contracts.Envelope
 	secondRun          string
 }
 
@@ -217,12 +219,12 @@ func interleavedRelayRecords(t *testing.T) {
 		}
 	}
 
-	// An open receipt each, then a frame each leaves unanswered: both runs pause and forget the
-	// two frames as a pause.
+	// An open receipt each, then a frame each leaves unanswered: both runs pause, each keeping its
+	// unanswered frame as its probe and forgetting the open frame as a pause.
 	for _, sessionID := range sessions {
 		item, seq := storeAs(t, rig.relayRig, sessionID, "open-")
 		requireFrames(t, held[sessionID].standIn.receive(t, 1), item)
-		held[sessionID].openSeq = seq
+		held[sessionID].openSeq, held[sessionID].open = seq, item
 	}
 	for _, sessionID := range sessions {
 		rig.awaitRelay(t, sessionID, "hold one open receipt", func(view relayView) bool { return view.open == 1 })
@@ -230,7 +232,7 @@ func interleavedRelayRecords(t *testing.T) {
 		s.standIn.silent.Store(true)
 		item, seq := storeAs(t, rig.relayRig, sessionID, "silent-")
 		requireFrames(t, s.standIn.receive(t, 1), item)
-		s.silentSeq = seq
+		s.silentSeq, s.silent = seq, item
 	}
 	for _, sessionID := range sessions {
 		awaitSessionConsumerStored(t, client.Conn, sessionID)
@@ -240,25 +242,34 @@ func interleavedRelayRecords(t *testing.T) {
 		s := held[sessionID]
 		forget := awaitRelayRecords(t, lines, relayEventForget, map[string]any{"session_id": sessionID, "cause": string(relayForgetPause)}, 1)[0]
 		requireRecordIdentity(t, log, forget)
-		if forget["relay_id"] != s.relayID || forget["run_id"] != s.firstRun || !slices.Equal(recordSeqs(t, forget), []uint64{s.openSeq, s.silentSeq}) {
-			t.Fatalf("%s's pause forget %v, want relay %s, run %s and the sequences %d and %d", sessionID, forget, s.relayID, s.firstRun, s.openSeq, s.silentSeq)
+		if forget["relay_id"] != s.relayID || forget["run_id"] != s.firstRun || !slices.Equal(recordSeqs(t, forget), []uint64{s.openSeq}) {
+			t.Fatalf("%s's pause forget %v, want relay %s, run %s and the open frame's sequence %d alone", sessionID, forget, s.relayID, s.firstRun, s.openSeq)
 		}
 	}
 
-	// A reconnect within the run: a registration of the same epoch wakes each paused run into a
-	// new pass, which recreates the consumer whose frames await an acknowledgement. The pass
-	// writes its recreation and no start and no replacement.
+	// A reconnect within the run: a registration of the same epoch that adds a topic wakes each
+	// paused run at once, and its probe finds the stored filter changed and takes the run into a
+	// new pass (cause wake_filter_changed), sending nothing again first. The pass retires the probe,
+	// which no reply answered, so its forget, cause pause, names the probe's sequence; it recreates
+	// the consumer whose frames await an acknowledgement and sends both again. It writes no start
+	// and no replacement.
 	before = streamLastSeq(t, client)
 	for _, sessionID := range sessions {
 		held[sessionID].standIn.silent.Store(false)
-		rig.register(t, sessionID)
+		rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	}
 	for _, sessionID := range sessions {
-		held[sessionID].standIn.receive(t, 2)
+		s := held[sessionID]
+		requireFrames(t, s.standIn.receive(t, 2), s.open, s.silent)
+		requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
 	}
 	after = streamLastSeq(t, client)
 	for _, sessionID := range sessions {
 		s := held[sessionID]
+		retired := awaitRelayRecords(t, lines, relayEventForget, map[string]any{"session_id": sessionID, "cause": string(relayForgetPause)}, 2)[1]
+		if retired["relay_id"] != s.relayID || retired["run_id"] != s.firstRun || !slices.Equal(recordSeqs(t, retired), []uint64{s.silentSeq}) {
+			t.Fatalf("%s's forget of its probe %v, want relay %s, run %s and the probe's sequence %d alone", sessionID, retired, s.relayID, s.firstRun, s.silentSeq)
+		}
 		recreated := awaitRelayRecords(t, lines, relayEventConsumerRecreated, map[string]any{"session_id": sessionID}, 1)[0]
 		requireRecordIdentity(t, log, recreated)
 		seq, boundary := recordNumber(t, recreated, "last_seq"), recordNumber(t, recreated, "boundary")
@@ -332,7 +343,7 @@ func interleavedRelayRecords(t *testing.T) {
 			}
 			events = append(events, run+" "+event)
 		}
-		want := []string{"first relay_start", "first forget:pause", "first consumer_recreated"}
+		want := []string{"first relay_start", "first forget:pause", "first forget:pause", "first consumer_recreated"}
 		if len(events) < len(want)+4 || !slices.Equal(events[:len(want)], want) ||
 			!slices.Equal(slices.Sorted(slices.Values(events[len(want):len(want)+2])), []string{"first forget:hand_over", "second run_replaced"}) ||
 			!slices.Equal(events[len(events)-2:], []string{"second forget:hand_over", "second relay_end"}) {
@@ -447,6 +458,7 @@ func relayEndRecords(t *testing.T) {
 				c.rig = newOutcomeRig(t)
 			}
 			log, lines := withRelayLog(t, c.rig)
+			c.gate = newLoopGate(t, c.rig.relays)
 			c.rig.relays.setOwned(true)
 			c.standIn, c.open = c.rig.openReceipt(t, c.sessionID)
 			before, _ := c.rig.relayOf(c.sessionID)
@@ -798,7 +810,7 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		rebound := 0
 		from := serverNow(t, client)
 		ctx := testwait.Context(t)
-		if err := rebuildListenerDependencies(ctx, client, nil, func() error { return durableProbe(ctx, client, consumer, holder) }, consumer, handler, func() { rebound++ }, holder); err != nil {
+		if err := rebuildListenerDependencies(ctx, client, nil, func() error { return durableProbe(ctx, client, consumer) }, consumer, handler, func() { rebound++ }, holder); err != nil {
 			t.Fatalf("rebuild: %v", err)
 		}
 		to := serverNow(t, client)
@@ -903,7 +915,10 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 }
 
 // With the setting off the writer is nil, and a relay's whole life, a bind among it, writes no
-// relay log record to any log: neither the writer's nor the listener's.
+// relay log record to any log: neither the writer's nor the listener's. The life holds a pause
+// that forgets a frame, its probe's resend, the session's received to the probe, whose rewind
+// forgets the probe and recreates the consumer in a new pass, a run replaced by a new epoch, and
+// the relay's end.
 func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	t.Parallel()
 	off := &cmdtest.LockedBuffer{}
@@ -913,7 +928,7 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	}
 	rig := newOutcomeRig(t)
 	rig.relays.setLog(log)
-	if rig.relays.registrations != nil || rig.deps.consumers.registrations != nil {
+	if rig.relays.registrations != nil || rig.deps.consumers.registrationsUnderWay != nil {
 		t.Fatal("disabled relay logging keeps start-cause registration tracking")
 	}
 	holder := rig.relays.bindings
@@ -926,6 +941,9 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	view, _ := rig.relayOf(sessionID)
 	unanswered, deadline := rig.pauseOn(t, standIn, sessionID)
 	rig.fake.Set(deadline)
+	probe := standIn.receive(t, 1)
+	requireFrames(t, probe, unanswered.item)
+	standIn.reply(probe[0], bus.RelayReplyReceived)
 	requireFrames(t, standIn.receive(t, 2), open.item, unanswered.item)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
@@ -934,7 +952,7 @@ func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 		return now.owner, now.owner != "" && now.owner != view.owner
 	})
 	rig.relays.setOwned(false)
-	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1})
+	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 2})
 	for name, logs := range map[string]string{"the writer's": off.String(), "the listener's": rig.harness.logs.String()} {
 		if records := linesIn(logs, relayLogRecord, nil); len(records) != 0 {
 			t.Fatalf("%s log holds relay log records with the setting off: %v", name, records)

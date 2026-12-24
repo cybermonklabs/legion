@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "listenerclient_test",
+    size = "small",
     srcs = [
         "listenerclient_test.go",
         "relay_test.go",

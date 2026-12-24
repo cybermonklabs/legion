@@ -250,8 +250,8 @@ type deliveryWindowQuery struct {
 
 // issueResultsQuery is GET /api/v1/issues/{key}/results's query.
 type issueResultsQuery struct {
-	// At replaces what every check of the issue is compared with by this one commit, 40
-	// lowercase hex characters; any other value is 400 INVALID_QUERY. The only read of GitHub it
+	// At replaces what every check of the issue is compared with by this one commit, a whole
+	// commit id (commitid.Valid); any other value is 400 INVALID_QUERY. The only read of GitHub it
 	// leaves is the check runs of a check CI proves, read at each open pull request head, or with
 	// none open the final head of the newest merged one.
 	At string `query:"at"`
@@ -509,9 +509,9 @@ type myRepliesQuery struct {
 
 // searchRouteQuery is GET /api/v1/search's query. The name carries `route` because
 // search_request.go already has a searchReading of its own (readSearchQuery), the parsed query a
-// search runs on. It names the four
-// members every build of the server has served. The handler still reads the other five on this
-// route, for a page served by a release before this one, and those five are declared on
+// search runs on. It names the four members every build of the server has served. The handler
+// still reads the other six on this route, for a page served by a release before this one, and
+// those six are declared on
 // GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does
 // not name as_of, for the same reason: the handler reads a cut on this route too (asOfGate), and
 // a caller sends a search at a cut to GET /api/v1/search/results.
@@ -597,8 +597,12 @@ type sessionAnswersQuery struct {
 	Since string `query:"since"`
 	// MaxChars bounds how much of each item's text the answer carries.
 	MaxChars int `query:"max_chars"`
-	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	// CommandOutcomes includes failed accepted commands only for readers that can mark commands.
 	CommandOutcomes bool `query:"command_outcomes"`
+	// After is the cursor of an earlier read of the present
+	// (displaymodel.SessionAnswersResponse.Cursor): the read answers what changed since it
+	// (displaymodel.SessionAnswersChanges), and takes no Since and no MaxChars.
+	After string `query:"after"`
 	// AsOf is the cut the route answers as of (asOfQuery). At a cut the window counts from the
 	// cut: an absent Since is 72 hours before the cut, one more than 7 days before the cut is
 	// 400 INVALID_QUERY, and one after the cut answers no items.
@@ -682,6 +686,9 @@ type artifactChangesQuery struct {
 // /api/v1/projects/{key}/artifacts/{slug}/versions/{number} and GET
 // /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}. None answers as_of.
 // GET /api/v1/artifacts/{id}/versions/{number} does (artifactVersionAsOfQuery).
+//
+// TaskIdentities adds block_id to plan tasks in a JSON response with blocks=true. The suffix is
+// the first version of the task's uninterrupted run up to the version requested.
 type artifactVersionQuery struct {
 	// Download, `true`, answers a download: `Content-Disposition: attachment` with the file's
 	// name, `Cache-Control: private, no-cache`, and a document as its Markdown rather than the
@@ -693,17 +700,20 @@ type artifactVersionQuery struct {
 	// which is the stored text unless an earlier renderer wrote it otherwise, with the sha256 and
 	// the size of that text. A block's references read zero and it carries no embedding state:
 	// both describe the live document, not a version. Any other value carries no blocks.
-	Blocks bool `query:"blocks"`
+	Blocks         bool `query:"blocks"`
+	TaskIdentities bool `query:"task-identities"`
 }
 
 // artifactVersionAsOfQuery is GET /api/v1/artifacts/{id}/versions/{number}'s query:
-// artifactVersionQuery's key and as_of.
+// artifactVersionQuery's keys and as_of. TaskIdentities has the same meaning as in
+// artifactVersionQuery.
 type artifactVersionAsOfQuery struct {
 	// Download is artifactVersionQuery's Download.
 	Download bool `query:"download"`
 	// Blocks is artifactVersionQuery's Blocks: a version's blocks are read from its own text,
 	// which no later write changes, so a cut changes no block, only which versions exist.
-	Blocks bool `query:"blocks"`
+	Blocks         bool `query:"blocks"`
+	TaskIdentities bool `query:"task-identities"`
 	// AsOf is the cut the route answers as of (asOfQuery). A version made after the cut is 404.
 	AsOf string `query:"as_of"`
 }

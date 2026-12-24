@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/mcpbridge"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func main() {
@@ -42,31 +41,23 @@ func main() {
 		port = p
 	}
 
-	// Load and validate config.
 	cfg, err := mcpbridge.LoadConfig(configPath)
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
 
-	// Connect to NATS. The bridge publishes what its MCP servers report and owns nothing on the
-	// bus, so it never reconciles ENVOY_NOTIFICATIONS, and reaches only this machine's NATS
-	// unless ENVOY_ALLOW_REMOTE_NATS=1.
-	met, apiBank := newBridgeMetrics()
-	client, err := bus.Connect(natsURLs, bus.WithJetStreamAPIBank(apiBank), bus.WithInboxPrefix(os.Getenv("ENVOY_INBOX_PREFIX")))
+	client, err := bus.Connect(natsURLs)
 	if err != nil {
 		log.Fatalf("nats: %v", err)
 	}
 	defer client.Close()
 
-	// Create and start bridge.
 	bridge := mcpbridge.NewBridge(cfg, client)
 	if err := bridge.Start(); err != nil {
 		log.Fatalf("bridge start: %v", err)
 	}
 
-	// Health check endpoint.
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", met.Handler())
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if !bridge.Healthy() {
 			http.Error(w, "unhealthy", http.StatusServiceUnavailable)
@@ -84,7 +75,6 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	// Handle shutdown signals.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
@@ -101,14 +91,4 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	server.Shutdown(ctx)
-}
-
-// newBridgeMetrics makes the process's one lifetime and bank before Connect can send a request.
-func newBridgeMetrics() (*metrics.Registry, *bus.JetStreamAPIBank) {
-	process := metrics.NewProcessIdentity()
-	met := metrics.New()
-	metrics.RegisterProcessLifetime(met, process)
-	bank := bus.NewJetStreamAPIBank(process)
-	bank.Register(met)
-	return met, bank
 }

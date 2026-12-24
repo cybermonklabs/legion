@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // livenessProject is the project the liveness rig's daemon runs.
@@ -87,7 +88,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	records := record.NewStore()
 	logger := quietLogger()
 	clock := clocktest.New(livenessStart)
-	engine := workflow.New(records, workflow.Config{Project: livenessProject, Repositories: testRepositories}, logger)
+	engine := workflow.New(records, workflow.Config{Project: livenessProject, Repositories: testRepositories}, logger, workflowtest.Core)
 	a := admit.New(records, engine, capacity, livenessProject, logger)
 	a.UseClock(clock.Now)
 	r := &livenessRig{t: t, clock: clock, cap: capacity, bound: 2*longest + 10*time.Second,
@@ -114,7 +115,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	loops.Go(func() { r.w.wakeForOwedPasses(ctx) })
 	t.Cleanup(func() {
 		cancel()
-		loops.Wait()
+		testwait.Returns(t, "the rank reader's and the owed pass's loops to return after their cancel", loops.Wait)
 	})
 	return r
 }
@@ -405,12 +406,16 @@ type livenessBoard struct {
 	latency func() time.Duration
 	silent  bool
 	noRoute bool
-	// reads and answers count the reads made and answered; due is the moment the read under way
-	// is answered, and forever says it never is.
+	// reads and answers count the reads made and answered; answered is the answer of the read
+	// under way, a context the clock ends at the answer's moment, or one that never ends for a
+	// read made while the board is silent.
 	reads, answers int
 	inRead         bool
-	due            time.Time
-	forever        bool
+	answered       context.Context
+	// afterStart, where set, runs on the reader's goroutine once the board has taken a read and
+	// let its mutex go, before the reader waits for the answer: a test holds the reader there, as
+	// a loaded machine can.
+	afterStart func(context.Context)
 }
 
 func (b *livenessBoard) put(key string, issue *livenessIssue) {
@@ -456,7 +461,7 @@ func (b *livenessBoard) counts() (reads, answers int) {
 func (b *livenessBoard) holding() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.inRead && (b.forever || b.clock.Now().Before(b.due))
+	return b.inRead && b.answered.Err() == nil
 }
 
 func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -468,21 +473,28 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 		answer, err = dispatch.DeliveryRankAnswer{}, fmt.Errorf("%w: 404 page not found", dispatch.ErrNoDeliveryRankRoute)
 	}
 	latency := b.latency()
-	b.inRead, b.forever, b.due = true, b.silent, b.clock.Now().Add(latency)
+	b.inRead, b.answered = true, context.Background()
+	if !b.silent {
+		// Armed under the mutex holding reads, and asked by holding whether its moment has come:
+		// the rig moves the clock as soon as holding says the reader waits, so an answer armed
+		// later, or a moment read apart from its arm, could fall past a move the rig already made,
+		// and holding would call the reader free while it still waits for an answer no move reaches.
+		answered, stop := b.clock.WithTimeout(context.WithoutCancel(ctx), latency)
+		defer stop()
+		b.answered = answered
+	}
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		b.inRead = false
 	}()
-	if b.forever {
-		<-ctx.Done()
-		return dispatch.DeliveryRankAnswer{}, ctx.Err()
+	if b.afterStart != nil {
+		b.afterStart(ctx)
 	}
-	timer := b.clock.NewTimer(latency)
-	defer timer.Stop()
+	// A silent board's answer never ends, and its Done is nil, so only ctx ends the wait.
 	select {
-	case <-timer.C():
+	case <-b.answered.Done():
 	case <-ctx.Done():
 		return dispatch.DeliveryRankAnswer{}, ctx.Err()
 	}
@@ -626,6 +638,32 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 					holders, waiting, livenessKey(4), livenessKey(9))
 			}
 		})
+	}
+}
+
+// A rank read whose reader the machine holds back once Dispatch has taken the read, before the
+// reader waits for the answer, is answered when the rig's clock reaches the answer's moment. The
+// rig moves its clock while the stand-in Dispatch says the reader waits on an answer the clock has
+// not reached (livenessBoard.holding), so that answer must be armed on the clock by then: one armed
+// later, after the rig moved the clock past its moment, leaves the reader waiting on it while the
+// board says the reader is free, and the rig waiting for ever for a wake the reader cannot take.
+// Here the reader is held back at each read until the board no longer says it waits, and two roots
+// arrive at a cap of one: the first starts once a read is answered.
+func TestARankReadTheMachineHoldsBackIsAnsweredAtItsMoment(t *testing.T) {
+	t.Parallel()
+	const latency = 5 * time.Second
+	r := newLivenessRig(t, 1, latency, latency, func(b *livenessBoard) {
+		b.afterStart = func(ctx context.Context) {
+			for b.holding() && ctx.Err() == nil {
+				time.Sleep(testwait.Poll)
+			}
+		}
+	})
+	r.arrive(livenessKey(1), "r01")
+	r.arrive(livenessKey(2), "r02")
+	r.runFor(30 * time.Second)
+	if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(1)}) {
+		r.fail("holders after the first reads = %v, want %s", holders, livenessKey(1))
 	}
 }
 

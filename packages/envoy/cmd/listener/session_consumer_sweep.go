@@ -157,9 +157,9 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 // sweepPhase) on clk, under the context the listener's other KV loops run under, the retry by
 // name of every consumer name kept for it (sessionDelivery.retryFailedDeletes), and then a pass of
 // sweep where the listener runs one (newSessionConsumerSweep). Such a listener hooks on ends, until
-// ctx ends, the sweep's lapse cause (lapsed) and the keep of the consumer name of each record
-// delete its session copy observed and it did not make (sessionDelivery.keepObserved), which the
-// next interval's retry tries once; an edge listener hooks neither. The retry runs first, so a
+// ctx ends, the lapse's arm of the next list (lapsed) and the keep of the consumer name of each
+// record delete its session copy observed and it did not make (sessionDelivery.keepObserved), which
+// the next interval's retry tries once; an edge listener hooks neither. The retry runs first, so a
 // consumer it deletes is one the pass's list no longer holds. Main runs it on the real clock.
 func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, ends sessionRecordEnds, interval, phase time.Duration) <-chan struct{} {
 	if sweep == nil {
@@ -174,7 +174,9 @@ func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *s
 }
 
 // lapsed is the session cache's lapse hook (session.SessionRegistry.OnLapse): a record that
-// lapsed with no delete took no consumer with it, so the next pass lists.
+// lapsed with no delete took no consumer with it, so the next pass lists. The lapse's end line is
+// no business of the hook: the delete that takes the consumer decides it from the bucket
+// (sessionDelivery.tryDelete), on every listener, whichever heard the lapse.
 func (s *sessionConsumerSweep) lapsed(string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

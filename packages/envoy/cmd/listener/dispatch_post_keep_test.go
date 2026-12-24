@@ -591,7 +591,7 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	// or none - of the copy under cursor's claim, by a clock at after the keep.
 	judged := func(holder string, cursor bus.KeptRoleCursor, at time.Duration) keptCopyVerdict {
 		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
-			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(string, string) bool { return false })
+			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(bus.MsgKey, string) bool { return false })
 	}
 	for _, tc := range []struct {
 		name      string
@@ -693,7 +693,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				if err != nil || !head.left {
 					t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", tc.role, head, err)
 				}
-				_, err = walkKeptRole(ctx, cfg, lane, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) })
+				_, err = walkKeptRole(ctx, cfg, lane, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) }, reportsInline)
 				return err
 			}
 
@@ -724,9 +724,9 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				t.Error("a walk after the copy's hour forwarded it")
 				return nil
 			})
-			ending.publishExpiryNotice = func(ctx context.Context, caller bus.JetStreamCaller, notice bus.KeptCopyExpiry) error {
+			ending.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
 				notices = append(notices, notice)
-				return harness.client.PublishKeptCopyExpiryBy(ctx, caller, notice)
+				return harness.client.PublishKeptCopyExpiry(ctx, notice)
 			}
 			if err := walk(ending, "", roleKeepWindow+time.Minute); err != nil {
 				t.Fatalf("the walk after the copy's hour: %v\n%s", err, harness.logs.String())

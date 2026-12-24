@@ -68,6 +68,11 @@ type fakeGCP struct {
 	accessCalls       atomic.Int32
 }
 
+func fakeAnswer(w http.ResponseWriter, body string) {
+	// A write that fails reaches the script as a cut answer, which fails its fetch.
+	_, _ = fmt.Fprint(w, body)
+}
+
 func newFakeGCP(t *testing.T, access func(w http.ResponseWriter, call int32)) *fakeGCP {
 	t.Helper()
 	f := &fakeGCP{}
@@ -78,9 +83,10 @@ func newFakeGCP(t *testing.T, access func(w http.ResponseWriter, call int32)) *f
 		}
 		switch r.URL.Path {
 		case "/computeMetadata/v1/project/project-id":
-			fmt.Fprint(w, "example-project")
+			fakeAnswer(w, "example-project")
 		case "/computeMetadata/v1/instance/service-accounts/default/token":
-			fmt.Fprintf(w, `{"access_token":%q,"expires_in":3599,"token_type":"Bearer"}`, token)
+			// A failed response write reaches the script as a failed token fetch.
+			_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":3599,"token_type":"Bearer"}`, token)
 		default:
 			http.NotFound(w, r)
 		}
@@ -187,7 +193,7 @@ func requireOnlyTheKeyFile(t *testing.T, run fetchRun, want string) {
 
 func TestFetchKeyWritesTheKeyReadableByRootAlone(t *testing.T) {
 	t.Parallel()
-	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fmt.Fprint(w, accessResponse(authKey)) })
+	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fakeAnswer(w, accessResponse(authKey)) })
 	run := fetch(t, f)
 
 	require.Equal(t, 0, run.exitCode, "stderr: %s", run.stderr)
@@ -205,7 +211,7 @@ func TestFetchKeyFailsOnAPermissionDeniedAfterSixAttempts(t *testing.T) {
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, permissionDenied)
+		fakeAnswer(w, permissionDenied)
 	})
 	run := fetch(t, f)
 
@@ -224,7 +230,7 @@ func TestFetchKeyRecoversFromAFailedAttempt(t *testing.T) {
 			http.Error(w, "backend unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		fmt.Fprint(w, accessResponse(authKey))
+		fakeAnswer(w, accessResponse(authKey))
 	})
 	run := fetch(t, f)
 
@@ -239,7 +245,7 @@ func TestFetchKeyRecoversFromAFailedAttempt(t *testing.T) {
 // trimmed, so an empty one is no key at all (v1.104.1 cmd/tailscale/cli/up.go:213-224).
 func TestFetchKeyRefusesAnEmptyPayload(t *testing.T) {
 	t.Parallel()
-	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fmt.Fprint(w, accessResponse("")) })
+	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fakeAnswer(w, accessResponse("")) })
 	run := fetch(t, f)
 
 	require.NotEqual(t, 0, run.exitCode)
