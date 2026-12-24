@@ -116,6 +116,7 @@ Each binary writes one line to stderr for the template: `storetest: Open's templ
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
 A run of one test by name looks for the template even if the test opens no database, unless the test runner requests lazy templates.
 The build comparisons set `DISPATCH_TEST_LAZY_TEMPLATES=1` because none of their selected tests uses Open's template or either filled template.
+`dispatch_multiprocess_test` sets `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so each shard makes Open's template in `TestMain`, before any case, since every shard clones it, and makes its two filled templates only when a test first asks for one.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
 A process that finds the template uses it at once.
