@@ -276,12 +276,12 @@ func genUserState(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, st
 }
 
 func genThreadRead(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339)}, ""
+	return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}, ""
 }
 
 func genInboxDismiss(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
 	if in.target == nil || in.target.id == "" {
-		return map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339)}, ""
+		return map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano)}, ""
 	}
 	version := int64(-1)
 	if v, err := strconv.ParseInt(in.target.extra, 10, 64); err == nil && !in.target.refused {

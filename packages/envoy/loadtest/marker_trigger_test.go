@@ -24,8 +24,7 @@ func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
 		t.Fatal("cannot connect to the marker trigger fixture database")
 	}
 	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, `create table public.events (id bigint primary key, type text not null, payload jsonb not null);
-		create table public.doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`); err != nil {
+	if _, err := conn.Exec(ctx, `create table public.events (id bigint primary key, type text not null, payload jsonb not null)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Exec(ctx, `create table public.doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`); err != nil {
