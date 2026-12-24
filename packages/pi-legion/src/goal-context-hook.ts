@@ -4,7 +4,7 @@ import { type RereadRequest, withFreshReread } from "./context-reread";
 
 export const GOAL_CONTEXT_DEADLINE_MS = 8_000;
 
-type GoalContextRequest = Pick<RereadRequest, "messages" | "branch" | "compacting"> & {
+type GoalContextRequest = RereadRequest & {
   readonly sessionID: string;
   readonly read: () => Promise<GoalContextRead>;
 };

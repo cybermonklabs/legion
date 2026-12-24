@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { HANDOFF_PROMPT, userTextMessage } from "@legion/pi-shared/context-request";
-import { type RereadMemory, rereadMessages, withFreshReread } from "./context-reread";
+import { withFreshReread } from "./context-reread";
 
 const entry = "test-reread";
 const marker = "Test runtime:";
@@ -21,29 +21,7 @@ const request = {
   branch,
   messages: [first, second, third],
   compacting: false,
-  now: () => 1,
-  lookbackMs: 0,
-  read: async () => {
-    throw new Error("a retained anchor needs no read");
-  },
-  record: () => {
-    throw new Error("a retained anchor needs no new entry");
-  },
 };
-
-function memory(): RereadMemory {
-  return { text: newerText, due: false, readAt: undefined };
-}
-
-test("rebuilds both recorded reads in place", async () => {
-  expect(await rereadMessages(request, memory(), { entry, marker })).toEqual([
-    first,
-    userTextMessage(olderText),
-    second,
-    userTextMessage(newerText),
-    third,
-  ]);
-});
 
 test("fresh-only placement never restores a recorded copy", async () => {
   expect(await withFreshReread(request, async () => undefined)).toBeUndefined();

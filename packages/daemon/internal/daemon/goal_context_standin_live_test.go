@@ -25,25 +25,17 @@ type archRequest struct {
 	kind   string
 	at     time.Time
 	bytes  int
-	system string
 	first  string
 	last   string
 	recent string
-	calls  []archCall
+	calls  []string
 	answer string
-}
-
-type archCall struct {
-	id, name string
-	input    map[string]any
-	result   string
-	answered bool
 }
 
 func (req *archRequest) called(tool string) int {
 	n := 0
 	for _, call := range req.calls {
-		if call.name == tool {
+		if call == tool {
 			n++
 		}
 	}
@@ -152,7 +144,6 @@ func parseArchRequest(pane string, body []byte) *archRequest {
 		got.kind = "aux"
 	}
 	var request struct {
-		System   json.RawMessage `json:"system"`
 		Messages []struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
@@ -161,19 +152,14 @@ func parseArchRequest(pane string, body []byte) *archRequest {
 	if json.Unmarshal(body, &request) != nil {
 		return got
 	}
-	got.system, _ = contentText(request.System)
-	byID := map[string]int{}
 	replied := false
 	var opening, recent []string
 	for _, message := range request.Messages {
 		var blocks []struct {
-			Type      string          `json:"type"`
-			Text      string          `json:"text"`
-			ID        string          `json:"id"`
-			Name      string          `json:"name"`
-			Input     map[string]any  `json:"input"`
-			ToolUseID string          `json:"tool_use_id"`
-			Content   json.RawMessage `json:"content"`
+			Type    string          `json:"type"`
+			Text    string          `json:"text"`
+			Name    string          `json:"name"`
+			Content json.RawMessage `json:"content"`
 		}
 		var text strings.Builder
 		var plain string
@@ -187,13 +173,9 @@ func parseArchRequest(pane string, body []byte) *archRequest {
 			case "text":
 				text.WriteString(block.Text)
 			case "tool_use":
-				byID[block.ID] = len(got.calls)
-				got.calls = append(got.calls, archCall{id: block.ID, name: strings.TrimLeft(block.Name, "_"), input: block.Input})
+				got.calls = append(got.calls, strings.TrimLeft(block.Name, "_"))
 			case "tool_result":
 				result, _ := contentText(block.Content)
-				if i, ok := byID[block.ToolUseID]; ok {
-					got.calls[i].result, got.calls[i].answered = result, true
-				}
 				text.WriteString(result)
 			}
 		}
