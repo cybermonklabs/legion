@@ -20689,15 +20689,11 @@ describe("envoy OMP extension", () => {
 
     test("the first model request after a resume reads a long branch in slices of the event loop", async () => {
       const session = "ses_delivery";
-      let slowFor = 0;
+      let reading = false;
       const held = (entry: Record<string, unknown>) =>
         new Proxy(entry, {
           get(target, key, receiver) {
-            if (key === "type" && slowFor > 0) {
-              const start = performance.now();
-              while (performance.now() < start + 0.1);
-              slowFor -= performance.now() - start;
-            }
+            if (key === "type" && reading) jest.advanceTimersByTime(0.1);
             return Reflect.get(target, key, receiver);
           },
         });
@@ -20715,22 +20711,29 @@ describe("envoy OMP extension", () => {
         timestamp: 1,
       };
       const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
-      let longest = 0;
-      let last = performance.now();
-      let handling = true;
-      const tick = () => {
-        const now = performance.now();
-        longest = Math.max(longest, now - last);
-        last = now;
-        if (handling) setImmediate(tick);
-      };
-      slowFor = 10 * LOOP_SLICE_MS;
-      setImmediate(tick);
-      await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
-      longest = Math.max(longest, performance.now() - last);
-      handling = false;
-      expect(slowFor).toBeLessThanOrEqual(0);
-      expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
+      jest.useFakeTimers();
+      try {
+        const start = performance.now();
+        let longest = 0;
+        let last = start;
+        let handling = true;
+        const tick = () => {
+          const now = performance.now();
+          longest = Math.max(longest, now - last);
+          last = now;
+          if (handling) setImmediate(tick);
+        };
+        reading = true;
+        setImmediate(tick);
+        await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
+        reading = false;
+        handling = false;
+        longest = Math.max(longest, performance.now() - last);
+        expect(performance.now() - start).toBeGreaterThan(4 * LOOP_SLICE_MS);
+        expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
+      } finally {
+        jest.useRealTimers();
+      }
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
