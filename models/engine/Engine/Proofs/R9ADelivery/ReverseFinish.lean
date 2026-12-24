@@ -1449,6 +1449,106 @@ theorem reverseFinishWitnessesDeferredDeparture (merge : OpaqueMerge.State) :
 
 #print axioms reverseFinishWitnessesDeferredDeparture
 
+private def retryFleet (f : TimedFleet.State) (id : Nat) : TimedFleet.State :=
+  { NativeTiming.mapDaemon f (fun d =>
+      {d with attempts := put d.attempts id (some ⟨root, .architect, .pending⟩)}) with
+    starts := put f.starts id (some ⟨root, .architect, f.now + f.startLimit⟩) }
+
+private def retryState (s : RuleRunner.State) (id : Nat) : RuleRunner.State :=
+  { s with fleet := retryFleet s.fleet id
+    native := s.native.captureFleet s.fleet (.start root id) (retryFleet s.fleet id) }
+
+private theorem canRetry (s : RuleRunner.State) (id : Nat) (row : Issue) {limits : Limits}
+    (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none)
+    (gap : s.gap = none) (mode : s.modeIssue = none)
+    (known : (world s).dispatch.issues 0 = some row) (key : root = row.key 0) (active : row.active)
+    (held : 0 ∈ (world s).daemon.slots) (admitted : (fleet s).hasAdmittedSlot root)
+    (openRelease : (fleet s).startsOpen)
+    (due : ((fleet s).engine.retries root |>.getD {}).nextAt ≤ s.fleet.now)
+    (vacant : ¬ LiveOrReplacing (world s) root) (noWait : ¬ (world s).openPersonWait root)
+    (fresh : (world s).daemon.attempts id = none) (noClaim : (world s).workerIdUnclaimed id)
+    (noTicket : s.fleet.starts id = none) (noResult : s.fleet.results id = none)
+    (native : RuleRunner.nativeDeciderOwns s.native.drain s.fleet root)
+    (freshStamp : (s.native.drain.rows 0).effects (.start, id) = none)
+    (ready : (s.native.drain.ledger s.fleet 0).activeAt row
+      ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩) :
+    RuleRunner.Step Original s .daemon (.fleet (.start root id)) (retryState s id) := by
+  have step : TimedFleet.Step s.fleet .daemon (.start root id) (retryFleet s.fleet id) :=
+    .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ root id row s.fleet.now known key active held fresh noWait due)
+      trivial ⟨openRelease, admitted⟩) due vacant noTicket noResult
+  refine .fleet s (.native step) (by intro i h; rw [mode] at h; cases h) gap trivial (Or.inl rfl) ?_ ?_
+  · rw [RuleRunner.Rules.permitsNativeFleet, configured]
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial,
+      RuleRunner.Rules.permitsEpochZero Original _ _ rfl, Or.inl native, noClaim⟩
+  · rw [RuleRunner.Rules.permitsDrainFleet, configured]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro issue ⟨kind, addr⟩ effect captured
+      cases kind <;> try cases captured
+      change (if decide (id = addr ∧ root.issue = issue ∧ s.fleet.starts addr = none) &&
+        ((retryFleet s.fleet id).starts addr).any (fun ticket => decide (ticket.key = root)) then
+        ((world s).dispatch.issues issue).map (fun x => ⟨addr, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
+        else none) = some effect at captured
+      by_cases sameId : addr = id
+      · subst addr
+        by_cases sameIssue : issue = 0
+        · subst issue
+          have stamp : ⟨id, OpaqueModeDrain.Kind.start, NativeDrain.issueMode row, row.modeEpoch⟩ = effect := by
+            apply Option.some.inj
+            simpa [root, retryFleet, put, noTicket, known] using captured
+          subst effect
+          exact ⟨rfl, freshStamp, row, known, ready⟩
+        · simp [root, Ne.symm sameIssue] at captured
+      · simp [Ne.symm sameId] at captured
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+
+private def expiryState (s : RuleRunner.State) (id : Nat) (ticket : StartClock) : RuleRunner.State :=
+  let fleet := NativeTiming.expireQueue s.fleet id ticket
+  { s with fleet
+    native := {s.native with duties := s.native.duties.captureFailedWorker s.fleet fleet .queueExpiry id} }
+
+private theorem canExpire (s : RuleRunner.State) (id : Nat) (ticket : StartClock) {limits : Limits}
+    (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none)
+    (opened : (fleet s).startsOpen) (pending : s.fleet.pending id ticket)
+    (unsent : s.fleet.sent id = none)
+    (outside : s.native.releasePending id = none ∧ ¬ s.native.releaseDebt.issued id)
+    (current : s.fleet.current ticket.key) (due : ticket.dueAt ≤ s.fleet.now) :
+    RuleRunner.Step Original s .daemon (.queueExpired id) (expiryState s id ticket) :=
+  .expireQueue s id ticket (by simp [RuleRunner.Rules.allowsNormal, configured, quiet])
+    opened pending unsent outside current due
+
+private theorem initialRetry (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (clearedAnswered merge) .daemon (.fleet (.start root 4))
+      (retryState (clearedAnswered merge) 4) := by
+  let s := clearedAnswered merge
+  have vacant : ¬ LiveOrReplacing (world s) root := by
+    rintro ⟨id, attempt, found, _, _, running | pending⟩
+    have after : (world (tailSample merge 0)).daemon.attempts id = some attempt := found
+    have phase := congrArg Attempt.phase (onlyEndedAttempt merge 0 id after).2
+    first | cases phase.symm.trans running | cases phase.symm.trans pending
+  exact canRetry s 4 finalRow (show s.native.limits = some {} from rfl)
+    rfl rfl rfl rfl rfl (Or.inl rfl) (List.mem_cons_self ..)
+    ⟨heldSlot, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩ ⟨0, rfl⟩ (Nat.zero_le _)
+    vacant (by rintro ⟨_, _, bad, _⟩; cases bad) rfl (by intro _ _ _ bad; cases bad)
+    rfl rfl ⟨finalRow, rfl, rfl, rfl, rfl, rfl⟩ rfl
+    ⟨by intro h; cases h, rfl, rfl, rfl, rfl⟩
+
+private theorem initialQueueExpiry (merge : OpaqueMerge.State) :
+    let start := retryState (clearedAnswered merge) 4
+    let ticket : StartClock := ⟨root, .architect, (clearedAnswered merge).fleet.now + (clearedAnswered merge).fleet.startLimit⟩
+    let due := clockSample start (clearedAnswered merge).fleet.startLimit
+    RuleRunner.Step Original due .daemon (.queueExpired 4) (expiryState due 4 ticket) := by
+  dsimp only
+  apply canExpire _ _ _ (limits := {})
+  · rfl
+  · rfl
+  · exact ⟨0, rfl⟩
+  · exact ⟨rfl, rfl, rfl⟩
+  · rfl
+  · exact ⟨rfl, by intro bad; cases bad⟩
+  · exact ⟨finalRow, rfl, rfl, Or.inl rfl⟩
+  · exact Nat.le_refl _
+
 end
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
