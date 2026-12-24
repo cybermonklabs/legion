@@ -1117,19 +1117,6 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
-					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now()}
-				tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, PlanVersion: 1,
-					BlockText: "Build the mechanism.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
-				steps := record.NameAgents(nil, nil, nil, []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation,
-					Task: replacing.PlanTask, Position: 1, Role: "implementer", Type: "implementation"}})
-				return seedRunningPlan(ctx, tx, records, v, tasks, steps,
-					map[string]record.RunEntry{replacing.PlanTask: {Entry: replacing.Entry, Task: replacing.Task, Given: replacing.Task}},
-					map[string]claim.Token{replacing.PlanTask: token})
-			}); err != nil {
-				t.Fatalf("give t-mechanism in t-pr-b's place and start its step: %v", err)
-			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
 			conn := fake.NewConn()

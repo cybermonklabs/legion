@@ -44,7 +44,6 @@ type supervisor struct {
 	finals          pendingFinals
 	streamPassed    func() <-chan struct{}
 	pumping         atomic.Bool
-	bootReconciled  atomic.Bool
 
 	mu               sync.RWMutex
 	stopped          bool
@@ -359,7 +358,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if unfinishedLaunch || c.OwedBootRelaunch() {
+		if unfinishedLaunch {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)

@@ -360,6 +360,7 @@ var rebuildFields = map[string]string{
 	"helloKey":              "kept: where the row records its process",
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
+	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"bootRelaunching":       "kept: whether the decision in flight is one of the boot's relaunch, set and cleared by that decision's handle (endBootRelaunch)",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
@@ -1218,18 +1219,12 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 		{
 			name: "a request's spawn", claim: queuedClaim(),
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
-			open:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) },
-			inside: func(t *testing.T, h *harness, until time.Time) bool {
-				err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
-				if at, waits := wait.UntilAt(err); !waits || !at.Equal(until) {
-					t.Errorf("the spawn inside the window answered %v, want the window's wait until %s", err, until)
+			open:   func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token}) },
+			inside: func(t *testing.T, h *harness, _ time.Time) bool {
+				if err := h.handle(RequestSpawn{Claim: h.token}); err != nil {
+					t.Errorf("the spawn inside the window answered %v, want it taken", err)
 				}
-				return true
-			},
-			after: func(t *testing.T, h *harness) {
-				if err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}); err != nil {
-					t.Errorf("the spawn asked again after the window answered %v, want it launched", err)
-				}
+				return false
 			},
 		},
 		{

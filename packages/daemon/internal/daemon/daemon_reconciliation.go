@@ -123,7 +123,6 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 			err = s.runtime.ReconcileOrphans(ctx, knownClaims(claims, nil), 0)
 		}
 		if err == nil {
-			s.supervisor.bootReconciled.Store(true)
 			return true
 		}
 		if attempt == bootOrphanReconcileAttempts {

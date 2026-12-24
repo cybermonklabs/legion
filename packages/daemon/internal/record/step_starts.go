@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record/runfence"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -230,7 +230,14 @@ func stepRoleSQL(key, generation string) string {
 		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
 }
 
-var stepRolePhasesSQL = builtSQL(runfence.StepRoleCasesSQL())
+var stepRolePhasesSQL = builtSQL(func() string {
+	cases := " when '' then null when '" + string(claim.RoleArchitect) + "' then '" + string(phase.Accepting) + "'"
+	for _, role := range plan.BuiltinRolesInOrder() {
+		at, _ := pods.RunPhase("step", claim.Role(role.Name))
+		cases += " when '" + role.Name + "' then '" + string(at) + "'"
+	}
+	return cases + " else '" + string(phase.Step) + "' end"
+}())
 
 func standsAtStepSQL(issue string) string {
 	return (`coalesce((select (w.state = 'running' or not (w.state = 'held'
@@ -264,6 +271,39 @@ var phaseOrderSQL = builtSQL(func() string {
 	return order + "]::text[]"
 }())
 
+func stepStandsFence(issue, generation, token, current, taskMatches string) string {
+	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
+		when 'step' then case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
+	leadPhase := `case joined.lead_role` + string(stepRolePhasesSQL)
+	return `exists (select 1 from step_starts r
+		left join lateral (select coalesce(nullif((select lr.role from step_starts lr
+				where lr.issue = t.issue and lr.generation = t.generation and lr.task = t.task
+					and lr.kind = 'step' and lr.place = t.position
+					and (lr.run = 'open' or t.position = any(t.join_reported))
+				order by (lr.run = 'open') desc, lr.starts desc limit 1), ''), lead.role) as lead_role, t.join_reported
+			from plan_tasks t
+			join plan_steps lead on lead.issue = t.issue and lead.generation = t.generation
+				and lead.task = t.task and lead.position = t.position
+			where t.issue = r.issue and t.generation = r.generation and t.task = r.task
+				and t.running_kind = 'step' and r.kind = 'step' and r.place >= t.position
+				and exists (select 1 from plan_steps following where following.issue = t.issue
+					and following.generation = t.generation and following.task = t.task
+					and following.position = t.position + 1 and following.together)
+				and exists (select 1 from plan_steps own where own.issue = t.issue
+					and own.generation = t.generation and own.task = t.task and own.position = r.place)
+				and not exists (select 1 from plan_steps gap where gap.issue = t.issue
+					and gap.generation = t.generation and gap.task = t.task
+					and gap.position > t.position and gap.position <= r.place and not gap.together)
+		) joined on true
+		where r.issue = ` + issue + ` and r.generation = ` + generation + `
+		and r.claim = ` + token + ` and r.run = 'open'
+		and (case when joined.lead_role is not null then (` + leadPhase + `)
+			else (` + runPhase + `) end) = ` + current + taskMatches + `
+		and (joined.lead_role is null or not r.place = any(joined.join_reported))
+		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
+			and t.task = r.task and t.state in ('held', 'stopped')))`
+}
+
 func queuedStartClaimSQL(row string) string {
 	return `coalesce(nullif(` + row + `.payload->>'claim', ''),
 		'legion-' || lower(` + row + `.project) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
@@ -271,15 +311,11 @@ func queuedStartClaimSQL(row string) string {
 
 func queuedStartStandsSQL(row string) string {
 	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
-	scope := runfence.SQLScope{Issue: row + ".issue", Generation: generation,
-		Claim: queuedStartClaimSQL(row), Phase: row + ".payload->>'phase'", PlanTask: row + ".payload->>'planTask'",
-		Role: row + ".payload->>'role'", Entry: row + ".payload->>'entry'"}
-	bound := runfence.BoundTaskSQL(scope)
-	scope.PlanTask = "bound.task"
-	return `exists (select 1 from issues current_issue
-		cross join lateral (select ` + bound + ` as task offset 0) bound
-		where current_issue.key = ` + row + `.issue and current_issue.generation = ` + generation + `
-		and bound.task is not null and ` + runfence.StandsSQL(scope) + `)`
+	task := `coalesce(` + row + `.payload->>'planTask', '')`
+	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
+		and current_issue.generation = ` + generation + ` and ` +
+		stepStandsFence(row+".issue", generation, queuedStartClaimSQL(row), row+".payload->>'phase'",
+			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
 
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
@@ -510,32 +546,15 @@ func (s *Postgres) TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, ge
 
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
-type RunScope struct {
-	Issue        string
-	Generation   uint64
-	Claim        claim.Token
-	Phase        phase.Phase
-	PlanTask     string
-	Role         claim.Role
-	Entry        int64
-	ReportedJoin bool
-}
-
-func (s *Postgres) StandingRun(ctx context.Context, tx pgx.Tx, scope RunScope) (Run, bool, error) {
-	run, found, err := scanOptionalRun(tx.QueryRow(ctx, string(standingRunSQL),
-		scope.Issue, int64(scope.Generation), string(scope.Claim), string(scope.Phase),
-		scope.PlanTask, string(scope.Role), scope.Entry, scope.ReportedJoin))
-	if err != nil {
-		return Run{}, false, fmt.Errorf("read the standing run of %s on %s at %s, generation %d, task %q, entry %d: %w",
-			scope.Claim, scope.Issue, scope.Phase, scope.Generation, scope.PlanTask, scope.Entry, err)
+func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+	var stands bool
+	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
+		return false, fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
 	}
-	return run, found, nil
+	return stands, nil
 }
 
-var standingRunSQL = builtSQL(`select ` + string(runColumns) + ` from (` + runfence.RunSQL(runfence.SQLScope{
-	Issue: "$1", Generation: "$2", Claim: "$3", Phase: "$4",
-	PlanTask: "$5", Role: "$6", Entry: "$7", ReportedJoin: "$8",
-}) + `) step_starts where exists (select 1 from issues i where i.key = $1 and i.generation = $2)`)
+var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ""))
 
 func queryRuns(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]Run, error) {
 	rows, err := tx.Query(ctx, query, args...)

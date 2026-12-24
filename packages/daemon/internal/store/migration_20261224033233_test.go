@@ -3,7 +3,6 @@ package store
 import (
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -14,7 +13,7 @@ const launchFromVersion = 20261224033233
 func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, relaunchOwedVersion)
+	migrateThrough(t, st, launchFromVersion-1)
 	const oldWrite = `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, deaths, prompt_failures, prompt_retires, uncertain_streak, last_start_row)
 		values ('legion-legion-legion-209-' || $1, 'legion', 'LEGION-209', 'LEGION-209', $1, 2, '', '', $2, 0, 0, 0, 0, 0, 19)
@@ -37,15 +36,15 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 	if _, err := st.PutClaim(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
-	const pairs = `select token || ' ' || quote_literal(launch_origin) || ' ' || launch_start_row::text from claims order by token`
+	const pairs = `select token || ' ' || launch_start_row::text from claims order by token`
 	if got, want := rowsAsText(t, st, pairs), []string{
-		"legion-legion-legion-209-implementer 'legacy' 0", "legion-legion-legion-209-reviewer 'legacy' 0",
-		"legion-legion-legion-209-tester 'legacy' 0", "legion-legion-legion-210-implementer '' 0",
+		"legion-legion-legion-209-implementer 0", "legion-legion-legion-209-reviewer 0",
+		"legion-legion-legion-209-tester 0", "legion-legion-legion-210-implementer 0",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claims after the upgrade and writes = %q, want %q", got, want)
 	}
 	queued, found, err := st.ReadClaim(t.Context(), "legion-legion-legion-209-tester")
-	if err != nil || !found || queued.UnfinishedLaunch() || queued.OwedBootRelaunch() || queued.LaunchFrom != (supervise.LaunchFrom{}) {
+	if err != nil || !found || queued.UnfinishedLaunch() || queued.LaunchFrom != (supervise.LaunchFrom{}) {
 		t.Fatalf("an old ordinary queued claim is not recoverable: found %t, claim %+v, error %v", found, queued, err)
 	}
 
@@ -56,7 +55,7 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 		}
 	}
 	if cols := rowsAsText(t, st, `select column_name::text from information_schema.columns
-		where table_name = 'claims' and column_name in ('launch_origin', 'launch_start_row')`); len(cols) != 0 {
+		where table_name = 'claims' and column_name in ('launch_start_row')`); len(cols) != 0 {
 		t.Fatalf("the way back left launch columns %q", cols)
 	}
 	writeOld("tester", "launching")
@@ -64,8 +63,8 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 		t.Fatalf("roll forward applied %d migrations, want the launch's origin reapplied", ran)
 	}
 	if got, want := rowsAsText(t, st, pairs), []string{
-		"legion-legion-legion-209-implementer 'legacy' 0", "legion-legion-legion-209-reviewer 'legacy' 0",
-		"legion-legion-legion-209-tester 'legacy' 0", "legion-legion-legion-210-implementer 'legacy' 0",
+		"legion-legion-legion-209-implementer 0", "legion-legion-legion-209-reviewer 0",
+		"legion-legion-legion-209-tester 0", "legion-legion-legion-210-implementer 0",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claims after the roll forward = %q, want %q", got, want)
 	}
@@ -77,18 +76,14 @@ func TestLaunchOriginAndStartRowRoundTripThroughTheClaimAndTheLateGate(t *testin
 	migrateThrough(t, st, startFenceVersion)
 	c := tmuxClaim(claim.Token("legion-LEGION-209-implementer"))
 	c.State, c.Locator, c.LastStartRow = supervise.StateLaunching, nil, 19
-	owed := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		state supervise.ClaimState
-		owed  time.Time
 		pair  supervise.LaunchFrom
 	}{
-		{supervise.StateLaunching, time.Time{}, supervise.LaunchFrom{Origin: "started", StartRow: 7}},
-		{supervise.StateQueued, owed, supervise.LaunchFrom{Origin: "started", StartRow: 7}},
-		{supervise.StateLaunching, time.Time{}, supervise.LaunchFrom{Origin: "asked"}},
-		{supervise.StateQueued, time.Time{}, supervise.LaunchFrom{}},
+		{supervise.StateLaunching, supervise.LaunchFrom{StartRow: 7}},
+		{supervise.StateQueued, supervise.LaunchFrom{}},
 	} {
-		c.State, c.RelaunchOwedAt, c.LaunchFrom = tc.state, tc.owed, tc.pair
+		c.State, c.LaunchFrom = tc.state, tc.pair
 		if _, err := st.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}

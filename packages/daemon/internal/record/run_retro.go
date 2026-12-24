@@ -7,12 +7,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record/runfence"
 )
 
 type RetroOutcome string
@@ -183,19 +181,6 @@ func (s *Postgres) RunRetro(ctx context.Context, tx pgx.Tx, issue string, genera
 	}
 	return &row, nil
 }
-
-func (s *Postgres) RetainedRetroStands(ctx context.Context, tx pgx.Tx, scope RunScope) (stands, decided bool, err error) {
-	var holds pgtype.Bool
-	if err := tx.QueryRow(ctx, retainedRetroSQL, scope.Issue, int64(scope.Generation),
-		string(scope.Claim), scope.PlanTask, string(scope.Role), scope.Entry).Scan(&holds); err != nil {
-		return false, false, fmt.Errorf("read the retained retro of %s at generation %d: %w", scope.Issue, scope.Generation, err)
-	}
-	return holds.Bool, holds.Valid, nil
-}
-
-var retainedRetroSQL = `select ` + runfence.RetainedRetroSQL(runfence.SQLScope{
-	Issue: "$1", Generation: "$2", Claim: "$3", PlanTask: "$4", Role: "$5", Entry: "$6",
-})
 
 func (s *Postgres) NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
 	row, err := scanRunRetro(tx.QueryRow(ctx, `select `+runRetroColumns+` from run_retros

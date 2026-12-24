@@ -1976,35 +1976,6 @@ func TestAnOperatorsDeliveryOverAParkedLaunchRunsThatLaunchNow(t *testing.T) {
 	h.wantWakeLine(waveToken(0), "kind=launch", "waitedFor="+(wakeInterval+wakePart).String())
 }
 
-func TestAnOperatorsTaskOverAParkedLaunchInTheWindowStartsNothingInsideIt(t *testing.T) {
-	t.Parallel()
-	const task = "look at the production check"
-	h := pacedHarness(t, wakeRate)
-	behind := h.machineFor(wakeClaim(waveToken(0), StateQueued))
-	h.reach(StateReady)
-	h.observe(runtime.StaleAddress)
-	h.wantWaitingWake(WakeLaunch)
-	h.mustPostTo(behind, RequestSpawn{Claim: waveToken(0), From: AutomaticLaunch()})
-	until := holdWritesOver(h.m, h.clock.Now().Add(testProbe))
-
-	h.must(RequestDeliver{Claim: h.token, Task: task, Asked: true})
-
-	h.wantStarts(h.token, 1)
-	if p := h.pending(); p.Task != task || !p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %q queued unread: it goes to the process the parked launch starts", p, task)
-	}
-	h.advance(until.Sub(h.clock.Now()) - time.Second)
-	h.wantStarts(h.token, 1)
-	for horizon := h.clock.Now().Add(3*testProbe + 2*wakeInterval); h.starts(h.token) < 2 && h.clock.Now().Before(horizon); {
-		h.advance(time.Second)
-	}
-	h.wantStarts(h.token, 2)
-	h.relaunched()
-	if sent := h.wantPrompts(1); sent[0].Message != task {
-		t.Fatalf("the prompts are %+v, want the operator's task at the process the launch started", sent)
-	}
-}
-
 func TestAnOperatorsDeliveryTheClaimRefusesRunsNoParkedRelaunch(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)

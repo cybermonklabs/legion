@@ -110,7 +110,6 @@ const (
 	TimerTurn           TimerKind = "turn"
 	TimerProbe          TimerKind = "probe"
 	TimerRelaunch       TimerKind = "relaunch"
-	TimerBootRelaunch   TimerKind = "boot_relaunch"
 	TimerWake           TimerKind = "wake"
 	TimerPromptRetry    TimerKind = "prompt_retry"
 	TimerPause          TimerKind = "pause"
@@ -461,7 +460,6 @@ const (
 	onTurnTimer             eventKind = timerPrefix + eventKind(TimerTurn)
 	onProbeTimer            eventKind = timerPrefix + eventKind(TimerProbe)
 	onRelaunchTimer         eventKind = timerPrefix + eventKind(TimerRelaunch)
-	onBootRelaunchTimer     eventKind = timerPrefix + eventKind(TimerBootRelaunch)
 	onWakeTimer             eventKind = timerPrefix + eventKind(TimerWake)
 	onPromptRetryTimer      eventKind = timerPrefix + eventKind(TimerPromptRetry)
 	onPauseTimer            eventKind = timerPrefix + eventKind(TimerPause)
@@ -795,11 +793,6 @@ func fillTable(t *builder) {
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateFailed)
 
-	t.row(onBootRelaunchTimer, "the boot's owed relaunch is made again", bootRelaunchDue,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued)
-	t.ignore(onBootRelaunchTimer, "no boot relaunch is owed", StateLaunching, StateShimConnected, StateRegistered,
-		StateReady, StateWorking, StateIdle, StateFailed)
-
 	t.row(onWakeTimer, "the wake the pacing held runs its launch now", wakeNow,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
 	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and an end, a failure and an undecided pane each leave the claim without one",
@@ -894,7 +887,7 @@ func fillTable(t *builder) {
 		[]ClaimState{StateQueued}, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
 	t.row(onEnd, "a claim in a turn or a compaction is not ended, since the end cuts off no turn, unless no process stands behind the claim: that one is ended here", endSession,
 		[]ClaimState{StateQueued}, StateWorking)
-	t.row(onEnd, "the claim runs nothing: the end still ends the boot's relaunch owed", endRunsNothing, nil, StateQueued, StateFailed)
+	t.row(onEnd, "the claim runs nothing: its session is already ended", nothingToDo, nil, StateQueued, StateFailed)
 
 	t.row(onSessionConflict, "the claim records a session name it does not hold: fail it as a launch the hold refuses, stopping its process",
 		failSessionConflict, []ClaimState{StateFailed},
@@ -1852,11 +1845,6 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn := ev.(RequestSpawn)
 	start, from := spawn.Start, spawn.From
-	if spawn.Unfinished && !m.claim.OwedBootRelaunch() {
-		m.log.Info("supervise: the boot's relaunch of a launch the previous daemon left is no longer owed; it launches nothing",
-			"state", m.claim.State, "generation", m.claim.Generation)
-		return nil
-	}
 	if spawn.Unfinished {
 		start, from = m.claim.Start, m.claim.LaunchFrom
 	} else if err := m.startHolds(ctx, start); err != nil {

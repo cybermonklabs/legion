@@ -168,9 +168,9 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		}
 		check := func(token claim.Token, generation uint64, at phase.Phase, want bool) {
 			t.Helper()
-			_, got, err := records.StandingRun(ctx, tx, RunScope{Issue: key, Generation: generation, Claim: token, Phase: at})
+			got, err := records.StepStands(ctx, tx, key, generation, token, at)
 			if err != nil || got != want {
-				t.Fatalf("StandingRun(%s, generation %d, %s) = %t, %v; want %t", token, generation, at, got, err, want)
+				t.Fatalf("StepStands(%s, generation %d, %s) = %t, %v; want %t", token, generation, at, got, err, want)
 			}
 		}
 		check(tester, 1, phase.Testing, true)

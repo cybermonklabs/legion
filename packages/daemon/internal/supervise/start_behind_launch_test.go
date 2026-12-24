@@ -10,8 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-var parkedWork = StartWork{Phase: phase.Implementing, Generation: 1, PlanTask: "a",
-	Fence: StartFence{Role: claim.RoleImplementer, Entry: 1}}
+var parkedWork = StartWork{Phase: phase.Implementing, Generation: 1, PlanTask: "a"}
 
 var parkedTask = RequestDeliver{Claim: secondToken, ID: "outbox:7", Row: 7, Task: "Implement task a.",
 	Phase: phase.Implementing, Generation: 1, Entry: 1, Role: claim.RoleImplementer, PlanTask: "a"}
@@ -31,7 +30,7 @@ func wantBehind(t *testing.T, h *harness, m *Machine, err error) {
 		t.Fatalf("the start answered %v, want a wait behind the unfinished launch (%v)", err, ErrStartBehindLaunch)
 	}
 	for whose, c := range map[string]Claim{"the claim": h.claimOf(m), "the store": h.store.load(m.Claim().Token)} {
-		if c.LastStartRow != 7 || c.LaunchFrom != WorkflowLaunch(7) || c.Start.PlanTask != "a" || c.Start.Fence.Entry != 1 {
+		if c.LastStartRow != 7 || c.LaunchFrom != WorkflowLaunch(7) || c.Start.PlanTask != "a" {
 			t.Fatalf("%s records start row %d and the launch %+v of %+v after the start that waits, want row 7 and row 7's own launch of task a at entry 1",
 				whose, c.LastStartRow, c.LaunchFrom, c.Start)
 		}
@@ -62,7 +61,7 @@ func wantBehind(t *testing.T, h *harness, m *Machine, err error) {
 // wait, and fail.
 func TestAStartOfOtherWorkWaitsBehindAnotherStartsUnfinishedLaunch(t *testing.T) {
 	t.Parallel()
-	taskB := workWith(func(w *StartWork) { w.PlanTask, w.Fence.Entry = "b", 2 })
+	taskB := workWith(func(w *StartWork) { w.PlanTask = "b" })
 	for _, tc := range []struct {
 		name   string
 		parked StartWork
@@ -71,28 +70,16 @@ func TestAStartOfOtherWorkWaitsBehindAnotherStartsUnfinishedLaunch(t *testing.T)
 	}{
 		{name: "a start of another plan task at a later entry waits",
 			parked: parkedWork, start: StartRow{ID: 8, Work: taskB}, waits: true},
-		{name: "a start of the same plan task at another entry waits",
-			parked: parkedWork, start: StartRow{ID: 8, Work: workWith(func(w *StartWork) { w.Fence.Entry = 2 })}, waits: true},
-		{name: "a start of the same entry for another role waits",
-			parked: parkedWork, start: StartRow{ID: 8, Work: workWith(func(w *StartWork) { w.Fence.Role = claim.RoleTester })}, waits: true},
 		{name: "a start of the same entry in another run waits",
 			parked: parkedWork, start: StartRow{ID: 8, Work: workWith(func(w *StartWork) { w.Generation = 2 })}, waits: true},
 		{name: "a run again of the parked start's own row does not wait",
 			parked: parkedWork, start: StartRow{ID: 7, Work: taskB}},
 		{name: "another row of the same work does not wait",
 			parked: parkedWork, start: StartRow{ID: 8, Work: parkedWork}},
-		{name: "another row of the same work naming no role, the claim's own, does not wait",
-			parked: parkedWork, start: StartRow{ID: 8, Work: workWith(func(w *StartWork) { w.Fence.Role = "" })}},
-		{name: "a work-free start that brings a reported join worker back does not wait",
-			parked: parkedWork, start: StartRow{ID: 8, Work: workWith(func(w *StartWork) { w.PlanTask, w.Fence.Entry, w.Fence.ReportedJoin = "b", 2, true })}},
 		{name: "a start that owns no work does not wait",
 			parked: parkedWork, start: StartRow{ID: 8}},
 		{name: "a start over a parked launch whose start owns no work does not wait",
 			parked: StartWork{Generation: 1}, start: StartRow{ID: 8, Work: taskB}},
-		{name: "a start that names an entry and no phase does not wait",
-			parked: parkedWork, start: StartRow{ID: 8, Work: StartWork{Generation: 1, Fence: StartFence{Entry: 2}}}},
-		{name: "a start over a parked launch whose start names an entry and no phase does not wait",
-			parked: StartWork{Generation: 1, Fence: StartFence{Entry: 3}}, start: StartRow{ID: 8, Work: taskB}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -142,7 +129,7 @@ func TestAStartOfOtherWorkWaitsBehindAnotherStartsUnfinishedLaunch(t *testing.T)
 func TestAReadmissionsStartTakesOverAHeldLaunchAndOtherStartsWaitBehindIt(t *testing.T) {
 	t.Parallel()
 	readmitted := Readmission{Issue: "LEGION-209", Seq: 12}
-	taskB := workWith(func(w *StartWork) { w.PlanTask, w.Fence.Entry = "b", 2 })
+	taskB := workWith(func(w *StartWork) { w.PlanTask = "b" })
 	for _, tc := range []struct {
 		name        string
 		took        bool

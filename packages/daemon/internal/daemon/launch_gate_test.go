@@ -3,8 +3,9 @@ package daemon
 import (
 	"context"
 	"errors"
-	"net/http"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,13 +17,42 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func newOwedRelaunchRig(t *testing.T) *ownedWaitRig {
+type ownedWaitStore struct {
+	*outboxClaimStore
+	admitUnanswered atomic.Bool
+}
+
+func (s *ownedWaitStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if s.admitUnanswered.Load() {
+		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, context.DeadlineExceeded)
+	}
+	return s.outboxClaimStore.AdmitClaim(ctx, c)
+}
+
+type ownedWaitRig struct {
+	t          *testing.T
+	ctx        context.Context
+	pool       *store.Pool
+	records    record.Store
+	issue      record.Issue
+	store      *ownedWaitStore
+	clock      *heldClock
+	sup        *supervisor
+	rt         *fake.Runtime
+	runner     *outbox
+	token      claim.Token
+	machine    *supervise.Machine
+	stepUnread atomic.Bool
+}
+
+func newOwnedWaitRigOn(t *testing.T, task string, wrap func(*fake.Runtime) runtime.Runtime) *ownedWaitRig {
 	t.Helper()
 	r := &ownedWaitRig{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(),
 		store: &ownedWaitStore{outboxClaimStore: &outboxClaimStore{}}, clock: &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}}
@@ -33,117 +63,59 @@ func newOwedRelaunchRig(t *testing.T) *ownedWaitRig {
 	holdSlot(t, r.pool, r.issue.Key)
 	r.token = mustClaimToken(t, r.issue.Key, claim.RoleImplementer)
 	r.sup, r.rt = r.boot()
-	row := supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1, LaunchFrom: supervise.LaunchFrom{Origin: "asked"}}
-	if _, err := r.store.PutClaim(r.ctx, row); err != nil {
-		t.Fatalf("store the unfinished launch: %v", err)
+	if wrap != nil {
+		r.sup.deps.Runtime = wrap(r.rt)
 	}
-	if _, err := r.sup.restore(r.ctx, []supervise.Claim{row}); err != nil {
-		t.Fatalf("restore: %v", err)
-	}
-	m, ok := r.sup.Machine(r.token)
-	if !ok {
-		t.Fatal("the boot built no machine of the restored claim")
+	m, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create the implementer claim: %v", err)
 	}
 	r.machine = m
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree,
+		Role: claim.RoleImplementer, Generation: r.issue.Generation, Phase: r.issue.Phase, Task: task}, r.clock.Now()))
 	return r
 }
 
-// A child moved to backlog while the boot's relaunch of its claim waits launches nothing, and the
-// end of the claim's session the move writes (end_session) ends the boot's relaunch owed in the
-// row (supervise.Claim.RelaunchOwedAt): a restart then reads no relaunch owed either. The boot
-// released the claim's unfinished launch to queued with the mark, and its relaunch's admission got
-// no answer, so the machine waits to make it again (TimerBootRelaunch). The claim is queued and
-// runs nothing, which is no reason for the move's end to change nothing.
-//
-// The negative control is the outbox's end of a claim that runs nothing finishing without asking
-// its machine (claimToStop), under which the relaunch the boot owed starts a process in the
-// backlog and the row keeps the mark.
-func TestABacklogMoveWhileTheBootsRelaunchWaitsLaunchesNothingAndEndsTheMark(t *testing.T) {
-	t.Parallel()
-	r := newOwedRelaunchRig(t)
-	if released, err := r.machine.ReleaseUnfinishedLaunch(r.ctx); !released || err != nil {
-		t.Fatalf("the boot's release = %t, %v; want it released", released, err)
+func (r *ownedWaitRig) boot() (*supervisor, *fake.Runtime) {
+	sup, rt := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
+	sup.deps.Store, sup.deps.Clock = r.store, r.clock
+	stands := (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
+	sup.deps.StepStands = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+		if r.stepUnread.Load() {
+			return false, errors.New("read the step of LEGION-208: connection refused")
+		}
+		return stands(ctx, c, d)
 	}
-	r.store.admitUnanswered.Store(true)
-	if err := r.machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token, Unfinished: true}); err == nil {
-		t.Fatal("the boot's relaunch whose admission got no answer answered nil, want the admission's failure")
+	r.runner = &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: sup,
+		tokens: outboxTokens{}, project: "legion", stateDir: r.t.TempDir(), now: r.clock.Now,
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
+		},
 	}
-	r.store.admitUnanswered.Store(false)
+	return sup, rt
+}
+
+func (r *ownedWaitRig) runOutbox() {
+	r.t.Helper()
+	if err := r.runner.RunOnce(r.ctx); err != nil {
+		r.t.Fatalf("run the outbox: %v", err)
+	}
 	r.machine.Wait()
-	if n := r.clock.liveOfKind(supervise.TimerBootRelaunch); n != 1 {
-		t.Fatalf("%d retries of the boot's relaunch are armed after its admission got no answer, want one", n)
-	}
-
-	r.issue.Status = "backlog"
-	putOutboxIssue(t, r.pool, r.records, r.issue)
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "end_session", Tree: r.issue.Tree,
-		Role: claim.RoleImplementer, Generation: r.issue.Generation, Reason: "LEGION-208 moved to backlog"}, r.clock.Now()))
-	r.runOutbox()
-	r.clock.advance(time.Hour)
-	r.clock.fireKind(supervise.TimerBootRelaunch)
-	r.machine.Wait()
-
-	if n, calls := r.launches(r.rt); n != 0 {
-		t.Fatalf("after the backlog move the claim whose boot relaunch waited started %d processes (%v), want none", n, calls)
-	}
-	row, held, err := r.store.ReadClaim(r.ctx, r.token)
-	if err != nil || !held {
-		t.Fatalf("read the claim back: held %t, %v", held, err)
-	}
-	if row.State != supervise.StateQueued || row.OwedBootRelaunch() {
-		t.Fatalf("after the backlog move the row is %s with the boot's relaunch owed since %v, want it queued with none owed",
-			row.State, row.RelaunchOwedAt)
-	}
 }
 
-func refuseProcessRecord(t *testing.T, cfg config.Config, token claim.Token) func() {
-	t.Helper()
-	return refuseClaimWrites(t, cfg, token, "new.locator is not null")
+func (r *ownedWaitRig) launches(rt *fake.Runtime) (int, []string) {
+	calls := launchesOf(rt, r.token)
+	methods := make([]string, 0, len(calls))
+	for _, call := range calls {
+		methods = append(methods, call.Method)
+	}
+	return len(calls), methods
 }
 
-// A boot whose orphan reconciliation fails holds no launch the previous daemon left unfinished, so
-// none waits for that reconciliation; later in the run a launch starts a process whose record the
-// store refuses, which leaves its row launching with no process. Nothing may relaunch that row
-// before the reconciliation proves no process of a launch the previous daemon left still runs
-// (supervise.Deps.BootReconciled). The reconciliation is tried again until it succeeds, and the
-// machine holding the launch no process carries is armed then, so the claim is launched once more,
-// without a restart.
-//
-// The negative control is the boot's reconciliation tried no more after its first failure, under
-// which the claim stays launching with no process and nothing launches it.
-func TestALaunchWhoseRecordTheStoreRefusedBeforeTheBootReconciledLaunchesOnceItReconciles(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	rt := fake.NewRuntime()
-	rt.FailReconcileOrphans(errors.New("tmux list-panes: no server running"))
-	o := fakeRuntime(rt, &built{})
-	o.orphanSweep = 20 * time.Millisecond
-	clock := relaunchClock()
-	o.clock = clock
-	d := startDaemon(t, cfg, o)
-	project, _ := claim.ProjectToken(cfg.Project)
-	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
-	letRecord := refuseProcessRecord(t, cfg, token)
-
-	d.request(http.MethodPost, "/legion/v1/operator/claims", architect(), true)
-	testwait.Eventually(t, "the operator's spawn to start a process whose record the store refuses", func() bool {
-		return len(rt.CallsOf("Spawn")) == 1 && d.claim(token).Locator == nil
-	})
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunching || c.Locator != nil {
-		t.Fatalf("after the refused record the store holds %s with locator %+v, want launching with none", c.State, c.Locator)
-	}
-	letRecord()
-	rt.FailReconcileOrphans(nil)
-
-	relaunch(t, clock, cfg.ProbeInterval, "the claim to be launched again once the boot's reconciliation succeeds", func() bool {
-		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
-	})
-	if spawns := rt.CallsOf("Spawn"); len(spawns) != 2 || spawns[1].Spec.Generation != 2 {
-		t.Fatalf("spawns = %+v, want the refused one and one launch again at generation 2", spawns)
-	}
-}
+const implementTask = "Implement LEGION-208."
 
 type spawnHeldRuntime struct {
 	*fake.Runtime

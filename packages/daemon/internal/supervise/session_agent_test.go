@@ -361,12 +361,8 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			wantRow:  wantHandOverToB,
 		},
 		{
-			name: "a start for another agent, relaunched by the daemon's boot",
-			claim: func() Claim {
-				c := releasedOfA()
-				c.RelaunchOwedAt, c.LaunchFrom = epoch, AutomaticLaunch()
-				return c
-			},
+			name:     "a start for another agent, relaunched by the daemon's boot",
+			claim:    releasedOfA,
 			request:  startForB,
 			relaunch: bootRelaunch,
 			wantRow:  wantHandOverToB,

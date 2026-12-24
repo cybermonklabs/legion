@@ -223,7 +223,6 @@ go_test(
         "stallbackstop_test.go",
         "standing_test.go",
         "start_behind_launch_test.go",
-        "start_behind_owed_boot_test.go",
         "start_failure_test.go",
         "start_work_test.go",
         "stream_rig_test.go",

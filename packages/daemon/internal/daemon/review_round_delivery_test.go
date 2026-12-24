@@ -83,7 +83,6 @@ func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Reviewing, Generation: 1, Status: "needs_review"}
 	putOutboxIssue(t, pool, records, issue)
-	seedEntryRun(t, pool, issue.Key, claim.RoleReviewer, record.RunEntry{Entry: 2}, time.Time{})
 	holdSlot(t, pool, issue.Key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.Enqueue(ctx, tx, record.OutboxRow{Kind: record.OutboxKindSupervise, Issue: issue.Key, Payload: []byte(payload), NextAt: time.Now()})

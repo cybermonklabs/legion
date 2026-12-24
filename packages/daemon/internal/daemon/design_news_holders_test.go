@@ -563,18 +563,14 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 					}
 					return nil
 				})
-				claimEntry := func(issue record.Issue, token claim.Token) int64 {
-					t.Helper()
-					var entry int64
-					r.inTx(func(tx pgx.Tx) error {
-						run, _, err := r.records.RunOfClaim(r.ctx, tx, issue.Key, issue.Generation, token)
-						entry = run.Entry.Entry
-						return err
-					})
-					return entry
+				laterEntry, _, err := r.runner.startEntry(r.ctx, *member, join.later, wantToken)
+				if err != nil {
+					t.Fatalf("read the later step's entry: %v", err)
 				}
-				laterEntry = claimEntry(*member, wantToken)
-				leadEntry = claimEntry(*member, lead)
+				leadEntry, _, err = r.runner.startEntry(r.ctx, *member, join.lead, lead)
+				if err != nil {
+					t.Fatalf("read the first step's entry: %v", err)
+				}
 				if laterEntry != wantEntry {
 					t.Fatalf("at the join, the later step's start reads entry %d of task %q, want %d", laterEntry, wantTask, wantEntry)
 				}
@@ -597,8 +593,9 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 				laterHolder, laterHeld = holders[laterAgent]
 				holdsAt("after the first step's report", laterHolder, laterHeld, join.later, override, 3, "a")
 				member = readIssue(t, r.pool, reconcileRoot)
-				if leadEntry = claimEntry(*member, lead); leadEntry != 2 {
-					t.Fatalf("after the first step's report, its last run's entry = %d; want 2", leadEntry)
+				leadEntry, _, err = r.runner.startEntry(r.ctx, *member, join.lead, lead)
+				if err != nil || leadEntry != 2 {
+					t.Fatalf("after the first step's report, its last run's entry = %d, %v; want 2", leadEntry, err)
 				}
 
 				r.inTx(func(tx pgx.Tx) error {

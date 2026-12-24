@@ -136,7 +136,6 @@ type Claim struct {
 	ProcessEnded                 EndedProcess
 	StartOwedSince               time.Time
 	StartOwedGeneration          uint64
-	RelaunchOwedAt               time.Time
 	PodReplacement               PodReplacementHold `json:"-"`
 	MessageMarkAt                time.Time
 	SignOffMarkRow               int64
@@ -436,7 +435,6 @@ type Deps struct {
 	TurnOver                func(c TurnOverClaim)
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
-	BootReconciled          func() bool
 	LeftWorkflow            func(status string) bool
 }
 
@@ -478,10 +476,6 @@ func (d Deps) check() error {
 		}
 	}
 	return nil
-}
-
-func (m *Machine) bootReconciled() bool {
-	return m.deps.BootReconciled == nil || m.deps.BootReconciled()
 }
 
 const defaultClaimWrite = 5 * time.Second
@@ -605,6 +599,7 @@ type Machine struct {
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
+	bootRelaunchOwed      bool
 	bootRelaunching       bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
@@ -766,8 +761,7 @@ func (m *Machine) build(c Claim, event string) {
 }
 
 func endRetiresOf(c Claim) string {
-	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil && !c.EndKeptTask &&
-		!c.OwedBootRelaunch() {
+	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil && !c.EndKeptTask {
 		return p.ID
 	}
 	return ""
@@ -903,11 +897,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if _, moved := ev.(ReviewHeadMoved); moved {
 		defer func() { m.reviewRaising = false }()
 	}
-	switch ev := ev.(type) {
-	case RequestSpawn:
-		m.bootRelaunching = ev.Unfinished
-	case Timer:
-		m.bootRelaunching = ev.Kind == TimerBootRelaunch
+	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
+		m.bootRelaunching = true
+		defer func() { m.bootRelaunchOwed = false }()
 	}
 	defer func() {
 		if m.refusal != nil && !errors.Is(err, m.refusal.err) {
@@ -915,11 +907,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		m.settleRefusal(ctx)
 	}()
-	defer func() {
-		if ended := m.endBootRelaunch(ctx, err); ended != nil {
-			err = errors.Join(err, ended)
-		}
-	}()
+	defer func() { m.endBootRelaunch(ctx, err) }()
 	m.decide(ev)
 	m.askedWrites = asked(ev)
 	if token := claimOf(ev); token != m.claim.Token {
@@ -1043,38 +1031,20 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
-	if m.launchMet() {
-		return false, nil
-	}
-	if m.claim.OwedBootRelaunch() {
-		return true, nil
-	}
-	if !m.claim.UnfinishedLaunch() {
+	if !m.claim.UnfinishedLaunch() || m.launchMet() {
 		return false, nil
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
 	}
 	restored := m.claim.State
-	m.claim.State, m.claim.RelaunchOwedAt = StateQueued, m.deps.Clock.Now()
+	m.claim.State = StateQueued
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
-		m.claim.State, m.claim.RelaunchOwedAt = restored, time.Time{}
+		m.claim.State = restored
 		return false, err
 	}
+	m.bootRelaunchOwed = true
 	return true, nil
-}
-
-func (m *Machine) RelaunchUnfinished() {
-	m.mu.Lock()
-	defer m.unlock()
-	m.section = "RelaunchUnfinished"
-	if m.rereadOwed != "" || !m.bootReconciled() || m.launchMet() || !m.claim.UnfinishedLaunch() {
-		return
-	}
-	m.log.Info("supervise: the boot reconciliation succeeded; launching again at the probe interval a launch no process carries",
-		"generation", m.claim.Generation, "state", m.claim.State)
-	m.relaunchAtProbe(launchTry{from: m.claim.LaunchFrom})
-	m.publish()
 }
 
 func (m *Machine) PodUpdateTold(ctx context.Context, round string) (bool, error) {
@@ -1182,10 +1152,6 @@ func (c Claim) UnfinishedLaunch() bool {
 	return c.Locator == nil && slices.Contains(live, c.State)
 }
 
-func (c Claim) OwedBootRelaunch() bool {
-	return c.State == StateQueued && !c.RelaunchOwedAt.IsZero()
-}
-
 type StartRow struct {
 	ID          int64
 	Work        StartWork
@@ -1205,9 +1171,9 @@ func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
 	row := start.ID
 	if m.startWaitsBehindLaunch(start) {
 		from, waiting := m.claim.LaunchFrom, m.claim.Start
-		return fmt.Errorf("start row %d of %s, for task %q at entry %d of %s, waits behind the claim's unfinished %s launch of start row %d, for task %q at entry %d of %s: %w",
-			row, m.claim.Token, start.Work.PlanTask, start.Work.Fence.Entry, start.Work.Phase, from.Origin, from.StartRow,
-			waiting.PlanTask, waiting.Fence.Entry, waiting.Phase, ErrStartBehindLaunch)
+		return fmt.Errorf("start row %d of %s, for task %q of %s, waits behind the claim's unfinished %s launch of start row %d, for task %q of %s: %w",
+			row, m.claim.Token, start.Work.PlanTask, start.Work.Phase, from.Origin, from.StartRow,
+			waiting.PlanTask, waiting.Phase, ErrStartBehindLaunch)
 	}
 	if row <= m.claim.LastStartRow {
 		return m.releaseHeld(ctx, row, start.Task)
@@ -1222,9 +1188,9 @@ func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
 func (m *Machine) startWaitsBehindLaunch(start StartRow) bool {
 	from, waiting := m.claim.LaunchFrom, m.claim.Start
 	switch {
-	case !(m.claim.UnfinishedLaunch() || m.claim.OwedBootRelaunch()) || from.Origin == launchAsked || from == WorkflowLaunch(start.ID):
+	case !m.claim.UnfinishedLaunch() || from.Origin == launchAsked || from.StartRow == start.ID:
 		return false
-	case !waiting.ownsWork() || !start.Work.ownsWork() || start.Work.Fence.ReportedJoin:
+	case !waiting.ownsWork() || !start.Work.ownsWork():
 		return false
 	case m.readmissionNew(start.Readmission) && m.waitsOutLaunchFailures():
 		return false
@@ -1233,11 +1199,7 @@ func (m *Machine) startWaitsBehindLaunch(start StartRow) bool {
 }
 
 func (m *Machine) sameStartWork(a, b StartWork) bool {
-	af, bf := a.Fence, b.Fence
-	return a.Phase == b.Phase && a.Generation == b.Generation && a.PlanTask == b.PlanTask &&
-		m.claim.otherRole(af.Role) == m.claim.otherRole(bf.Role) && af.Entry == bf.Entry &&
-		af.Special == bf.Special && af.RetroRun == bf.RetroRun && af.LookID == bf.LookID &&
-		af.CheckLook.Look == bf.CheckLook.Look && af.CheckLook.OpenedAt.Equal(bf.CheckLook.OpenedAt)
+	return a.Phase == b.Phase && a.Generation == b.Generation && a.PlanTask == b.PlanTask
 }
 
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
@@ -1367,16 +1329,17 @@ func (m *Machine) Published() Claim {
 }
 
 func (m *Machine) SignOffLaunchOwed() bool {
-	c := m.view.Load().Claim
+	p := m.view.Load()
+	c := p.Claim
 	if !c.SignOffMarked() || !slices.Contains(unready, c.State) {
 		return false
 	}
-	return c.State != StateQueued || c.OwedBootRelaunch()
+	return c.State != StateQueued || p.bootRelaunchOwed
 }
 
 func (m *Machine) BootRelaunchOwed() bool {
-	c := m.view.Load().Claim
-	return c.OwedBootRelaunch() || c.UnfinishedLaunch()
+	p := m.view.Load()
+	return p.bootRelaunchOwed || p.Claim.UnfinishedLaunch()
 }
 
 func (m *Machine) WaitingWake() *WaitingWake {
@@ -1439,7 +1402,8 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
+		bootRelaunchOwed: m.bootRelaunchOwed}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -1461,10 +1425,11 @@ func (m *Machine) pacedWake() *wake {
 
 type publishedView struct {
 	ClaimView
-	place        *wakepace.Place
-	until        time.Time
-	registration RegistrationWatch
-	watching     bool
+	place            *wakepace.Place
+	until            time.Time
+	registration     RegistrationWatch
+	watching         bool
+	bootRelaunchOwed bool
 }
 
 func (p *publishedView) due() time.Time {
@@ -1549,8 +1514,7 @@ func (m *Machine) rereadOver(ctx context.Context) error {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return ClaimOver(&m.claim) && !m.claim.OwedBootRelaunch() && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" &&
-		m.goroutines == 0
+	return ClaimOver(&m.claim) && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
@@ -1907,7 +1871,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 }
 
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, from LaunchFrom, again func(context.Context) error) (bool, error) {
-	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.claim.OwedBootRelaunch()) {
+	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.bootRelaunchOwed) {
 		return false, nil
 	}
 	start := m.claim.Start
@@ -2186,7 +2150,7 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
-	m.claim.State, m.claim.RelaunchOwedAt, m.claim.LaunchFrom = StateLaunching, time.Time{}, l.from
+	m.claim.State, m.claim.LaunchFrom = StateLaunching, l.from
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
 	m.claim.CapabilityHash = nil
@@ -3129,7 +3093,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	m.claim.ProcessEnded = EndedProcess{}
-	m.claim.RelaunchOwedAt, m.claim.LaunchFrom = time.Time{}, LaunchFrom{}
+	m.claim.LaunchFrom = LaunchFrom{}
 	m.claim.PodReplacement = PodReplacementHold{}
 	after := afterRecord{forgetProcess: true}
 	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {
@@ -3717,6 +3681,10 @@ func (m *Machine) stored() Claim {
 	}
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
+	if r := m.relaunch; r != nil && m.claim.State == StateLaunching && m.claim.Locator == nil &&
+		(r.beforeAdmission == StateQueued || r.beforeAdmission == StateFailed) {
+		c.State = r.beforeAdmission
+	}
 	c.WorkAdvance = m.workAdvance
 	if m.deps.WakePace.Pacer != nil {
 		c.WakePlace = m.keptPlace.Save()

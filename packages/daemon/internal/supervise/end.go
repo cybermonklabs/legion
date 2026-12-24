@@ -20,16 +20,12 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
-	if m.claim.State == StateWorking && !m.deadTurn() && !request.CutsTurn {
-		m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
-		return ErrInTurn
-	}
 	kind, cut := daemonEnd, "the daemon ended the session in its turn: the issue moved to backlog"
 	if request.ProjectRelease {
 		kind, cut = releaseEnd, "the daemon ended the session in its turn: the project release's bound passed"
 	}
 	if m.claim.State == StateWorking {
-		if !m.deadTurn() {
+		if !m.deadTurn() && request.CutsTurn {
 			m.log.Info("supervise: the end cuts the claim's turn off", "reason", reason, "projectRelease", request.ProjectRelease)
 			if m.compacting == nil {
 				if err := m.interrupted(ctx, cut, ordinaryEnd); err != nil {
@@ -37,6 +33,10 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 				}
 			}
 			return m.endNow(ctx, kind)
+		}
+		if !m.deadTurn() {
+			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
+			return ErrInTurn
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
@@ -51,18 +51,6 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
 	return m.endNow(ctx, kind)
-}
-
-func endRunsNothing(m *Machine, ctx context.Context, ev Event) error {
-	request := ev.(RequestEnd)
-	if m.pauseEnded(request) || !m.claim.OwedBootRelaunch() {
-		return nil
-	}
-	m.claim.RelaunchOwedAt, m.claim.LaunchFrom = time.Time{}, LaunchFrom{}
-	m.disarm(TimerBootRelaunch)
-	m.log.Info("supervise: the end of a claim that runs nothing ends the boot's relaunch owed",
-		"reason", request.Reason, "state", m.claim.State)
-	return m.persist(ctx)
 }
 
 func (m *Machine) pauseEnded(request RequestEnd) bool {

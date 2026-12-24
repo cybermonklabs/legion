@@ -674,12 +674,7 @@ func wireStepStands(h *harness) {
 				stands = false
 				return nil
 			}
-			entry := d.Entry
-			if entry == 0 {
-				entry = d.PhaseAssignmentEntry
-			}
-			_, stands, err = records.StandingRun(ctx, tx, record.RunScope{Issue: c.Issue, Generation: generation, Claim: c.Token,
-				Phase: d.Phase, PlanTask: d.PlanTask, Role: d.Role, Entry: entry})
+			stands, err = records.StepStands(ctx, tx, c.Issue, generation, c.Token, d.Phase)
 			return err
 		})
 		return stands, err

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -170,7 +171,7 @@ func TestOutboxKeepsTheCurrentTasksStartBehindAParkedLaunchOfAnEndedTask(t *test
 
 	launches, spec := launchesOf(rt, token), built.Load()
 	if len(launches) != 1 || spec == nil || spec.LaunchFrom != supervise.WorkflowLaunch(rowB) ||
-		spec.Start.PlanTask != "b" || spec.Start.Fence.Entry != b.Entry.Entry || launches[0].Spec.Generation != spec.Generation {
+		spec.Start.PlanTask != "b" || launches[0].Spec.Generation != spec.Generation {
 		t.Fatalf("task B row %d must start once under its own authority after task A row %d ends; got %d launches, built %+v, claim %+v",
 			rowB, rowA, len(launches), spec, machine.Claim())
 	}
@@ -180,4 +181,17 @@ func TestOutboxKeepsTheCurrentTasksStartBehindAParkedLaunchOfAnEndedTask(t *test
 		outboxRowsOfKind(t, pool, key, record.OutboxKindSupervise) != 0 {
 		t.Fatalf("task B row %d must finish with its own pending work and process: found=%t, error=%v, claim %+v", rowB, found, err, got)
 	}
+}
+
+type finalTaskFenceSpecs struct {
+	base  supervise.Specs
+	after func(context.Context, supervise.Claim) error
+}
+
+func (s finalTaskFenceSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.base.SpawnSpec(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	return spec, s.after(ctx, c)
 }

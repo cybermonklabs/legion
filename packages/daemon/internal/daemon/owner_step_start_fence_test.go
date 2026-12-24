@@ -76,10 +76,4 @@ func TestAHeldOwnerStepTaskStandsOnlyWhileItsRunIsOpen(t *testing.T) {
 			t.Fatalf("stepStands of %s = %t, %v; want %t", tc.name, stands, err, tc.wants)
 		}
 	}
-	missing := architect
-	missing.Issue = "LEGION-999999"
-	stands, err := w.stepStands(t.Context(), missing, supervise.Delivery{Phase: phase.Accepting, Generation: 1, OwnerStep: run(2)})
-	if err != nil || stands {
-		t.Fatalf("an owner step without an issue record stands = %t, %v; want false and no error", stands, err)
-	}
 }

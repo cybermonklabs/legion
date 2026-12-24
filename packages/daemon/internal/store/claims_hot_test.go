@@ -176,7 +176,7 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 	) order by a.attnum)
 	from pg_index i where i.indrelid = 'claims'::regclass order by 1`
 
-var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "over", "release_stopped", "relaunch_owed_at"}
+var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "over", "release_stopped"}
 
 var plannedClaimIndexes = map[string]string{
 	"claims_issue":           "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
@@ -185,7 +185,6 @@ var plannedClaimIndexes = map[string]string{
 	"claims_project":         `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
 	"claims_architect":       "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT over))",
 	"claims_release_stopped": "CREATE INDEX claims_release_stopped ON public.claims USING btree (project) WITH (deduplicate_items=off) WHERE release_stopped",
-	"claims_relaunch_owed":   "CREATE INDEX claims_relaunch_owed ON public.claims USING btree (project) WITH (deduplicate_items=off) WHERE (relaunch_owed_at IS NOT NULL)",
 }
 
 func indexFailures(t *testing.T, ctx context.Context, q interface {

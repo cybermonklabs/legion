@@ -124,15 +124,6 @@ func (r *refusedStartRig) run(t *testing.T, row record.OutboxRow) {
 	}
 }
 
-func (r *refusedStartRig) setTaskState(ctx context.Context, state record.TaskState) error {
-	tag, err := r.pool.Exec(ctx, `update plan_tasks set state = $4 where issue = $1 and generation = $2 and task = $3`,
-		r.issue.Key, int64(r.issue.Generation), r.task, string(state))
-	if err == nil && tag.RowsAffected() != 1 {
-		err = fmt.Errorf("set the state of task %s of %s: %d rows, want 1", r.task, r.issue.Key, tag.RowsAffected())
-	}
-	return err
-}
-
 func (r *refusedStartRig) startAgain(t *testing.T) {
 	t.Helper()
 	records := record.NewStore()
@@ -175,13 +166,6 @@ func (r *refusedStartRig) newerStart(t *testing.T) (record.OutboxRow, core.Effec
 	return row, core.EffectID(owed), true
 }
 
-// A start of a task the workflow core owed reaches its claim, and the claim refuses it before it is
-// given its task: the launch gate finds the task stopped, or an operator's stop cuts the launch
-// short at its boundary. The outbox finishes the row unrun, and so it must tell the core it is done
-// with the start (owedRowDropped), as every other unrun finish does: the core's owe leaves only by
-// that report, and a task_stopped is no withdrawal. It is reported once, and the task can then
-// start again and launch.
-//
 // The negative control is the two refused returns put back to `return nil`: the core keeps
 // owing the start and the reports stay at zero (the assertion after the row). The start made again
 // launches either way.
@@ -191,13 +175,8 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		boundary func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error
-		restart  bool
 		refused  bool
 	}{
-		{name: "the task is stopped before the launch gate reads it", refused: true, restart: true,
-			boundary: func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error {
-				return func(ctx context.Context) error { return r.setTaskState(ctx, record.TaskStopped) }
-			}},
 		{name: "an operator's stop cuts the launch short at its boundary", refused: true,
 			boundary: func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error {
 				return func(starting context.Context) error {
@@ -253,11 +232,6 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 				t.Fatalf("the refused start asked the runtime for %d processes, want none", n)
 			}
 
-			if tc.restart {
-				if err := r.setTaskState(t.Context(), record.TaskRunning); err != nil {
-					t.Fatal(err)
-				}
-			}
 			r.startAgain(t)
 			again, owed, found := r.newerStart(t)
 			if !found {

@@ -180,7 +180,7 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 		}
 		ticker := time.NewTicker(s.plan.orphanSweep)
 		defer ticker.Stop()
-		for len(waiting) > 0 || !reconciled {
+		for len(waiting) > 0 {
 			select {
 			case <-s.supervisor.ctx.Done():
 				return
@@ -193,21 +193,8 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 				if reconciled = s.reconcileBootOrphans(relaunching); !reconciled {
 					continue
 				}
-				s.relaunchStranded(waiting)
 			}
 			waiting = s.launchUnfinished(relaunching, waiting)
 		}
 	}()
-}
-
-func (s *supervision) relaunchStranded(held []claim.Token) {
-	heldByTheBoot := make(map[claim.Token]struct{}, len(held))
-	for _, token := range held {
-		heldByTheBoot[token] = struct{}{}
-	}
-	for _, m := range s.supervisor.supervised() {
-		if _, boot := heldByTheBoot[m.View().Claim.Token]; !boot {
-			m.RelaunchUnfinished()
-		}
-	}
 }

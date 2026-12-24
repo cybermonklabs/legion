@@ -38,7 +38,6 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 		t.Fatalf("after the upgrade the claims are %q, want %q", got, want)
 	}
 	applyVersion(t, st, claimsReleaseStoppedVersion)
-	applyVersion(t, st, relaunchOwedVersion)
 	applyVersion(t, st, launchFromVersion)
 	applyVersion(t, st, startFenceVersion)
 	for token, want := range map[string]bool{

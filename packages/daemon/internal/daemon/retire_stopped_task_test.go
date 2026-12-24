@@ -52,7 +52,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		now: time.Now,
 	}
 	const stopped = "Continue Parent. Issue: LEGION-208. Phase: implementing. Reason: a review asked for changes."
-	seedEntryRun(t, pool, issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: stopped, Given: stopped}, time.Time{})
 	first := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: stopped,
 	}, time.Now())

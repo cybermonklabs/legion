@@ -95,7 +95,7 @@ func (r *agentStartRig) comesUp(session string) {
 func (r *agentStartRig) start(id int64, agent stepplan.AgentID, generation uint64) record.OutboxRow {
 	r.t.Helper()
 	row := mustOutboxRow(r.t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer, Phase: phase.Implementing,
-		Entry: 2, Task: "Build the manual.", Generation: generation, Agent: agent}, time.Now())
+		Entry: 3, Task: "Build the manual.", Generation: generation, Agent: agent}, time.Now())
 	row.ID = id
 	return row
 }
@@ -255,7 +255,6 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 				t.Fatalf("the first start made %d spawns and %d resumes, want its task given to the running process", nowSpawns-spawns, nowResumes-resumes)
 			}
 
-			seedEntryRun(t, r.runner.pool, r.issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 4}, time.Time{})
 			second := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
 				Phase: phase.Implementing, Entry: 4, Task: tc.task, Generation: 1, Agent: tc.agent}, time.Now())
 			second.ID = 82
@@ -486,7 +485,7 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 		}
 		spawns, resumes := r.launches()
 		start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
-			Phase: phase.Implementing, Entry: 2, Task: "Build the manual.", Generation: 1, Agent: ""}, time.Now())
+			Phase: phase.Implementing, Entry: 3, Task: "Build the manual.", Generation: 1, Agent: ""}, time.Now())
 		start.ID = 81
 		if err := r.runner.execute(r.ctx, start); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the owner step = %v, want it waiting while the issue stands at the implementer's step", err)

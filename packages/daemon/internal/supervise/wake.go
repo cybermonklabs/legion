@@ -405,9 +405,6 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil {
 		return nil
 	}
-	if _, waits := m.writesWait(); waits {
-		return nil
-	}
 	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {
 		return nil
 	}
@@ -452,21 +449,6 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	from := AskedLaunch()
 	dropped.asked = true
 	m.claim.State, m.claim.Start, m.claim.LaunchFrom = StateLaunching, StartWork{}, from
-	if err := m.persist(ctx); err != nil {
-		if writeFailureOf(err) != WriteRefused && ctx.Err() == nil {
-			again := m.retryHolding(dropped.pluginMark, dropped.again.bind(from))
-			m.relaunchLater(m.deps.Timeouts.Probe, dropped.kind, from, again)
-		}
-		return true, err
-	}
-	if until, waits := m.writesWait(); waits {
-		m.log.Info("supervise: an operator's retry took over a paced launch; it waits out the window after a refused claim write and is made at the window's end",
-			"kind", dropped.kind, "writesWaitUntil", until)
-		m.relaunchLater(until.Sub(m.deps.Clock.Now()), dropped.kind, from, func(ctx context.Context) error {
-			return m.runWake(ctx, dropped, false)
-		})
-		return true, nil
-	}
 	return true, m.runWake(ctx, dropped, false)
 }
 

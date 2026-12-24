@@ -218,11 +218,9 @@ func nextChangeWorkspaceNotices(t *testing.T, r *builderRig, issue string) int {
 
 func callerStartRow(t *testing.T, r *builderRig, issue string, at *record.StartAt) {
 	t.Helper()
-	const task = "implement the next change"
-	run := seedEntryRun(t, r.pool, issue, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: task, Given: task}, time.Time{})
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", Tree: issue,
-		Role: claim.RoleImplementer, Generation: run.Ref.Generation(), Phase: phase.Implementing, PlanTask: run.Ref.Task().String(),
-		Entry: run.Entry.Entry, Task: task, StartAt: at}, time.Now().UTC()))
+		Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: "implement the next change", StartAt: at},
+		time.Now().UTC()))
 }
 
 func callerIssue(key string, merge record.Merge) record.Issue {

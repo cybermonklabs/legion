@@ -1305,8 +1305,6 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			r.sup.deps.Clock = clock
 			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			machine, token := r.claimOf(inRetro, claim.RoleImplementer, supervise.StateQueued)
-			task := retroTaskLine(inRetro)
-			seedEntryRun(t, r.pool, inRetro.Key, claim.RoleImplementer, record.RunEntry{Entry: retroPhaseEntry, Task: task, Given: task}, time.Time{})
 			conn, _ := r.sup.deps.Conns.Conn(token)
 			w := &retroWindow{t: t, r: r, issue: inRetro, machine: machine, token: token, conn: conn.(*fake.Conn), clock: clock}
 			tc.before(w)

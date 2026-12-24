@@ -213,13 +213,8 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 				"incarnation", process.Incarnation, "error", err)
 		}
 	}
-	switch {
-	case !m.bootReconciled():
-	case row.UnfinishedLaunch():
+	if row.UnfinishedLaunch() {
 		m.relaunchAtProbe(launchTry{from: row.LaunchFrom})
-		m.publish()
-	case row.OwedBootRelaunch():
-		m.armBootRelaunch(nil)
 		m.publish()
 	}
 }

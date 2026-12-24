@@ -43,19 +43,6 @@ func bootSweeps(t *testing.T, h *harness, sweeps int) {
 	}
 }
 
-type admissionAnswerLost struct {
-	Store
-	lose atomic.Bool
-}
-
-func (s *admissionAnswerLost) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
-	admitted, err := s.Store.AdmitClaim(ctx, c)
-	if err != nil || !s.lose.Load() {
-		return admitted, err
-	}
-	return Claim{}, unansweredCall("admit")
-}
-
 // The boot holds a claim whose release the store refused and launches it once a release stands,
 // but a decision that leaves it another way leaves its next launch to the machine: the boot's next
 // sweep drops the claim with no release. Here the boot's release is refused, the operator's stop
@@ -146,88 +133,6 @@ func TestABootReleaseRefusedWhoseStopTheStoreRefusedAndCouldNotReadLaunchesOnce(
 	h.advance(3 * testProbe)
 	if n := h.starts(testToken); n != 1 {
 		t.Fatalf("once the store answered, the claim whose release and stop the store refused started %d processes, want one", n)
-	}
-}
-
-// The boot releases a claim's unfinished launch, and its relaunch meets a store that does not
-// answer its admission, so the machine waits to relaunch the claim at the probe interval. The
-// daemon restarts while it waits, and the claim is not an owner the workflow's next start would
-// start. The row says the boot's relaunch is still owed, so the restarted daemon's boot relaunches
-// the claim, once.
-func TestABootRelaunchWhoseAdmissionTheStoreDidNotAnswerLaunchesOnceAfterARestart(t *testing.T) {
-	t.Parallel()
-	unfinished := queuedClaim()
-	unfinished.State, unfinished.Generation = StateLaunching, 1
-	unfinished.LaunchFrom = AutomaticLaunch()
-	h, _ := refusingHarness(t, unfinished)
-	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
-		t.Fatalf("the boot's release = %t, %v; want it released", released, err)
-	}
-	h.store.fail("AdmitClaim", unansweredCall("admit"))
-	if err := h.handle(spawnUnfinished); err == nil {
-		t.Fatal("the relaunch whose admission the store did not answer answered nil, want the admission's failure")
-	}
-	h.store.fail("AdmitClaim", nil)
-	h.wantStarts(testToken, 0)
-
-	h.restart()
-	bootSweeps(t, h, 1)
-	h.advance(2 * testProbe)
-	if n := h.starts(testToken); n != 1 {
-		t.Fatalf("after the restart the claim whose boot relaunch waited started %d processes, want one", n)
-	}
-}
-
-// The boot's relaunch of a launch it released is admitted, and then fails before its launch is
-// written: the admission's answer is lost, or the tree lifecycle check after it gets no answer. The
-// admission writes the claim queued, as the release did. The daemon restarts while the machine
-// waits to make the relaunch again. The row still says the boot's relaunch is owed, so the
-// restarted daemon's boot relaunches the claim, once.
-func TestABootRelaunchAdmittedButNotLaunchedLaunchesOnceAfterARestart(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		fail func(h *harness, lost *admissionAnswerLost) (answer func())
-	}{
-		{"the admission's answer is lost", func(_ *harness, lost *admissionAnswerLost) func() {
-			lost.lose.Store(true)
-			return func() { lost.lose.Store(false) }
-		}},
-		{"the tree lifecycle check after the admission gets no answer", func(h *harness, _ *admissionAnswerLost) func() {
-			h.store.fail("CheckLaunch", unansweredCall("launch"))
-			return func() { h.store.fail("CheckLaunch", nil) }
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			unfinished := queuedClaim()
-			unfinished.State, unfinished.Generation = StateLaunching, 1
-			unfinished.LaunchFrom = AutomaticLaunch()
-			lost := &admissionAnswerLost{}
-			h, _ := refusingHarness(t, unfinished, func(h *harness) {
-				lost.Store = h.deps.Store
-				h.deps.Store = lost
-			})
-			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
-				t.Fatalf("the boot's release = %t, %v; want it released", released, err)
-			}
-			answer := tc.fail(h, lost)
-			if err := h.handle(spawnUnfinished); err == nil {
-				t.Fatal("the relaunch that failed after its admission answered nil, want the failure")
-			}
-			answer()
-			if row := h.store.load(testToken); row.State != StateQueued || row.Locator != nil {
-				t.Fatalf("the row after the admission is %s with process %+v, want it queued with none", row.State, row.Locator)
-			}
-			h.wantStarts(testToken, 0)
-
-			h.restart()
-			bootSweeps(t, h, 1)
-			h.advance(2 * testProbe)
-			if n := h.starts(testToken); n != 1 {
-				t.Fatalf("after the restart the claim whose boot relaunch was admitted and not launched started %d processes, want one", n)
-			}
-		})
 	}
 }
 

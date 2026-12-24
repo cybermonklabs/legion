@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -543,13 +542,9 @@ type startingWorker struct {
 }
 
 func (h startingWorker) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	run, err := recordtest.SeedEntry(ctx, tx, record.NewStore(), h.issue.Key, h.role, record.RunEntry{Entry: 1, Task: h.task, Given: h.task}, h.at)
-	if err != nil {
-		return intake.Result{}, err
-	}
 	return intake.Result{}, workflow.StartOrOwe(ctx, tx, h.records, h.issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: h.issue.Tree, Role: h.role, Task: h.task, Generation: h.issue.Generation,
-		Phase: h.issue.Phase, PlanTask: run.Ref.Task().String(), Entry: run.Entry.Entry}, h.at)
+		Phase: h.issue.Phase, Entry: 1}, h.at)
 }
 
 func TestAWorkerStartRunsOnItsLaneWithoutASweep(t *testing.T) {

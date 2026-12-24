@@ -48,7 +48,6 @@ type claimBuildRig struct {
 	t        *testing.T
 	ctx      context.Context
 	cfg      config.Config
-	project  string
 	observer *pgx.Conn
 	writer   *pgx.Conn
 	idle     []supervise.Claim
@@ -76,7 +75,6 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	t.Cleanup(st.Close)
 	r := &claimBuildRig{t: t, ctx: testwait.Context(t), cfg: cfg, measured: measured}
 	if _, err := st.Pool().Exec(r.ctx, `drop index claims_architect;
-		drop index claims_relaunch_owed;
 		alter index claims_live reset (deduplicate_items);
 		alter index claims_issue reset (deduplicate_items);
 		delete from schema_version where version = 20261212194018`); err != nil {
@@ -89,7 +87,6 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.project = project
 	if r.measured {
 		if _, err := st.Pool().Exec(r.ctx, claimseed.Over(claimBuildBulk, claimBuildOwn, project)); err != nil {
 			t.Fatalf("seed %d over claims, %d of them of the daemon's project: %v", claimBuildBulk, claimBuildOwn, err)
@@ -358,46 +355,6 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bo
 	return false
 }
 
-func (r *claimBuildRig) bootRead(built bool) {
-	r.t.Helper()
-	var valid bool
-	err := r.observer.QueryRow(r.ctx, `select i.indisvalid and i.indisready and i.indislive from pg_index i
-		where i.indrelid = 'claims'::regclass and i.indexrelid = to_regclass('claims_relaunch_owed')`).Scan(&valid)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		if built {
-			r.t.Fatal("claims_relaunch_owed is absent, want it built")
-		}
-	case err != nil:
-		r.t.Fatal(err)
-	case !built || !valid:
-		r.t.Fatalf("claims_relaunch_owed stands (valid %t), want it absent", valid)
-	}
-	trace := &claimsTrace{}
-	st := tracedStore(r.t, r.cfg.PostgresDSN, trace)
-	mark := trace.mark()
-	began := time.Now()
-	if _, err := st.OverClaimsOwingRelaunch(r.ctx, r.project); err != nil {
-		r.t.Fatalf("the boot's read of the over claims owing its relaunch: %v", err)
-	}
-	took := time.Since(began)
-	var read *tracedStatement
-	for _, statement := range trace.since(mark) {
-		if claimsRelation.MatchString(statement.SQL) {
-			read = &statement
-		}
-	}
-	if read == nil {
-		r.t.Fatal("the boot's read of the over claims owing its relaunch sent no statement of claims")
-	}
-	var raw []byte
-	if err := r.observer.QueryRow(r.ctx, "explain (analyze, buffers, format json) "+read.SQL, read.Args...).Scan(&raw); err != nil {
-		r.t.Fatal(err)
-	}
-	r.t.Logf("the boot's read of the over claims owing its relaunch with claims_relaunch_owed built %t took %s (measured %t); its plan:\n%s",
-		built, took, r.measured, pgplan.Outline(r.t, pgplan.OnePlan(r.t, raw)))
-}
-
 func (r *claimBuildRig) stages(began time.Time, logged *syncBuffer) {
 	r.t.Helper()
 	at := map[string]time.Duration{}
@@ -463,7 +420,6 @@ func (r *claimBuildRig) duration(logged *syncBuffer) {
 func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
-	r.bootRead(false)
 	holding, holder := r.hold(false)
 	logged := &syncBuffer{}
 	t.Cleanup(func() {
@@ -537,7 +493,6 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.duration(logged)
-	r.bootRead(true)
 	r.row(d, 5, builder, true, grant)
 	if err := boot.stop(t); err != nil {
 		t.Fatalf("stop the daemon: %v", err)

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 type refusedOnceStore struct {
@@ -240,12 +239,6 @@ func TestAnAssignmentWhileItsReviewersWritesAreHeldLaunchesItAtTheWindowsEnd(t *
 	wantLaunchedAtTheWindowsEnd(t, h, clock, token, launches)
 }
 
-// The operator's retry of a failed phase worker while its claim's writes are held after a claim
-// write the store refused is done: its first act, the emptying of the worker's window of failed
-// launches (supervise.Machine.PrepareAskedRetry), is written at once, and the route restarts the
-// worker's phase (intake.RestartPhase) and answers 202. The start that restart writes reaches the
-// claim as the workflow's own retry, which the window answers its wait, so the outbox runs its row
-// again at the window's end, and that start launches the worker once.
 func TestAPhaseWorkersRetryWhileItsWritesAreHeldRestartsItsPhase(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
@@ -276,9 +269,7 @@ func TestAPhaseWorkersRetryWhileItsWritesAreHeldRestartsItsPhase(t *testing.T) {
 	if c := m.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) == 0 {
 		t.Fatalf("setup: the worker is %s counting the failed launches %v, want failed with some counted", c.State, c.LaunchFailureTimes)
 	}
-	until := clock.Now().Add(h.supervisor.deps.Timeouts.Probe)
 	holdWrites(t, refusing, m)
-	spawns := len(h.runtime.CallsOf("Spawn"))
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
 
@@ -299,24 +290,6 @@ func TestAPhaseWorkersRetryWhileItsWritesAreHeldRestartsItsPhase(t *testing.T) {
 		stored.State != supervise.StateFailed || len(stored.LaunchFailureTimes) != 0 {
 		t.Errorf("after the retry the worker is %s counting %v and stored %s counting %v; want it failed until the phase's start runs, counting none in either",
 			got.State, got.LaunchFailureTimes, stored.State, stored.LaunchFailureTimes)
-	}
-
-	start := supervise.RequestRetry{Claim: token, From: supervise.WorkflowLaunch(1)}
-	if at, waits := wait.UntilAt(m.Handle(h.ctx, start)); !waits || !at.Equal(until) {
-		t.Fatalf("the workflow's start inside the window answered no wait until %s", until)
-	}
-	if got := len(h.runtime.CallsOf("Spawn")); got != spawns {
-		t.Fatalf("the worker was spawned %d times inside the window, want none", got-spawns)
-	}
-	clock.set(until)
-	if err := m.Handle(h.ctx, start); err != nil {
-		t.Fatalf("the workflow's start at the window's end: %v", err)
-	}
-	if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
-		t.Fatalf("the worker was spawned %d times at the window's end, want once", got-spawns)
-	}
-	if after := m.Claim(); after.State != supervise.StateLaunching || after.Locator == nil {
-		t.Fatalf("the retried worker is %s over %+v, want it launching a process", after.State, after.Locator)
 	}
 }
 

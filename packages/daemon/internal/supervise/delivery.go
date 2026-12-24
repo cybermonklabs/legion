@@ -91,7 +91,6 @@ type Delivery struct {
 	Generation              uint64
 	Entry                   int64
 	Role                    claim.Role
-	ReportedJoin            bool `json:"-"`
 	PhaseAssignment         bool
 	PhaseAssignmentEntry    int64
 	PhaseAssignmentRevision WorkRevision

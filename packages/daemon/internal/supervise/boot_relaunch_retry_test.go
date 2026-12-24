@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 type bootRelaunchRig struct {
@@ -28,30 +27,32 @@ func (r *bootRelaunchRig) admissions() int {
 
 var spawnUnfinished = RequestSpawn{Claim: testToken, Unfinished: true}
 
-// The boot launches again a launch the previous daemon left, which it released to queued with the
-// relaunch owed in its row (Claim.RelaunchOwedAt), and nothing else makes that relaunch before the
-// next restart: the supervisor drops a failed decision's event, and the boot's start of the queued
-// owners passes the claim over for the relaunch (BootRelaunchOwed). So where a store that did not
-// answer leaves the relaunch unmade — a claim write the rule owes, or a read that failed — the
-// machine makes it again at the probe interval, whichever step of the decision met the store: the
-// admission, the take-back written before it, the lifecycle check after it, the read of the
-// session a forget asks, the read of the production check look of the task the claim holds and
-// the retirement of a task whose look ended (settle, before the row), and, for a relaunch that met
-// the window after a refused claim write, which answers the window's wait (revive), the admission
-// at the window's end and the lifecycle check after an admission that landed there, each made by
-// the boot's own retry armed at the window's end (armBootRelaunch). Before its launch's first write
-// the claim waits queued with the relaunch owed and its retry armed (TimerBootRelaunch), and each
-// retry admits it again; past that write, launching with no process for the launch's own retry. A
-// store that stays silent across probe intervals is asked again at each, and the process starts
-// once, when the store answers. A claim write the store refused leaves the row as it was, owing the
-// relaunch, so the rebuild over it arms the relaunch again (rebuild), and the process starts once
-// the store takes the write. A relaunch an answer decides leaves the claim queued and is made by
-// nothing here: the tree's refusal and a start whose work its issue left, which end the relaunch
-// owed, and a decision the daemon's stop ended, whose claim the next boot takes up by its mark.
+// The boot launches again a launch the previous daemon left, which it released to queued, and
+// nothing else makes that relaunch before the next restart: the supervisor drops a failed
+// decision's event, and the boot's start of the queued owners passed the claim over for the
+// relaunch (BootRelaunchOwed). So where a store that did not answer leaves the relaunch unmade — a
+// claim write the rule owes, or a read that failed — the machine makes it again at the probe
+// interval, whichever step of the decision met the store: the admission, the take-back written
+// before it, the lifecycle check after it, the read of the session a forget asks, the read of the
+// production check look of the task the claim holds and the retirement of a task whose look
+// ended (settle, before the row), and, for a relaunch the window after a refused claim write held
+// back to its end (reviveAfterWindow), the admission there and the lifecycle check after an
+// admission that landed there, whose retry stays the boot's relaunch's and one admission does. The
+// claim waits launching with no process; each retry settles the claim again as the boot released
+// it, so a store that stays silent across probe intervals is asked again at each, and the process
+// starts once, when the store answers. A relaunch an answer decides leaves the claim queued and is
+// made by nothing here: a claim write the store refused, the tree's refusal, a start whose work
+// its issue left, and a decision the daemon's stop ended, whose claim the next boot takes up.
 //
 // The negative controls are the retry left unarmed where the decision ends (endBootRelaunch arming
-// nothing), which fails every row the store did not answer; and endBootRelaunch arming the retry
-// whatever the answer, which fails the tree's refusal and the start left.
+// nothing), which fails every row the store did not answer but the two at the window's end, which
+// the window's own retry makes again (reviveAfterWindow); the check reading no answer
+// (launchUnmade taking every claim with no process in the state the launch found as unmade), which
+// fails the tree's refusal, the start left and the stop; the retry of the launch admitted at the
+// window's end left unmarked as the boot's, which fails that row at its wait; and a second
+// admission planted in that retry, which fails that row's count of admissions after the retry. A
+// claim write the store refused passes under all four: the rebuild over the row drops whatever the
+// refused decision armed.
 func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	unanswered := func(what string) error {
@@ -176,12 +177,12 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 				}
 				r.h.settle(r.h.m)
 				r.s.refuseWhere(nil)
-				if err := r.h.handle(spawnUnfinished); !errors.Is(err, wait.ErrWaiting) {
-					t.Fatalf("the relaunch inside the window answered %v, want the window's wait", err)
+				if err := r.h.handle(spawnUnfinished); err != nil {
+					t.Fatalf("the relaunch inside the window answered %v, want it taken for the window's end", err)
 				}
-				if got := r.h.claim(); !got.OwedBootRelaunch() || got.Locator != nil || !r.h.armed(TimerBootRelaunch) || r.h.starts(testToken) != 0 {
-					t.Fatalf("the relaunch inside the window left the claim %s (relaunch owed %t, retry armed %t) with process %+v and %d starts; want it owed with its retry at the window's end",
-						got.State, got.OwedBootRelaunch(), r.h.armed(TimerBootRelaunch), got.Locator, r.h.starts(testToken))
+				if got := r.h.claim(); got.State != StateLaunching || got.Locator != nil || r.h.starts(testToken) != 0 {
+					t.Fatalf("the relaunch inside the window left the claim %s with process %+v and %d starts; want it launching with no process until the window's end",
+						got.State, got.Locator, r.h.starts(testToken))
 				}
 				r.h.store.fail("AdmitClaim", unanswered("admit"))
 				r.h.advance(until.Sub(r.h.clock.Now()))
@@ -196,18 +197,30 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 				}
 				r.h.settle(r.h.m)
 				r.s.refuseWhere(nil)
-				if err := r.h.handle(spawnUnfinished); !errors.Is(err, wait.ErrWaiting) {
-					t.Fatalf("the relaunch inside the window answered %v, want the window's wait", err)
+				if err := r.h.handle(spawnUnfinished); err != nil {
+					t.Fatalf("the relaunch inside the window answered %v, want it taken for the window's end", err)
 				}
 				r.h.store.fail("CheckLaunch", unanswered("launch"))
 				r.h.advance(until.Sub(r.h.clock.Now()))
-				if stored := r.h.store.load(testToken); !stored.OwedBootRelaunch() || !r.h.armed(TimerBootRelaunch) {
-					t.Fatalf("after the admission at the window's end the store holds %s (relaunch owed %t), retry armed %t; want it owed with its retry armed",
-						stored.State, stored.OwedBootRelaunch(), r.h.armed(TimerBootRelaunch))
+				r.h.m.mu.Lock()
+				waiting := r.h.m.relaunch
+				r.h.m.mu.Unlock()
+				if waiting == nil || !waiting.boot {
+					t.Fatalf("the launch admitted at the window's end waits as %+v, want a retry of the boot's relaunch", waiting)
+				}
+				if n := r.admissions(); n != 1 {
+					t.Fatalf("the store was asked %d admissions, want the one at the window's end", n)
+				}
+				if stored := r.h.store.load(testToken); !stored.UnfinishedLaunch() {
+					t.Fatalf("the store holds the admitted launch %s, want an unfinished launch", stored.State)
 				}
 				return func() { r.h.store.fail("CheckLaunch", nil) }
+			}, after: func(t *testing.T, r *bootRelaunchRig) {
+				if n := r.admissions(); n != 1 {
+					t.Fatalf("after the retry launched the claim the store was asked %d admissions, want the one at the window's end", n)
+				}
 			}},
-		{name: "the store refuses its admission", retried: true, relaunch: func(t *testing.T, r *bootRelaunchRig) func() {
+		{name: "the store refuses its admission", relaunch: func(t *testing.T, r *bootRelaunchRig) func() {
 			r.s.refuseCalls("AdmitClaim")
 			if err := r.h.handle(spawnUnfinished); !errors.Is(err, r.s.err) {
 				t.Fatalf("the relaunch whose admission the store refused answered %v, want the refusal", err)
@@ -244,7 +257,6 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 			r := &bootRelaunchRig{lookReadFails: true}
 			released := queuedClaim()
 			released.State, released.Generation, released.Start, released.Pending = StateLaunching, 1, tc.start, tc.task
-			released.LaunchFrom = AutomaticLaunch()
 			if tc.edit != nil {
 				tc.edit(&released)
 			}
@@ -270,26 +282,21 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 
 			answer := tc.relaunch(t, r)
 
-			waitsForRetry := func() bool {
-				got := r.h.claim()
-				return got.Locator == nil && ((got.OwedBootRelaunch() && r.h.armed(TimerBootRelaunch)) || got.State == StateLaunching)
-			}
 			got := r.h.claim()
 			r.h.wantStarts(testToken, 0)
-			if tc.retried && !waitsForRetry() {
-				t.Fatalf("the relaunch the store did not answer left the claim %s (relaunch owed %t, retry armed %t) with process %+v; want it waiting for the retry",
-					got.State, got.OwedBootRelaunch(), r.h.armed(TimerBootRelaunch), got.Locator)
+			if tc.retried && (got.State != StateLaunching || got.Locator != nil) {
+				t.Fatalf("the relaunch the store did not answer left the claim %s with process %+v; want it launching with no process for the retry",
+					got.State, got.Locator)
 			}
-			if !tc.retried && (got.State != StateQueued || got.Locator != nil || r.h.armed(TimerBootRelaunch)) {
-				t.Fatalf("the relaunch an answer decided left the claim %s with process %+v, retry armed %t; want it queued with no process and no retry",
-					got.State, got.Locator, r.h.armed(TimerBootRelaunch))
+			if !tc.retried && (got.State != StateQueued || got.Locator != nil) {
+				t.Fatalf("the relaunch an answer decided left the claim %s with process %+v; want it queued with no process", got.State, got.Locator)
 			}
 			for probe := 1; probe <= tc.outage; probe++ {
 				before := tc.attempts(r)
 				r.h.advance(testProbe)
 				r.h.wantStarts(testToken, 0)
-				if got := r.h.claim(); !waitsForRetry() {
-					t.Fatalf("at probe interval %d of the outage the claim is %s with process %+v; want it waiting for the next retry",
+				if got := r.h.claim(); got.State != StateLaunching || got.Locator != nil {
+					t.Fatalf("at probe interval %d of the outage the claim is %s with process %+v; want it launching with no process for the next retry",
 						probe, got.State, got.Locator)
 				}
 				if now := tc.attempts(r); now <= before {
@@ -313,13 +320,13 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 // The boot's relaunch of a start whose work its issue left starts no process: the start left ends
 // the claim's session (startLeft), and the settle after the row retires the task the end leaves.
 // Where the store does not answer that retirement, the answer still holds the start left, which
-// decides the relaunch: the end leaves no relaunch owed (letGo, endBootRelaunch), so no process
-// starts for the work the issue left once the retirement lands. The control is the same relaunch
-// whose retirement lands, which is retried by nothing either.
+// decides the relaunch: it is not made again (relaunchUnmade), so no process starts for the work
+// the issue left once the retirement lands. The control is the same relaunch whose retirement
+// lands, which is retried by nothing either.
 //
-// The negative control is endBootRelaunch arming the relaunch's retry over a claim whose mark the
-// end cleared: the relaunch is then retried at the probe interval, over a claim whose start the end
-// cleared.
+// The negative control is launchUnmade reading the retirement the store did not answer alone,
+// beside the start left: the relaunch is then retried at the probe interval, over a claim whose
+// start the end cleared.
 func TestABootRelaunchRefusedForItsWorkDoesNotRetryAFailedRetirement(t *testing.T) {
 	t.Parallel()
 	for _, retirementFails := range []bool{false, true} {
@@ -328,7 +335,6 @@ func TestABootRelaunchRefusedForItsWorkDoesNotRetryAFailedRetirement(t *testing.
 			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 			released := queuedClaim()
 			released.State, released.Generation, released.Start = StateLaunching, 1, startOfPhase
-			released.LaunchFrom = WorkflowLaunch(7)
 			released.Pending = &Delivery{ID: "outbox:52", Task: "the old phase's task", Phase: phase.Testing, Generation: 1, QueuedAt: epoch}
 			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
@@ -360,11 +366,11 @@ func TestABootRelaunchRefusedForItsWorkDoesNotRetryAFailedRetirement(t *testing.
 // The boot's relaunch that a refusal decides — the tree's lifecycle closed, or a session the claim
 // records and another claim holds (resumeRefusal) — leaves the claim queued, and the settle after
 // the row reads the production check look of the task the claim holds again. Where that read
-// fails, the answer still holds the refusal, which decides the relaunch: the relaunch is owed no
-// more (endBootRelaunch).
+// fails, the answer still holds the refusal, which decides the relaunch: it is not made again
+// (relaunchUnmade).
 //
-// The negative control is endBootRelaunch arming the relaunch's retry whatever the answer: the
-// relaunch is then retried at the probe interval.
+// The negative control is launchUnmade reading the failed read alone, beside the refusal: the
+// relaunch is then retried at the probe interval, and the claim waits launching for it.
 func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []string{"tree lifecycle", "session hold"} {
@@ -380,7 +386,6 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 			}
 			released := queuedClaim()
 			released.State, released.Generation = StateLaunching, 1
-			released.LaunchFrom = AutomaticLaunch()
 			released.Pending = &Delivery{ID: "outbox:53", Task: "look at the production check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch},
 				LookID: "look-1", QueuedAt: epoch}
 			if refusal == "session hold" {
@@ -418,4 +423,64 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 			h.wantStarts(testToken, 0)
 		})
 	}
+}
+
+// A retry the machine armed for another decision is no retry of the boot's relaunch: a workflow
+// start's spawn that met the window after a refused claim write leaves its revive waiting for the
+// window's end (reviveAfterWindow), and the boot's relaunch that comes meanwhile finds the claim
+// launching and is refused (the claim is already launched). The waiting revive stays the start's
+// (waitingRelaunch.boot, set where relaunchLater arms it), so its decision at the window's end is
+// no decision of the boot's relaunch: where the store does not answer its admission, the revive
+// is made again at the probe interval as the start's own (the window's end's retry), never as the
+// boot's relaunch, and the start's launch is made once the store answers.
+//
+// The negative control is the boot's decision marking whatever retry waits as its own: the
+// start's waiting revive, and the retry it arms at the window's end, are then the boot's.
+func TestABootRelaunchRefusedBesideAnotherRequestsRetryLeavesThatRetryTheRequests(t *testing.T) {
+	t.Parallel()
+	released := queuedClaim()
+	released.State, released.Generation = StateLaunching, 1
+	h, s := refusingHarness(t, released)
+	if ok, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !ok {
+		t.Fatalf("the boot's release of the uncertain launch = %t, %v; want it released", ok, err)
+	}
+	until := h.clock.Now().Add(testProbe)
+	s.refuseCalls("PutClaim")
+	if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
+		t.Fatalf("the write that opens the window answered %v, want the store's refusal", err)
+	}
+	h.settle(h.m)
+	s.refuseWhere(nil)
+	if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); err != nil {
+		t.Fatalf("the start's spawn inside the window answered %v, want it taken for the window's end", err)
+	}
+	var refused *RefusedError
+	if err := h.handle(spawnUnfinished); !errors.As(err, &refused) {
+		t.Fatalf("the boot's relaunch beside the start's waiting revive answered %v, want it refused: the claim is already launched", err)
+	}
+	wantRetryOfTheStart := func(when string) {
+		t.Helper()
+		h.m.mu.Lock()
+		waiting := h.m.relaunch
+		h.m.mu.Unlock()
+		if waiting == nil || waiting.boot {
+			t.Fatalf("%s the retry waiting is %+v; want the start's revive, no retry of the boot's relaunch", when, waiting)
+		}
+	}
+	wantRetryOfTheStart("after the boot's refused relaunch")
+
+	h.store.fail("AdmitClaim", fmt.Errorf("admit claim %s: %w", testToken, context.DeadlineExceeded))
+	h.advance(until.Sub(h.clock.Now()))
+
+	if lines := h.logs.lines("supervise: the store did not answer the boot's relaunch"); len(lines) != 0 {
+		t.Fatalf("the start's revive at the window's end was made again as the boot's relaunch: %q", lines)
+	}
+	if lines := h.logs.lines("supervise: the store did not answer the launch made at the window's end"); len(lines) != 1 {
+		t.Fatalf("the start's revive the store did not answer at the window's end wrote %q; want its own retry's one line", lines)
+	}
+	wantRetryOfTheStart("after the window's end the store did not answer")
+	h.wantStarts(testToken, 0)
+	h.store.fail("AdmitClaim", nil)
+	h.advance(testProbe)
+	h.wantStarts(testToken, 1)
 }

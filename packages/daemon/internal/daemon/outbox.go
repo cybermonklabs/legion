@@ -2898,6 +2898,24 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
+		if payload.Phase != "" {
+			var stands bool
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				stands, err = outboxStartStands(ctx, tx, r.records, issue.Key, token, payload)
+				return err
+			}); err != nil {
+				return fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
+			}
+			if !stands {
+				started, run := r.releaseStoppedStart(token, payload, issue, "serves a phase the issue has left",
+					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
+					return err
+				}
+				payload = started
+			}
+		}
 		if payload.OwnerStep != nil {
 			runs, err := r.ownerStepRuns(ctx, issue.Key, *payload.OwnerStep)
 			if err != nil {
@@ -2908,38 +2926,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"run", *payload.OwnerStep, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
-		} else if payload.Phase != "" {
-			stands, binds, bound := false, true, payload.PlanTask
-			unnamed := bound == "" && startCarriesTask(payload)
-			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				fenced := payload
-				if unnamed {
-					var err error
-					if fenced.PlanTask, binds, err = boundUnnamedTask(ctx, tx, r.records, issue.Key, payload.Generation, token, payload.Role, payload.Entry); err != nil || !binds {
-						return err
-					}
-					bound = fenced.PlanTask
-				}
-				var err error
-				roleRun, stands, err = outboxStartStands(ctx, tx, r.records, issue.Key, token, fenced)
+		}
+		if payload.Entry > 0 && payload.Phase != "" {
+			var entry int64
+			if entry, roleRun, err = r.startEntry(ctx, issue, payload.Role, token); err != nil {
 				return err
-			}); err != nil {
-				return fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
 			}
-			if !binds {
-				started, run := r.releaseStoppedStart(token, payload, issue, "names no plan task and its claim's history binds it to none",
-					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "role", payload.Role)
-				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
-					return err
-				}
-				payload = started
-			}
-			if binds {
-				payload.PlanTask = bound
-			}
-			if binds && !stands {
-				started, run := r.releaseStoppedStart(token, payload, issue, "whose run no longer stands",
-					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "task", payload.PlanTask, "entry", payload.Entry, "role", payload.Role)
+			if !entryHolds(payload.Entry, entry) {
+				started, run := r.releaseStoppedStart(token, payload, issue, "serves an entry its role has left",
+					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
 				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
 					return err
 				}
@@ -3044,7 +3039,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 		}
-		carriesTask := startCarriesTask(payload)
+		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
 		var startAt supervise.StartAt
 		if at := payload.StartAt; at != nil && carriesTask {
 			head, err := r.startMergedHead(ctx, issue, *at)
@@ -3074,7 +3069,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		work := supervise.StartWork{
 			Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask,
-			Fence: supervise.StartFence{Role: payload.Role, Entry: payload.Entry},
+			Fence: supervise.StartFence{Role: payload.Role},
 		}
 		switch {
 		case payload.CheckLook > 0:
@@ -3088,16 +3083,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			work.Fence.Special, work.Fence.RetroRun = supervise.StartRetro, supervise.RetroRun(payload.RetroRun)
 		case payload.RetroWake:
 			work.Fence.Special = supervise.StartRetroWake
-		case payload.OwnerStep != nil:
-			work.Fence.Special, work.Fence.OwnerStep = supervise.StartOwnerStep, supervise.OwnerStepRun(*payload.OwnerStep)
-		case payload.Phase != "":
-			work.Fence.ReportedJoin = startMayUseReportedJoin(payload)
-			if work.PlanTask == "" && !carriesTask {
-				work.PlanTask = roleRun.Ref.Task().String()
-			}
-			if work.Fence.Entry == 0 {
-				work.Fence.Entry = roleRun.Entry.Entry
-			}
 		}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
@@ -3331,15 +3316,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held, stoppable := claimToStop(machine)
+		if !stoppable {
+			return nil
+		}
 		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
 			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
-			return nil
-		}
-		if !stoppable {
-			if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason}); err != nil {
-				return fmt.Errorf("end claim %s: %w", token, err)
-			}
 			return nil
 		}
 		if fence, turned := payload.TurnStart, machine.Claim().LastTurnStart.Truncate(time.Microsecond); fence != nil && turned.After(*fence) {
@@ -4272,29 +4254,27 @@ func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, pay
 	return started, run, nil
 }
 
-func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (record.Run, bool, error) {
-	return stepStandsIn(ctx, tx, records, record.RunScope{Issue: issue, Generation: payload.Generation, Claim: token,
-		Phase: payload.Phase, PlanTask: payload.PlanTask, Role: payload.Role, Entry: payload.Entry,
-		ReportedJoin: startMayUseReportedJoin(payload)})
-}
-
-func startMayUseReportedJoin(payload record.SuperviseRequest) bool {
-	return payload.Op == "start" && payload.Task == "" && payload.Entry == 0 && !payload.News && !payload.ResumeTask
-}
-
-func startCarriesTask(payload record.SuperviseRequest) bool {
-	return payload.Task != "" || payload.Awaiting != nil || payload.News
+func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
+	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase)
+	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
+		payload.Entry != 0 || payload.News || payload.ResumeTask {
+		return stands, err
+	}
+	current, err := records.Issue(ctx, tx, issue)
+	if err != nil || current == nil || current.Generation != payload.Generation {
+		return false, err
+	}
+	return reportedJoinedStartStands(ctx, tx, records, *current, payload.Generation,
+		supervise.Claim{Issue: issue, Role: payload.Role, Token: token},
+		supervise.Delivery{Phase: payload.Phase, Generation: payload.Generation, PlanTask: payload.PlanTask})
 }
 
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
 	if payload.News {
-		entry := roleRun.Entry.Entry
-		if payload.Role == claim.RoleArchitect {
-			var err error
-			if entry, err = r.architectEntry(ctx, issue); err != nil {
-				return startNews{}, false, err
-			}
+		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
+		if err != nil {
+			return startNews{}, false, err
 		}
 		if why := newsOnlyRefusal(machine, found, payload.Role, entry); why != "" {
 			r.log.Info("outbox news-only start reaches no claim; finished without acting", "row", row.ID, "issue", issue.Key,
@@ -4909,16 +4889,39 @@ func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt tim
 	return check, nil
 }
 
-func (r *outbox) architectEntry(ctx context.Context, issue record.Issue) (int64, error) {
+func (r *outbox) startEntry(ctx context.Context, issue record.Issue, role claim.Role, token claim.Token) (int64, record.Run, error) {
 	var entry int64
+	var run record.Run
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := r.records.Phases(ctx, tx, issue.Key)
-		entry = record.ArchitectRow(rows).Entry
+		if role == claim.RoleArchitect {
+			var err error
+			entry, run, err = roleEntryTx(ctx, tx, r.records, issue.Key, role)
+			return err
+		}
+		var err error
+		run, _, err = r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+		entry = run.Entry.Entry
 		return err
 	}); err != nil {
-		return 0, fmt.Errorf("read the entry of %s's architect: %w", issue.Key, err)
+		return 0, record.Run{}, fmt.Errorf("read the entry of %s's claim %s: %w", issue.Key, token, err)
 	}
-	return entry, nil
+	return entry, run, nil
+}
+
+func roleEntryTx(ctx context.Context, tx pgx.Tx, records record.Store, issue string, role claim.Role) (int64, record.Run, error) {
+	if role == claim.RoleArchitect {
+		rows, err := records.Phases(ctx, tx, issue)
+		if err != nil {
+			return 0, record.Run{}, err
+		}
+		return record.ArchitectRow(rows).Entry, record.Run{}, nil
+	}
+	runs, err := records.EntryRuns(ctx, tx, []string{issue})
+	if err != nil {
+		return 0, record.Run{}, err
+	}
+	run, _ := record.RoleEntryRun(runs, issue, role)
+	return run.Entry.Entry, run, nil
 }
 
 func (r *outbox) markSignOff(ctx context.Context, machine *supervise.Machine, token claim.Token, row record.OutboxRow,
@@ -4964,9 +4967,11 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 		if err != nil || issue == nil || generation != 0 && generation != issue.Generation {
 			return err
 		}
-		run, stands, err := r.records.StandingRun(ctx, tx, record.RunScope{Issue: key, Generation: issue.Generation,
-			Claim: held.Token, Role: claim.RoleMerger, Phase: phase.Merging, Entry: held.SignOffMarkEntry})
-		carried = stands && signOffRunHolds(run, held.SignOffMarkEntry)
+		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging)
+		if err != nil || !stands {
+			return err
+		}
+		carried, err = signOffEntryHolds(ctx, r.records, tx, *issue, held.SignOffMarkEntry)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read %s for the work of the merger's start a pause carries on: %w", key, err)

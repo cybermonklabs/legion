@@ -5,9 +5,4 @@ go_library(
     srcs = ["runfence.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/record/runfence",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = [
-        "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/phase",
-        "//packages/daemon/internal/plan",
-    ],
 )

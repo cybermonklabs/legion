@@ -211,11 +211,11 @@ func TestAParkedStartDoesNotGoOnForAnotherTaskItsClaimHolds(t *testing.T) {
 		retired = "retired"
 	)
 	for _, tc := range []struct {
-		name string
-		newer RequestDeliver
+		name                   string
+		newer                  RequestDeliver
 		newerHolds, fenceHolds bool
-		startHolds bool
-		pending string
+		startHolds             bool
+		pending                string
 	}{
 		{name: "the newer task's work still holds at the turn", newer: newerPhase, newerHolds: true, fenceHolds: true, pending: retired},
 		{name: "an operator's own task, of no phase", newer: RequestDeliver{Task: "look at the flaky test first"}, pending: kept},
@@ -572,7 +572,7 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 		name    string
 		task    *Delivery
 		failing phase.Phase
-		left bool
+		left    bool
 	}{
 		{"the read of the start's work fails once", nil, phase.Testing, false},
 		{"the start's work left beside a held task whose read would fail", &Delivery{ID: "outbox:41", Task: "implement what the tester returned",
@@ -690,7 +690,6 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 			released := queuedClaim()
 			released.Generation, released.Start = 1, startOfPhase
 			released.Start.Obligation = tc.identity
-			released.RelaunchOwedAt, released.LaunchFrom = epoch, AutomaticLaunch()
 			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}

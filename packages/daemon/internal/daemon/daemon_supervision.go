@@ -106,21 +106,9 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 	return "tcp://" + net.JoinHostPort(advertiseHost, port), nil
 }
 
-func bootClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
-	claims, err := st.LiveClaims(ctx, project)
-	if err != nil {
-		return nil, err
-	}
-	owed, err := st.OverClaimsOwingRelaunch(ctx, project)
-	if err != nil {
-		return nil, err
-	}
-	return append(claims, owed...), nil
-}
-
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
-	claims, err := bootClaims(boot, st, p.project)
+	claims, err := st.LiveClaims(boot, p.project)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +206,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		ClaimWriteRefused:       p.claimWriteRefused,
 		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		BoundWrite:              pg.BoundAfterAcquire,
-		BootReconciled:          sup.bootReconciled.Load,
 		LeftWorkflow:            record.OutOfWorkflow,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
@@ -423,7 +410,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, or retires a claim whose issue now waits on its open children and that works none of its running steps",
 			"claims", len(deaths))
 	}
-	if len(unfinished) > 0 || len(deaths) > 0 || !reconciled {
+	if len(unfinished) > 0 || len(deaths) > 0 {
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
 	}
 	return nil

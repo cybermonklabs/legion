@@ -33,14 +33,6 @@ var claimIndexes = []claimIndex{{
 	key:       "project",
 	predicate: "release_stopped",
 	options:   "deduplicate_items=off",
-}, {
-	name:      "claims_relaunch_owed",
-	build:     `create index concurrently if not exists claims_relaunch_owed on claims (project) with (deduplicate_items = off) where relaunch_owed_at is not null`,
-	drop:      `drop index concurrently if exists claims_relaunch_owed`,
-	method:    "btree",
-	key:       "project",
-	predicate: "(relaunch_owed_at IS NOT NULL)",
-	options:   "deduplicate_items=off",
 }}
 
 var ErrClaimIndexBuildHeld = errors.New("store: another session holds the claim index build's advisory key, so this attempt builds nothing")
