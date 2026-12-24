@@ -33,7 +33,7 @@ The three share one module, which pins their dependency versions, and one image;
   The document service reads the parse's stand-ins rather than aligning again, so one work budget covers both operations.
   Each step of the search is charged to that budget before it is built, so an upload's alignment stops at its share instead of after the work that passes it.
   The trees are cut into parts only where no best reading crosses the cut, so the parts aligned apart give the readings of the whole.
-  Past a part's share, a block unique by whole content keeps its id, one unique by written content keeps its comment place, and a fallback carries other ids through the original recursive positional pairing without granting stand-ins.
+  Past a part's share, a block unique by whole content keeps its id, one unique by written content keeps its comment place, and a fallback carries other ids through the original recursive positional pairing, then by the common ends of each run between two unique blocks that keep their order, where it moves a repeated leaf's id onto its block only to keep one more id of that content, without granting stand-ins.
   Reservations prevent conflicting assignments without changing that traversal, and an unfinished free-order comparison preserves completed strict ids.
   An unfinished comparison can orphan a comment whose place a complete comparison would keep; each upload logs that count separately from anchors whose text it deleted.
 

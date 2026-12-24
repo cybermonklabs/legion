@@ -12,7 +12,10 @@ body: |-
   holds values that Markdown cannot write. A changed leaf or a block whose own attributes
   changed takes a fresh id. One work budget covers an upload. A part that passes its share keeps
   its unique ids, then carries repeated ids by the original common ends and the containers kept
-  by type at those ends, recursively, without carrying any id twice. Reservations prevent
+  by type at those ends, recursively, without carrying any id twice. Then it carries ids by the
+  common ends of each run between two unique blocks that keep their order with no other unique
+  block between them, and moves a repeated leaf's id onto its block in such a run wherever that
+  keeps one more id of its content. Reservations prevent
   conflicting assignments without changing that traversal. An unfinished free-order search
   preserves completed strict ids. Unfinished strict or free-order searches withhold the stand-ins
   they judge, and each upload logs how many open anchors end
