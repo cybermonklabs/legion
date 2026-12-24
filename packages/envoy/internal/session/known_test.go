@@ -374,14 +374,11 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 	logs := &lockedWriter{}
-	// The moves on this store keep the store's 10 s serve wait, which ends each must-fail move with
-	// the failure its row expects.
-	options := append(append(givenUpKnownOptions(t),
-		WithKnownSessionServeWait(knownBucketServeWait),
+	options := append([]KnownSessionsOption{
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		withKnownSessionRetry(first, longest),
-	), extra...)
+	}, extra...)
 	known, err := OpenKnownSessions(t.Context(), conn, options...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
