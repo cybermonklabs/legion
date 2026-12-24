@@ -101,8 +101,8 @@ func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseJJDryRun: %v\nof:\n%s", err, stderr)
 			}
-			if len(blocks) == 0 && !slices.ContainsFunc(jjDryRunEnds, func(end string) bool { return strings.Contains(stderr, "\n"+end+"\n") }) {
-				t.Fatalf("the fixture holds no line in a block and none of %q:\n%s", jjDryRunEnds, stderr)
+			if len(blocks) == 0 && !strings.Contains(stderr, "\nNothing changed.\n") && !strings.Contains(stderr, "\nDry-run requested, not pushing.\n") {
+				t.Fatalf("the fixture holds no line in a block and neither `Nothing changed.` nor `Dry-run requested, not pushing.`:\n%s", stderr)
 			}
 			if want := capturedSends(t, blocks); !slices.Equal(got, want) {
 				t.Errorf("parseJJDryRun = %q, want %q, the commit ids its block lines add or move a ref to, each once:\n%s", got, want, stderr)
@@ -111,16 +111,36 @@ func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 	}
 }
 
-func TestTheDryRunParserNamesAHeadingOrALineWithoutTheOther(t *testing.T) {
+func TestTheDryRunParserNamesABlockWithNoLine(t *testing.T) {
 	t.Parallel()
 	const heading = "Changes to push to origin:"
+	for _, tc := range []struct{ name, stderr string }{
+		{name: "the only block", stderr: heading + "\n"},
+		{name: "the first of two", stderr: heading + "\nChanges to push to fork:\n  bookmark: legion/K-1 [add to 0123456789ab]\n"},
+		{name: "the last of two", stderr: "Changes to push to fork:\n  Add bookmark legion/K-1 to 0123456789ab\n" + heading + "\n"},
+		{name: "a line outside a block after it", stderr: heading + "\nNothing changed.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseJJDryRun(tc.stderr)
+			if err == nil || !strings.Contains(err.Error(), heading) {
+				t.Errorf("parseJJDryRun = %q, %v, want an error naming %q, of:\n%s", got, err, heading, tc.stderr)
+			}
+		})
+	}
+}
+
+func TestTheDryRunParserRefusesALineOfChangesOutsideABlock(t *testing.T) {
+	t.Parallel()
+	const heading, end = "Changes to push to origin:", "\nDry-run requested, not pushing.\n"
 	for _, tc := range []struct{ name, stderr, want string }{
-		{name: "the only block", stderr: heading + "\n", want: heading},
-		{name: "the first of two", stderr: heading + "\nChanges to push to fork:\n  bookmark: legion/K-1 [add to 0123456789ab]\n", want: heading},
-		{name: "the last of two", stderr: "Changes to push to fork:\n  Add bookmark legion/K-1 to 0123456789ab\n" + heading + "\n", want: heading},
-		{name: "a line outside a block after it", stderr: heading + "\nNothing changed.\n", want: heading},
-		{name: "a line under no heading", stderr: "  bookmark: x [add to abc]\nDry-run requested, not pushing.\n", want: "bookmark: x [add to abc]"},
-		{name: "a line after a closed block", stderr: heading + "\n  bookmark: x [add to abc]\nWarning: w\n  bookmark: y [add to def]\nDry-run requested, not pushing.\n", want: "bookmark: y [add to def]"},
+		{name: "two spaces", stderr: "  bookmark: x [add to abc123]" + end, want: "bookmark: x [add to abc123]"},
+		{name: "no indent", stderr: "bookmark: x [add to abc123]" + end, want: "bookmark: x [add to abc123]"},
+		{name: "a tab", stderr: "\tbookmark: x [add to abc123]" + end, want: "bookmark: x [add to abc123]"},
+		{name: "one space", stderr: " bookmark: x [add to abc123]" + end, want: "bookmark: x [add to abc123]"},
+		{name: "the old form", stderr: "Add bookmark x to abc123" + end, want: "Add bookmark x to abc123"},
+		{name: "an action no jj prints", stderr: "bookmark: x [create at abc123]" + end, want: "bookmark: x [create at abc123]"},
+		{name: "after a block that a warning closed", stderr: heading + "\n  bookmark: x [add to abc123]\nWarning: w\n  bookmark: y [add to def456]" + end, want: "bookmark: y [add to def456]"},
+		{name: "after a block, with a tab", stderr: heading + "\n  bookmark: x [add to abc123]\n\tbookmark: y [add to def456]" + end, want: "bookmark: y [add to def456]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := parseJJDryRun(tc.stderr)

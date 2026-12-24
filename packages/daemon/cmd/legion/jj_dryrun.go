@@ -51,9 +51,13 @@ func parseJJDryRun(stderr string) ([]string, error) {
 			}
 			heading, placed = line, 0
 			blocks++
-		case strings.HasPrefix(line, "  "):
-			return nil, errors.New("an indented line under no `Changes to push to` heading: " + strings.TrimSpace(line))
 		default:
+			// jj prints indented lines of its own outside a block, such as a skipped commit's summary,
+			// so a line is refused by what it says: a line of changes, whatever its indent.
+			shaped := "  " + strings.TrimLeft(line, " \t")
+			if _, ok := parseJJRefLine(shaped); ok || jjRefLine.MatchString(shaped) {
+				return nil, errors.New("a line of changes under no `Changes to push to` heading: " + strings.TrimSpace(line))
+			}
 			if err := closeBlock(); err != nil {
 				return nil, err
 			}

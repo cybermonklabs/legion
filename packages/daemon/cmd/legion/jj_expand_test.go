@@ -355,10 +355,7 @@ func rolePushCapturedWarning(t *testing.T, real, name string) string {
 	if len(fields) < 2 {
 		t.Fatalf("jj --version printed %q", version)
 	}
-	release, _ := capturedConfigListRelease(t, fields[1])
-	if release == "" {
-		t.Fatalf("%s holds no capture of jj %s", capturedConfigLists, fields[1])
-	}
+	release := capturedConfigListRelease(t, fields[1])
 	data, err := os.ReadFile(filepath.Join(capturedConfigLists, release, "builtin.txt"))
 	if err != nil {
 		t.Fatal(err)
