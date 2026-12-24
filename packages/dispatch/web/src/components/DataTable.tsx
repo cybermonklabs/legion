@@ -26,6 +26,7 @@ import {
 } from "@tanstack/react-table";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
+import { ViewportAnchor } from "../features/shell/ViewportAnchor";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
 import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
@@ -37,6 +38,7 @@ import {
   ListFrame,
   useFrameWindow,
   WINDOW_OVERSCAN,
+  WindowRows,
 } from "./list/ListFrame";
 import { Pager, type PagerOptions } from "./Pager";
 import { TruncatedText } from "./TruncatedText";
@@ -49,7 +51,6 @@ const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
 
-/** How a grouped table orders its group headings. */
 export interface GroupOrder<Row> {
   readonly compare: (columnId: string, a: string, b: string) => number;
   readonly heading: (columnId: string, row: Row) => string;
@@ -103,9 +104,7 @@ export interface DataTableModel<Row> {
   readonly table: Table<Row>;
   readonly layout: TableLayoutModel;
   readonly displayRows: readonly DisplayRow<Row>[];
-  /** The window over `displayRows` (`useFrameWindow`): the lines the box draws now. */
   readonly virtualizer: FrameWindow;
-  /** Whether `ViewportAnchor` may hold the row in hand across this commit. */
   readonly anchorEnabled: () => boolean;
   readonly focusRow: FocusRow;
   readonly names: DataTableNames;
@@ -499,12 +498,6 @@ export function DataTable<Row>({
   const filled = table
     .getVisibleLeafColumns()
     .some((column) => column.id === fillColumn && !column.getIsPinned());
-  // The rows `aria-rowcount` and `aria-rowindex` count, every line of the page whether drawn
-  // or not: the header's, one per TanStack header group (`getHeaderGroups`), then `displayRows`,
-  // the page's lines - TanStack's row model for this page (`getRowModel`, after grouping,
-  // expanding and paging, an open group's heading among its rows), with the heading of a group
-  // the page before began repeated at its top and a heading whose rows all fall on the next page
-  // left off.
   const headerGroups = table.getHeaderGroups();
   useLayoutEffect(() => {
     for (const line of body.current?.children ?? []) {
@@ -537,15 +530,28 @@ export function DataTable<Row>({
   return (
     <>
       <ListFrame
-        anchor={{
-          className: "w-max min-w-full",
-          enabled: model.anchorEnabled,
-          group: names.groupAttribute,
-          item: names.rowAttribute,
-          leaving,
-          scroller: layout.scrollRef,
+        box={{
+          className: `min-w-0 scroll-pt-table-head overflow-auto rounded-lg border ${borderDefault}`,
+          "data-control": CONTROL.dataTable,
+          "data-testid": scrollTestId,
+          element: "div",
+          ref: layout.attachBox,
+          style: {
+            overflowAnchor: "none",
+            height: fitRows ? undefined : layout.boxHeight,
+            maxHeight: fitRows ? layout.boxHeight : undefined,
+          },
+          tabIndex: -1,
         }}
-        body={(lines) => (
+      >
+        <ViewportAnchor
+          className="w-max min-w-full"
+          enabled={model.anchorEnabled}
+          group={names.groupAttribute}
+          item={names.rowAttribute}
+          leaving={leaving}
+          scroller={layout.scrollRef}
+        >
           <table
             aria-label={label}
             aria-rowcount={headerGroups.length + displayRows.length}
@@ -587,37 +593,18 @@ export function DataTable<Row>({
               ))}
             </thead>
             <tbody {...ARM_ON_PRESS} onFocus={noteFocus} ref={body}>
-              {lines}
+              <WindowRows spacer="tr" window={virtualizer}>
+                {(index, measure) => {
+                  const entry = displayRows[index];
+                  if (entry === undefined) return null;
+                  return entry.row.getIsGrouped()
+                    ? renderGroup({ entry, index, measure })
+                    : renderRow({ index, measure, row: entry.row });
+                }}
+              </WindowRows>
             </tbody>
           </table>
-        )}
-        box={{
-          className: `min-w-0 scroll-pt-table-head overflow-auto rounded-lg border ${borderDefault}`,
-          "data-control": CONTROL.dataTable,
-          "data-testid": scrollTestId,
-          element: "div",
-          ref: layout.attachBox,
-          style: {
-            overflowAnchor: "none",
-            height: fitRows ? undefined : layout.boxHeight,
-            maxHeight: fitRows ? layout.boxHeight : undefined,
-          },
-          // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
-          // Chromium and WebKit do not: -1 takes that stop away, while the header's controls and
-          // the rows' still take the focus by Tab and are scrolled into view, and the table is the
-          // list's own stop where a hand-off needs one (`IssuesTable`'s `tableStop`).
-          tabIndex: -1,
-        }}
-        lines={(index, measure) => {
-          const entry = displayRows[index];
-          if (entry === undefined) return null;
-          return entry.row.getIsGrouped()
-            ? renderGroup({ entry, index, measure })
-            : renderRow({ index, measure, row: entry.row });
-        }}
-        spacer={(height) => <tr aria-hidden style={{ height }} />}
-        window={virtualizer}
-      >
+        </ViewportAnchor>
         {table.getFilteredRowModel().rows.length === 0 ? (
           <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
         ) : null}

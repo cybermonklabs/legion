@@ -207,16 +207,18 @@ function Deploys({
         renderGroup={({ entry: { row }, index, measure }) => (
           <ListGroupRow
             columns={model.table.getVisibleLeafColumns().length}
+            continued={false}
             expanded={row.getIsExpanded()}
             form="table"
-            heading={<em>{String(row.groupingValue)}</em>}
             index={index}
             label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${String(row.groupingValue)}`}
             measure={measure}
             onToggle={row.getToggleExpandedHandler()}
-            slot={groupSlot ?? <span>{row.getLeafRows().length} deploys</span>}
+            title={String(row.groupingValue)}
             width={300}
-          />
+          >
+            {groupSlot ?? <span>{row.getLeafRows().length} deploys</span>}
+          </ListGroupRow>
         )}
         renderRow={({ row, index, measure }) => (
           <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
@@ -709,7 +711,7 @@ test("a painted row is painted to its left edge, pinned cells included", async (
   expect(cells("d1")[0]).not.toHaveClass(...selectedCardBg.split(" "));
 });
 
-test("a group's heading is the caller's node, with the caller's slot beside it", async () => {
+test("a group's heading names the caller's title, with the caller's slot beside it", async () => {
   const user = userEvent.setup();
   draw(
     <Deploys
@@ -721,7 +723,7 @@ test("a group's heading is the caller's node, with the caller's slot beside it",
 
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const toggle = within(table).getByRole("button", { name: "Collapse eu" });
-  expect(toggle.querySelector("em")?.textContent).toBe("eu");
+  expect(toggle).toHaveTextContent("eu");
   const slot = within(table).getAllByRole("button", { name: "Roll back the group" })[0];
   expect(toggle.contains(slot as Node)).toBe(false);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);

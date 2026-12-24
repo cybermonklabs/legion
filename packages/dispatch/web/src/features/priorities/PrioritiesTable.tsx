@@ -10,7 +10,6 @@ import { ListGroupRow } from "../../components/list/ListFrame";
 import type { PagerOptions } from "../../components/Pager";
 import { useTableLayout } from "../../components/table-layout";
 import { useTableAddress } from "../../lib/page-address";
-import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
@@ -285,21 +284,15 @@ export function PrioritiesTable({
             return (
               <ListGroupRow
                 columns={visibleColumns}
+                continued={continued === true}
+                count={count}
                 expanded={row.getIsExpanded()}
                 form="table"
-                heading={
-                  <>
-                    {heading}
-                    {continued ? (
-                      <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
-                    ) : null}
-                    <span className={`font-normal ${textMutedOnSurfaceMuted}`}>{count}</span>
-                  </>
-                }
                 index={index}
                 label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
                 measure={measure}
                 onToggle={row.getToggleExpandedHandler()}
+                title={heading}
                 width={Math.max(180, boxWidth - 20)}
               />
             );
