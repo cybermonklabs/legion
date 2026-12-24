@@ -27,6 +27,7 @@ go_test(
         "metrics_test.go",
         "shares_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/accesslog/accesslog_test.tsv",
     embed = [":accesslog"],
     deps = [
         "//packages/envoy/internal/clock",
