@@ -43,7 +43,6 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-
 with_tools_test(
     name = "differential",
     size = "medium",
