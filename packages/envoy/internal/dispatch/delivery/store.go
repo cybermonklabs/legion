@@ -226,7 +226,7 @@ func PruneMergedPullRequestProgress(ctx context.Context, pool *store.Pool, keep 
 	return err
 }
 
-const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo`
+const PullRequestColumns = `repo, number, title, url, author, created_at, merged_at, first_commit_at, merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial, unfetchable_at, unfetchable_reason, updated_at, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys`
 
 func ScanPullRequest(row pgx.Row) (DeliveryPullRequest, error) {
 	return scanPullRequest(row)
@@ -240,7 +240,7 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 		&pr.FirstCommitAt, &pr.MergeCommitSHA, &pr.Additions, &pr.Deletions, &pr.Rework,
 		&pr.IssueKey, &pr.Sessions, &pr.Partial, &pr.UnfetchableAt, &pr.UnfetchableReason, &pr.UpdatedAt,
 		&inputs.TitleKeys, &inputs.CitedIssues, &inputs.BranchKeys, &inputs.CommitKeys,
-		&inputs.BodyTrailerKeys, &inputs.CommitTrailerKeys, &inputs.HeadRepo,
+		&inputs.BodyTrailerKeys, &inputs.CommitTrailerKeys, &inputs.HeadRepo, &inputs.TitleOnlyKeys,
 	}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return DeliveryPullRequest{}, err
@@ -262,11 +262,11 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 	if sessions == nil {
 		sessions = []string{}
 	}
-	var inputs [6][]string
+	var inputs [7][]string
 	var headRepo *string
 	if a := pr.Attribution; a != nil {
-		inputs = [6][]string{nonNil(a.TitleKeys), nonNil(a.CitedIssues), nonNil(a.BranchKeys), nonNil(a.CommitKeys),
-			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys)}
+		inputs = [7][]string{nonNil(a.TitleKeys), nonNil(a.CitedIssues), nonNil(a.BranchKeys), nonNil(a.CommitKeys),
+			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
 	_, err := q.Exec(ctx, `
@@ -275,9 +275,9 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale,
-			attribution_whole_read_at
+			attribution_title_only_keys, attribution_whole_read_at
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
 			case when $16::text[] is not null then clock_timestamp() end)
 		on conflict (repo, number) do update set
 			title = excluded.title,
@@ -300,6 +300,7 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			attribution_body_trailer_keys = coalesce(excluded.attribution_body_trailer_keys, delivery_pull_requests.attribution_body_trailer_keys),
 			attribution_commit_trailer_keys = coalesce(excluded.attribution_commit_trailer_keys, delivery_pull_requests.attribution_commit_trailer_keys),
 			attribution_head_repo = coalesce(excluded.attribution_head_repo, delivery_pull_requests.attribution_head_repo),
+			attribution_title_only_keys = coalesce(excluded.attribution_title_only_keys, delivery_pull_requests.attribution_title_only_keys),
 			attribution_inputs_stale = delivery_pull_requests.attribution_inputs_stale or excluded.attribution_inputs_stale,
 			attribution_gone_since = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_gone_since end,
 			attribution_retry_after = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_retry_after end,
@@ -312,7 +313,7 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 	`,
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale,
+		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6],
 	)
 	return err
 }
@@ -330,7 +331,7 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
 	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions,
-		" and not attribution_inputs_stale and attribution_whole_read_at is not null"); err != nil {
+		" and not attribution_inputs_stale and attribution_whole_read_at is not null and attribution_title_only_keys is not null"); err != nil {
 		return err
 	}
 	return backOffAttributionRead(ctx, pool, repo, number, listed)
@@ -355,12 +356,13 @@ func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 			attribution_commit_keys = $6, sessions = $7, attribution_checked_at = null,
 			attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
 			attribution_head_repo = coalesce($11, attribution_head_repo),
+			attribution_title_only_keys = $12,
 			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now(),
 			attribution_whole_read_at = greatest(clock_timestamp(), attribution_whole_read_at + interval '1 microsecond')
 		where repo = $1 and number = $2 and updated_at = $10`+also,
 		repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
 		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
-		inputs.HeadRepo)
+		inputs.HeadRepo, nonNil(inputs.TitleOnlyKeys))
 	return err
 }
 
@@ -446,7 +448,7 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 	`)
 }
 
-const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_inputs_stale or attribution_whole_read_at is null)`
+const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale or attribution_whole_read_at is null)`
 
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `

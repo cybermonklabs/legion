@@ -322,7 +322,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			name:   "the branch names an issue of another repository, so the walk goes on to the title's issue of this repository",
 			number: 304,
 			pull:   firstSourcePull{title: own + ": the work", branch: "legion/head-47", commits: []string{"the work"}},
-			want:   own, from: sourceTitleBody, readsCommits: true,
+			want:   own, from: sourceTitleBody,
 		},
 		{
 			name:   "the first sources' keys name no issue, so the walk goes on to the commit messages",
@@ -340,7 +340,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: own + ": the work", branch: "legion/head-9999",
 				commits: []string{"Keep the " + bystander + " rows"},
 			},
-			want: own, from: sourceTitleBody, readsCommits: true,
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "one source names an issue of another repository and then one of this repository, which wins",
@@ -349,7 +349,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 				title: other + ": the other repository's issue, and " + own + " (this one)", branch: "topic",
 				commits: []string{"Keep the " + bystander + " rows"},
 			},
-			want: own, from: sourceTitleBody, readsCommits: true,
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "no source names an issue",
@@ -413,10 +413,37 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 		{
-			name:   "the title mentions an unrelated issue of this repository, the body's trailer names the pull request's own",
+			name:   "the title names one issue of this repository, above the body's trailer",
 			number: 402,
 			pull:   firstSourcePull{title: "Follow " + bystander, body: "Dispatch: " + own, branch: "topic"},
+			want:   bystander, from: sourceTitleBody,
+		},
+		{
+			name:   "a title naming two issues does not displace the body's trailer",
+			number: 413,
+			pull:   firstSourcePull{title: "Follow " + bystander + " and " + own, body: "Dispatch: " + own, branch: "topic"},
 			want:   own, from: sourceTitleBody,
+		},
+		{
+			name:   "the title's single key names an issue of another repository, so the commit trailer decides",
+			number: 414,
+			pull: firstSourcePull{title: "Follow " + other, branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + own}},
+			want: own, from: sourceCommitMessage, readsCommits: true,
+		},
+		{
+			name:   "the title's single key names no issue, so the commit trailer decides",
+			number: 415,
+			pull: firstSourcePull{title: "Follow GDGT-9999", branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + own}},
+			want: own, from: sourceCommitMessage, readsCommits: true,
+		},
+		{
+			name:   "a key-shaped word does not make a title that names one issue ambiguous",
+			number: 416,
+			pull: firstSourcePull{title: "Handle UTF-16 (" + own + ")", branch: "topic",
+				commits: []string{"Do the work\n\nDispatch: " + bystander}},
+			want: own, from: sourceTitleBody,
 		},
 		{
 			name:   "body mentions and quoted evidence cannot outrank another repository's commit trailers",
@@ -629,7 +656,7 @@ func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	const number = 1911
-	pull := firstSourcePull{title: issues.own + ": the work", branch: "topic"}
+	pull := firstSourcePull{title: "Do the work", body: "Follows " + issues.own, branch: "topic"}
 	fake := newFakeGitHub(t)
 	reads := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -669,7 +696,7 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			issues := seedFirstSourceIssues(t, ctx, pool)
-			pull := firstSourcePull{title: issues.own + ": the work", branch: "topic"}
+			pull := firstSourcePull{title: "Do the work", body: "Follows " + issues.own, branch: "topic"}
 			fake := newFakeGitHub(t)
 			var reads func() int32
 			if tc.merged {
@@ -740,7 +767,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			number := tc.number
 			pull := firstSourcePull{
-				title: issues.bystander + ": the work", branch: "topic",
+				title: "Do the work", body: "Follows " + issues.bystander, branch: "topic",
 				commits: []string{"Do the work\n\nDispatch: " + issues.own},
 			}
 			fake := newFakeGitHub(t)
@@ -784,7 +811,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
 				State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
-				AttributionReason: issues.bystander + " mentioned in the title",
+				AttributionReason: issues.bystander + " mentioned in the body",
 				Title:             pull.title, URL: firstSourceURL(number), CheckedAt: &read,
 			}); err != nil {
 				t.Fatalf("store the row the rule before this one left: %v", err)
@@ -870,13 +897,14 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 // issue the first commit trailer of a held issue names, in commit order, so all four credit the
 // same issue: an older commit's trailer above a newer one's, an older trailer where the newer names
 // no held issue, the newer where no older one names an issue, and an older trailer above a title
-// that mentions a third issue. A read of the cut list would credit the newer trailer or nobody in
-// the first, second and fourth rows.
+// that mentions two other issues, which as a single key would decide before any history (rule 18).
+// A read of the cut list would credit the newer trailer or nobody in the first, second and fourth
+// rows.
 func TestEveryCallerTakesTheIssueOfTheWholeHistory(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
-	mentioned := seedGadgetsIssue(t, ctx, pool, 649)
+	mentioned, alsoMentioned := seedGadgetsIssue(t, ctx, pool, 649), seedGadgetsIssue(t, ctx, pool, 650)
 	older, newer := issues.bystander, issues.own
 	for _, row := range []struct {
 		name               string
@@ -887,7 +915,7 @@ func TestEveryCallerTakesTheIssueOfTheWholeHistory(t *testing.T) {
 		{name: "an older trailer and a newer one", number: 6110, olderKey: older, newerKey: newer, title: "feat: the work", want: older},
 		{name: "an older trailer alone of a held issue", number: 6120, olderKey: older, newerKey: "GDGT-9999", title: "feat: the work", want: older},
 		{name: "a newer trailer alone", number: 6130, newerKey: newer, title: "feat: the work", want: newer},
-		{name: "an older trailer, a newer one and a title that mentions a third", number: 6140, olderKey: older, newerKey: newer, title: mentioned + ": the work", want: older},
+		{name: "an older trailer, a newer one and a title that mentions two others", number: 6140, olderKey: older, newerKey: newer, title: mentioned + ", " + alsoMentioned + ": the work", want: older},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// serve serves the row's pull request as number, merged where the caller reads a

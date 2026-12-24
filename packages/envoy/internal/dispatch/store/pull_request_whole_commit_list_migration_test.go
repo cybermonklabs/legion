@@ -65,7 +65,7 @@ func TestTheWholeCommitListMigrationsLockOneTableEach(t *testing.T) {
 // TestThePullRequestWholeCommitListMigration: a complete head row of an at-risk source that is
 // open or merged reads incomplete after the three migrations, keeping its issue, its source and
 // its rule, and owes its issue's check states; a row of a safe source stays complete and, judged
-// by rule 16, reads rule 18, and judged by an older rule keeps it; a closed row stays as it was.
+// by rule 16 or 18, reads rule 20, and judged by an older rule keeps it; a closed row stays as it was.
 // After them, the release before's writes, which name no marker, leave an at-risk attribution
 // untrusted, and this build's writes, which write the marker, keep it. The delivery row's and the
 // commit-pulls row's markers go with a write of the release before. The stored commit keys never
@@ -94,7 +94,7 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 			('acme/widgets', 2, 'h2', 'main', 'merged', 'ACME-1', 'commit_message', now(), now(), 14, true),
 			('acme/widgets', 3, 'h3', 'main', 'open', null, 'none', now(), now(), 14, true),
 			('acme/widgets', 4, 'h4', 'main', 'open', 'ACME-3', 'branch', now(), now(), 16, true),
-			('acme/widgets', 5, 'h5', 'main', 'merged', 'ACME-3', 'external_link', now(), now(), 16, true),
+			('acme/widgets', 5, 'h5', 'main', 'merged', 'ACME-3', 'external_link', now(), now(), 18, true),
 			('acme/widgets', 6, 'h6', 'main', 'open', 'ACME-3', 'github_issue_link', now(), now(), 12, true),
 			('acme/widgets', 7, 'h7', 'main', 'closed', 'ACME-3', 'title_body', now(), now(), 14, true),
 			('acme/widgets', 8, 'h8', 'main', 'open', 'ACME-2', 'a_source_no_build_names', now(), now(), 14, true),
@@ -135,8 +135,8 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		{1, "an open row a title or body credited", head{rule: 14, issue: "ACME-1", source: "title_body"}},
 		{2, "a merged row a commit credited", head{rule: 14, issue: "ACME-1", source: "commit_message"}},
 		{3, "an open row that credits nobody", head{rule: 14, source: "none"}},
-		{4, "an open row its branch credited", head{complete: true, rule: 18, issue: "ACME-3", source: "branch"}},
-		{5, "a merged row a link credited", head{complete: true, rule: 18, issue: "ACME-3", source: "external_link"}},
+		{4, "an open row its branch credited", head{complete: true, rule: 20, issue: "ACME-3", source: "branch"}},
+		{5, "a merged row a link credited", head{complete: true, rule: 20, issue: "ACME-3", source: "external_link"}},
 		{6, "an open row a cited issue credited under rule 12", head{complete: true, rule: 12, issue: "ACME-3", source: "github_issue_link"}},
 		{7, "a closed row", head{complete: true, rule: 14, issue: "ACME-3", source: "title_body"}},
 		{8, "an open row of a source no build names", head{rule: 14, issue: "ACME-2", source: "a_source_no_build_names"}},
@@ -172,7 +172,7 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
 			head_before_sha, attribution_complete)
-		values ('acme/widgets', $1, $2, '', $3, 'open', $4, $5, '', '', now(), now(), 16, '', null, null, true)
+		values ('acme/widgets', $1, $2, '', $3, 'open', $4, $5, '', '', now(), now(), 18, '', null, null, true)
 		on conflict (repo, number) do update set
 			(head_sha, base_ref, state, issue_key, event_at, checked_at, attribution_rule, attribution_complete) =
 			(excluded.head_sha, excluded.base_ref, excluded.state, excluded.issue_key, excluded.event_at,
@@ -185,7 +185,7 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 			attribution_source, event_at, checked_at, attribution_rule, attribution_complete,
 			attribution_whole_read_at, attribution_commit_trailer_keys, attribution_commit_keys,
 			attribution_commit_keys_head, attribution_history_decided)
-		values ('acme/widgets', $1, $2, $3, 'open', $4, $5, now(), now(), 18, true, clock_timestamp(), $6, $7, $8, $9)
+		values ('acme/widgets', $1, $2, $3, 'open', $4, $5, now(), now(), 20, true, clock_timestamp(), $6, $7, $8, $9)
 		on conflict (repo, number) do update set
 			(head_sha, base_ref, issue_key, attribution_source, checked_at, attribution_rule, attribution_complete,
 				attribution_whole_read_at, attribution_commit_trailer_keys, attribution_commit_keys,
@@ -197,15 +197,15 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 				excluded.attribution_commit_keys_head, excluded.attribution_history_decided)`
 
 	exec("the release before writes a complete row of an at-risk source", releaseBeforeUpsert, 20, "h20", "main", "ACME-1", "title_body")
-	if got := read(20); got != (head{rule: 16, issue: "ACME-1", source: "title_body"}) {
-		t.Errorf("#20, the release before's complete write of a title credit, = %+v, want incomplete at rule 16, which this build's rule arm offers and the release before's does not", got)
+	if got := read(20); got != (head{rule: 18, issue: "ACME-1", source: "title_body"}) {
+		t.Errorf("#20, the release before's complete write of a title credit, = %+v, want incomplete at rule 18, which this build's rule arm offers and the release before's does not", got)
 	}
 	exec("the release before writes a complete row of a safe source", releaseBeforeUpsert, 21, "h21", "main", "ACME-1", "branch")
-	if got := read(21); got != (head{complete: true, rule: 16, issue: "ACME-1", source: "branch"}) {
+	if got := read(21); got != (head{complete: true, rule: 18, issue: "ACME-1", source: "branch"}) {
 		t.Errorf("#21, the release before's complete write of a branch credit, = %+v, want it complete: no history could change it", got)
 	}
 	exec("this build writes a complete row of an at-risk source", thisBuildsUpsert, 22, "h22", "main", "ACME-1", "title_body", nil, nil, nil, false)
-	if got := read(22); got != (head{complete: true, marked: true, rule: 18, issue: "ACME-1", source: "title_body"}) {
+	if got := read(22); got != (head{complete: true, marked: true, rule: 20, issue: "ACME-1", source: "title_body"}) {
 		t.Errorf("#22, this build's complete write of a title credit, = %+v, want it complete with its marker", got)
 	}
 	exec("the release before writes the same facts", releaseBeforeUpsert, 22, "h22", "main", "ACME-1", "title_body")
@@ -214,13 +214,13 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 	}
 	exec("the release before's walk moves the pull request", `
 		update pull_request_heads set issue_key = 'ACME-2', attribution_source = 'title_body' where repo = 'acme/widgets' and number = 22`)
-	if got := read(22); got != (head{rule: 16, issue: "ACME-2", source: "title_body"}) {
-		t.Errorf("#22 after the release before's walk moved it = %+v, want incomplete with no marker at rule 16, offered again", got)
+	if got := read(22); got != (head{rule: 18, issue: "ACME-2", source: "title_body"}) {
+		t.Errorf("#22 after the release before's walk moved it = %+v, want incomplete with no marker at rule 18, offered again", got)
 	}
 	exec("the release before stamps an unproven row", `
-		update pull_request_heads set checked_at = now(), attribution_rule = 16 where repo = 'acme/widgets' and number = 1`)
-	if got := read(1); got != (head{rule: 16, issue: "ACME-1", source: "title_body"}) {
-		t.Errorf("#1 after the release before's stamp = %+v, want it incomplete at rule 16, offered once more", got)
+		update pull_request_heads set checked_at = now(), attribution_rule = 18 where repo = 'acme/widgets' and number = 1`)
+	if got := read(1); got != (head{rule: 18, issue: "ACME-1", source: "title_body"}) {
+		t.Errorf("#1 after the release before's stamp = %+v, want it incomplete at rule 18, offered once more", got)
 	}
 
 	// The delivery row's marker: this build writes it with the inputs; a write of other inputs

@@ -9,7 +9,7 @@
 -- up file, with check_states_owe_head_update as 20261206090020 left it, and none of the trigger,
 -- its function, the check constraint or the added columns. Once the trigger is gone, it sets rule
 -- 13 on each incomplete row of an at-risk source, so the release before's reconcile, which offers
--- an open or merged row of a rule below 16 whether or not it is stamped read, offers each open or
+-- an open or merged row of a rule below 18 whether or not it is stamped read, offers each open or
 -- merged one again. It locks pull_request_heads alone, so it never holds one table's lock while it
 -- waits for another's, and a writer of the release before that runs beside it closes no lock
 -- cycle with it. It deletes the migration's version row last, so the next boot of a release that

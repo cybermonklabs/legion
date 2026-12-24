@@ -241,7 +241,7 @@ func TestAFetchTheReadsDeadlineInterruptedIsNotKept(t *testing.T) {
 	handler, database, served := standIn.process(t, nil, onTheClock(clock, 0))
 	stamps := standingResultsClock(served)
 	issue, commits, _ := cutShortIssue(t, handler, served, "MID")
-	standIn.fake.answers(openPullAt(97, issue))
+	standIn.fake.answers(func(_, sha string) string { return "[" + parityOpenPullTitled(97, sha, "Tidy the build") + "]" })
 	holds := newCutShortHolds(t)
 	standIn.fake.listsCommits(func(repo, number string) string {
 		holds.hold(t.Context(), number)

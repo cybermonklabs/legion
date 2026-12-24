@@ -506,7 +506,7 @@ func foldHistories() []foldHistory {
 		// A complete row of a source a history can change that holds no whole-read marker; the
 		// request's refresh of it, which GitHub refused, at minute 20. The writer's stamp is an
 		// update, which the whole-read trigger judges: the row ends incomplete at a rule of at most
-		// 16, stamped with the trigger's judgement and no read (pull_request_heads_whole_read), and
+		// 18, stamped with the trigger's judgement and no read (pull_request_heads_whole_read), and
 		// not refused; the read-only stamp must answer the row so.
 		{"a refused read's stamp of a complete row with no marker", []foldStep{
 			unmarked(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
@@ -701,7 +701,7 @@ func foldWriterStamp(t *testing.T, ctx context.Context, pool *store.Pool, tx pgx
 	ctx = WithReadID(ctx, foldStampRead)
 	now := *head.CheckedAt
 	read, stamp, err := NewAttributor().readPullRequestHead(ctx, noPageWaits{}, silentLog, pool, foldRefusingGitHub(t), nil, HeadAnswers{},
-		head.Repo, head.Number, now)
+		head.Repo, head.Number, now, false)
 	if !stamp || !errors.Is(read.refusal, ErrPullRequestNotFound) {
 		t.Fatalf("the writer's refresh of %s#%d read %+v, %t, %v; want GitHub's refusal to stamp", head.Repo, head.Number, read, stamp, err)
 	}

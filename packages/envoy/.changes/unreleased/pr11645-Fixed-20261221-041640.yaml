@@ -62,7 +62,7 @@ body: |-
   stores such a row complete with no mark is stored incomplete. The delivery reconcile retries
   these rows after transient failures, including merged parent pull requests through their forks.
   A refusal of the history, pull request or repository can end that retry without proving the credit.
-  A previous-release write at rule 16 is not selected again solely by that release's rule arm.
+  A previous-release write at rule 18 is not selected again solely by that release's rule arm.
   Unread-row recovery and hourly open-parent reads still run during a rolling deploy or a rollback
   without the down files. Migration `20261223225504` records the read that left an incomplete row
   or last stamped it, with that read's error and time. An older build's write can clear that record.

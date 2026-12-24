@@ -29,7 +29,7 @@ import (
 // its own text, frozen, as that release sends it while both builds serve one database.
 const (
 	// releaseBeforeUpsertHead is its upsertHeadQuery, the parameters as UpsertPullRequestHead
-	// binds them there, $14 its AttributionRuleVersion, 16, and $19 the row's read_via.
+	// binds them there, $14 its AttributionRuleVersion, 18, and $19 the row's read_via.
 	releaseBeforeUpsertHead = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
@@ -132,12 +132,12 @@ const (
 		where delivery_pull_requests.partial or not excluded.partial
 	`
 	// releaseBeforeStamp is its MarkPullRequestHeadChecked's statement, $4 its
-	// AttributionRuleVersion, 16.
+	// AttributionRuleVersion, 18.
 	releaseBeforeStamp = `
 	update pull_request_heads set checked_at = $3, attribution_rule = $4
 	where repo = $1 and number = $2`
 	// releaseBeforeRule is its AttributionRuleVersion.
-	releaseBeforeRule = 16
+	releaseBeforeRule = 18
 	// releaseBeforeRuleArm is the select of its ListStalePullRequestHeads that offers the rows an
 	// older rule judged, $1 its AttributionRuleVersion and $2 the room its pass leaves.
 	releaseBeforeRuleArm = `
@@ -234,10 +234,10 @@ func writeHeadAsTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.
 
 // TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted: each writer of an attribution, in the
 // release before's SQL form, which names no marker, leaves the row as follows. A complete row of
-// an at-risk source reads incomplete at the release before's own rule, 16, which this build's
+// an at-risk source reads incomplete at the release before's own rule, 18, which this build's
 // reconcile offers; one of a safe source stays complete; an upsert that changes no attribution fact
 // keeps a proven row's marker; the walk's move takes it away; the delivery row's copies of the
-// inputs go unread; a stamp at rule 16 is offered once more; and its record of an answered read is
+// inputs go unread; a stamp at rule 18 is offered once more; and its record of an answered read is
 // no answer (AnsweredCommitPulls), nor a moment this build's record of the pair keeps
 // (RecordCommitPullAnswered).
 func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
@@ -951,9 +951,9 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 // an at-risk source and no marker, complete before it or not, a merged parent row read and stamped
 // before it among them, is listed by ListStalePullRequestHeads, by its unread arm or its rule arm,
 // over as many passes as RejudgedHeadsPerPass takes, and each pass's head refresh reads each listed
-// row. The rule arm offers the incomplete rows first; it offers no row of a safe source that rule 16
-// judged, and no closed row. GitHub answers each pull request of acme/widgets not found, so the
-// refresh stamps it read; it answers the parent's pull request only to the fork's installation
+// row. The rule arm offers the incomplete rows first; it offers no row of a safe source that rule
+// 16 or 18 judged, and no closed row. GitHub answers each pull request of acme/widgets not found,
+// so the refresh stamps it read; it answers the parent's pull request only to the fork's installation
 // token, and with its whole history, so the refresh proves the parent row and keeps its read_via.
 func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	t.Parallel()
@@ -983,7 +983,7 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 		{"open", "title_body", true, false, 14, 5, true},
 		{"merged", "commit_message", false, false, 14, 5, true},
 		{"open", "branch", true, true, 16, 5, false},
-		{"merged", "external_link", true, true, 16, 5, false},
+		{"merged", "external_link", true, true, 18, 5, false},
 		{"closed", "title_body", true, true, 14, 5, false},
 	} {
 		for range rows.count {

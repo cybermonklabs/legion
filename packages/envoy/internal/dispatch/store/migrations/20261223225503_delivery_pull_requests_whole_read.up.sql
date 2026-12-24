@@ -9,7 +9,7 @@
 --
 -- The release before this one keeps writing during the roll and names no marker, so a trigger
 -- keeps it: delivery_pull_requests_whole_read clears the delivery row's marker on an update that
--- changes any of the seven input columns and leaves the marker as it was, and
+-- changes any of the eight input columns and leaves the marker as it was, and
 -- delivery_pull_requests_changed ignores the marker. delivery_pull_requests_attribution_unread
 -- takes a row with no marker, so the backfill reads again every stored row that is not partial and
 -- not unfetchable; the release before's condition implies the new predicate, so every row it wants
@@ -31,11 +31,11 @@ begin
   if new.attribution_whole_read_at is not distinct from old.attribution_whole_read_at
      and (new.attribution_title_keys, new.attribution_cited_issues, new.attribution_branch_keys,
           new.attribution_commit_keys, new.attribution_body_trailer_keys, new.attribution_commit_trailer_keys,
-          new.attribution_head_repo)
+          new.attribution_head_repo, new.attribution_title_only_keys)
          is distinct from
          (old.attribution_title_keys, old.attribution_cited_issues, old.attribution_branch_keys,
           old.attribution_commit_keys, old.attribution_body_trailer_keys, old.attribution_commit_trailer_keys,
-          old.attribution_head_repo)
+          old.attribution_head_repo, old.attribution_title_only_keys)
   then
     new.attribution_whole_read_at := null;
   end if;
@@ -69,5 +69,5 @@ drop index delivery_pull_requests_attribution_unread;
 -- squawk-ignore require-concurrent-index-creation
 create index delivery_pull_requests_attribution_unread on delivery_pull_requests (merged_at desc)
   where (attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null
-    or attribution_inputs_stale or attribution_whole_read_at is null)
+    or attribution_title_only_keys is null or attribution_inputs_stale or attribution_whole_read_at is null)
     and not partial and unfetchable_at is null;

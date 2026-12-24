@@ -27,18 +27,19 @@
 -- build names is never trusted) is unproven unless it is complete and holds the marker. The
 -- one-time update makes every open or merged complete row of such a source incomplete, and
 -- check_states_owe_head_update, redefined below to watch attribution_complete too, owes each
--- credited issue's check states. It sets rule 18 on the open and merged rows of the safe sources
--- that rule 16 judged, since no history decides them; a row an older rule judged keeps its rule,
--- since rule 16 can change the credit of a branch that names another repository's issue.
+-- credited issue's check states. It sets rule 20 on the open and merged rows of the safe sources
+-- that rule 16 or 18 judged, since no history and no title decides them; a row an older rule judged
+-- keeps its rule, since rule 16 can change the credit of a branch that names another repository's
+-- issue.
 --
 -- pull_request_heads_whole_read, before insert or update, sorts after
 -- pull_request_heads_unread_write. An update that leaves the marker as it was while it changes the
 -- head, the base branch, the issue, the source or the completeness clears the marker, and one that
 -- changes the head or the base also clears the three key columns and attribution_history_decided.
--- A complete row with no marker and an at-risk source becomes incomplete, its rule capped at 16,
+-- A complete row with no marker and an at-risk source becomes incomplete, its rule capped at 18,
 -- the release before's own: that release's reconcile offers a read row again only below its rule,
 -- so it never reads such a row and writes it back unmarked for the trigger to judge again, and this
--- build's offers each row below 18.
+-- build's offers each row below 20.
 -- The row an upsert proposes for a key already stored is left as proposed: the conflict arm reads
 -- it as excluded and writes the stored row as an update, which the trigger judges then. The check
 -- constraint holds the key columns null together, the keys' head the row's head, and a history
@@ -55,12 +56,12 @@
 --
 -- A boot that applies this migration and keeps failing 20261223225503 leaves the rows the one-time
 -- update made incomplete with their read time, and the release before's reconcile offers a read
--- row again only below its rule, 16: those at rule 16 are read again only once 20261223225503
+-- row again only below its rule, 18: those at rule 18 are read again only once 20261223225503
 -- applies and its index has the backfill read every stored row.
 --
 -- An image rollback leaves the columns, the trigger and the constraint: a complete write of an
 -- at-risk attribution by the release before, which names no marker, is stored incomplete at a
--- rule of at most 16, unless the row holds a marker and the write leaves its head, base branch,
+-- rule of at most 18, unless the row holds a marker and the write leaves its head, base branch,
 -- issue, source and completeness as they were, which keeps the marker and the credit. The
 -- .down.sql restores the schema before this migration and sets rule 13 on each incomplete row of
 -- an at-risk source, so the release before's reconcile offers the open and merged ones again; an
@@ -101,7 +102,7 @@ begin
           or not exists (select from pull_request_heads stored where stored.repo = new.repo and stored.number = new.number))
   then
     new.attribution_complete := false;
-    new.attribution_rule := least(new.attribution_rule, 16);
+    new.attribution_rule := least(new.attribution_rule, 18);
   end if;
   return new;
 end $$;
@@ -119,6 +120,6 @@ update pull_request_heads set attribution_complete = false
 where attribution_complete and state in ('open', 'merged')
   and attribution_source not in ('branch', 'external_link', 'github_issue_link');
 
-update pull_request_heads set attribution_rule = 18
-where attribution_rule = 16 and state in ('open', 'merged')
+update pull_request_heads set attribution_rule = 20
+where attribution_rule in (16, 18) and state in ('open', 'merged')
   and attribution_source in ('branch', 'external_link', 'github_issue_link');

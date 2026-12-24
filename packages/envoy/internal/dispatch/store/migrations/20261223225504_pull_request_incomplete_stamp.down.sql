@@ -35,7 +35,7 @@ begin
           or not exists (select from pull_request_heads stored where stored.repo = new.repo and stored.number = new.number))
   then
     new.attribution_complete := false;
-    new.attribution_rule := least(new.attribution_rule, 16);
+    new.attribution_rule := least(new.attribution_rule, 18);
   end if;
   return new;
 end ';
