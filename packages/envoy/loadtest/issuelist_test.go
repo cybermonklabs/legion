@@ -812,8 +812,9 @@ var v2TenfoldCountChecks = []string{"check:private-projects", "check:token-reade
 // private one, no rule for the reader who sees every project (the listed forms and, as person-0,
 // who owns every project, the pinned forms), the projects person-10 owns or is listed on for the
 // restricted reader, and those person-11 owns or is listed on for the walk reader; and each form
-// of the project's route held to its project, the largest for every reader but the restricted
-// reader, who reads its one project, which no form of GET /api/v2/issues is.
+// of the project's route, and project= on GET /api/v2/issues (v2-in-project), held to its project,
+// the largest for every reader but the restricted reader, who reads its one project, which no other
+// form of GET /api/v2/issues is.
 func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 	const (
 		outsideRule    = "select p.key from projects p where p.visibility = 'public'"
@@ -869,7 +870,7 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 		switch {
 		case strings.HasPrefix(s.name, "v2-project-") && restricted:
 			want = readersProject
-		case strings.HasPrefix(s.name, "v2-project-"):
+		case strings.HasPrefix(s.name, "v2-project-"), s.name == "v2-in-project":
 			want = bigProject
 		}
 		for _, held := range []string{bigProject, readersProject} {
