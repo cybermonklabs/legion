@@ -168,7 +168,7 @@ func driveWritesOf(statement string) ([]string, bool) {
 
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "session_owners", "text_trees", "route_roster", "event_horizon", "search_records":
+	case "dpop_proofs", "session_owners", "text_trees", "artifact_version_task_starts", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)

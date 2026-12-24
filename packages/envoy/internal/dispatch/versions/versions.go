@@ -291,8 +291,9 @@ func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 }
 
 const DeleteVersionsOf = `
-	with gone as (delete from artifact_versions where artifact_id = $1 returning id)
-	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
+	with gone as (delete from artifact_versions where artifact_id = $1 returning id),
+	forms as (delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id)
+	delete from public.artifact_version_task_starts task_starts using gone where task_starts.version_id = gone.id`
 
 type Stored struct {
 	Number          int

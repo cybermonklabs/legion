@@ -469,7 +469,7 @@ func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifac
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
 		return dispatch.Approval{}, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, artifactID, operation)
+		s.refuseDispatchRead(w, r, artifactID, operation, err)
 		return dispatch.Approval{}, false
 	}
 	return approval, true

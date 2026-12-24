@@ -1005,7 +1005,9 @@ func (c *HTTPClient) versionBlocks(ctx context.Context, artifactID string, versi
 }
 
 func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
-	blocks, err := c.versionBlocks(ctx, artifactID, version, "blocks=true&task-identities=true")
+	local := *c
+	local.timeout = planReadTimeout
+	blocks, err := local.versionBlocks(ctx, artifactID, version, "blocks=true&task-identities=true")
 	if err != nil {
 		return DocumentVersion{}, err
 	}

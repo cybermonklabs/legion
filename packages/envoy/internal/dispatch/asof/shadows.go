@@ -376,6 +376,9 @@ var CutReadTables = map[string]string{
 	"artifact_version_forms": "Only the form rows of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
 		"a version's form row is written in the statement that writes the version, and a later write that turns a version into a delta " +
 		"changes no version's text.",
+	"artifact_version_task_starts": "Only the task run starts of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
+		"a version's starts read only that version's text and the texts of the versions below it, which no later write changes, " +
+		"and a read at a cut stores none (docs.AddVersionTaskIdentities).",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
