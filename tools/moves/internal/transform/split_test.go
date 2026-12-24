@@ -320,6 +320,52 @@ func TestJoinNamesAStartForEachRun(t *testing.T) {
 	}
 }
 
+func TestSplitRunsTheGoRunCommandWithoutPrograms(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "go.log")
+	wrapper := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$(basename \"$PWD\")\" \"$*\" \"$(ls | tr '\\n' ' ')\" >> '" + log + "'\nexec '" + realGo + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(wrapper, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
+	tree, m := splittest.WithRegistry(t, r, tree, splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs/guide", "^entry "))
+	split, err := transform.Apply(ctx, r, tree, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transform.Rejoin(ctx, r, split, m); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"splitter": "run split.go docs/guide.md docs/guide ^entry |join.go manifest.json split.go ",
+		"joiner":   "run join.go ^@entry (.+)$ docs/guide.md|join.go manifest.json split.go ",
+	}
+	ran := map[string]bool{}
+	for line := range strings.Lines(string(raw)) {
+		dir, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "|")
+		parts := strings.SplitN(dir, "-", 4)
+		if len(parts) != 4 || parts[0] != "legion" || parts[1] != "carry" || want[parts[2]] != rest {
+			t.Fatalf("go ran as %q; want, in a scratch copy of the registry directory, legion-carry-<role>-*, one of %q", line, want)
+		}
+		ran[parts[2]] = true
+	}
+	if !ran["splitter"] || !ran["joiner"] {
+		t.Fatalf("go ran %q; want the map's splitter and its joiner, each as its go run command", raw)
+	}
+}
+
 func TestSplitRunsPrebuiltPrograms(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
