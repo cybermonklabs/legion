@@ -37,6 +37,8 @@ func Step(s State, e Event) (State, []Effect) {
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventSignOff:
+		return signOff(s, e.At, e.SignOffTask)
 	}
 	return s, nil
 }
@@ -159,9 +161,18 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
-	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
-	if code != "" {
-		return st.refuse(409, code, words)
+	endedHere := current && !lateReview && entry.Ended
+	var lateFailed []string
+	if !current || lateReview || endedHere {
+		lateFailed = lateFailureOfMain(s, t, row, entry, r)
+	}
+	var kept []Attestation
+	if len(lateFailed) == 0 {
+		var code, words string
+		kept, code, words = attestationOf(s, t, row, entry, r, current, lateReview)
+		if code != "" {
+			return st.refuse(409, code, words)
+		}
 	}
 	word, writer := handoffOf(reported)
 	takes := word != "" && writer == r.Role
@@ -177,12 +188,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Reviews = reviewHistory(s, t, row)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
+	if len(lateFailed) != 0 {
+		row.Verdict = VerdictFail
+	}
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
+	row.MainFailureRecorded, row.MainFailureNoRun = false, false
+	row.MainFailureEntry, row.MainFailureAttempt = 0, 0
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
-	deferred := current && technicalReadOwed(s, t, row)
+	deferred := current && len(lateFailed) == 0 && technicalReadOwed(s, t, row)
 	if deferred {
 		row.Decision.Deferred = deferredStuck(s.PullRequest, row)
 	}
@@ -191,19 +207,20 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	st.closeOwed(func(o Owed) bool {
 		return o.Task == entry.Task && o.Place == entry.Place && o.Role == r.Role && o.Entry == entry.Entry
 	}, core.Advanced)
-	if current && s.Attests {
+	if len(lateFailed) != 0 {
+		st.recordDefectsOnMain(t, row, lateFailed)
+	} else if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
-	if !current {
+	if !current || endedHere && len(lateFailed) != 0 {
 		if r.Role == Merger && stands == Verifying && s.MergerOwed {
 			st.s.MergerOwed = false
 			st.mergerCompleted(r, entry)
 		}
-		if row.Record != "" {
-			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
-				Entry: entry.Entry, Record: row.Record}})
+		st.reportEndedStep(entry, row)
+		if len(lateFailed) == 0 {
+			st.settleAttestations()
 		}
-		st.settleAttestations()
 		return st.s, st.effects
 	}
 	if !takes {
@@ -214,12 +231,16 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
-		if row.Record != "" {
-			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
-				Entry: entry.Entry, Record: row.Record}})
-		}
+		st.reportEndedStep(entry, row)
 		st.settleAttestations()
 		return st.s, st.effects
+	}
+	for i := range st.s.Rows {
+		prior := &st.s.Rows[i]
+		if prior.Task == t.ID && prior.Place < t.At && prior.MainFailureRecorded {
+			prior.MainFailureRecorded, prior.MainFailureNoRun = false, false
+			prior.MainFailureEntry, prior.MainFailureAttempt = 0, 0
+		}
 	}
 	ended, worked := endingOf(s, t, stands, row, entry)
 	pr := s.PullRequest
@@ -241,10 +262,21 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			if st.recordMergedDefects(t, row) {
+				st.goesOnFailed(ti, carried, ended, worked)
+			} else {
+				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			}
 		}
 	case Reviewing:
-		st.settleRound(ti, row, before, at, carried, ended, worked)
+		switch {
+		case st.recordMergedDefects(t, row):
+			st.goesOnFailed(ti, carried, ended, worked)
+		case onMain(t) && len(namedFailed(st.s, t, row)) > 0:
+			st.returnWork(ti, 0, carried, "", ended, worked)
+		default:
+			st.settleRound(ti, row, before, at, carried, ended, worked)
+		}
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
@@ -255,6 +287,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	st.settleAttestations()
 	return st.s, st.effects
+}
+
+func (st *stepping) reportEndedStep(entry Run, row Row) {
+	if row.Record != "" {
+		st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: row.Role, Claim: row.Claim,
+			Entry: entry.Entry, Record: row.Record}})
+	}
 }
 
 func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRecord) {
@@ -295,6 +334,11 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
+func (st *stepping) goesOnFailed(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	worked.Result = ResultFailed
+	st.moveOn(ti, carried, ended, worked)
+}
+
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {
@@ -305,6 +349,12 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
+	if onMain(t) {
+		row := rowAt(st.s.Rows, t.ID, t.At, worked.Role)
+		st.recordNamedMergedDefects(t, row, []string{t.ID})
+		st.goesOnFailed(ti, carried, ended, worked)
+		return
+	}
 	target := returnPlace(t, returnTo)
 	if target == 0 {
 		return
@@ -336,6 +386,17 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 
 func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
+	if step := t.Line[t.At-1]; step.Phase == Accepting {
+		cloned := false
+		for i, row := range st.s.Rows {
+			if row.Task == t.ID && row.Place == t.At && row.Role == step.Role && row.Completed != 0 {
+				if !cloned {
+					st.s.Rows, cloned = slices.Clone(st.s.Rows), true
+				}
+				st.s.Rows[i].Completed = 0
+			}
+		}
+	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return
@@ -378,10 +439,6 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
 		st.takeMerge(t, step, claim, ended)
-		return
-	}
-	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
-		st.tellEnded(ended)
 		return
 	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1

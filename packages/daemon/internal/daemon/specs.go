@@ -43,7 +43,6 @@ type specs struct {
 	secrets                 map[string]string
 	prompts                 *prompts.Composer
 	gitBase                 string
-	rolePromptFiles         map[claim.Role]config.RolePromptFile
 	models                  []string
 	planRole                planRoleReader
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
@@ -93,7 +92,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec, err = s.workerSpawnSpec(ctx, c)
 	}
 	if err != nil {
-		return runtime.SpawnSpec{}, err
+		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
@@ -583,8 +582,6 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 			compose := s.prompts.Compose
 			if mode == prompts.Replace {
 				compose = s.prompts.WorkingWithLegion
-			} else if _, configured := s.rolePromptFiles[c.Role]; configured {
-				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 			}
 			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err
