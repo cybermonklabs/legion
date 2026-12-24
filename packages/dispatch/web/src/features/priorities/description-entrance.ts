@@ -277,7 +277,7 @@ export function useDescriptionEntrance(): DescriptionEntrance {
         take(
           task !== null
             ? { task: [...currentTarget.querySelectorAll(TASK_BOX)].indexOf(task) }
-            : (selectedIn(currentTarget) ?? {
+            : ((nativeEvent.detail > 1 ? selectedIn(currentTarget) : undefined) ?? {
                 caret: { left: clientX - origin.left, top: clientY - origin.top },
               })
         );
