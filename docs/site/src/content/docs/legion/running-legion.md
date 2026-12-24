@@ -191,7 +191,8 @@ removal reports, or leaves the merge to the pull request's `closed` event where 
 For an issue in `merging`, or held from it but not for its children, a push to its base and the
 daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
-A cancelled run of a [watched workflow](#legionyaml) also triggers one read of the workflow's newest runs on its branch.
+A cancelled run of a [watched workflow](#legionyaml) triggers a read of the workflow's newest runs on its branch.
+The daemon reads them once more if the first read succeeds but finds no replacement.
 Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
 The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
 A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit.
@@ -206,9 +207,9 @@ for the checks the base requires and whether it requires a current branch, since
 whether the conflict needs a merge forward now. It reads no check run and no
 commit status: whether CI is red at a head reaches the daemon as Envoy's settled observation of
 that head's check runs and commit statuses, which is also where it reads whether a required check
-is green on a conflicting head. Dispatch's CI reconcile reads the
-commit statuses of each open head from GitHub where the Envoy App's token holds the Commit statuses
-permission, and the settlement names each one with its state.
+is green on a conflicting head. The listener records each `success`, `failure` or `error`
+commit status that the webhook of its own App delivers (`ENVOY_MERGE_WINDOW_APP_ID`), and the
+settlement names each one it holds with its state.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
 The daemon's GitHub consumer also hears the messages of cipher's GitHub Event Streams subscriber,
@@ -261,23 +262,8 @@ webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  A merge into another Legion issue's branch closes nothing and tells the architect above a
-  child, or the root's own architect, `pr-merged-into-base`. Such a branch is a non-default
-  branch that the daemon records as the head of another Legion issue's pull request in the same
-  project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
-  task's branch of it, or the join branch of either), whether or not that issue has a pull
-  request yet, and whether or not this daemon's project holds that issue. A merge into any join
-  branch closes nothing and moves no phase in the same way, the issue's own join branch
-  (`legion/<KEY>.join`, or a task's branch of it with `.join`) among them, since its change is not
-  on the issue's base. A change merged into a join branch, directly or through another base, does
-  not reach its task's branch on its own: nothing Legion records merges the join into that branch
-  again unless the task's join row runs again (a retry, a repair or a later join). Legion opens no
-  production check, records no wait and closes no other task's pull request for this path,
-  including when such a run carries the change on. A merge into the join branch made of the pull
-  request's own head is different: the head still holds the change, so a production check waits
-  for a later merge of that head. The notice names the pull request that merged into the join
-  branch. A merge into
-  any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
+  The merge of the task's own pull request does not depend on its destination branch. It moves
+  an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
   `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
@@ -288,17 +274,10 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges, into a branch that is neither another
-  issue's branch nor a join branch, closes each other task's open pull request, with the comment
-  `Merged in #<n>.`. Its merge into another issue's branch closes them, with the same comment,
-  once a later merge carries it to a branch that is neither another issue's branch nor a join
-  branch (the base's merge into the default branch), whether the issue is done by then or not; a
-  path through any join branch closes none. A
-  close of such a pull request after that merge, or after the merge that carried it on, tells the
-  architect nothing and reads no branch, since the work it holds merged.
+  The merge of the pull request of the task that merges closes each other task's open pull
+  request with the comment `Merged in #<n>.`. A close of such a pull request after that merge tells
+  the architect nothing and reads no branch: the work it holds merged.
   The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
-  The daemon records whether the base is another issue's branch when it records the merge, so
-  a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
   confirm follow a head GitHub shows open but the record does not hold.
   They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest
@@ -722,12 +701,13 @@ for the accounts the profile its command names lists, each an account of the sec
 private key, as the PEM GitHub gives or its base64, is `DISPATCH_APP_PEM_B64`. The implement App
 writes `legion-verdict`: its id, from `<out>/implement.json`, is the listener's
 `ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to it so the listener and
-Dispatch's CI reconcile pass accept `tester` and `architect` check runs from the same App.
-Both exclude `legion-verdict` runs from every App and leave the verdict App's own check suites
-out of the CI record. While either setting is unset, its program reads the former name,
-`ENVOY_REVIEWER_APP_ID` or `DISPATCH_REVIEWER_APP_ID`, in its place. Whatever those settings hold,
-both programs record only the check suites whose App can hold a head: GitHub Actions' (App 15368)
-or a suite that names no App, by the suite's own `app.id`. Any other App's suite, the Envoy App's
+Dispatch's merge window accept `tester` and `architect` check runs from the same App.
+Both leave out `legion-verdict` runs from every App, and the listener leaves the verdict App's
+own check suites out of the CI record. While `ENVOY_VERDICT_APP_ID` is unset, the listener reads
+the former name, `ENVOY_REVIEWER_APP_ID`, in its place; Dispatch reads no former name and warns
+where `DISPATCH_REVIEWER_APP_ID` is set. Whatever those settings hold, the listener records only
+the check suites whose App can hold a head: GitHub Actions' (App 15368) or a suite that names no
+App, by the suite's own `app.id`. Any other App's suite, the Envoy App's
 own among them, is left out. Other check runs are recorded from every App. Store the private keys where
 `github_apps.<role>` and
 Dispatch read them, delete the files, then install every App from
@@ -1198,10 +1178,13 @@ What each part is for:
   run that ends after a successful run of the workflow.
   The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
   opens a new alert.
-  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
-  the entry names, started before it ended: that newer run's own end decides. The daemon reads the
-  workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
-  alerts anyway, naming the read it did not make.
+  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event the entry names, started before it ended.
+  The daemon decides whether to alert on the newer run when that run ends.
+  The daemon reads the workflow's newest runs from GitHub as the implement App.
+  GitHub can list the newer run after it reports the cancellation.
+  If the first read succeeds but finds no replacement, the daemon waits eight seconds and reads the list once more.
+  Both reads and the wait share a 20-second limit.
+  If the daemon cannot finish checking for a replacement, it still alerts and includes the reason.
   An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
   it gives the run up the controller is told, as for any message it gives up
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
@@ -1409,8 +1392,9 @@ What each part is for:
 - **`runtime.tmux.pane_user`** (optional, tmux only) names the Unix user every pane runs as,
   instead of the daemon's own.
   Without it a pane can read every key the daemon reads — the database URL, the database
-  password file, the daemon's NATS credential and the operator token — and the daemon logs one
-  warning at every boot saying so.
+  password file, the daemon's NATS credential, the operator token and, under
+  `dispatch_token_broker`, the machine identity's token file, which trades for the daemon's own
+  Dispatch session — and the daemon logs one warning at every boot saying so.
   With it, the daemon runs each pane, and each act on a pane's own state, through a sudo rule you
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
@@ -1520,9 +1504,7 @@ What each part is for:
 - Workflow limits, all optional: `linger_hours` (72), `production_check_hours` (336: how long an
   issue's production check runs, counted from its open, before its last look, 14 days by default,
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
-  pass, as [the close](/legion/legion/concepts/#the-close) says), `pod_update_grace_minutes` (30: how many minutes after it opens a pod's
-  update round ends and the pod is replaced, whatever the roles answered and unless the operator's or the controller's
-  suspension holds the round, decimals allowed),
+  pass, as [the close](/legion/legion/concepts/#the-close) says),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `stalled_tree_notice_hours` (6: how long a tree the daemon runs
@@ -1554,6 +1536,11 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+
+- **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
+  waits for its roles; decimals are allowed.
+  A suspension that holds, or a repository cache that is not ready, can keep the pod past that
+  bound.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
@@ -1562,15 +1549,12 @@ What each part is for:
   write holds the barrier exclusive under either value, so `tree` behaves as `serial`. Once it
   does, `serial` is the way back from `tree` without a rollback of the image: set it and restart
   the daemon.
-- **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
+- **`worker_wakes_per_minute`** (0) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
-  already runs. Each wake has its session read its whole context again, which the provider charges
-  as uncached input: a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
-  1,327,888. Without the pacing, a restart or a plugin wave puts all of that on one minute, and an
-  Anthropic organization refuses the calls over its per-minute uncached-input cap. The rate is a
-  ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
-  interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
-  the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
+  already runs. Pacing is off unless you set a positive rate. The rate is per daemon and is a
+  ceiling, not the rate a wave keeps: each wake waits its turn, then waits a random part of an
+  interval. A long wave sustains about two thirds of the configured rate.
+  Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
   every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
@@ -1635,16 +1619,7 @@ What each part is for:
   It names `letOutAt` but no `joinedAt`, since its notice records no join.
   The line is a warning with `lateForMessage` for a message wake let out more than 45 minutes after the message that marked it.
 
-  The arithmetic behind the defaults: 8
-  a minute with a burst of 1 holds any
-  minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
-  organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.
-  They also leave room beside the pod-update round rate: one round opening a minute costs up to
-  about 3.4M, which with 5.2M of wakes and a median minute of about 0.55M is about 9.2M over two
-  organizations. The rate is per daemon, so divide it when your contexts grow, and when two
-  deployments run against one Anthropic organization. A rate of 0 turns the pacing off: nothing is
-  paced then and no bound of this kind holds, which is what the repository's live proofs under
-  `scripts/e2e` set. A rate below 0, a burst below 1 and a value that is not a whole number are
+  A rate below 0, a burst below 1 and a value that is not a whole number are
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
@@ -1895,15 +1870,18 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   `legion config check` and `legion probe-image` refuse the file, with:
 
   ```text
-  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
   ```
 
   Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
   pod identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
   identity for one of its own session, and a launch into a pod that carries that identity carries
   no Dispatch token. A tmux daemon needs the setting beside `dispatch_token_file`, never
-  `dispatch_token_file` alone: the file stays the bearer every pane presents, while the daemon's
-  own calls present its traded token
+  `dispatch_token_file` alone. The daemon's own calls present its traded token. Each Oh My Pi
+  pane trades for a token of its own session, with a key the daemon makes for it and registers at
+  the secrets broker before the pane opens, so list the box's machine identity in the broker's
+  `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
+  Claude Code pane presents the file's bearer
   ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of

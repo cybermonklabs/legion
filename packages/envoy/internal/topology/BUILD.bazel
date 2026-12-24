@@ -5,18 +5,15 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 _DRIFT_CASES = [
     "TestApplyUpdatesTowardTheDeclaredValues",
     "TestCheckNamesEachDifferenceAndSendsNoWrite",
+    "TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares",
 ]
 
 _SECOND_PART_CASES = [
-    "TestAFullRevisionsStreamRefusesARevisionAndKeepsTheStoredOnes",
-    "TestARevisionPublishedBeforeDispatchReadsIsKept",
-    "TestAnAcknowledgedRevisionLeavesTheStream",
+    "TestAConsumerUpdateDoesNotRecreateALostDurable",
     "TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable",
     "TestApplyUnderTheTopologyGrantAloneSucceeds",
     "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
-    "TestFreshConsumerUpdateDoesNotRecreateALostDurable",
-    "TestNoServingGrantReadsTheRevisionsStream",
-    "TestTheFreshModeChecksAnExistingFixedNameDurable",
+    "TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace",
 ]
 
 _PARALLEL = "-test.parallel=8"
@@ -82,7 +79,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:android": [
@@ -90,7 +86,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:darwin": [
@@ -98,7 +93,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:dragonfly": [
@@ -106,7 +100,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:freebsd": [
@@ -114,7 +107,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:illumos": [
@@ -122,7 +114,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:ios": [
@@ -130,7 +121,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:linux": [
@@ -138,7 +128,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:netbsd": [
@@ -146,7 +135,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:openbsd": [
@@ -154,7 +142,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "@rules_go//go/platform:solaris": [
@@ -162,7 +149,6 @@ go_test(
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/testcheckout",
-            "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],

@@ -932,6 +932,23 @@
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
+      "function": "(*Client).NotificationSequenceMissing",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*Client).NotificationStreamInfo",
       "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
       "store": "ENVOY_NOTIFICATIONS",

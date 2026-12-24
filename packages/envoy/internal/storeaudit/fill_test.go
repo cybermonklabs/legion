@@ -150,7 +150,7 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconc
 	}
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Minute)
 	defer cancel()
-	return reconcile.Apply(ctx, conn, stores, reconcile.FixedNames)
+	return reconcile.Apply(ctx, conn, stores)
 }
 
 // runMakers starts each of runs, makers with the switch unset, on acc under a calloutd of their

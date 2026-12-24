@@ -26,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func revisionsRow(t *testing.T) topology.Store {
+func eventsRow(t *testing.T) topology.Store {
 	t.Helper()
-	return rowNamed(t, topology.CIRevisionsStream)
+	return rowNamed(t, topology.CIEventsStream)
 }
 
 func rowNamed(t *testing.T, name string) topology.Store {
@@ -161,12 +161,7 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
-	return h.applyIn(t, stores, reconcile.FixedNames)
-}
-
-func (h *hub) applyIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Change, error) {
-	t.Helper()
-	return reconcile.Apply(testwait.Context(t), h.api, stores, names)
+	return reconcile.Apply(testwait.Context(t), h.api, stores)
 }
 
 func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {
@@ -181,20 +176,11 @@ func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change 
 
 func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Difference {
 	t.Helper()
-	differences, owed := h.checkIn(t, stores, reconcile.FixedNames)
-	if len(owed) > 0 {
-		t.Fatalf("Check in the fixed mode owed %v to another creator, want nothing owed", owed)
+	differences, err := reconcile.Check(testwait.Context(t), h.api, stores)
+	if err != nil {
+		t.Fatalf("check: %v", err)
 	}
 	return differences
-}
-
-func (h *hub) checkIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Difference, []reconcile.Owed) {
-	t.Helper()
-	differences, owed, err := reconcile.Check(testwait.Context(t), h.api, stores, names)
-	if err != nil {
-		t.Fatalf("check in the %s mode: %v", names, err)
-	}
-	return differences, owed
 }
 
 func (h *hub) settle(t *testing.T, stores []topology.Store) {
@@ -355,6 +341,8 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 	}
 }
 
+// A second apply on a hub the first made sends no create, update or delete, and returns no change:
+// every declared zero and the server's default for it compare equal.
 func TestASecondApplySendsNoRequest(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -588,13 +576,13 @@ func remade(stream string, change func(*nats.StreamConfig)) func(*testing.T, *hu
 
 func durableUpdated(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 	return func(t *testing.T, h *hub) {
-		h.updateConsumer(t, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, change)
+		h.updateConsumer(t, topology.CIEventsStream, topology.ClickHouseCIDurable, change)
 	}
 }
 
 func durableRemade(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 	return func(t *testing.T, h *hub) {
-		h.remakeConsumer(t, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, change)
+		h.remakeConsumer(t, topology.CIEventsStream, topology.ClickHouseCIDurable, change)
 	}
 }
 
@@ -603,14 +591,28 @@ const (
 	forgedMetadataField = `metadata."envoy.test\nforged"`
 )
 
+// Each field Check compares, changed alone after an apply, is the one difference Check returns,
+// naming its store and field, and Check sends no write. A change of the server's own metadata is
+// none; a deleted store is named missing; a store just made differs in nothing. ClickHouse's
+// durable declares no replica count and follows its stream's three copies, so the durable at one
+// copy differs in its replicas alone.
+// No row of the table declares a stream's or a consumer's metadata, so the rows of a declared
+// metadata key, held at another value or lacked, apply and check the CI events row with its stream
+// declaring one (withStreamMetadata) or ClickHouse's durable declaring one (withDurableMetadata).
+// A metadata key no row declares whose name holds a newline is one difference too, and the line
+// that names it shows the name escaped, on one line.
+// A consumer of another kind than the declared pull durable also holds a key the declared durable
+// holds at its default, which Check names beside the field: a consumer that is not durable carries
+// an inactive threshold, past which the server deletes it, and a push consumer no waiting-request
+// limit, which the server gives a pull consumer alone.
 func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	t.Parallel()
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
-		listener  = "KV_envoy_listener"
-		measure   = topology.MeasureStream
-		tasks     = "KV_legion_tasks"
+		events   = topology.CIEventsStream
+		durable  = topology.ClickHouseCIDurable
+		listener = "KV_envoy_listener"
+		measure  = topology.MeasureStream
+		tasks    = "KV_legion_tasks"
 	)
 	rows := []checkRow{
 		{"subjects", updated(measure, func(c *nats.StreamConfig) { c.Subjects = []string{"envoy-measure-other.>"} }), measure, "", "subjects", true},
@@ -623,20 +625,19 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
 		{"max messages per subject, a bucket's history", updated(tasks, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }), tasks, "", "max_msgs_per_subject", true},
 		{"max message size", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgSize = 1024 }), measure, "", "max_msg_size", true},
-		{"duplicate window", updated(revisions, func(c *nats.StreamConfig) { c.Duplicates = time.Minute }), revisions, "", "duplicate_window", true},
+		{"duplicate window", updated(events, func(c *nats.StreamConfig) { c.Duplicates = time.Minute }), events, "", "duplicate_window", true},
 		{"allow rollup", updated(tasks, func(c *nats.StreamConfig) { c.AllowRollup = false }), tasks, "", "allow_rollup_hdrs", true},
 		{"deny delete", remade(tasks, func(c *nats.StreamConfig) { c.DenyDelete = false }), tasks, "", "deny_delete", true},
 		{"deny purge", updated(measure, func(c *nats.StreamConfig) { c.DenyPurge = true }), measure, "", "deny_purge", true},
 		{"allow direct", updated(listener, func(c *nats.StreamConfig) { c.AllowDirect = false }), listener, "", "allow_direct", true},
 		{"mirror direct", updated(measure, func(c *nats.StreamConfig) { c.MirrorDirect = true }), measure, "", "mirror_direct", true},
-		{"metadata envoy.topology.version", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.version"] = "0" }), revisions, "", "metadata.envoy.topology.version", true},
-		{"metadata envoy.topology.inputs", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.inputs"] = "sha256:00" }), revisions, "", "metadata.envoy.topology.inputs", true},
-		{"ack policy", durableRemade(func(c *nats.ConsumerConfig) { c.AckPolicy = nats.AckAllPolicy }), revisions, durable, "ack_policy", true},
-		{"filter subject", durableUpdated(func(c *nats.ConsumerConfig) { c.FilterSubject = "envoy.ci.revisions.other.>" }), revisions, durable, "filter_subject", true},
-		{"ack wait", durableUpdated(func(c *nats.ConsumerConfig) { c.AckWait = time.Minute }), revisions, durable, "ack_wait", true},
-		{"max deliver", durableUpdated(func(c *nats.ConsumerConfig) { c.MaxDeliver = 5 }), revisions, durable, "max_deliver", true},
-		{"consumer storage", durableRemade(func(c *nats.ConsumerConfig) { c.MemoryStorage = true }), revisions, durable, "mem_storage", true},
-		{"the server's own metadata", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["_nats.envoy.test"] = "set" }), "", "", "", false},
+		{"ack policy", durableRemade(func(c *nats.ConsumerConfig) { c.AckPolicy = nats.AckAllPolicy }), events, durable, "ack_policy", true},
+		{"filter subject", durableUpdated(func(c *nats.ConsumerConfig) { c.FilterSubject = "notifications.ci.other.>" }), events, durable, "filter_subject", true},
+		{"ack wait", durableUpdated(func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute }), events, durable, "ack_wait", true},
+		{"max deliver", durableUpdated(func(c *nats.ConsumerConfig) { c.MaxDeliver = 5 }), events, durable, "max_deliver", true},
+		{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), events, durable, "num_replicas", true},
+		{"consumer storage", durableRemade(func(c *nats.ConsumerConfig) { c.MemoryStorage = true }), events, durable, "mem_storage", true},
+		{"the server's own metadata", updated(events, func(c *nats.StreamConfig) { c.Metadata["_nats.envoy.test"] = "set" }), "", "", "", false},
 		{"a deleted store", func(t *testing.T, h *hub) {
 			if err := h.admin.DeleteStream(tasks); err != nil {
 				t.Fatalf("delete stream %s: %v", tasks, err)
@@ -653,24 +654,23 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		}
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) { runCheckRow(t, h, row, stores) }})
 	}
-	cases = append(cases, hubRow{"consumer replicas", func(t *testing.T, h *hub) {
-		limited := *revisionsRow(t).Stream
-		limited.Retention = nats.LimitsPolicy
-		stores := []topology.Store{revisionsRow(t)}
-		stores[0].Stream = &limited
-		runCheckRow(t, h, checkRow{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), revisions, durable, "num_replicas", true}, stores)
-	}}, hubRow{"an undeclared metadata key whose name holds a newline", func(t *testing.T, h *hub) {
-		got := runCheckRow(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, []topology.Store{revisionsRow(t)})
+	cases = append(cases, hubRow{"an undeclared metadata key whose name holds a newline", func(t *testing.T, h *hub) {
+		got := runCheckRow(t, h, checkRow{"an undeclared metadata key whose name holds a newline", updated(events, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), events, "", "metadata." + forgedMetadataKey, true}, []topology.Store{eventsRow(t)})
 		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
 			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
 		}
 	}})
-	for _, row := range []checkRow{
-		{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), revisions, durable, "metadata." + durableMetadataKey, true},
-		{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), revisions, durable, "metadata." + durableMetadataKey, true},
+	for _, row := range []struct {
+		checkRow
+		declare func(topology.Store) topology.Store
+	}{
+		{checkRow{"a declared stream metadata key at another value", updated(events, func(c *nats.StreamConfig) { c.Metadata[streamMetadataKey] = "other" }), events, "", "metadata." + streamMetadataKey, true}, withStreamMetadata},
+		{checkRow{"a declared stream metadata key lacked", updated(events, func(c *nats.StreamConfig) { delete(c.Metadata, streamMetadataKey) }), events, "", "metadata." + streamMetadataKey, true}, withStreamMetadata},
+		{checkRow{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
+		{checkRow{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), events, durable, "metadata." + durableMetadataKey, true}, withDurableMetadata},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			runCheckRow(t, h, row, []topology.Store{withDurableMetadata(revisionsRow(t))})
+			runCheckRow(t, h, row.checkRow, []topology.Store{row.declare(eventsRow(t))})
 		}})
 	}
 	for _, row := range []struct {
@@ -686,7 +686,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		}, []string{"deliver_subject", "max_waiting"}},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			stores := []topology.Store{revisionsRow(t)}
+			stores := []topology.Store{eventsRow(t)}
 			h.applied(t, stores)
 			durableRemade(row.change)(t, h)
 			watch := h.watchWrites(t)
@@ -694,7 +694,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			watch.requireNone(t, "Check")
 			want := make([]changeKey, len(row.fields))
 			for i, field := range row.fields {
-				want[i] = changeKey{revisions, durable, field}
+				want[i] = changeKey{events, durable, field}
 			}
 			if got := differenceKeys(differences); !slices.Equal(got, want) {
 				t.Fatalf("Check returned %v, want differences of exactly %v", differences, want)
@@ -704,21 +704,28 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	onHubs(t, 4, cases)
 }
 
-func TestCheckNamesADriftThroughWhichARevisionLeavesUnacknowledged(t *testing.T) {
+// A drift of a field the table leaves at its default, through which a CI event can be lost or
+// reach ClickHouse without its body, is a difference Check names, alone and with no write:
+// per-message TTLs on the CI events stream, which let a publisher's Nats-TTL header expire an
+// event before ClickHouse has read it; no publish acknowledgement, so a publisher sees neither the
+// stored sequence nor a full stream's refusal; an inactive threshold on ClickHouse's durable, past
+// which nats-server deletes the durable and ClickHouse reads nothing more from it; and headers only
+// on the durable, which delivers each event without its body.
+func TestCheckNamesADriftThroughWhichACIEventIsLostOrReadWithoutItsBody(t *testing.T) {
 	t.Parallel()
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
 	)
 	rows := []checkRow{
-		{"per-message TTLs", updated(revisions, func(c *nats.StreamConfig) { c.AllowMsgTTL = true }), revisions, "", "allow_msg_ttl", true},
-		{"no publish acknowledgement", updated(revisions, func(c *nats.StreamConfig) { c.NoAck = true }), revisions, "", "no_ack", true},
-		{"inactive threshold", durableUpdated(func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour }), revisions, durable, "inactive_threshold", true},
-		{"headers only", durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true }), revisions, durable, "headers_only", true},
+		{"per-message TTLs", updated(events, func(c *nats.StreamConfig) { c.AllowMsgTTL = true }), events, "", "allow_msg_ttl", true},
+		{"no publish acknowledgement", updated(events, func(c *nats.StreamConfig) { c.NoAck = true }), events, "", "no_ack", true},
+		{"inactive threshold", durableUpdated(func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour }), events, durable, "inactive_threshold", true},
+		{"headers only", durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true }), events, durable, "headers_only", true},
 	}
 	var cases []hubRow
 	for _, row := range rows {
-		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) { runCheckRow(t, h, row, []topology.Store{revisionsRow(t)}) }})
+		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) { runCheckRow(t, h, row, []topology.Store{eventsRow(t)}) }})
 	}
 	onHubs(t, 1, cases)
 }
@@ -831,6 +838,12 @@ func withBucket(row topology.Store, change func(*nats.KeyValueConfig)) topology.
 	change(&config)
 	row.Bucket = &config
 	return row
+}
+
+const streamMetadataKey = "envoy.test.stream"
+
+func withStreamMetadata(row topology.Store) topology.Store {
+	return withStream(row, func(c *nats.StreamConfig) { c.Metadata = map[string]string{streamMetadataKey: "declared"} })
 }
 
 const durableMetadataKey = "envoy.test.declared"
@@ -962,22 +975,31 @@ func differenceKeys(differences []reconcile.Difference) []changeKey {
 	return keys
 }
 
+// Apply moves each state the admin makes toward the row's declared values: it makes a missing
+// durable alone, updates an existing durable in place, keeping its creation time, sets a durable's
+// declared metadata key that the hub holds at another value, raises a byte limit, removes a planted
+// source, republish or mirror, the last in place with every message the mirror copied, and restores
+// the declared subjects, returning one change for each field it set; Check then returns nothing.
 func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 	t.Parallel()
-	const measure = topology.MeasureStream
+	const (
+		measure = topology.MeasureStream
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
+	)
 	var cases []hubRow
 	for _, row := range []struct {
 		name  string
 		store func(t *testing.T) topology.Store
-		names reconcile.ConsumerNames
+		kept  bool
 		make  func(t *testing.T, h *hub) uint64
 		want  []changeKey
 	}{
-		{"a stream whose durable is missing", revisionsRow, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
-			h.cluster.CreateStream(t, revisionsRow(t).Config())
+		{"a stream whose durable is missing", eventsRow, false, func(t *testing.T, h *hub) uint64 {
+			h.cluster.CreateStream(t, eventsRow(t).Config())
 			return 0
-		}, []changeKey{{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, ""}}},
-		{"a byte limit below and a planted source", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
+		}, []changeKey{{events, durable, ""}}},
+		{"a byte limit below and a planted source", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
 			h.cluster.CreateStream(t, rowNamed(t, "KV_legion_tasks").Config())
 			made := rowNamed(t, measure).Config()
 			made.MaxBytes = 512 << 10
@@ -986,43 +1008,43 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "max_bytes"}, {measure, "", "sources"}}},
-		{"a planted republish", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
+		{"a planted republish", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
 			made := rowNamed(t, measure).Config()
 			made.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "republish"}}},
-		{"a mirror", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
+		{"a mirror", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
 			h.measureMirror(t, 3)
 			return 3
 		}, []changeKey{{measure, "", "subjects"}, {measure, "", "duplicate_window"}, {measure, "", "mirror"}}},
-		{"other subjects", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
+		{"other subjects", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
 			made := rowNamed(t, measure).Config()
 			made.Subjects = []string{"envoy-measure-other.>"}
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "subjects"}}},
-		{"an existing durable in fresh mode", revisionsRow, reconcile.FreshNames, func(t *testing.T, h *hub) uint64 {
-			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
+		{"an existing durable's ack wait", eventsRow, true, func(t *testing.T, h *hub) uint64 {
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 			return 0
-		}, []changeKey{{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, "ack_wait"}}},
-		{"a durable's declared metadata key at another value", func(t *testing.T) topology.Store { return withDurableMetadata(revisionsRow(t)) }, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
+		}, []changeKey{{events, durable, "ack_wait"}}},
+		{"a durable's declared metadata key at another value", func(t *testing.T) topology.Store { return withDurableMetadata(eventsRow(t)) }, false, func(t *testing.T, h *hub) uint64 {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.Metadata = map[string]string{durableMetadataKey: "other"} })
 			return 0
-		}, []changeKey{{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, "metadata." + durableMetadataKey}}},
+		}, []changeKey{{events, durable, "metadata." + durableMetadataKey}}},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
 			store := row.store(t)
 			stored := row.make(t, h)
 			var created time.Time
-			if row.names == reconcile.FreshNames {
+			if row.kept {
 				before, err := h.admin.ConsumerInfo(store.Name(), store.Consumers[0].Config.Durable)
 				if err != nil {
 					t.Fatalf("read the durable before Apply: %v", err)
 				}
 				created = before.Created
 			}
-			changes, err := h.applyIn(t, []topology.Store{store}, row.names)
+			changes, err := h.apply(t, []topology.Store{store})
 			if err != nil {
 				t.Fatalf("apply: %v", err)
 			}
@@ -1037,7 +1059,7 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			if info.State.Msgs != stored {
 				t.Fatalf("after the apply %s holds %d messages, want the %d it held", store.Name(), info.State.Msgs, stored)
 			}
-			if !created.IsZero() {
+			if row.kept {
 				after, err := h.admin.ConsumerInfo(store.Name(), store.Consumers[0].Config.Durable)
 				if err != nil {
 					t.Fatalf("read the durable after Apply: %v", err)
@@ -1046,8 +1068,8 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 					t.Fatalf("Apply recreated the durable: created at %s before, %s afterwards", created, after.Created)
 				}
 			}
-			if differences, owed := h.checkIn(t, []topology.Store{store}, row.names); len(differences) > 0 || len(owed) > 0 {
-				t.Fatalf("after the apply Check returned differences %v and owed %v, want neither", differences, owed)
+			if differences := h.check(t, []topology.Store{store}); len(differences) > 0 {
+				t.Fatalf("after the apply Check returned %v, want nothing", differences)
 			}
 		}})
 	}
@@ -1102,12 +1124,22 @@ func appliedThen(change func(*testing.T, *hub)) func(*testing.T, *hub, []topolog
 	}
 }
 
+// Each key no row declares that the hub holds at another value than nats-server gives a create
+// that omits it is a difference Check names, and Apply moves each such key back to that default,
+// one change for each, after which Check names nothing: a stream's atomic and batched publish and a
+// durable's pinned-client priority policy with its groups and pinned TTL, which nats.go's legacy
+// configuration types have no field for; no publish acknowledgement on the CI events stream;
+// ClickHouse's durable's inactive threshold and headers only; and a metadata key of the CI events
+// stream whose name holds a newline, which the line of Apply's change shows escaped, on one line.
+// nats-server v2.15.1 turns a stream's per-message TTLs on in place but never off
+// (configUpdateCheckLocked, server/stream.go:2607-2609), so Apply refuses that key with the
+// server's reason, sends nothing, and Check still names it.
 func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 	t.Parallel()
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
-		measure   = topology.MeasureStream
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
+		measure = topology.MeasureStream
 	)
 	measureRow := func(t *testing.T) topology.Store { return rowNamed(t, measure) }
 	var cases []hubRow
@@ -1124,24 +1156,24 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 			made.AllowAtomicPublish, made.AllowBatchPublish = true, true
 			h.modernStreamMade(t, h.modernAdmin(t), made)
 		}, "", []string{"allow_atomic", "allow_batched"}, ""},
-		{"a pinned-client priority policy", revisionsRow, func(t *testing.T, h *hub, stores []topology.Store) {
+		{"a pinned-client priority policy", eventsRow, func(t *testing.T, h *hub, stores []topology.Store) {
 			h.cluster.CreateStream(t, stores[0].Config())
 			made := modernConfig[jetstream.ConsumerConfig](t, durable, stores[0].Consumers[0].Config)
-			made.PriorityPolicy, made.PriorityGroups, made.PinnedTTL = jetstream.PriorityPolicyPinned, []string{"dispatch"}, 3*time.Minute
-			if _, err := h.modernAdmin(t).CreateConsumer(testwait.Context(t), revisions, made); err != nil {
-				t.Fatalf("make consumer %s on %s: %v", durable, revisions, err)
+			made.PriorityPolicy, made.PriorityGroups, made.PinnedTTL = jetstream.PriorityPolicyPinned, []string{"clickhouse"}, 3*time.Minute
+			if _, err := h.modernAdmin(t).CreateConsumer(testwait.Context(t), events, made); err != nil {
+				t.Fatalf("make consumer %s on %s: %v", durable, events, err)
 			}
 			h.settle(t, stores)
 		}, durable, []string{"priority_groups", "priority_policy", "priority_timeout"}, ""},
-		{"no publish acknowledgement", revisionsRow, appliedThen(updated(revisions, func(c *nats.StreamConfig) { c.NoAck = true })),
+		{"no publish acknowledgement", eventsRow, appliedThen(updated(events, func(c *nats.StreamConfig) { c.NoAck = true })),
 			"", []string{"no_ack"}, ""},
-		{"an inactive threshold", revisionsRow, appliedThen(durableUpdated(func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour })),
+		{"an inactive threshold", eventsRow, appliedThen(durableUpdated(func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour })),
 			durable, []string{"inactive_threshold"}, ""},
-		{"headers only", revisionsRow, appliedThen(durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true })),
+		{"headers only", eventsRow, appliedThen(durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true })),
 			durable, []string{"headers_only"}, ""},
-		{"a metadata key whose name holds a newline", revisionsRow, appliedThen(updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" })),
+		{"a metadata key whose name holds a newline", eventsRow, appliedThen(updated(events, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" })),
 			"", []string{"metadata." + forgedMetadataKey}, ""},
-		{"per-message TTLs", revisionsRow, appliedThen(updated(revisions, func(c *nats.StreamConfig) { c.AllowMsgTTL = true })),
+		{"per-message TTLs", eventsRow, appliedThen(updated(events, func(c *nats.StreamConfig) { c.AllowMsgTTL = true })),
 			"", []string{"allow_msg_ttl"}, "message TTL status can not be disabled"},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
@@ -1196,32 +1228,24 @@ func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
 func TestApplyRefusesThePushDurablesDeliverSubject(t *testing.T) {
 	t.Parallel()
 	const (
-		revisions = topology.CIRevisionsStream
-		durable   = topology.DispatchCIRevisionsDurable
-		deliver   = "envoy-test.deliver"
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
+		deliver = "envoy-test.deliver"
 	)
 	h := startHub(t)
-	h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait, c.DeliverSubject = time.Minute, deliver })
-	changes, err := h.apply(t, []topology.Store{revisionsRow(t)})
+	h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait, c.DeliverSubject = 2*time.Minute, deliver })
+	changes, err := h.apply(t, []topology.Store{eventsRow(t)})
 	var refusal *reconcile.Refusal
-	if !errors.As(err, &refusal) || refusal.Stream != revisions || refusal.Consumer != durable || refusal.Field != "deliver_subject" {
-		t.Fatalf("apply returned the error %v, want a refusal of the deliver_subject of %s", err, describe(revisions, durable))
+	if !errors.As(err, &refusal) || refusal.Stream != events || refusal.Consumer != durable || refusal.Field != "deliver_subject" {
+		t.Fatalf("apply returned the error %v, want a refusal of the deliver_subject of %s", err, describe(events, durable))
 	}
-	want := []reconcile.Change{{Stream: revisions, Consumer: durable, Field: "ack_wait", From: "1m0s", To: "2m0s"}}
+	want := []reconcile.Change{{Stream: events, Consumer: durable, Field: "ack_wait", From: "2m0s", To: "1m0s"}}
 	if !slices.Equal(changes, want) {
 		t.Fatalf("apply returned %v, want exactly %v", changes, want)
 	}
-	if after := h.consumer(t, revisions, durable); after.DeliverSubject != deliver || after.AckWait != 2*time.Minute {
-		t.Fatalf("after the apply the durable delivers to %q with ack wait %s, want %q kept and the row's 2m0s", after.DeliverSubject, after.AckWait, deliver)
+	if after := h.consumer(t, events, durable); after.DeliverSubject != deliver || after.AckWait != time.Minute {
+		t.Fatalf("after the apply the durable delivers to %q with ack wait %s, want %q kept and the row's 1m0s", after.DeliverSubject, after.AckWait, deliver)
 	}
-}
-
-func withoutFreshlyNamed(stores []topology.Store) []topology.Store {
-	bare := slices.Clone(stores)
-	for i := range bare {
-		bare[i].Consumers = slices.DeleteFunc(slices.Clone(bare[i].Consumers), func(c topology.Consumer) bool { return c.FreshlyNamed })
-	}
-	return bare
 }
 
 func (h *hub) consumersOn(t *testing.T, stream string) []string {
@@ -1240,91 +1264,40 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 	return names
 }
 
-func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	changes, err := h.applyIn(t, topology.Declared(), reconcile.FreshNames)
-	if err != nil {
-		t.Fatalf("the fresh-mode apply: %v", err)
-	}
-	want := []reconcile.Change{
-		{Stream: "ENVOY_CI_REVISIONS"},
-		{Stream: "KV_envoy_listener"},
-		{Stream: "ENVOY_MEASURE"},
-		{Stream: "KV_legion_tasks"},
-		{Stream: "KV_envoy_private_projects"},
-		{Stream: "ENVOY_CI_EVENTS"},
-		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
-		{Stream: "OBJ_envoy_intake_bodies"},
-		{Stream: "KV_envoy_merge_state"},
-		{Stream: "KV_envoy_webhook_redelivery"},
-		{Stream: "KV_envoy_presence"},
-	}
-	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want %v", changes, want)
-	}
-	h.settle(t, withoutFreshlyNamed(topology.Declared()))
-	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
-		t.Fatalf("after the fresh-mode apply %s holds the consumers %v, want none", topology.CIRevisionsStream, consumers)
-	}
-
-	watch := h.watchWrites(t)
-	changes, err = h.applyIn(t, topology.Declared(), reconcile.FreshNames)
-	if err != nil || len(changes) > 0 {
-		t.Fatalf("a second fresh-mode apply returned changes %v and error %v, want neither", changes, err)
-	}
-	watch.requireNone(t, "a fresh-mode apply with Dispatch's durable missing")
-
-	differences, owed := h.checkIn(t, topology.Declared(), reconcile.FreshNames)
-	if len(differences) > 0 {
-		t.Fatalf("Check in the fresh mode returned the differences %v, want none", differences)
-	}
-	wantOwed := []reconcile.Owed{{Stream: "ENVOY_CI_REVISIONS", Consumer: "dispatch-ci-revisions"}}
-	if !slices.Equal(owed, wantOwed) {
-		t.Fatalf("Check in the fresh mode owed %v, want exactly %v", owed, wantOwed)
-	}
-	if line, want := owed[0].String(), "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"; line != want {
-		t.Fatalf("the owed line reads %q, want %q", line, want)
-	}
-
-	if err := h.admin.DeleteConsumer(topology.CIEventsStream, topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("delete %s: %v", topology.ClickHouseCIDurable, err)
-	}
-	h.cluster.AwaitMetaApplied(t)
-	differences, owed = h.checkIn(t, topology.Declared(), reconcile.FreshNames)
-	if wantMissing := []reconcile.Difference{{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"}}; !slices.Equal(differences, wantMissing) || !slices.Equal(owed, wantOwed) {
-		t.Fatalf("Check in the fresh mode without ClickHouse's durable returned the differences %v and owed %v, want exactly %v and %v", differences, owed, wantMissing, wantOwed)
-	}
-}
-
 func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 	t.Helper()
-	row := revisionsRow(t)
+	row := eventsRow(t)
 	h.cluster.CreateStream(t, row.Config())
 	config := row.Consumers[0].Config
 	change(&config)
-	if _, err := h.admin.AddConsumer(topology.CIRevisionsStream, &config); err != nil {
-		t.Fatalf("make consumer %s on %s: %v", config.Durable, topology.CIRevisionsStream, err)
+	if _, err := h.admin.AddConsumer(topology.CIEventsStream, &config); err != nil {
+		t.Fatalf("make consumer %s on %s: %v", config.Durable, topology.CIEventsStream, err)
 	}
 	h.settle(t, []topology.Store{row})
 }
 
-func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
+// Check compares every key of an existing durable, ClickHouse's, with its row. Apply reconciles a
+// differing ack wait, a lower limit of deliveries not yet acknowledged than the row's, which it
+// raises, and each setting no row declares in place, moving each back to the row's value or the
+// server's default and keeping the consumer's creation time and every other setting, and Check
+// then reports no difference.
+func TestCheckComparesEveryKeyOfAnExistingDurableAndApplyUpdatesItInPlace(t *testing.T) {
 	t.Parallel()
+	const (
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
+	)
 	onHubs(t, 1, []hubRow{{"the row's settings", func(t *testing.T, h *hub) {
 		h.durableMade(t, func(*nats.ConsumerConfig) {})
 		watch := h.watchWrites(t)
-		differences, owed := h.checkIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
-		watch.requireNone(t, "Check in the fresh mode")
-		if len(differences) > 0 || len(owed) > 0 {
-			t.Fatalf("Check in the fresh mode returned the differences %v and owed %v, want neither", differences, owed)
+		differences := h.check(t, []topology.Store{eventsRow(t)})
+		watch.requireNone(t, "Check")
+		if len(differences) > 0 {
+			t.Fatalf("Check returned the differences %v, want none", differences)
 		}
-	}}, {"an ack wait of 1 minute, a lower limit of unacknowledged deliveries and settings no row declares", func(t *testing.T, h *hub) {
+	}}, {"an ack wait of 2 minutes, a lower limit of unacknowledged deliveries and settings no row declares", func(t *testing.T, h *hub) {
 		h.durableMade(t, func(c *nats.ConsumerConfig) {
-			c.AckWait = time.Minute
+			c.AckWait = 2 * time.Minute
 			c.Description = "moved back through an in-place update"
 			c.MaxAckPending = 23
 			c.MaxRequestBatch, c.MaxRequestMaxBytes = 31, 4096
@@ -1333,57 +1306,54 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 			c.Metadata = map[string]string{"topology-test": "moved back"}
 		})
 		watch := h.watchWrites(t)
-		differences, owed := h.checkIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
-		watch.requireNone(t, "Check in the fresh mode")
-		if len(owed) > 0 {
-			t.Fatalf("Check in the fresh mode owed %v, want nothing owed for a durable the hub holds", owed)
-		}
+		differences := h.check(t, []topology.Store{eventsRow(t)})
+		watch.requireNone(t, "Check")
 		ackWait := reconcile.Difference{
-			Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable,
-			Field: "ack_wait", Declared: "2m0s", Deployed: "1m0s",
+			Stream: events, Consumer: durable,
+			Field: "ack_wait", Declared: "1m0s", Deployed: "2m0s",
 		}
 		var want []changeKey
 		for _, field := range []string{"ack_wait", "max_ack_pending", "description", "headers_only", "max_batch", "max_bytes", "max_expires", "metadata.topology-test"} {
-			want = append(want, changeKey{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, field})
+			want = append(want, changeKey{events, durable, field})
 		}
 		if !slices.Equal(differenceKeys(differences), want) || differences[0] != ackWait {
-			t.Fatalf("Check in the fresh mode returned the differences %v, want %v, first %v", differences, want, ackWait)
+			t.Fatalf("Check returned the differences %v, want %v, first %v", differences, want, ackWait)
 		}
 
-		before, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
+		before, err := h.admin.ConsumerInfo(events, durable)
 		if err != nil {
 			t.Fatalf("read the durable before Apply: %v", err)
 		}
-		changes, err := h.applyIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
+		changes, err := h.apply(t, []topology.Store{eventsRow(t)})
 		if err != nil {
-			t.Fatalf("Apply in the fresh mode: %v", err)
+			t.Fatalf("Apply: %v", err)
 		}
 		wantChange := reconcile.Change{
 			Stream: ackWait.Stream, Consumer: ackWait.Consumer, Field: ackWait.Field,
 			From: ackWait.Deployed, To: ackWait.Declared,
 		}
 		if !slices.Equal(changeKeys(changes), want) || changes[0] != wantChange {
-			t.Fatalf("Apply in the fresh mode returned %v, want changes of %v, first %v", changes, want, wantChange)
+			t.Fatalf("Apply returned %v, want changes of %v, first %v", changes, want, wantChange)
 		}
-		after, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
+		after, err := h.admin.ConsumerInfo(events, durable)
 		if err != nil {
 			t.Fatalf("read the durable after Apply: %v", err)
 		}
 		if !after.Created.Equal(before.Created) {
 			t.Fatalf("Apply recreated the durable: created at %s before, %s afterwards", before.Created, after.Created)
 		}
+		row := eventsRow(t).Consumers[0].Config
 		wantConfig := before.Config
-		wantConfig.AckWait = revisionsRow(t).Consumers[0].Config.AckWait
-		wantConfig.Description, wantConfig.HeadersOnly, wantConfig.MaxAckPending = "", false, 1000
+		wantConfig.AckWait, wantConfig.MaxAckPending = row.AckWait, row.MaxAckPending
+		wantConfig.Description, wantConfig.HeadersOnly = "", false
 		wantConfig.MaxRequestBatch, wantConfig.MaxRequestMaxBytes, wantConfig.MaxRequestExpires = 0, 0, 0
 		wantConfig.Metadata = maps.Clone(before.Config.Metadata)
 		delete(wantConfig.Metadata, "topology-test")
 		if !reflect.DeepEqual(after.Config, wantConfig) {
-			t.Fatalf("after Apply the durable holds %+v, want the row's ack wait and the server's defaults with every other field kept: %+v", after.Config, wantConfig)
+			t.Fatalf("after Apply the durable holds %+v, want the row's ack wait and limit of unacknowledged deliveries and the server's defaults with every other field kept: %+v", after.Config, wantConfig)
 		}
-		differences, owed = h.checkIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
-		if len(differences) > 0 || len(owed) > 0 {
-			t.Fatalf("after Apply Check returned differences %v and owed %v, want neither", differences, owed)
+		if differences := h.check(t, []topology.Store{eventsRow(t)}); len(differences) > 0 {
+			t.Fatalf("after Apply Check returned %v, want nothing", differences)
 		}
 	}}})
 }
@@ -1411,183 +1381,125 @@ func (u *deleteBeforeUpdate) RequestWithContext(ctx context.Context, subject str
 
 const consumerDoesNotExist = 10149
 
-func TestFreshConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
+// A consumer update never recreates a durable that vanishes at the read/update boundary: Apply
+// returns the vanished-consumer error and no change, the stream holds no consumer, and Check then
+// names the durable missing.
+func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	t.Parallel()
-	var cases []hubRow
-	for _, names := range []reconcile.ConsumerNames{reconcile.FreshNames, reconcile.FixedNames} {
-		cases = append(cases, hubRow{names.String(), func(t *testing.T, h *hub) {
-			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
-			hook := &deleteBeforeUpdate{Requester: h.api, admin: h.admin}
-			h.api = hook
-			stores := []topology.Store{revisionsRow(t)}
-			changes, err := h.applyIn(t, stores, names)
-			if !hook.called {
-				t.Errorf("Apply never sent the update-only request: changes %v, error %v", changes, err)
-			}
-			var refused *reconcile.APIError
-			if !errors.As(err, &refused) || refused.ErrCode != consumerDoesNotExist || !strings.Contains(err.Error(), topology.DispatchCIRevisionsDurable) ||
-				!strings.Contains(err.Error(), "vanished") || !strings.Contains(err.Error(), "nothing was made under its name") {
-				t.Errorf("Apply returned %v, want the vanished-consumer error naming %s and saying nothing was made under its name", err, topology.DispatchCIRevisionsDurable)
-			}
-			if len(changes) > 0 {
-				t.Errorf("Apply returned changes %v for a vanished durable, want none", changes)
-			}
-			h.cluster.AwaitMetaApplied(t)
-			if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
-				t.Errorf("after Apply the stream holds consumers %v, want none", consumers)
-			}
-			differences, owed := h.checkIn(t, stores, reconcile.FreshNames)
-			wantOwed := []reconcile.Owed{{Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable}}
-			if len(differences) > 0 || !slices.Equal(owed, wantOwed) {
-				t.Errorf("after Apply fresh-mode Check returned differences %v and owed %v, want no difference and owed %v", differences, owed, wantOwed)
-			}
-		}})
-	}
-	onHubs(t, 1, cases)
-}
-
-func revisionSubject(n int) string {
-	return fmt.Sprintf("%sexample.widgets.%d", topology.CIRevisionsSubjectPrefix, n)
-}
-
-func (h *hub) publishRevisions(t *testing.T, first, last int) {
-	t.Helper()
-	h.cluster.AwaitStream(t, topology.CIRevisionsStream, revisionSubject(first))
-	for n := first; n <= last; n++ {
-		if _, err := h.js.Publish(revisionSubject(n), fmt.Appendf(nil, "revision %d", n)); err != nil {
-			t.Fatalf("publish revision %d: %v", n, err)
+	const (
+		events  = topology.CIEventsStream
+		durable = topology.ClickHouseCIDurable
+	)
+	onHubs(t, 1, []hubRow{{"a durable that vanishes before its update", func(t *testing.T, h *hub) {
+		h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
+		hook := &deleteBeforeUpdate{Requester: h.api, admin: h.admin}
+		h.api = hook
+		stores := []topology.Store{eventsRow(t)}
+		changes, err := h.apply(t, stores)
+		if !hook.called {
+			t.Errorf("Apply never sent the update-only request: changes %v, error %v", changes, err)
 		}
-	}
-}
-
-func (h *hub) dispatchReader(t *testing.T) jetstream.Consumer {
-	t.Helper()
-	conn := testnats.Connect(t, h.cluster.URL())
-	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the reader: %v", err)
-	}
-	consumer, err := js.Consumer(testwait.Context(t), topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
-	if err != nil {
-		t.Fatalf("the reader binds %s on %s: %v", topology.DispatchCIRevisionsDurable, topology.CIRevisionsStream, err)
-	}
-	return consumer
-}
-
-func pull(t *testing.T, consumer jetstream.Consumer, n int) []jetstream.Msg {
-	t.Helper()
-	batch, err := consumer.Fetch(n, jetstream.FetchContext(testwait.Context(t)))
-	if err != nil {
-		t.Fatalf("pull %d revisions: %v", n, err)
-	}
-	var msgs []jetstream.Msg
-	for msg := range batch.Messages() {
-		msgs = append(msgs, msg)
-	}
-	if len(msgs) != n {
-		t.Fatalf("the pull brought %d revisions, want %d (%v)", len(msgs), n, batch.Error())
-	}
-	return msgs
-}
-
-func (h *hub) awaitStored(t *testing.T, n uint64) nats.StreamState {
-	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%s to hold %d messages", topology.CIRevisionsStream, n), func() (storedRead, bool) {
-		info, err := h.admin.StreamInfo(topology.CIRevisionsStream)
-		if err != nil {
-			return storedRead{err: err}, false
+		var refused *reconcile.APIError
+		if !errors.As(err, &refused) || refused.ErrCode != consumerDoesNotExist || !strings.Contains(err.Error(), durable) ||
+			!strings.Contains(err.Error(), "vanished") || !strings.Contains(err.Error(), "nothing was made under its name") {
+			t.Errorf("Apply returned %v, want the vanished-consumer error naming %s and saying nothing was made under its name", err, durable)
 		}
-		return storedRead{state: info.State}, info.State.Msgs == n
-	}).state
+		if len(changes) > 0 {
+			t.Errorf("Apply returned changes %v for a vanished durable, want none", changes)
+		}
+		h.cluster.AwaitMetaApplied(t)
+		if consumers := h.consumersOn(t, events); len(consumers) > 0 {
+			t.Errorf("after Apply the stream holds consumers %v, want none", consumers)
+		}
+		want := []reconcile.Difference{{Stream: events, Consumer: durable}}
+		if differences := h.check(t, stores); !slices.Equal(differences, want) {
+			t.Errorf("after Apply Check returned %v, want exactly %v", differences, want)
+		}
+	}}})
 }
 
-type storedRead struct {
-	state nats.StreamState
-	err   error
-}
-
-func (r storedRead) String() string {
-	if r.err != nil {
-		return r.err.Error()
-	}
-	return fmt.Sprintf("%d messages, sequences %d to %d", r.state.Msgs, r.state.FirstSeq, r.state.LastSeq)
-}
-
-func TestARevisionPublishedBeforeDispatchReadsIsKept(t *testing.T) {
+// Topology must leave an existing ENVOY_CI_REVISIONS stream alone. Apply makes the declared
+// stores beside it. Check reports no difference, and a second apply sends no writes. The old
+// stream keeps its configuration, messages and durable.
+func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	t.Parallel()
+	const stored = 3
+	retired := nats.StreamConfig{
+		Name:       "ENVOY_CI_REVISIONS",
+		Subjects:   []string{"envoy.ci.revisions.>"},
+		Retention:  nats.InterestPolicy,
+		Storage:    nats.FileStorage,
+		Replicas:   3,
+		Discard:    nats.DiscardNew,
+		MaxAge:     0,
+		Duplicates: 2 * time.Minute,
+		MaxBytes:   48_424 << 20,
+		Metadata: map[string]string{
+			"envoy.topology.version": "1",
+			"envoy.topology.inputs":  "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+		},
+	}
+	reader := nats.ConsumerConfig{
+		Durable:       "dispatch-ci-revisions",
+		AckPolicy:     nats.AckExplicitPolicy,
+		FilterSubject: "envoy.ci.revisions.>",
+		AckWait:       2 * time.Minute,
+		Replicas:      3,
+	}
+	prefix := strings.TrimSuffix(retired.Subjects[0], ">")
 	h := startHub(t)
-	h.applied(t, []topology.Store{revisionsRow(t)})
-	h.publishRevisions(t, 1, 10)
-	msgs := pull(t, h.dispatchReader(t), 10)
-	for i, msg := range msgs {
-		if want := revisionSubject(i + 1); msg.Subject() != want {
-			t.Fatalf("revision %d pulled is on %s, want %s", i+1, msg.Subject(), want)
+	h.cluster.CreateStream(t, retired)
+	h.cluster.AwaitStream(t, retired.Name, prefix+"settled")
+	if _, err := h.admin.AddConsumer(retired.Name, &reader); err != nil {
+		t.Fatalf("make consumer %s on %s: %v", reader.Durable, retired.Name, err)
+	}
+	testnats.AwaitConsumerCopies(t, h.admin, retired.Name, reader.Durable, reader.Replicas)
+	for n := 1; n <= stored; n++ {
+		if _, err := h.admin.Publish(fmt.Sprintf("%sexample.widgets.%d", prefix, n), fmt.Appendf(nil, "message %d", n)); err != nil {
+			t.Fatalf("publish message %d to %s: %v", n, retired.Name, err)
 		}
 	}
-}
-
-func TestAnAcknowledgedRevisionLeavesTheStream(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	h.applied(t, []topology.Store{revisionsRow(t)})
-	h.publishRevisions(t, 1, 2)
-	msgs := pull(t, h.dispatchReader(t), 2)
-	if err := msgs[0].DoubleAck(testwait.Context(t)); err != nil {
-		t.Fatalf("acknowledge the first revision: %v", err)
-	}
-	state := h.awaitStored(t, 1)
-	if state.FirstSeq != 2 {
-		t.Fatalf("after the first revision's acknowledgement the stream holds sequence %d, want the unacknowledged second, 2", state.FirstSeq)
-	}
-	if err := msgs[1].DoubleAck(testwait.Context(t)); err != nil {
-		t.Fatalf("acknowledge the second revision: %v", err)
-	}
-	h.awaitStored(t, 0)
-}
-
-const (
-	revisionBytes = 1000
-	fullAfter     = 3
-)
-
-func TestAFullRevisionsStreamRefusesARevisionAndKeepsTheStoredOnes(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	small := withStream(revisionsRow(t), func(c *nats.StreamConfig) { c.MaxBytes = (fullAfter + 1) * (revisionBytes + 64) })
-	h.applied(t, []topology.Store{small})
-	h.cluster.AwaitStream(t, topology.CIRevisionsStream, revisionSubject(1))
-	stored := map[uint64][]byte{}
-	var refusal error
-	for n := 1; n <= 4*fullAfter && refusal == nil; n++ {
-		data := slices.Repeat([]byte{byte('a' + n)}, revisionBytes)
-		ack, err := h.js.Publish(revisionSubject(n), data)
-		if err != nil {
-			refusal = err
-			break
-		}
-		stored[ack.Sequence] = data
-	}
-	if refusal == nil || !strings.Contains(refusal.Error(), "maximum bytes exceeded") {
-		t.Fatalf("after %d stored revisions the publish answered %v, want nats-server's refusal, maximum bytes exceeded", len(stored), refusal)
-	}
-	if len(stored) == 0 {
-		t.Fatal("the stream refused the first revision")
-	}
-	info, err := h.admin.StreamInfo(topology.CIRevisionsStream)
+	before, err := h.admin.StreamInfo(retired.Name)
 	if err != nil {
-		t.Fatalf("read the stream: %v", err)
+		t.Fatalf("read stream %s: %v", retired.Name, err)
 	}
-	if info.State.Msgs != uint64(len(stored)) {
-		t.Fatalf("the full stream holds %d revisions, want the %d it stored", info.State.Msgs, len(stored))
+	if before.State.Msgs != stored {
+		t.Fatalf("%s holds %d messages before the apply, want the %d published", retired.Name, before.State.Msgs, stored)
 	}
-	for sequence, data := range stored {
-		msg, err := h.admin.GetMsg(topology.CIRevisionsStream, sequence)
-		if err != nil {
-			t.Fatalf("read stored revision %d: %v", sequence, err)
-		}
-		if !slices.Equal(msg.Data, data) {
-			t.Fatalf("stored revision %d holds other bytes than it was published with", sequence)
-		}
+	beforeReader, err := h.admin.ConsumerInfo(retired.Name, reader.Durable)
+	if err != nil {
+		t.Fatalf("read consumer %s on %s: %v", reader.Durable, retired.Name, err)
+	}
+
+	changes := h.applied(t, topology.Declared())
+	if slices.ContainsFunc(changes, func(c reconcile.Change) bool { return c.Stream == retired.Name }) {
+		t.Fatalf("the apply returned %v, a change of %s, which the table does not declare", changes, retired.Name)
+	}
+	watch := h.watchWrites(t)
+	if differences := h.check(t, topology.Declared()); len(differences) > 0 {
+		t.Fatalf("Check returned %v, want nothing", differences)
+	}
+	changes, err = h.apply(t, topology.Declared())
+	if err != nil || len(changes) > 0 {
+		t.Fatalf("the second apply returned changes %v and error %v, want neither", changes, err)
+	}
+	watch.requireNone(t, "Check and the second apply")
+
+	after, err := h.admin.StreamInfo(retired.Name)
+	if err != nil {
+		t.Fatalf("read stream %s after the applies: %v", retired.Name, err)
+	}
+	if !reflect.DeepEqual(after.Config, before.Config) {
+		t.Fatalf("after the applies %s holds %+v, want its configuration kept: %+v", retired.Name, after.Config, before.Config)
+	}
+	if after.State.Msgs != before.State.Msgs {
+		t.Fatalf("after the applies %s holds %d messages, want the %d it held", retired.Name, after.State.Msgs, before.State.Msgs)
+	}
+	afterReader, err := h.admin.ConsumerInfo(retired.Name, reader.Durable)
+	if err != nil {
+		t.Fatalf("read consumer %s on %s after the applies: %v", reader.Durable, retired.Name, err)
+	}
+	if !afterReader.Created.Equal(beforeReader.Created) || !reflect.DeepEqual(afterReader.Config, beforeReader.Config) {
+		t.Fatalf("after the applies %s holds %+v created at %s, want %+v created at %s kept", reader.Durable, afterReader.Config, afterReader.Created, beforeReader.Config, beforeReader.Created)
 	}
 }

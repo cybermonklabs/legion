@@ -101,7 +101,7 @@ func applyWithin(t *testing.T, args []string, admitWait time.Duration, want int,
 	stderr := &grantLog{on: on}
 	var stdout bytes.Buffer
 	args = append(slices.Clone(args), "--admit-wait", admitWait.String())
-	code := command.CommandWithClock(testwait.Context(t), args, &stdout, stderr, func(string) string { return "" }, fake)
+	code := command.CommandWithClock(testwait.Context(t), args, &stdout, stderr, fake)
 	r := grantRun{stdout: stdout.String(), stderr: stderr.buffer.String(), waits: fake.waits, elapsed: fake.Now().Sub(start)}
 	t.Logf("apply exited %d after %s; stdout:\n%s\nstderr:\n%s", code, r.elapsed, r.stdout, r.stderr)
 	require.Equal(t, want, code, r.stderr)
