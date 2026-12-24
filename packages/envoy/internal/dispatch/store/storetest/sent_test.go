@@ -535,7 +535,8 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", "22012"}},
 		}, run: send(badExecute, 3, "22012")},
 		{name: "interleaved connections", want: []wantTrip{
-			{kind: RoundTripStartup}, simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
+			{kind: RoundTripStartup}, {kind: RoundTripSimple, executed: []string{store.RecordDefaultStatementTimeoutQuery}},
+			simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
 		}, run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, sent *SentStatements) {
 			other := acquire(t, pool).Conn()
 			trip, statement := len(sent.RoundTrips()), len(sent.Statements())
@@ -572,10 +573,10 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			drain(t, frontend, false)
 			selectOne(t, other)
 			trips := sent.RoundTrips()
-			if len(trips) != trip+3 || trip < 2 {
-				t.Fatalf("got exchanges %+v, want two startups followed by three queries", trips)
+			if len(trips) != trip+3 || trip < 4 || trips[trip-4].Kind != RoundTripStartup || trips[trip-2].Kind != RoundTripStartup {
+				t.Fatalf("got exchanges %+v, want two startups with their setup followed by three queries", trips)
 			}
-			first, second := trips[trip-2].Connection, trips[trip-1].Connection
+			first, second := trips[trip-4].Connection, trips[trip-2].Connection
 			if first == second || trips[trip].Connection != second || trips[trip+1].Connection != first || trips[trip+2].Connection != second {
 				t.Fatalf("connections in ReadyForQuery order: %+v, want %d, %d, %d", trips[trip:], second, first, second)
 			}
@@ -648,17 +649,25 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	trips := sent.RoundTrips()
-	if len(trips) != 4 {
-		t.Fatalf("exchanges: %+v, want one startup and query per connection", trips)
+	if len(trips) != 5 {
+		t.Fatalf("exchanges: %+v, want pool startup, setup and query, then direct startup and query", trips)
 	}
-	for i, name := range []string{"a", "b"} {
-		startup, query := trips[2*i], trips[2*i+1]
-		if startup.Kind != RoundTripStartup || startup.ApplicationName != name || query.ApplicationName != name || startup.Connection != query.Connection {
-			t.Fatalf("application %q: got startup %+v and query %+v", name, startup, query)
+	if setup := trips[1]; setup.Kind != RoundTripSimple || setup.ApplicationName != "a" ||
+		setup.Connection != trips[0].Connection || len(setup.Statements) != 1 ||
+		setup.Statements[0].SQL != store.RecordDefaultStatementTimeoutQuery || !setup.Statements[0].ConnectionFirst {
+		t.Fatalf("pool setup exchange: %+v", setup)
+	}
+	for _, pair := range []struct {
+		name           string
+		startup, query int
+	}{{"a", 0, 2}, {"b", 3, 4}} {
+		startup, query := trips[pair.startup], trips[pair.query]
+		if startup.Kind != RoundTripStartup || startup.ApplicationName != pair.name || query.ApplicationName != pair.name || startup.Connection != query.Connection {
+			t.Fatalf("application %q: got startup %+v and query %+v", pair.name, startup, query)
 		}
 	}
-	if trips[0].Connection == trips[2].Connection || len(sent.Blind()) != 0 {
-		t.Fatalf("got connection numbers %d and %d, blind %v; want distinct connections and no blind messages", trips[0].Connection, trips[2].Connection, sent.Blind())
+	if trips[0].Connection == trips[3].Connection || len(sent.Blind()) != 0 {
+		t.Fatalf("got connection numbers %d and %d, blind %v; want distinct connections and no blind messages", trips[0].Connection, trips[3].Connection, sent.Blind())
 	}
 }
 
@@ -727,14 +736,16 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 				t.Fatal(err)
 			}
 			statements := sent.Statements()
-			if len(statements) != 1 || len(sent.Blind()) != 0 {
-				t.Fatalf("got %+v, blind %v; want one statement and no blind messages", statements, sent.Blind())
+			if len(statements) != 2 || statements[0].SQL != store.RecordDefaultStatementTimeoutQuery ||
+				!statements[0].ConnectionFirst || statements[1].SQL != tc.sql || len(sent.Blind()) != 0 {
+				t.Fatalf("got %+v, blind %v; want setup, then the array query, and no blind messages", statements, sent.Blind())
 			}
-			got, ok := statements[0].Strings(0)
-			if ok != (tc.want != nil) || !slices.Equal(got, tc.want) || statements[0].format(0) != tc.format {
-				t.Fatalf("Strings(0) = %q (%v) in format %d; want %q (%v) in format %d", got, ok, statements[0].format(0), tc.want, tc.want != nil, tc.format)
+			query := statements[1]
+			got, ok := query.Strings(0)
+			if ok != (tc.want != nil) || !slices.Equal(got, tc.want) || query.format(0) != tc.format {
+				t.Fatalf("Strings(0) = %q (%v) in format %d; want %q (%v) in format %d", got, ok, query.format(0), tc.want, tc.want != nil, tc.format)
 			}
-			if _, ok := statements[0].Strings(1); ok {
+			if _, ok := query.Strings(1); ok {
 				t.Fatal("Strings(1) read an argument that was not bound")
 			}
 		})

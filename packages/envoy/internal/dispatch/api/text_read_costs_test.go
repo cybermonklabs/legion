@@ -197,13 +197,23 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 	if blind := r.sent.Blind(); len(blind) != 0 {
 		t.Fatalf("%s: the recorder could not read the wire: %v", pass, blind)
 	}
-	count := scopedReadCount{Statements: len(r.sent.Statements()) - statements}
+	count := scopedReadCount{}
+	for _, statement := range r.sent.Statements()[statements:] {
+		if !scopedReadConnectionSetup(statement) {
+			count.Statements++
+		}
+	}
 	for _, trip := range r.sent.RoundTripsSince(trips) {
-		if trip.Kind != storetest.RoundTripStartup {
+		if trip.Kind != storetest.RoundTripStartup &&
+			!(trip.Kind == storetest.RoundTripSimple && len(trip.Statements) == 1 && scopedReadConnectionSetup(trip.Statements[0])) {
 			count.RoundTrips++
 		}
 	}
 	return response, count
+}
+
+func scopedReadConnectionSetup(statement storetest.SentStatement) bool {
+	return statement.ConnectionFirst && statement.SQL == store.RecordDefaultStatementTimeoutQuery
 }
 
 func (r *scopedCostRig) serve(t *testing.T, target string, trees bool, etag string, status int, pass string) *httptest.ResponseRecorder {
