@@ -48,11 +48,14 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 	if start == 0 {
 		r.startAll()
 		c := r.dial()
+		s := r.measure(fmt.Sprintf("steps 1 through %d", stop), 0.85)
 		stats = r.steps(c, r.session(c), prompt, rule, stop+1)
+		s.end()
 	} else {
 		depth := start
-		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth)
+		sid, last := seedStepPrefix(t, r, prompt+": step until the scenario ends.", depth, 0.15)
 		r.startAll()
+		s := r.measure(fmt.Sprintf("steps %d through %d", start+1, stop), 0.7)
 		// Verify the model saw the preceding exchanges, not just a counter
 		// restored in the driver. The mock chooses the command suffix from
 		// the count of assistant messages in the actual request.
@@ -69,6 +72,7 @@ func stepLongWindow(t *testing.T, m mode, start, stop int) {
 			t.Fatalf("the seeded turn ended %+v, want turn 1 done", end)
 		}
 		stats = r.measureSteps(sid, last+1, rule, start, stop-start+1, r.dbRead.Load()-read)
+		s.end()
 	}
 	if stats.steps != stop-start {
 		t.Fatalf("measured %d intervals, want %d", stats.steps, stop-start)
@@ -131,31 +135,33 @@ func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 }
 
 // seedStepPrefix installs the input, open turn and already completed exchanges
-// in one transaction. Use the live schemas and event codec: the real driver
-// must replay these rows before it asks the mock model for the next step. Each
-// call's result and output chunk are those the printing command leaves.
-func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, int64) {
+// in one transaction, under a setup span of share of the rig's time. Use the
+// live schemas and event codec: the real driver must replay these rows before it
+// asks the mock model for the next step. Each call's result and output chunk are
+// those the printing command leaves.
+func seedStepPrefix(t *testing.T, r *rig, prompt string, count int, share float64) (uuid.UUID, int64) {
 	t.Helper()
+	s := r.setup(fmt.Sprintf("seed %d completed exchanges", count), share)
 	owner := event.Person("e2e-owner@example.com")
-	sid, err := r.log.Create(r.ctx, owner, sessionlog.SessionSpec{
+	sid, err := r.log.Create(s.ctx, owner, sessionlog.SessionSpec{
 		Agent: "worker", Workspace: &event.WorkspaceRef{ExecutorID: executorID, Dir: r.workDir},
 	})
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("create the session: %v", err)
 	}
-	snapshot, err := r.log.Load(r.ctx, sid)
+	snapshot, err := r.log.Load(s.ctx, sid)
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("load the session: %v", err)
 	}
 	ws := snapshot.Head.Spec.Workspace
-	conn, err := pgxConnect(r.ctx, r.dsn)
+	conn, err := pgxConnect(s.ctx, r.dsn)
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("connect: %v", err)
 	}
 	defer conn.Close(r.ctx)
-	tx, err := conn.Begin(r.ctx)
+	tx, err := conn.Begin(s.ctx)
 	if err != nil {
-		t.Fatal(err)
+		s.fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(r.ctx)
 	incarnation := uuid.NewString()
@@ -195,21 +201,22 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int) (uuid.UUID, 
 		chunks = append(chunks, []any{sid, call, 0, []byte(output)})
 	}
 	const table = "events"
-	n, err := tx.CopyFrom(r.ctx, pgx.Identifier{table}, []string{"session_id", "seq", "kind", "author", "epoch", "body", "actor"}, pgx.CopyFromRows(rows))
+	n, err := tx.CopyFrom(s.ctx, pgx.Identifier{table}, []string{"session_id", "seq", "kind", "author", "epoch", "body", "actor"}, pgx.CopyFromRows(rows))
 	if err != nil || n != int64(len(rows)) {
-		t.Fatalf("copied %d of %d fixture events: %v", n, len(rows), err)
+		s.fatalf("copied %d of %d fixture events: %v", n, len(rows), err)
 	}
-	if copied, err := tx.CopyFrom(r.ctx, pgx.Identifier{"output_chunks"}, []string{"session_id", "call_id", "n", "bytes"}, pgx.CopyFromRows(chunks)); err != nil || copied != int64(len(chunks)) {
-		t.Fatalf("copied %d of %d fixture output chunks: %v", copied, len(chunks), err)
+	if copied, err := tx.CopyFrom(s.ctx, pgx.Identifier{"output_chunks"}, []string{"session_id", "call_id", "n", "bytes"}, pgx.CopyFromRows(chunks)); err != nil || copied != int64(len(chunks)) {
+		s.fatalf("copied %d of %d fixture output chunks: %v", copied, len(chunks), err)
 	}
-	res, err := tx.Exec(r.ctx, `update sessions set head_seq=$2, lease_epoch=1, open_turn=1 where id=$1`, sid, n)
+	res, err := tx.Exec(s.ctx, `update sessions set head_seq=$2, lease_epoch=1, open_turn=1 where id=$1`, sid, n)
 	if err != nil || res.RowsAffected() != 1 {
-		t.Fatalf("set the fixture's open turn: %v (%v)", res, err)
+		s.fatalf("set the fixture's open turn: %v (%v)", res, err)
 	}
 	removeSeed()
-	if err := tx.Commit(r.ctx); err != nil {
-		t.Fatal(err)
+	if err := tx.Commit(s.ctx); err != nil {
+		s.fatalf("commit the seed: %v", err)
 	}
+	s.end()
 	return sid, n
 }
 

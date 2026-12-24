@@ -1,8 +1,11 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "historyfixture_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "sink.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/historyfixture",
     visibility = ["//visibility:private"],
     deps = [
@@ -10,6 +13,7 @@ go_library(
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/core/agentsession",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
@@ -17,4 +21,21 @@ go_binary(
     name = "historyfixture",
     embed = [":historyfixture_lib"],
     visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "historyfixture_test",
+    size = "small",  # keep
+    srcs = ["sink_test.go"],
+    deadline = 60,  # keep
+    embed = [":historyfixture_lib"],
+    # Its test uses a Postgres server of the target's own (services) and reaches no server a job runs.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    deps = [
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
