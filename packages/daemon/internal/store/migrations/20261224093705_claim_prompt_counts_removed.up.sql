@@ -11,8 +11,10 @@
 -- database, so stop every daemon of the database before the way back.
 --
 -- begin;
--- alter table claims add column if not exists prompt_failures integer not null default 0 check (prompt_failures >= 0);
--- alter table claims add column if not exists prompt_retires integer not null default 0 check (prompt_retires >= 0);
+-- alter table claims add column if not exists prompt_failures integer not null default 0
+--   constraint claims_prompt_failures_check check (prompt_failures >= 0);
+-- alter table claims add column if not exists prompt_retires integer not null default 0
+--   constraint claims_prompt_retires_check check (prompt_retires >= 0);
 -- alter table claims alter column prompt_failures drop default, alter column prompt_retires drop default;
 -- delete from schema_version where version = 20261224093705;
 -- commit;

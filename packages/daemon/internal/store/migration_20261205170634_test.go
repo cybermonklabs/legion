@@ -32,7 +32,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the earlier database: %v", err)
 	}
-	laterDropped := []string{"pending_task_deliveries.marked_by"}
+	laterDropped := []string{"claims.prompt_failures", "claims.prompt_retires", "pending_task_deliveries.marked_by"}
 	migrated := rowsAsText(t, st, columns)
 	own := []string{"claims.role_entries", "pending_task_deliveries.role"}
 	for _, column := range own {

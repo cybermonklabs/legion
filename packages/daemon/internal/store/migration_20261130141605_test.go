@@ -43,8 +43,8 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	}
 	claimOf := func(token, issue, role string) string {
 		return `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ('` + token + `', 'legion', '` + issue + `', '` + issue + `', '` + role + `', 1, 'ses', '', 'working', 0, 0, 0, 0)`
+			launch_failures, uncertain_streak)
+			values ('` + token + `', 'legion', '` + issue + `', '` + issue + `', '` + role + `', 1, 'ses', '', 'working', 0, 0)`
 	}
 	issueAt := func(key, at, heldFrom string) string {
 		held := "null"
@@ -87,7 +87,9 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	mustExec("the release of an unowned pod", releaseOf("LEGION-210", "", "unowned"))
 	mustExec("a parent that waits on its open children", waitingParent("LEGION-207", "testing", ""))
 
-	refusedBy("the claim of checker before the migration", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"), "claims_role_check")
+	refusedBy("the claim of checker before the migration", `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ('legion-legion-legion-208-checker', 'legion', 'LEGION-208', 'LEGION-208', 'checker', 1, 'ses', '', 'working', 0, 0, 0, 0)`, "claims_role_check")
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the deployment's roles: %v", err)
 	}

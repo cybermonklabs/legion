@@ -45,20 +45,40 @@ func TestTheClaimPromptCountsMigrationDropsBothColumnsAndKeepsEveryClaim(t *test
 				read, token)
 		}
 	})
-	t.Run("up, back and up again", func(t *testing.T) {
+	t.Run("the way back restores the release before", func(t *testing.T) {
 		t.Parallel()
-		block := wayBackOf(t, claimPromptCountsRemovedVersion, "the release that keeps a claim's prompt counters")
+		before := emptyStore(t)
+		migrateThrough(t, before, claimPromptCountsRemovedVersion-1)
+		shapeBefore := schemaShape(t, before)
+
 		st := emptyStore(t)
-		migrateThrough(t, st, claimPromptCountsRemovedVersion-1)
-		seed(t, st, 0, 0)
-		backExtra, backMissing, againExtra, againMissing := roundTrip(t, st, claimPromptCountsRemovedVersion, block)
-		if len(backExtra)+len(backMissing) != 0 {
-			t.Errorf("after the way back of %d the database holds %q it did not before, and lacks %q",
-				claimPromptCountsRemovedVersion, backExtra, backMissing)
+		migrateThrough(t, st, claimPromptCountsRemovedVersion)
+		shapeAfter := schemaShape(t, st)
+		if _, err := st.Pool().Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, uncertain_streak)
+			values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 3, 'ses_implementer', '/sessions/ses_implementer.jsonl', 'idle', 0, 0)`,
+			token); err != nil {
+			t.Fatalf("write the claim as this release does: %v", err)
 		}
-		if len(againExtra)+len(againMissing) != 0 {
-			t.Errorf("after %d up again the database holds %q it did not after the first, and lacks %q",
-				claimPromptCountsRemovedVersion, againExtra, againMissing)
+		for pass := 1; pass <= 2; pass++ {
+			execAll(t, st, wayBackOf(t, claimPromptCountsRemovedVersion, "the release that keeps a claim's prompt counters"))
+			if got := timesRecorded(t, st, claimPromptCountsRemovedVersion); got != 0 {
+				t.Fatalf("the version rows of the migration after way back run %d = %d, want none", pass, got)
+			}
+		}
+		if got := schemaShape(t, st); !slices.Equal(got, shapeBefore) {
+			extra, missing := shapeDiff(got, shapeBefore)
+			t.Fatalf("the schema after the way back differs from the release before's: extra %q; missing %q", extra, missing)
+		}
+		if got := rowsAsText(t, st, `select prompt_failures::text || ' ' || prompt_retires::text from claims`); !slices.Equal(got, []string{"0 0"}) {
+			t.Fatalf("the counters of %s after the way back = %v, want 0 and 0", token, got)
+		}
+		if applied := migrateThrough(t, st, claimPromptCountsRemovedVersion); applied != 1 {
+			t.Fatalf("the roll forward applied %d migrations; want this one", applied)
+		}
+		if got := schemaShape(t, st); !slices.Equal(got, shapeAfter) {
+			extra, missing := shapeDiff(got, shapeAfter)
+			t.Fatalf("the schema after the roll forward differs: extra %q; missing %q", extra, missing)
 		}
 	})
 }

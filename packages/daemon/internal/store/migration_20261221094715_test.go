@@ -14,11 +14,17 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 	store := emptyStore(t)
 	migrateThrough(t, store, projectReleaseVersion-1)
 	tokenOf := func(issue, role string) string { return "legion-legion-" + strings.ToLower(issue) + "-" + role }
+	migrated := false
 	claimOf := func(issue, role, state, by string) error {
-		_, err := store.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		statement := `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-			values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, 0, 0, 0, 0, $6)`,
-			tokenOf(issue, role), issue, role, "ses-"+role, state, by)
+			values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, 0, 0, 0, 0, $6)`
+		if migrated {
+			statement = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+				launch_failures, uncertain_streak, suspended_by)
+				values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, 0, 0, $6)`
+		}
+		_, err := store.Pool().Exec(ctx, statement, tokenOf(issue, role), issue, role, "ses-"+role, state, by)
 		return err
 	}
 	today := []struct{ issue, role, state, by string }{
@@ -60,6 +66,7 @@ func TestTheProjectReleaseMigrationAppliesOverTodaysRows(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the project release over today's rows: %v", err)
 	}
+	migrated = true
 
 	for _, c := range today {
 		var state, by string
