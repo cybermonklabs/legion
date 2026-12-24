@@ -865,6 +865,7 @@ go_test_part(
             _FULL_MARGIN_CASES[1][1],
         ),
     },
+    services = ["postgres_dispatch"],
     shared_inner = True,
 )
 
