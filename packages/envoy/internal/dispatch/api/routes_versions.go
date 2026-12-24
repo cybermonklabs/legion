@@ -217,6 +217,7 @@ type routeRow struct {
 	ProjectOf               projectPath
 	AdminsReach             bool
 	AccessAccountsReach     bool
+	PrivacyStoresReach      bool
 	SessionPath             string
 	IDs                     *idRoute
 	HidesRow                func(id string) error

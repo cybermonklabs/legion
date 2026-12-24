@@ -10,9 +10,10 @@ import (
 
 func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenLabel) }
 
-func seedHiddenLabel(t *testing.T, _ *routeTour, f *sightFixture) {
+func seedHiddenLabel(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
-	labeled := f.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+f.hidden.issue, map[string]any{"labels": []string{sightHidden + "-label"}})
+	labeled := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+f.hidden.issue,
+		map[string]any{"labels": []string{sightHidden + "-label"}}, "alice")
 	wantStatus(t, "label HIDDEN's issue", labeled, http.StatusOK)
 }
 

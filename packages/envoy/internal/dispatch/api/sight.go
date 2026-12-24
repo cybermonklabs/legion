@@ -431,6 +431,17 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
+		if route.PrivacyStoresReach {
+			storeName, err := s.privacyStoreOf(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			if storeName != "" {
+				next(w, r)
+				return
+			}
+		}
 		if !resolved || sightServesUnread(route, viewer, route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")),
 			route.AccessAccountsReach && s.isAccessAccount(r)) {
 			next(w, r)
@@ -675,6 +686,8 @@ func sightClassRefusals(routes []apiRoute) []string {
 		case route.AccessAccountsReach && !reachRow(route, accessAccountsReachRows):
 			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
+		case route.PrivacyStoresReach && !slices.Contains(privacyStoreRoutes, name):
+			refused = append(refused, name+": PrivacyStoresReach is permitted only for a project's privacy-state and acknowledgement routes")
 		}
 	}
 	return refused
