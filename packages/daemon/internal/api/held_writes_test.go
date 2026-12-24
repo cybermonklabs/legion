@@ -327,11 +327,14 @@ func TestAPhaseWorkersRetryWhileItsWritesAreHeldRestartsItsPhase(t *testing.T) {
 func TestAQueuedPhaseWorkersRetryRestartsItsPhaseWhileItsWritesAreHeld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		held bool
+		name  string
+		held  bool
+		entry int64
 	}{
-		{name: "in the window", held: true},
-		{name: "after the window"},
+		{name: "first entry in the window", held: true},
+		{name: "first entry after the window"},
+		{name: "existing entry in the window", held: true, entry: 7},
+		{name: "existing entry after the window", entry: 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := retryHarness(t)
@@ -342,8 +345,9 @@ func TestAQueuedPhaseWorkersRetryRestartsItsPhaseWhileItsWritesAreHeld(t *testin
 			token, _ := h.launchIn(statusRoot, statusChild, claim.RoleImplementer)
 			h.ready(token, "ses_implementer", 1)
 			workingIssue(t, h, phase.Implementing)
-			const entry = 7
-			seedEntryRun(t, h, statusChild, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."})
+			if tc.entry != 0 {
+				seedEntryRun(t, h, statusChild, claim.RoleImplementer, record.RunEntry{Entry: tc.entry, Task: "Implement the change."})
+			}
 			route := "/legion/v1/operator/claims/" + string(token)
 			if recorder := h.operator(http.MethodPost, route+"/stop", nil); recorder.Code != http.StatusOK {
 				t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
@@ -388,13 +392,18 @@ func TestAQueuedPhaseWorkersRetryRestartsItsPhaseWhileItsWritesAreHeld(t *testin
 			if after == nil {
 				t.Fatal("the issue's record disappeared")
 			}
-			if after.Phase != phase.Implementing || !after.MovedAt.After(before.MovedAt) {
-				t.Errorf("the retry left the issue at %s, moved at %s; want implementing with a move after %s",
-					after.Phase, after.MovedAt, before.MovedAt)
+			if after.Phase != phase.Implementing {
+				t.Errorf("the retry left the issue at %s, want implementing", after.Phase)
 			}
 			_, start := queuedStart(t, h, statusChild, claim.RoleImplementer)
-			if !start.ResendEntry || start.Entry != entry {
-				t.Errorf("the retry queued %+v, want a resend of implementing entry %d", start, entry)
+			if tc.entry == 0 {
+				if !after.MovedAt.After(before.MovedAt) || start.ResendEntry || start.Entry != 1 {
+					t.Errorf("the retry queued %+v and moved at %s, want a first entry and a move after %s",
+						start, after.MovedAt, before.MovedAt)
+				}
+			} else if !after.MovedAt.Equal(before.MovedAt) || !start.ResendEntry || start.Entry != tc.entry {
+				t.Errorf("the retry queued %+v and moved at %s, want a resend of entry %d and no phase move after %s",
+					start, after.MovedAt, tc.entry, before.MovedAt)
 			}
 		})
 	}
