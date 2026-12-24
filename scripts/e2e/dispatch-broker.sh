@@ -19,7 +19,7 @@ done
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
-require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
+require_loopback_url_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then

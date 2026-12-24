@@ -12,6 +12,12 @@ require_loopback_env() {
   require_loopback_dsn "$1" "$2" "${!2-}" "$3"
 }
 
+require_loopback_url_env() {
+  local -
+  set +x
+  _loopback_dsn "$1" "$2" "${!2-}" "$3" --url
+}
+
 run_database_url() {
   local -
   set +x

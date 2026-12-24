@@ -76,7 +76,7 @@ for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 db_host=''
-require_loopback_env db_host LEGION_TEST_PG_DSN "the tests make and drop databases there" || fail "$db_host"
+require_loopback_url_env db_host LEGION_TEST_PG_DSN "the tests make and drop databases there" || fail "$db_host"
 for input in DISPATCH_BIN:"$dispatch_bin" BASE_BIN:"$base_bin" ISSUER_BIN:"$issuer_bin"; do
   value=${input#*:}
   if [ -n "$value" ]; then
