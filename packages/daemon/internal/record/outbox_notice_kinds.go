@@ -9,8 +9,6 @@ import (
 
 type NoticeKind string
 
-const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
-
 // RefreshHeldNotice tells the owner of a held role's issue that the role's stale-plugin refresh has
 // been held past the limit.
 const RefreshHeldNotice NoticeKind = "refresh-held"

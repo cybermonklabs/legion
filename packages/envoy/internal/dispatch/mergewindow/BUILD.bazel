@@ -8,6 +8,7 @@ go_library(
         "bot_view.go",
         "check_write_budget.go",
         "checkrun.go",
+        "ci_gate.go",
         "codeowners.go",
         "completion.go",
         "completion_rank.go",
@@ -48,7 +49,6 @@ go_library(
     ],
 )
 
-# The test mergewindow_check_states_test runs; mergewindow_test skips it.
 CHECK_STATES_TESTS = [
     "TestForwardMergeOnly",
 ]
@@ -59,6 +59,8 @@ go_test(
     srcs = [
         "approval_carry_test.go",
         "approval_source_test.go",
+        "ask_budget_test.go",
+        "ask_order_test.go",
         "bot_boot_judgement_test.go",
         "budget_repair_test.go",
         "carry_test.go",
@@ -76,6 +78,7 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "head_checks_test.go",
+        "held_label_files_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
         "main_test.go",
@@ -103,32 +106,38 @@ go_test(
         "stack_lending_test.go",
         "tail_test.go",
         "title_patch_test.go",
+        "verdict_label_test.go",
         "verdict_test.go",
         "verdict_time_test.go",
         "version_repair_test.go",
         "window_caller_test.go",
+        "window_checks_outside_selection_test.go",
+        "window_ci_events_test.go",
+        "window_churn_test.go",
         "window_lease_test.go",
         "window_test.go",
     ],
-    # It skips mergewindow_check_states_test's test, which that target runs, so a run of the
-    # package runs it once.
     args = [
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//:.github/workflows/ci.yaml",  # keep
+        "//.github/scripts:ci-targets/gate.py",  # keep
+        "//.github/scripts:ci-targets/pr-state.sh",  # keep
+    ],
     embed = [":mergewindow"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    # CI can place each shard separately without raising the per-binary PostgreSQL test limit.
     shards = 4,  # keep
     tools = ["git"],
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
@@ -155,9 +164,6 @@ go_test(
     ],
 )
 
-# The forward-merge test a check names, under one name at every head, and its one run in a CI run:
-# mergewindow_test skips it. Its data is mergewindow_test's and the check.state_changed contract,
-# so a change to the contract selects it. It starts mergewindow_test's Postgres service.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",
@@ -170,8 +176,6 @@ go_test_part(
     tools = ["git"],
 )
 
-# The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for
-# every test that imports it.
 # keep
 exports_files(
     ["testdata/origin.sh"],

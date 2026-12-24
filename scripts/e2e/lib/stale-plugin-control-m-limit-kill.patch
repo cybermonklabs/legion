@@ -29,9 +29,10 @@ diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/inte
 index 4191e6f417..8d4b244514 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
-@@ -3,6 +3,8 @@ package supervise
+@@ -3,7 +3,9 @@ package supervise
  import (
  	"context"
+ 	"encoding/json"
  	"fmt"
 +	"sync" // Control arm m-limit-kill: limitHeldSince's sync.Map.
 +	"time" // Control arm m-limit-kill: the moment each launch was first held.

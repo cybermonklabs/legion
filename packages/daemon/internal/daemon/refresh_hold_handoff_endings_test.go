@@ -376,8 +376,8 @@ func TestAHeldRefreshTellsItsOwnerWhoseClaimIsSuspendedByAMessageAndAnAlertAhead
 				r.listener.refuse(root, unheardNoHolder(root))
 				var want []string
 				if earlierWaits {
-					earlier := record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: claim.RolePlanner, Phase: phase.Planning,
-						Reason: "The planner of LEGION-2 reports background work that runs past 4h0m0s."}
+					earlier := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Planning,
+						Reason: "The planner of LEGION-2 died."}
 					r.queue("LEGION-2", earlier)
 					want = append(want, string(earlier.Kind)+": "+earlier.Reason)
 				}

@@ -285,6 +285,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
+		if value.MinPluginContract < 0 || (value.MinPluginContract > 0 && (value.Op != "start" || value.Task == "")) {
+			return fmt.Errorf("a minimum plugin contract must be nonnegative and can be set only on a supervise start with a task")
+		}
+		if value.OwnerStep != nil && (value.Op != "start" || value.Task == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("an owner step can be named only on a supervise start of an architect with a task")
+		}
 		if err := value.validateObligation(); err != nil {
 			return err
 		}

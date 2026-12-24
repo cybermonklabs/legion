@@ -88,7 +88,7 @@ Each pane's model is a scripted stand-in of `busy_relaunch_live_test.go` (`scrip
 An older side's pi-envoy appends a message after a request's last one when its read of people's answers from Dispatch changed or failed, and the panes' Dispatch answers that read 404, so a request of an old pane's turn can end in that line rather than in its prompt or its tool's result: the stand-in's rules find their marker anywhere in a request's conversation (`turnHolding`).
 Its `async` bash calls start the children, each with `timeout: 0`, since the bash tool's default deadline of 300 s would end a child the old daemon started before the swap: each child is `bash -c` that writes its own pid, waits for a flag file the driver creates, and then writes a marker that holds its finish time.
 The pacing is one wake a minute and one refresh credit (`worker_wakes_per_minute: 1`, `worker_wake_burst: 1`), which is what makes R's refresh park behind D's.
-The limit is short: `worker_background_hours: 0.3`, 18 minutes, with `worker_silence_minutes: 16`, under that limit, as the loader requires.
+The limit is short: `worker_background_hours: 0.3`, 18 minutes, with `worker_silence_minutes: 16`.
 The registration deadline is thirty boot timeouts, so I's held start is still adopted, not relaunched, when `initial-registration` lets it go.
 
 Each check prints one line `check <name>: pass|fail <detail>`, in the order of the tables below, and a run stops at its first failed check.
@@ -163,7 +163,6 @@ Its roles:
 No architect is seeded, and B and L are each the one role of a root of their own.
 The daemon publishes each telling to the role topic of the root architect of the held role's issue, which no claim holds, and the driver reads it from the notice listener's publishes there (`envoyFront`).
 It counts only `refresh-held` tellings: exactly one for L, one for B's hold and one for B's later task, and none on any other topic, so none for W, R, D, H, I, M or the controller.
-B's and L's `worker-background-stalled` notices about the age of their jobs are expected and not counted.
 
 The driver writes the words it expects of each telling itself and compares the notice's reason with them sentence by sentence, in this order: the held role and its issue with the hold's start, `The limit is 18m0s.`, the class `background`, the last report as the held claim's row holds it at the first read of the telling (its time and kinds), the waiting task (its id, and its phase where it has one; an operator's task has none) or that none waits, that the hold and the work continue, the five acts that end a phase worker's hold, and the last sentence that tells the reader to read the role's state first.
 The notice's role is `implementer`, its phase the waiting task's, and its `heldSince` the hold's start the store keeps (`stale_refresh_holds`).

@@ -268,7 +268,7 @@ func TestTheStaleRefreshHoldsMigrationAndItsWayBack(t *testing.T) {
 	queue("notice", `{"kind": "refresh-held", "role": "implementer", "heldSince": "2026-09-22T18:01:07.123456Z"}`)
 	queue("controller_notice", `{"kind": "refresh-held", "role": "implementer", "heldSince": "2026-09-22T18:01:07.123456Z"}`)
 	queue("controller_notice", `{"kind": "refresh-held-alert", "role": "implementer", "heldSince": "2026-09-22T18:01:07.123456Z"}`)
-	queue("notice", `{"kind": "worker-background-stalled", "role": "implementer"}`)
+	queue("notice", `{"kind": "worker-died", "role": "implementer"}`)
 	queue("controller_notice", `{"kind": "tick"}`)
 	queue("dispatch_message", `{"kind": "refresh-held", "body": "a message that names the kind"}`)
 
@@ -285,7 +285,7 @@ func TestTheStaleRefreshHoldsMigrationAndItsWayBack(t *testing.T) {
 	}
 	const queued = `select kind || ' ' || payload::text from outbox order by id`
 	if got, want := rowsAsText(t, st, queued), []string{
-		`notice {"kind": "worker-background-stalled", "role": "implementer"}`,
+		`notice {"kind": "worker-died", "role": "implementer"}`,
 		`controller_notice {"kind": "tick"}`,
 		`dispatch_message {"body": "a message that names the kind", "kind": "refresh-held"}`,
 	}; !reflect.DeepEqual(got, want) {

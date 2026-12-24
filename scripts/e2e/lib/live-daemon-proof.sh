@@ -34,8 +34,6 @@ check_jj() {
     fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
 }
 
-# runfile PATH prints PATH as a file this run can open: a Bazel test names its declared files by
-# their runfiles path, relative to TEST_SRCDIR; an absolute path, or any path outside Bazel, as given.
 runfile() {
   case $1 in
     /*) printf '%s\n' "$1" ;;
@@ -146,8 +144,6 @@ live_daemon_proof() {
   local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
   if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
     [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
-    # A driver Bazel built names no directory of this tree in its compiled paths, so the run names
-    # the checkout it reads (LEGION_E2E_CHECKOUT_ROOT, live_agent_proof_test.go's proofCheckoutRoot).
     export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
   fi
   proof_label=$1

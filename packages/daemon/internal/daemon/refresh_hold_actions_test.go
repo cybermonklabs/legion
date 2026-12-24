@@ -101,8 +101,8 @@ func (r *heldActRig) comesBackIn(session string) supervise.Claim {
 
 func (r *heldActRig) movesTheIssueTo(status string) {
 	r.t.Helper()
-	if err := r.s.applySweepFacts(r.ctx, []sweptFact{{ID: "move-" + status, Fact: intake.DispatchIssue{Key: podUpdateIssue, Seq: 2,
-		Type: "issue.updated", Status: status, Title: "The update round", Rank: "U", ResolvedRepo: podUpdateRepo}}}); err != nil {
+	if _, err := intake.ApplyFact(r.ctx, r.pool, terminalSource, "move-"+status, intake.DispatchIssue{Key: podUpdateIssue, Seq: 2,
+		Type: "issue.updated", Status: status, Title: "The update round", Rank: "U", ResolvedRepo: podUpdateRepo}, r.engine); err != nil {
 		r.t.Fatalf("move %s to %s: %v", podUpdateIssue, status, err)
 	}
 	r.drain()

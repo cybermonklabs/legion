@@ -490,10 +490,9 @@ func rigMachine(rig *podUpdateRig, role claim.Role) *supervise.Machine {
 	return m
 }
 
-// A held current-phase worker whose report of running work stands past the limit is told twice in
-// the one sweep, each of its own kind: the refresh-held telling of the hold, and the silence
-// sweep's worker-background-stalled notice of the job's age, which reads no hold.
-func TestAHeldCurrentPhaseWorkerIsToldOfItsHoldBesideItsJobsAge(t *testing.T) {
+// A held current-phase worker whose report of running work stands past the limit is told once,
+// by the refresh-held telling of its hold, however many sweeps find it past the limit.
+func TestAHeldCurrentPhaseWorkerPastTheLimitIsToldOnce(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleImplementer
 	stale := silentWorker(worker)
@@ -510,7 +509,6 @@ func TestAHeldCurrentPhaseWorkerIsToldOfItsHoldBesideItsJobsAge(t *testing.T) {
 		rig.s.refreshStalePlugins(rig.ctx, claims, "sweep")
 		rig.awaitPosted(worker)
 		rig.s.tellHeldRefreshes(rig.ctx, claims)
-		rig.s.tellSilentPhaseWorkers(rig.ctx, claims)
 	}
 	sweep()
 	rig.wantPublished(worker, supervise.HoldBackground)
@@ -522,8 +520,7 @@ func TestAHeldCurrentPhaseWorkerIsToldOfItsHoldBesideItsJobsAge(t *testing.T) {
 	for _, notice := range rig.silenceNotices() {
 		kinds = append(kinds, notice.Kind)
 	}
-	slices.Sort(kinds)
-	if want := []record.NoticeKind{record.RefreshHeldNotice, record.WorkerBackgroundStalledNotice}; !slices.Equal(kinds, want) {
-		t.Fatalf("the notices of %s are of the kinds %v, want one of each of %v", podUpdateIssue, kinds, want)
+	if want := []record.NoticeKind{record.RefreshHeldNotice}; !slices.Equal(kinds, want) {
+		t.Fatalf("the notices of %s are of the kinds %v, want %v", podUpdateIssue, kinds, want)
 	}
 }

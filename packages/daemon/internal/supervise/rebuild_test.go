@@ -415,6 +415,7 @@ var rebuildFields = map[string]string{
 	"held":                  built,
 	"heldLaunch":            built,
 	"staleRelaunch":         built,
+	"floorHeld":             built,
 	"turnRepoint":           built,
 	"loggedHold":            built,
 	"refreshHold":           built,

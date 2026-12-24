@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type Notice struct {
@@ -78,12 +79,10 @@ func (n Notice) validateObligation(issue string) error {
 	return nil
 }
 
-type NoticeStep struct {
-	Task   string `json:"task"`
-	Kind   string `json:"kind"`
-	Place  int    `json:"place"`
-	Starts int64  `json:"starts"`
-}
+// (StepRef.Starts, StepRef.Notice). Its fields are supervise.OwnerStepRun's, defined once there,
+// so a start that carries the run (SuperviseRequest.OwnerStep) and the delivery the daemon builds
+// from it name it alike.
+type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
 	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}
@@ -287,6 +286,9 @@ type StalledMerge struct {
 	Number int    `json:"number"`
 }
 
+// (workflow.BackgroundStalledWorker). It is when the
+// Silent formats the duration rounded to the minute (for example, "2h30m0s"), so the
+// controller can read its length at a glance.
 type SilentIssue struct {
 	Issue           string     `json:"issue"`
 	Role            claim.Role `json:"role"`

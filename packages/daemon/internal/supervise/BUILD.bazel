@@ -150,6 +150,8 @@ go_test(
         "pause_owed_stop_test.go",
         "pause_test.go",
         "plain_cause_test.go",
+        "plugin_floor_raise_test.go",
+        "plugin_floor_test.go",
         "plugin_hold_paths_test.go",
         "plugin_hold_teller_test.go",
         "plugin_hold_test.go",
