@@ -277,9 +277,11 @@
 //
 // envoy_dispatch_projects_closing counts the projects whose switch to private is closing, and
 // envoy_dispatch_projects_closing_oldest_seconds reports how long the oldest of them has been
-// closing, in whole seconds, 0 when none is. Each scrape reads both from the database, so every
-// process reports the same values: an alert takes max, not sum. A scrape whose read fails, or takes
-// longer than 2 seconds, logs a warning and writes no sample of either.
+// closing, in whole seconds, 0 when none is. Each process reads both from the database at its
+// start and every 15 seconds after, on a timer of its own, and a scrape answers the last read that
+// succeeded and runs no SQL; every process reports the same values, so an alert takes max, not
+// sum. A read that fails, or takes longer than 2 seconds, logs a warning and leaves the last read
+// in place; until a first read succeeds, a scrape writes no sample of either.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
 // readable documents made without a version guard. Dispatch accepts them until every deployed

@@ -368,8 +368,9 @@ type Deps struct {
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), the delivery hub's waits
-	// before it reads its change cursor or takes its feed again (intake, seedEvents), and the start
-	// raise's wait before it tries again (startServedRevisions). The event stream relay's waits run
+	// before it reads its change cursor or takes its feed again (intake, seedEvents), the start
+	// raise's wait before it tries again (startServedRevisions), and the closing gauges' 15 seconds
+	// between their reads (runClosingGauges). The event stream relay's waits run
 	// on the relay's own clock (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves
 	// it; only a test sets another, a clocktest fake it moves to each wait armed on it. It is not
 	// Clock, so a test that holds the server's clock still, as many of this package's do, still has
@@ -1096,6 +1097,7 @@ func (s *server) background() Background {
 		EventHead:                 s.eventFeedHead,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
+		RunClosingGauges:          s.runClosingGauges,
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
@@ -1137,6 +1139,11 @@ type Background struct {
 	// change of the state of a `before_merge` check at an open head, or at a head an open pull
 	// request has left.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
+	// RunClosingGauges reads the closing gauges of /metrics (envoy_dispatch_projects_closing and its
+	// oldest age) from the database at once and every 15 seconds after, until ctx ends, so a scrape
+	// answers the last read that succeeded and runs no SQL (runClosingGauges,
+	// visibility_revisions.go).
+	RunClosingGauges func(ctx context.Context)
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made

@@ -266,6 +266,7 @@ func metricsCountTheClosingProjects(t *testing.T) {
 	f.project(t, "PUB")
 	read := func(step string) (closing, age float64, ok bool) {
 		t.Helper()
+		f.served.readClosingGauges(context.Background())
 		gauges := closingGauges(t, f.registry)
 		closing, countRead := gauges[count]
 		age, ageRead := gauges[oldest]

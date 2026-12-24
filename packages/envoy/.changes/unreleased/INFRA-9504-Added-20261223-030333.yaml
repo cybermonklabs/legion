@@ -10,8 +10,8 @@ body: |-
   process raises every project's at its start and answers none of these before that, and no
   process answers a revision below the highest it answered for the project, also after a restore
   of the database. A closing project still answers `visibility: public`. `/metrics` adds
-  `envoy_dispatch_projects_closing` and `envoy_dispatch_projects_closing_oldest_seconds`, read
-  from the database at each scrape.
+  `envoy_dispatch_projects_closing` and `envoy_dispatch_projects_closing_oldest_seconds`, which
+  each process reads from the database every 15 seconds; a scrape runs no SQL.
 time: 2026-12-23T03:03:33Z
 custom:
     Issue: INFRA-9504

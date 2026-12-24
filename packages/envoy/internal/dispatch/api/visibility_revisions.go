@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -15,12 +16,19 @@ const startRaiseLockBound = 5 * time.Second
 
 const startRaiseRetry = time.Second
 
-// closingGaugeReadBound bounds the closing gauges' read of the database at each scrape, so a
-// database that does not answer holds no scrape for longer.
+// closingGaugeReadBound bounds each read of the closing gauges, so a database that does not answer
+// holds the gauges' loop no longer before its next read.
 const closingGaugeReadBound = 2 * time.Second
 
+const closingGaugeReadInterval = 15 * time.Second
+
 type serverVisibilityState struct {
-	revisions *access.ServedRevisions
+	revisions     *access.ServedRevisions
+	closingGauges atomic.Pointer[closingGaugesRead]
+}
+
+type closingGaugesRead struct {
+	count, oldest int64
 }
 
 // A new process remembers no served revisions, so it raises every project before answering one.
@@ -56,23 +64,47 @@ func (s *server) startServedRevisions() {
 }
 
 // Every process reads the same database, so alerts aggregate these gauges with max, not sum.
-// A failed read omits both samples rather than reporting a count that was not observed.
+// Before a first read succeeds, a scrape answers no sample rather than a count nothing read.
 func (s *server) registerClosingGauges(registry *metrics.Registry) {
 	if registry == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
 	}
-	pool := s.deps.Store.Pool
 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
 		{Name: "envoy_dispatch_projects_closing", Help: "Projects whose switch to private is closing"},
 		{Name: "envoy_dispatch_projects_closing_oldest_seconds", Help: "How long the oldest closing project has been closing, in whole seconds; 0 when none closes"},
 	}, func() [][]metrics.GaugeSample {
-		ctx, cancel := context.WithTimeout(context.Background(), closingGaugeReadBound)
-		defer cancel()
-		count, oldest, err := access.ClosingProjects(ctx, pool)
-		if err != nil {
-			s.log().Warn("dispatch: could not read the closing projects; /metrics answers no sample of the closing gauges", "error", err)
+		read := s.closingGauges.Load()
+		if read == nil {
 			return nil
 		}
-		return [][]metrics.GaugeSample{{{Value: count}}, {{Value: oldest}}}
+		return [][]metrics.GaugeSample{{{Value: read.count}}, {{Value: read.oldest}}}
 	})
+}
+
+// A scrape runs no SQL, so /metrics, which needs no credential, puts no load on the database.
+func (s *server) runClosingGauges(ctx context.Context) {
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return
+	}
+	polls := s.pollClock()
+	for {
+		s.readClosingGauges(ctx)
+		if polls.Sleep(ctx, closingGaugeReadInterval) != nil {
+			return
+		}
+	}
+}
+
+// A failed read keeps the last read that succeeded.
+func (s *server) readClosingGauges(ctx context.Context) {
+	read, cancel := context.WithTimeout(ctx, closingGaugeReadBound)
+	defer cancel()
+	count, oldest, err := access.ClosingProjects(read, s.deps.Store.Pool)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log().Warn("dispatch: could not read the closing projects; /metrics answers the last read of the closing gauges", "error", err)
+		}
+		return
+	}
+	s.closingGauges.Store(&closingGaugesRead{count: count, oldest: oldest})
 }
