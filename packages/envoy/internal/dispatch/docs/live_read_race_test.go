@@ -2,13 +2,10 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -28,246 +24,6 @@ import (
 )
 
 func rules(count int) string { return strings.Repeat("***\n\n", count) }
-
-// Every read of a resident room runs while the room's websocket peers write it. A walk of the live
-// tree takes no lock (YXmlFragment.Children), so a read that walks it beside a peer's update reads
-// that update halfway - a torn tree, or the process's death on a concurrent map read and write -
-// and under -race it is a data race. Each read below runs over and over while a peer types into
-// the document, until enough of its runs have overlapped one of the peer's updates (overlapping),
-// and must take the document's lock for its read or read a copy taken under it. A walk of the tree
-// meets a lock at each text it reads (YXmlText.ToDelta) and none in a run of rules, so the document
-// holds one long enough that a keystroke lands inside the walk.
-func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
-	t.Parallel()
-	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	reads := []struct {
-		name string
-		read func(ctx context.Context, service *Service, artifactID, headingID string) error
-	}{
-		{"GET text", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, _, err := service.TextWithToken(ctx, artifactID)
-			return err
-		}},
-		{"GET blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.Blocks(ctx, artifactID)
-			return err
-		}},
-		{"GET text with blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, _, err := service.TextWithBlocks(ctx, artifactID)
-			return err
-		}},
-		{"GET text with token and blocks", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, _, _, err := service.TextWithTokenAndBlocks(ctx, artifactID)
-			return err
-		}},
-		{"GET kept text", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.KeptText(ctx, artifactID, true)
-			return err
-		}},
-		{"GET block path", func(ctx context.Context, service *Service, artifactID, headingID string) error {
-			_, err := service.BlockPath(ctx, artifactID, headingID)
-			return err
-		}},
-		{"rendered text", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.Text(ctx, artifactID)
-			return err
-		}},
-		{"admission held tree", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, _, err := service.heldTree(ctx, artifactID)
-			return err
-		}},
-		{"quote's block", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.BlockForQuote(ctx, artifactID, "before")
-			return err
-		}},
-		{"suggestion kind", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.SuggestionKind(ctx, artifactID, "absent")
-			return allowing(err, ErrAnchorMissing)
-		}},
-		{"browser mark", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.VerifyMark(ctx, artifactID, MarkComment, "absent")
-			return allowing(err, ErrAnchorMissing)
-		}},
-		{"edit token", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.currentToken(ctx, artifactID)
-			return err
-		}},
-		{"table edit prevalidation", func(ctx context.Context, service *Service, artifactID, headingID string) error {
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
-				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			}, nil, model.Actor{})
-			if err == nil {
-				return errors.New("deleting a heading's row was not refused")
-			}
-			return nil
-		}},
-		{"block id backfill", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			return service.backfillBlockIDs(ctx, artifactID).Err
-		}},
-	}
-	for _, test := range reads {
-		t.Run(test.name, func(t *testing.T) {
-			service, artifactID, serverURL := newPeeredService(t, seeded)
-			service.markWait = 10 * time.Millisecond
-			headingID := firstBlockID(t, service, artifactID)
-			peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-			ctx := context.Background()
-			overlapping(t, func() bool {
-				before := peerApplied(service, artifactID, peer)
-				if err := test.read(ctx, service, artifactID, headingID); err != nil {
-					t.Fatalf("read the live document: %v", err)
-				}
-				return peerApplied(service, artifactID, peer) > before
-			})
-		})
-	}
-
-	t.Run("version capture", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
-		var peer atomic.Value
-		var held atomic.Uint64
-		applied := func() uint64 {
-			client, _ := peer.Load().(crdt.ClientID)
-			return peerApplied(service, artifactID, client)
-		}
-		service.afterReadWarm = func(string) { held.Store(applied() + 1) }
-		peer.Store(typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond))
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		ctx := context.Background()
-		overlapping(t, func() bool {
-			held.Store(0)
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			if _, err := service.SnapshotVersion(joined, artifactID, alice); err != nil {
-				t.Fatalf("capture a version of the live document: %v", err)
-			}
-			at := held.Load()
-			return at > 0 && applied()+1 > at
-		})
-	})
-
-	t.Run("unrecorded mark sweep", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); {
-			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil {
-				t.Fatalf("sweep the live document: %v", err)
-			}
-		}
-	})
-
-	t.Run("published edit", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
-		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		ctx := context.Background()
-		tx, err := service.store.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		joined, ledger := service.Join(ctx, tx)
-		defer ledger.Discard()
-		if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
-			{Op: "insert", After: "end", Markdown: "agent\n"},
-		}, alice, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := ledger.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		write := ledger.liveWriteFor(artifactID)
-		if write == nil || !write.lostVerdict || len(write.lost) != 0 {
-			t.Fatalf("the published write's read-back = %+v, want nothing lost", write)
-		}
-		overlapping(t, func() bool {
-			before := peerApplied(service, artifactID, peer)
-			write.lostVerdict = false
-			service.recordPublishedLoss(write)
-			if !write.lostVerdict || len(write.lost) != 0 {
-				t.Fatalf("the published write's read-back = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
-			}
-			return peerApplied(service, artifactID, peer) > before
-		})
-	})
-
-	t.Run("settlement", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
-		var peer atomic.Value
-		var locked, read atomic.Uint64
-		applied := func() uint64 {
-			client, _ := peer.Load().(crdt.ClientID)
-			return peerApplied(service, artifactID, client)
-		}
-		service.afterSettleLock = func(string) { locked.Store(applied()) }
-		service.afterSettleRead = func(string) { read.Store(applied()) }
-		peer.Store(typeIntoDocument(t, service, serverURL, artifactID, 20*time.Millisecond))
-		overlapping(t, func() bool {
-			state := service.room(artifactID)
-			state.mu.Lock()
-			generation := state.roomGeneration
-			state.mu.Unlock()
-			read.Store(0)
-			service.settleRoom(artifactID, generation)
-			return read.Load() > locked.Load()
-		})
-	})
-
-	t.Run("TextWithAsks", func(t *testing.T) {
-		askSeed := "# Heading\n\n" + rules(200) +
-			":::ask{#ask-kept urgency=\"high\" multiple=\"false\"}\n" +
-			"Keep this ask?\n\n" +
-			"* Yes: Keep\n" +
-			"* No: Drop\n" +
-			":::\n\n" +
-			"after\n"
-		service, artifactID, serverURL := newPeeredService(t, askSeed)
-		peer := toggleAskInDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		ctx := context.Background()
-		overlapping(t, func() bool {
-			before := peerApplied(service, artifactID, peer)
-			answer, err := service.TextWithAsks(ctx, artifactID, true)
-			if err != nil {
-				t.Fatalf("TextWithAsks: %v", err)
-			}
-			parsed, err := pmdoc.ParseRendering(answer.Markdown)
-			if err != nil {
-				t.Fatalf("parse TextWithAsks markdown: %v\n%s", err, answer.Markdown)
-			}
-			var want []string
-			pmdoc.WalkAskBlocks(parsed, func(id string) {
-				want = append(want, id)
-			})
-			got := make([]string, len(answer.Asks))
-			for index, ask := range answer.Asks {
-				got[index] = ask.BlockID
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("TextWithAsks asks = %q, want markdown's ask blocks %q", got, want)
-			}
-			return peerApplied(service, artifactID, peer) > before
-		})
-	})
-
-	t.Run("update observer", func(t *testing.T) {
-		service, artifactID, serverURL := newPeeredService(t, seeded)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		time.Sleep(500 * time.Millisecond)
-	})
-}
 
 // Cold reads never open a room. Another task can still append while they run, advancing the
 // stored stamp under cached hits and shared folds. The reader service must stay roomless and each
@@ -628,11 +384,4 @@ func awaitPeerApplied(t *testing.T, service *Service, artifactID string, peer *d
 	dropped, readErr := peer.DroppedWithoutCloseFrame()
 	t.Errorf("the peer's connection ended at %s before the room applied its last update: %s; close frame %d, close code %d, dropped without a close frame %t, read error: %v",
 		peer.EndedAt().Format(time.RFC3339Nano), room, peer.CloseFrame(), peer.CloseCode(), dropped, readErr)
-}
-
-func allowing(err, want error) error {
-	if errors.Is(err, want) {
-		return nil
-	}
-	return err
 }

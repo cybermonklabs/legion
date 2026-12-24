@@ -528,7 +528,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	}
 
 	current := builds.start(t, headBuild, databaseURL, dispatchOptions{SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 
 	versionMarkdown := func(document string, number int) string {
 		t.Helper()

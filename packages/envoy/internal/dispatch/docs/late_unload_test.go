@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -532,7 +534,7 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 	locked, waiting := make(chan struct{}, 1), make(chan struct{}, 1)
 	var started, reachedLock, waited atomic.Bool
 	var settledOn atomic.Pointer[crdt.Doc]
-	r.service.afterSettleLock = func(room string) {
+	r.service.settleSeams.afterSettleLock = func(room string) {
 		if room == r.room && started.Load() {
 			reachedLock.Store(true)
 			settledOn.CompareAndSwap(nil, r.service.srv.GetDoc(room))
@@ -608,7 +610,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 		r.releaseFirstRoom()
 
 		var versionWrites atomic.Int32
-		r.service.afterSettleVersionWrite = func(room string) error {
+		r.service.settleSeams.afterSettleVersionWrite = func(room string) error {
 			if room == r.room && versionWrites.Add(1) == 1 {
 				return errLateSettlementStopsShort
 			}
@@ -641,7 +643,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 		letRetry := sync.OnceFunc(func() { close(releaseRetry) })
 		testcleanup.Add(t, letRetry)
 		var versionWrites atomic.Int32
-		r.service.afterSettleVersionWrite = func(room string) error {
+		r.service.settleSeams.afterSettleVersionWrite = func(room string) error {
 			if room != r.room {
 				return nil
 			}
@@ -696,7 +698,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 	r.releaseFirstRoom()
 
 	var versionWrites atomic.Int32
-	r.service.afterSettleVersionWrite = func(room string) error {
+	r.service.settleSeams.afterSettleVersionWrite = func(room string) error {
 		if room == r.room && versionWrites.Add(1) == 1 {
 			return errLateSettlementStopsShort
 		}
@@ -726,13 +728,6 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 	}
 	r.requireLateSettlementLoadedARoom()
 	r.requireNothingCounted("once the synchronous settlement that took the retry over has ended")
-}
-
-func signal(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
-	}
 }
 
 var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)

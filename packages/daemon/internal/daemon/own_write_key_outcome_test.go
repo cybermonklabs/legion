@@ -478,7 +478,7 @@ func deliverLogged(t *testing.T, r *causalRig, events []loggedEvent) {
 
 func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 	t.Helper()
-	server := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}})
+	server := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_TEST_SETTLE_DELAY=1h"}})
 	d := &mnwDispatch{t: t, server: server}
 	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": mnwProject, "name": "Key committed close"}, nil)
 	dispatchCall(t, server.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)

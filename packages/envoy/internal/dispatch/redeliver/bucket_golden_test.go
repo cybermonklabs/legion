@@ -26,7 +26,7 @@ var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-gol
 
 const bucketGolden = "testdata/bucket-golden.json"
 
-const rewriteBucketGolden = "go -C packages/envoy test -count=1 -run '^TestTheRedeliveryBucketKeepsItsFormat$' ./internal/dispatch/redeliver/ -args -update"
+const rewriteBucketGolden = "go -C packages/envoy test -tags testhooks -count=1 -run '^TestTheRedeliveryBucketKeepsItsFormat$' ./internal/dispatch/redeliver/ -args -update"
 
 const (
 	goldenOpenGUID      = "10000000-0000-4000-8000-000000000001"

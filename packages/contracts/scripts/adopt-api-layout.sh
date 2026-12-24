@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts)
-documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json)
+generated=(packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts packages/contracts/src/dispatch-api-test-hooks.generated.ts)
+documents=(packages/contracts/schemas/dispatch-openapi.json packages/contracts/schemas/dispatch-openapi-v2.json packages/contracts/schemas/dispatch-openapi-test-hooks.json)
 generated+=("${documents[@]}")
 
 if root=$(jj root 2>/dev/null); then
@@ -43,10 +43,10 @@ if [ -n "$(unmerged "${documents[@]}")" ]; then
     printf '  %s\n' "${go_conflicts//$'\n'/$'\n'  }" >&2
     exit 1
   fi
-  (cd packages/envoy && go run ./cmd/dispatch openapi)
+  (cd packages/envoy && go run -tags testhooks ./cmd/dispatch openapi)
   if [ "$vcs" = git ]; then
     git rm -q --cached -f --ignore-unmatch -- "${documents[@]}"
-    git add -- packages/contracts/schemas/dispatch-openapi/ packages/contracts/schemas/dispatch-openapi-v2/
+    git add -- packages/contracts/schemas/dispatch-openapi/ packages/contracts/schemas/dispatch-openapi-v2/ packages/contracts/schemas/dispatch-openapi-test-hooks/
   fi
   echo "adopt-api-layout: ${documents[*]} emitted again from the merged route table"
 fi

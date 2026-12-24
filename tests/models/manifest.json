@@ -19,7 +19,8 @@
           "name": "replay",
           "module": "packages/envoy",
           "package": "./modelreplay/fixturelock",
-          "run": "^TestTheLockAgreesWithTheFixtureModel$"
+          "run": "^TestTheLockAgreesWithTheFixtureModel$",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
@@ -74,13 +75,15 @@
           "name": "replay",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel$"
+          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel$",
+          "tags": ["testhooks"]
         },
         {
           "name": "model",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$"
+          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
@@ -156,7 +159,8 @@
           "module": "packages/envoy",
           "package": "./internal/cipher/proxyrules",
           "run": "^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$",
-          "fuzz": "FuzzAirlock"
+          "fuzz": "FuzzAirlock",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
@@ -397,25 +401,29 @@
           "name": "replay",
           "module": "packages/envoy",
           "package": "./internal/mergestate",
-          "run": "^TestMergeStateAgreesWithTheModel$"
+          "run": "^TestMergeStateAgreesWithTheModel$",
+          "tags": ["testhooks"]
         },
         {
           "name": "canonical-replay",
           "module": "packages/envoy",
           "package": "./internal/mergestate",
-          "run": "^TestMergeStateCanonicalDiscoveryAgreesWithTheModel$"
+          "run": "^TestMergeStateCanonicalDiscoveryAgreesWithTheModel$",
+          "tags": ["testhooks"]
         },
         {
           "name": "claim-clock-replay",
           "module": "packages/envoy",
           "package": "./internal/mergestate",
-          "run": "^TestMergeStateClaimClockAgreesWithTheModel$"
+          "run": "^TestMergeStateClaimClockAgreesWithTheModel$",
+          "tags": ["testhooks"]
         },
         {
           "name": "readme-claims",
           "module": "packages/envoy",
           "package": "./internal/mergestate",
-          "run": "^TestMergeStateReadmeClaimsMatchTheManifest$"
+          "run": "^TestMergeStateReadmeClaimsMatchTheManifest$",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
@@ -574,7 +582,8 @@
           "name": "traces",
           "module": "packages/envoy",
           "package": "./modelreplay/deliverypromise",
-          "run": "^TestEachOutcomeTraceDecodes$"
+          "run": "^TestEachOutcomeTraceDecodes$",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [

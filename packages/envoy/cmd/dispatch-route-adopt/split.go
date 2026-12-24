@@ -609,6 +609,9 @@ func packageStringConstant(src tree, name string) (string, error) {
 
 func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 	var out bytes.Buffer
+	if route.testHook {
+		out.WriteString("//go:build testhooks\n\n")
+	}
 	out.WriteString("package api\n\n")
 	packages := map[string]bool{"http": true}
 	for name := range route.packages {

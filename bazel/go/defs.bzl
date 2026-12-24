@@ -402,7 +402,7 @@ def _module_gotags(gotags):
     binary passes no tag. rules_go builds a target that sets gotags with those tags in place of the
     configured ones, so a test with no tags of its own takes testhooks beside the tag of the
     configuration it is built in (--config=e2e and the others of .bazelrc), through a select() on
-    //bazel/go:tags_<tag>; a target that sets its own tags keeps only those, as before."""
+    //bazel/go:tags_<tag>; a target that sets its own tags keeps only those."""
     package = native.package_name()
     envoy = package == "packages/envoy" or package.startswith("packages/envoy/")
     infra = package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/")

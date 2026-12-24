@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
@@ -28,12 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-// IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
-// write core, shows under the test hooks. This includes a PATCH, a status change's step
-// (status_change.go) and the start-up repair's reopen (parent_status_repair.go). The connection's
-// own name returns when the transaction ends.
-const IssuePatchApplicationName = "dispatch-issue-patch"
 
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
@@ -319,10 +314,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if s.deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
-			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
-		}
+	if err := s.nameIssueWrite(ctx, tx); err != nil {
+		return issueWriteResult{}, err
 	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()

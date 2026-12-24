@@ -43,5 +43,5 @@ fi
 echo "aws-moto-check.sh: moto answers at $url; running ${binary:-the CLI built from this tree}"
 
 status=0
-AGENT_SECRETS_MOTO_URL="$url" AGENT_SECRETS_BINARY="$binary" go test -tags moto -run '^TestTheBuiltCLIAgainstMoto$' -count=1 -v ./cmd/cipher/ || status=$?
+AGENT_SECRETS_MOTO_URL="$url" AGENT_SECRETS_BINARY="$binary" go test -tags moto,testhooks -run '^TestTheBuiltCLIAgainstMoto$' -count=1 -v ./cmd/cipher/ || status=$?
 exit "$status"

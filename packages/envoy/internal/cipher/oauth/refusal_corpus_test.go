@@ -214,7 +214,7 @@ func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
 		t.Fatalf("%s is not a JSON list of strings: %v", path, err)
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("%s is not the library's codes; run UPDATE_REFUSAL_CORPUS=1 go test -run %s ./internal/cipher/oauth and check cipher-client's list.\nwant: %v\ngot:  %v", path, t.Name(), want, got)
+		t.Fatalf("%s is not the library's codes; run UPDATE_REFUSAL_CORPUS=1 go test -tags testhooks -run %s ./internal/cipher/oauth and check cipher-client's list.\nwant: %v\ngot:  %v", path, t.Name(), want, got)
 	}
 }
 
@@ -341,7 +341,7 @@ func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
 		t.Fatalf("%s is not a JSON list of strings: %v", path, err)
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("%s is not what this broker writes; run UPDATE_REFUSAL_CORPUS=1 go test -run %s ./internal/cipher/oauth and check cipher-client's list.\nwant:\n%s\ngot:\n%s", path, t.Name(), strings.Join(want, "\n"), strings.Join(got, "\n"))
+		t.Fatalf("%s is not what this broker writes; run UPDATE_REFUSAL_CORPUS=1 go test -tags testhooks -run %s ./internal/cipher/oauth and check cipher-client's list.\nwant:\n%s\ngot:\n%s", path, t.Name(), strings.Join(want, "\n"), strings.Join(got, "\n"))
 	}
 }
 
@@ -423,7 +423,7 @@ func TestEveryPolicyRefusalIsInTheCorpus(t *testing.T) {
 			}
 			seen[format] = true
 			if !listed[format] && !withheld[format] {
-				t.Errorf("%s writes the refusal %q, which policyRefusals does not hold: add it, filled as cipher-client's slots take it, and run UPDATE_REFUSAL_CORPUS=1 go test -run TestTheRefusalCorpusIsWhatTheBrokerWrites ./internal/cipher/oauth", source, format)
+				t.Errorf("%s writes the refusal %q, which policyRefusals does not hold: add it, filled as cipher-client's slots take it, and run UPDATE_REFUSAL_CORPUS=1 go test -tags testhooks -run TestTheRefusalCorpusIsWhatTheBrokerWrites ./internal/cipher/oauth", source, format)
 			}
 		}
 	}

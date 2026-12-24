@@ -175,7 +175,7 @@ copy_envoy() {
 compare() {
 	local copy="$1" model="$2" log="$3"
 	if (cd "$copy/packages/envoy" && GOWORK=off AIRLOCK_MODEL="$model" \
-		go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/) >"$log" 2>&1; then
+		go test -count=1 -tags testhooks -run FuzzAirlock ./internal/cipher/proxyrules/) >"$log" 2>&1; then
 		return 1
 	fi
 	if grep -q -- '--- FAIL: FuzzAirlock' "$log"; then
@@ -214,7 +214,7 @@ must_fail() {
 
 build_tests() {
 	local copy="$1" package="$2" bin="$3" log="$4"
-	(cd "$copy/packages/envoy" && GOWORK=off go test -c -o "$bin" "$package") >"$log" 2>&1 || return 1
+	(cd "$copy/packages/envoy" && GOWORK=off go test -c -o "$bin" -tags testhooks "$package") >"$log" 2>&1 || return 1
 	[[ -x "$bin" ]]
 }
 

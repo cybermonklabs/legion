@@ -115,11 +115,6 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		startup.exitBoot()
 	}
-	testModels, err := newTestModels(boot.Writing, pacer)
-	if err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		startup.exitBoot()
-	}
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
@@ -151,8 +146,11 @@ func (startup *startupState) configureRuntime() {
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+	}
+	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
+		slog.Error("dispatch: build the test models", "error", err)
+		startup.exitBoot()
 	}
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
@@ -207,7 +205,7 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
-	built.TestHooks = boot.TestHooksEnabled
+	documentTestHooks(&built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -245,7 +243,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.SearchItemsWorkerRuns = true
-	built.TestHooksEnabled = boot.TestHooksEnabled
+	appTestHooks(&built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow

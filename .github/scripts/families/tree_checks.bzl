@@ -207,6 +207,19 @@ def tree_checks_targets():
         ],
     )
 
+    tool_harness_test(
+        name = "envoy_test_tags_test",
+        src = "envoy-test-tags.test.sh",
+        data = [
+            "envoy-test-tags-exceptions.txt",
+            "envoy_test_tags.py",
+            "source_tokens.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+        ],
+        tools = ["pyyaml"],
+    )
+
     harness_test(
         name = "check_fireevent_reasons_test",
         src = "check-fireevent-reasons.test.sh",
@@ -353,6 +366,15 @@ def tree_checks_targets():
         name = "check_ci_images_tree",
         src = "check-ci-images.sh",
         args = ["tree"],
+        checkout = True,
+        data = ["//:tree"],
+        tags = ["no-sandbox"],
+        tools = ["pyyaml"],
+    )
+
+    tool_harness_test(
+        name = "envoy_test_tags",
+        src = "envoy_test_tags.py",
         checkout = True,
         data = ["//:tree"],
         tags = ["no-sandbox"],

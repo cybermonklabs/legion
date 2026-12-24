@@ -22,6 +22,15 @@ func holdRoomsResident(t *testing.T, service *Service) {
 	service.srv.RoomIdleTimeout = heldRoomIdleTimeout
 }
 
+func newResidentReadService(t *testing.T, markdown string) (*Service, string) {
+	t.Helper()
+	service, id := newTestService(t)
+	service.settle = time.Hour
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, id, markdown)
+	return service, id
+}
+
 type roomPeer struct {
 	t          *testing.T
 	service    *Service

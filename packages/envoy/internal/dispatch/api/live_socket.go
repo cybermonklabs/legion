@@ -48,10 +48,7 @@ type liveSocket struct {
 	stream       chan liveStreamFrame
 	full         chan struct{}
 	fullOnce     sync.Once
-	shut         chan struct{}
-	shutOnce     sync.Once
-	shutCode     int
-	shutReason   string
+	shut         liveSocketShut
 	closed       chan struct{}
 	deadline     sync.Mutex
 	closing      bool
@@ -70,7 +67,7 @@ type liveSocket struct {
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
 	ctx, cancel := context.WithCancel(ctx)
-	return &liveSocket{
+	socket := &liveSocket{
 		conn:       conn,
 		ctx:        ctx,
 		cancel:     cancel,
@@ -78,11 +75,12 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		queue:      make(chan any, liveSocketQueue),
 		stream:     make(chan liveStreamFrame, liveSocketStream),
 		full:       make(chan struct{}),
-		shut:       make(chan struct{}),
 		closed:     make(chan struct{}),
 		subs:       map[string]*liveSub{},
 		clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
+	socket.shut.open()
+	return socket
 }
 
 func (socket *liveSocket) holds(scope string) bool {
@@ -125,13 +123,6 @@ func (socket *liveSocket) overflowed() bool {
 func (socket *liveSocket) ended() {
 	close(socket.closed)
 	socket.cancel()
-}
-
-func (socket *liveSocket) shutWith(code int, reason string) {
-	socket.shutOnce.Do(func() {
-		socket.shutCode, socket.shutReason = code, reason
-		close(socket.shut)
-	})
 }
 
 func (socket *liveSocket) awaitPong(wait time.Duration) {
@@ -269,8 +260,8 @@ func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, p
 			return
 		case <-socket.full:
 			continue
-		case <-socket.shut:
-			socket.close(socket.shutCode, socket.shutReason)
+		case <-socket.shut.asked():
+			socket.close(socket.shut.codeAndReason())
 			return
 		case <-aged:
 			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
@@ -486,27 +477,6 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 
 func decodeSocketClientFrame(data []byte, frame any) error {
 	return json.Unmarshal(data, frame)
-}
-
-func (s *server) disconnectLiveSockets(w http.ResponseWriter, r *http.Request) {
-	s.shutLiveSockets(w, r, hookDisconnectSockets)
-}
-
-func (s *server) rotateLiveSockets(w http.ResponseWriter, r *http.Request) {
-	s.shutLiveSockets(w, r, hookRotateSockets)
-}
-
-func (s *server) shutLiveSockets(w http.ResponseWriter, r *http.Request, hook string) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	s.runTestHookEverywhere(w, r, testHookCall{Hook: hook})
-}
-
-func (s *server) shutAllLiveSockets(code int, reason string) {
-	for _, socket := range s.liveSockets.all() {
-		socket.shutWith(code, reason)
-	}
 }
 
 type liveSocketSet struct {

@@ -226,6 +226,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the read-only transaction: %v", err)
 	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	reader := served.readDisplayTrees(held, true)
 	read := shapedComment{Comment: model.Comment{Body: body}}
 	read.shape(reader)

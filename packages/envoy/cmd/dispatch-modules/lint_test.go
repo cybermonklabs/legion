@@ -18,8 +18,8 @@ func lintStub(t *testing.T, version, then string) (exe, log, copied string) {
 	bin := t.TempDir()
 	log, copied = filepath.Join(bin, "calls.log"), filepath.Join(bin, "copied.yml")
 	exe = writeStub(t, bin, golangciName, `if [ "$1" = version ]; then echo '`+version+`'; exit 0; fi
-pwd -P > '`+log+`'
-printf '%s\n' "$@" >> '`+log+`'
+pwd -P >> '`+log+`'
+printf '%s\n' "$@" '' >> '`+log+`'
 if [ "$2" = -c ]; then cp "$3" '`+copied+`'; fi
 `+then)
 	return exe, log, copied
@@ -114,8 +114,8 @@ func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
 		if status != 0 || stderr != "" {
 			t.Fatalf("lint exits %d: %s; want 0", status, stderr)
 		}
-		if want := "golangci-lint: " + exe + ", version 2.15.0\nthe stub found nothing\n"; stdout != want {
-			t.Errorf("lint prints %q; want the executable, its version and the stub's output, %q", stdout, want)
+		if want := "golangci-lint: " + exe + ", version 2.15.0\nthe stub found nothing\nthe stub found nothing\n"; stdout != want {
+			t.Errorf("lint prints %q; want the executable, its version and the stub's output of each of its two runs, %q", stdout, want)
 		}
 		if after := treeBytes(t, root); !maps.Equal(before, after) {
 			t.Errorf("lint changed the checkout")
@@ -125,18 +125,10 @@ func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+		calls := strings.Split(strings.TrimSuffix(string(data), "\n\n"), "\n\n")
 		envoy, err := filepath.EvalSymlinks(filepath.Join(root, tables.EnvoyTree))
 		if err != nil {
 			t.Fatal(err)
-		}
-		if len(lines) < 5 || lines[0] != envoy || lines[1] != "run" || lines[2] != "-c" {
-			t.Fatalf("the stub ran as %q; want run -c <file> <patterns> in %s", lines, envoy)
-		}
-		if file := lines[3]; strings.HasPrefix(file, root) || strings.HasPrefix(file, envoy) {
-			t.Errorf("-c names %s, inside the checkout; want a temporary file", file)
-		} else if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("-c names %s, which is there after lint: %v; want it removed", file, err)
 		}
 		repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
 		if err != nil {
@@ -146,8 +138,23 @@ func TestLintRunsGolangciLintWithTheFilledCopy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := lines[4:]; len(patterns) < 4 || !slices.Equal(got, patterns) {
-			t.Errorf("the stub got the patterns %q; want those that patterns prints, %q", got, patterns)
+		builds := [][]string{nil, {"--build-tags", "testhooks"}}
+		if len(calls) != len(builds) {
+			t.Fatalf("the stub ran %d times: %q; want one run for each build, %q", len(calls), calls, builds)
+		}
+		for i, build := range builds {
+			lines := strings.Split(calls[i], "\n")
+			if len(lines) < 5+len(build) || lines[0] != envoy || lines[1] != "run" || lines[2] != "-c" || !slices.Equal(lines[4:4+len(build)], build) {
+				t.Fatalf("run %d of the stub ran as %q; want run -c <file> %q <patterns> in %s", i+1, lines, build, envoy)
+			}
+			if file := lines[3]; strings.HasPrefix(file, root) || strings.HasPrefix(file, envoy) {
+				t.Errorf("-c names %s, inside the checkout; want a temporary file", file)
+			} else if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("-c names %s, which is there after lint: %v; want it removed", file, err)
+			}
+			if got := lines[4+len(build):]; len(patterns) < 4 || !slices.Equal(got, patterns) {
+				t.Errorf("run %d of the stub got the patterns %q; want those that patterns prints, %q", i+1, got, patterns)
+			}
 		}
 
 		filled, err := os.ReadFile(copied)

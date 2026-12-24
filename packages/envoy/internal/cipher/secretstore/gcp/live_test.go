@@ -41,7 +41,7 @@ import (
 // its own and deleted at the end, so the broker's namespace is untouched.
 //
 //	BROKER_GCP_LIVE_PROJECT=<project number> BROKER_GCP_LIVE_KMS_KEY=<key name> \
-//	  go test -tags gcplive ./internal/cipher/secretstore/gcp/ -run Live -count=1 -v
+//	  go test -tags gcplive,testhooks ./internal/cipher/secretstore/gcp/ -run Live -count=1 -v
 func TestGCPLive(t *testing.T) {
 	project, key := envOrSkip(t, "BROKER_GCP_LIVE_PROJECT"), envOrSkip(t, "BROKER_GCP_LIVE_KMS_KEY")
 	if err := ValidKeyName(key); err != nil {

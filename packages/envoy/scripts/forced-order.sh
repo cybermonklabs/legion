@@ -137,7 +137,11 @@ else
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
+tags=odatrace
+if [ "$module" = "$envoy" ]; then
+  tags=odatrace,testhooks
+fi
+flags=(${modflags[@]+"${modflags[@]}"} -tags "$tags" -race)
 listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
   -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
   die "go list could not read the nats-server version $build links"

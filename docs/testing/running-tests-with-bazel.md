@@ -21,12 +21,13 @@ Every route leaves out the tests tagged `ci-shared-image` or `graph-audit`, and 
 A pull request also leaves out the reached tests whose timeout is long or eternal, those tagged `external` and those that read the listener image, which the merge group or the train runs ([the pull-request selection](../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
 A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+An envoy module test with no tags of its own builds with `testhooks` beside the tag of the one configuration it runs under (`_module_gotags` and `CONFIGURED_TAGS` in `bazel/go/defs.bzl`); a tags flag that names two tags in one value (`--@rules_go//go/config:tags=e2e,memory`) matches two branches of that `select()` and fails analysis.
 A test finds the host's programs on the caller's `PATH` and runs under a `HOME` of its own, as `.bazelrc` sets both.
 A mise shim (a link to mise under a tool's name) run under a test's `HOME`, from below Bazel's output base, which on Linux is by default inside the caller's real `HOME`, refuses the caller's own mise config as untrusted, and a test on a developer's machine that ran one would fail where CI's passes.
 So `.bazelrc` runs every test under one program, `--run_under=//bazel/sh:test_path` (`bazel/sh/test-path.sh`), which takes each directory of mise shims off that `PATH` before the test starts.
 Each name is then answered by the real program elsewhere on `PATH`, such as an install directory `mise activate` put there; a `PATH` of shims alone leaves a test the host's programs, and a `PATH` with no shims, as on CI, reaches the test as it is.
 
-`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
+`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux, and `//packages/envoy:go_vet_linux_testhooks` runs it with `-tags testhooks`, which the files of the test hooks and of the tests that use them need.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
 `//packages/envoy:code_rules_vet` runs the module's code-rule analyzers (`packages/envoy/internal/lint`, through `cmd/code-rules`) as `go vet -vettool` on Linux, once for each tag set `.github/scripts/go_build_tags.py . linux <arch>` prints, from an empty Go build cache ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-code-rule-vet)).
 

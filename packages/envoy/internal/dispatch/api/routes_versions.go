@@ -56,12 +56,6 @@ func (next successor) whenNone(pattern string) successor {
 	return next
 }
 
-func testHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
-}
-
 type resourceKind string
 
 const (
@@ -345,15 +339,6 @@ func mountRow(row routeRow) []apiRoute {
 		routes = append(routes, mounted)
 	}
 	return routes
-}
-
-func testHookRoutes(s *server, hook routeDecl) []apiRoute {
-	atV1 := v1Route(s, hook, nil)
-	atV2 := atV1
-	atV2.Pattern = testHookV2Pattern(hook.Pattern)
-	atV2.Version = apiV2
-	atV1.Successor = successor{Method: hook.Method, Pattern: strings.TrimPrefix(atV2.Pattern, "/api/v2")}
-	return []apiRoute{atV1, atV2}
 }
 
 func servedAt(version apiVersion, routes []apiRoute) []apiRoute {

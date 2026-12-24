@@ -58,7 +58,7 @@ for run in $(seq 1 "$runs"); do
   (cd "$root/packages/envoy" &&
     DISPATCH_EXPERT_PRESS_DATABASE_URL="postgres://legion_test@127.0.0.1:$port/dispatch_press_trace?sslmode=disable" \
     DISPATCH_EXPERT_PRESS_SCALE="$scale" \
-    go test -v -count=1 -timeout 6h -run '^TestMeInboxNoSlowerOnSeededCorpus$' ./internal/dispatch/api) || status=$?
+    go test -tags testhooks -v -count=1 -timeout 6h -run '^TestMeInboxNoSlowerOnSeededCorpus$' ./internal/dispatch/api) || status=$?
   echo "inbox-speed-job: run $run's test exited $status in $(($(date +%s) - started)) s"
   sql "drop database dispatch_press_trace"
   [ "$status" -eq 0 ] || exit "$status"

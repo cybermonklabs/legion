@@ -21,7 +21,7 @@ const (
 // issue's growth holds, and each closed row with six columns and no growth. The grow-ns/op
 // metric is the part of each read its close took.
 //
-//	go test -run '^$' -bench '^BenchmarkReadOpenAtInfrasSize$' -benchtime 50x ./internal/dispatch/legionfacts/
+//	go test -tags testhooks -run '^$' -bench '^BenchmarkReadOpenAtInfrasSize$' -benchtime 50x ./internal/dispatch/legionfacts/
 func BenchmarkReadOpenAtInfrasSize(b *testing.B) {
 	ctx := b.Context()
 	pool := storetest.Open(b).Pool

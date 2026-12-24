@@ -254,14 +254,10 @@ var openAPIMethods = []string{"get", "put", "post", "delete", "options", "head",
 
 func committedOpenAPIDocuments(t *testing.T) map[string]map[string]any {
 	t.Helper()
-	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath}
+	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath, OpenAPITestHooksDocumentPath}
 	documents := map[string]map[string]any{}
 	for _, path := range paths {
-		version := apiV1
-		if path == OpenAPIV2DocumentPath {
-			version = apiV2
-		}
-		raw := committedOpenAPIOf(t, version)
+		raw := committedOpenAPIAt(t, path)
 		var document map[string]any
 		if err := json.Unmarshal(raw, &document); err != nil {
 			t.Fatalf("decode %s: %v", path, err)

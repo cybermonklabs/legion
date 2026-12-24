@@ -304,6 +304,20 @@ harness_test(
     ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
+tool_harness_test(
+    name = "production_unit_test",
+    src = "production-unit.test.sh",
+    data = [
+        "production-unit.sh",
+        "//packages/envoy/scripts/testfuncs:all_files",
+    ],
+    deadline = 600,
+    tools = [
+        "go",
+        "jq",
+    ],
+)
+
 # keep
 with_tools_test(
     name = "forced_order_test",

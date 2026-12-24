@@ -12,11 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"golang.org/x/text/language"
-	"golang.org/x/text/message"
 )
 
 type routeAuth string
@@ -353,21 +354,19 @@ func (s *server) routes() []apiRoute {
 	rows := s.routeRows()
 	size := 2 * len(rows)
 	for index := range declared {
-		switch {
-		case !declared[index].TestHook:
-			size++
-		case s.deps.TestHooksEnabled:
+		if declared[index].TestHook {
 			size += 2
+		} else {
+			size++
 		}
 	}
 	routes := make([]apiRoute, 0, size)
 	for _, declaration := range declared {
-		switch {
-		case !declaration.TestHook:
+		if !declaration.TestHook {
 			routes = append(routes, v1Route(s, declaration, replays))
-		case s.deps.TestHooksEnabled:
-			routes = append(routes, testHookRoutes(s, declaration)...)
+			continue
 		}
+		routes = append(routes, s.testHookRoutesOf(declaration)...)
 	}
 	computations := map[string]bool{}
 	for _, row := range rows {

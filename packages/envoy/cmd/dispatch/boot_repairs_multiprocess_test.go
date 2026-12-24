@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -44,7 +44,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if job.rule != "" {
 				env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = job.rule
 				rerun := maps.Clone(env)
-				rerun["DATABASE_URL"], rerun["DISPATCH_TEST_HOOKS"] = dsn, "1"
+				rerun["DATABASE_URL"] = dsn
 				releaseResult(t, rerun, 0, `parent status repair finished" reopened=0 failed=0`, "migrate")
 				migrateSQL(t, db, job.plant)
 			}

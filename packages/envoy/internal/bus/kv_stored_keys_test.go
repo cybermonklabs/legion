@@ -551,7 +551,7 @@ var captureKeys = []string{"a", "b", "c"}
 // answers in testdata, captured from a three-member cluster of the module's nats-server by
 // TestCaptureStreamInfoAnswers (kv_stored_keys_capture_test.go), run by hand with
 //
-//	go test -tags capture -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
+//	go test -tags capture,testhooks -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
 //
 // The leader's answer, sent through another member, names its server the leader and lists the
 // other two as peers; it is taken. The answer of the member left running once the other two

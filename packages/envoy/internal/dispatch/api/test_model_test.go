@@ -78,8 +78,11 @@ func (rig *testModelRig) modelsSince(from int) []string {
 	return models
 }
 
-// Without the test hooks the header is refused on each of the two routes, before any call: a
-// deployment's own model never answers a request that names another.
+// Without the test hooks the header is refused on each of the two routes, before any call, though
+// the rig offers the model it names: a deployment's own model never answers a request that names
+// another. In the production build, which holds no test hook and no test model, this is the
+// refusal of every request that carries the header; in the testhooks build it is a server whose
+// hooks are off, which reads none of TestHooks.Models.
 func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
 	rig := newTestModelRig(t, false)

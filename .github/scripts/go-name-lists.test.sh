@@ -567,6 +567,43 @@ check "linux && !race && testhooks: the same" "$(is "$(race_free 'linux && !race
 check "the control: race && testhooks is a form the check does not read" \
   "$(contains "$(race_free 'race && testhooks' || true)" "names race in a form this check does not read")"
 
+echo "case: built_gotags reads _module_gotags's select() as its default branch and a written list as written"
+built_from() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$1" "$root/bazel" <<'PY'
+import ast
+import json
+import sys
+
+sys.path.insert(0, sys.argv[2])
+import bazel_patterns
+
+tree = ast.parse(open(sys.argv[1]).read())
+tags = next((ast.literal_eval(node.value) for node in tree.body
+             if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "CONFIGURED_TAGS"), [])
+function = next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_module_gotags"), None)
+flattened = []
+for node in ast.walk(function) if function else ():
+    if isinstance(node, ast.DictComp):
+        for tag in tags:
+            flattened += [tag if isinstance(value, ast.Name) else ast.literal_eval(value) for value in node.value.elts]
+    elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Subscript):
+        flattened += ast.literal_eval(node.value)
+if not tags or not flattened:
+    print(f"UNKNOWN: read {len(tags)} configured tags and {len(flattened)} select() values")
+else:
+    print(json.dumps(list(bazel_patterns.built_gotags(flattened))))
+PY
+}
+written() {
+  (cd "$root" && PYTHONDONTWRITEBYTECODE=1 python3 -c 'import json, sys; sys.path.insert(0, "bazel"); import bazel_patterns; print(json.dumps(list(bazel_patterns.built_gotags(json.loads(sys.argv[1])))))' "$1")
+}
+defs="$script_dir/../../bazel/go/defs.bzl"
+check "defs.bzl's select() reads as testhooks alone" "$(is "$(built_from "$defs")" '["testhooks"]')"
+check "a written list naming testhooks once reads as written" "$(is "$(written '["e2e", "testhooks"]')" '["e2e", "testhooks"]')"
+sed 's/\[tag, "testhooks"\]/[tag]/' "$defs" > "$work/one-testhooks.bzl"
+check "control: a select() naming testhooks once is not read as its default branch" "$(contains "$(built_from "$work/one-testhooks.bzl")" '"e2e"')"
+check "control: a defs.bzl with no _module_gotags reads UNKNOWN" "$(contains "$(built_from /dev/null)" '^UNKNOWN')"
+
 echo "case: each telemetry container part reserves 1,500 MB or more on its public target"
 telemetry_dir=packages/envoy/internal/dispatch/telemetry
 telemetry_pkg="//$telemetry_dir"

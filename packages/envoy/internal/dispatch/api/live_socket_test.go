@@ -1021,7 +1021,7 @@ func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 		client := rig.dialBuild(t, "dev", asUser("alice"))
 		for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
 			if response := dispatchRequest(t, rig.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusNotFound {
-				t.Fatalf("POST %s without DISPATCH_TEST_HOOKS: status=%d, want 404", hook, response.Code)
+				t.Fatalf("POST %s with the test hooks off: status=%d, want 404", hook, response.Code)
 			}
 		}
 		client.send(t, LiveUnsubscribe{Type: "unsubscribe"})

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -18,7 +20,7 @@ import (
 func TestASchemaRecheckPassRaisesTheServedCountByOne(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	service.hooks = newTestHooks()
+	service.hooks = newTestHooks(TestHooks{Enabled: true})
 
 	before := readSchemaRechecks(t, service)
 	if before.Passes != 0 || before.Closed != 0 {
@@ -45,7 +47,7 @@ func TestASchemaRecheckPassRaisesTheServedCountByOne(t *testing.T) {
 func TestTheServersOwnRecheckRaisesTheServedCount(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	service.hooks = newTestHooks()
+	service.hooks = newTestHooks(TestHooks{Enabled: true})
 	period := 100 * time.Millisecond
 	service.schemaRecheckWindow = period
 	ctx, cancel := context.WithCancel(t.Context())

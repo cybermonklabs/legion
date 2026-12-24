@@ -124,9 +124,9 @@ func TestProxyContractFile(t *testing.T) {
 	}
 	committed, err := os.ReadFile(contractPath)
 	if err != nil {
-		t.Fatalf("read %s: %v; write it with go test ./internal/dispatch/githubapi/ -run TestProxyContractFile -update", contractPath, err)
+		t.Fatalf("read %s: %v; write it with go test -tags testhooks ./internal/dispatch/githubapi/ -run TestProxyContractFile -update", contractPath, err)
 	}
 	if !bytes.Equal(committed, rendered) {
-		t.Fatalf("%s differs from the proxy's declarations; rewrite it with go test ./internal/dispatch/githubapi/ -run TestProxyContractFile -update\nrendered:\n%s", contractPath, rendered)
+		t.Fatalf("%s differs from the proxy's declarations; rewrite it with go test -tags testhooks ./internal/dispatch/githubapi/ -run TestProxyContractFile -update\nrendered:\n%s", contractPath, rendered)
 	}
 }

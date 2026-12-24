@@ -44,7 +44,7 @@ fi
 events="${STORE_LIVE_CHECK_EVENTS:-$(mktemp -t store-live-check-events.XXXXXX)}"
 
 set +e
-go test -json -count=1 -timeout "$timeout" -tags "$tag" -run Live "${packages[@]}" >"$events" 2>&1
+go test -json -count=1 -timeout "$timeout" -tags "$tag,testhooks" -run Live "${packages[@]}" >"$events" 2>&1
 go_exit=$?
 set -e
 

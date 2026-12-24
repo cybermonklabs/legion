@@ -313,10 +313,11 @@ neither restored it built in 74 s (106 s of CPU, Go 1.27.3, empty build and modu
 CPUs of a dev box, against 2 s on a warm leg.
 
 The forced-order targets that run the host go read the race standard library, reusable objects
-from the fill's race build, and their vet facts: forced-order.sh runs `go test -tags odatrace
--race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/` (in
-`forced_order_test`), and on `./internal/testnats/hooktest/` and `./consumernames/` (in
-`forced_order_v2_10_29_test`), against a hooked copy of nats-server in a new temporary directory.
+from the fill's race build, and their vet facts: forced-order.sh runs `go test -tags
+odatrace,testhooks -race` on `./internal/testnats/hooktest/` and
+`./internal/testnats/hooktest/skiponly/` (in `forced_order_test`), and on
+`./internal/testnats/hooktest/` and `./consumernames/` (in `forced_order_v2_10_29_test`), against
+a hooked copy of nats-server in a new temporary directory.
 That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
 (#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
 directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
@@ -349,9 +350,10 @@ compile everything too, as every run did before this family.
 The forced-order targets compile a hooked copy of nats-server under `-tags odatrace -race`.
 This entry gives the host-go targets the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
 
-What the fill builds. The race test binary of consumernames, with `go test -count=1 -race -run
-'^$'`. hooktest and hooktest/skiponly hold odatrace test files alone, so outside forced-order.sh
-they have no test binary. What the readers share with the checkout is each package of their
+What the fill builds. The race test binary of consumernames, with `go test -count=1 -race -tags
+testhooks -run '^$'`: testhooks is the tag every go test of the module passes, and forced-order.sh
+builds consumernames under `-tags odatrace,testhooks`. hooktest and hooktest/skiponly hold odatrace
+test files alone, so outside forced-order.sh they have no test binary. What the readers share with the checkout is each package of their
 `go list -race -tags odatrace -deps -test` that neither belongs to nats-server nor imports it and
 has the same files without the tag: 268 packages, the standard library included. consumernames'
 race build compiles 266 of them, in 283 packages; the other two are hooktest and skiponly

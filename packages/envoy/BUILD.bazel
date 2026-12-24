@@ -290,7 +290,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "modellive",
+        "modellive,testhooks",
         "./agentloop/",
     ],
     deadline = 900,
@@ -315,7 +315,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "moto",
+        "moto,testhooks",
         "./cmd/cipher/",
     ],
     deadline = 900,
@@ -336,7 +336,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_kubernetes",
+        "cipher_no_kubernetes,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -365,7 +365,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_google",
+        "cipher_no_google,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -394,7 +394,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_github",
+        "cipher_no_github,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -455,6 +455,61 @@ with_tools_test(
     test = ":go_vet_command",
     tools = [
         "go",
+        "source_tree",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "go_vet_linux_testhooks",
+    timeout = "long",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "go",
+        "vet",
+        "-tags",
+        "testhooks",
+        "./...",
+    ],
+    env = {"GOOS": "linux"},
+    tags = [
+        "cpu:2",
+        "resources:memory:7100",
+    ],
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "production_unit",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "bash",
+        "scripts/production-unit.sh",
+        "./internal/dispatch/api:TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
+        "./internal/dispatch/api:TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+        "./internal/dispatch/embedqueue:TestTheCountsLoopRecountsAtLeastEveryElevenMinutes",
+        "./internal/dispatch/docs:TestARolledBackWriteIsNoAuthorOfTheNextVersion",
+        "./internal/dispatch/docs:TestFailedLiveWritesReloadTheDurableDocument",
+        "./internal/dispatch/docs:TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened",
+        "./internal/session:TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
+        "./internal/session:TestPutClearingGapDecidesFromEachPassRecord",
+        "./internal/dispatch/api:TestThePublicDocumentsHoldNoTestHook",
+    ],
+    deadline = 2400,
+    services = ["postgres"],
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "jq",
         "source_tree",
     ],
 )

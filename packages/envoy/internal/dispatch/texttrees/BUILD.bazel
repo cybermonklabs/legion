@@ -21,8 +21,8 @@ go_test(
     name = "texttrees_test",
     srcs = [
         "generic_plan_locks_test.go",
-        "texttrees_hooks_test.go",
         "texttrees_test.go",
+        "texttrees_testhooks_test.go",
     ],
     embed = [":texttrees"],
     services = ["postgres"],

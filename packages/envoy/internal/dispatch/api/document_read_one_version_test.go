@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -102,7 +104,7 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	database := storetest.TracedStore(t, storetest.Open(t), hook)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
+		Store: database, Events: broker, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: docs.TestHooks{Enabled: true},
 	})
 	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")

@@ -74,13 +74,6 @@ func misnamedAbsent(route, problem string) {
 		"route", route, "problem", problem)
 }
 
-var misnamedAbsentPanics bool
-
-// PanicOnMisnamedAbsentForTest makes a misnamed past-time answer panic rather than log and
-// refuse the answer. A linking test binary calls it from its TestMain, or from an external test
-// package's init where its TestMain cannot import api, before tests or server copies run.
-func PanicOnMisnamedAbsentForTest() { misnamedAbsentPanics = true }
-
 var refusedAnswerHeaders = []string{
 	contracts.DispatchAsOfHeader, contracts.DispatchAsOfAbsentHeader,
 	contracts.DispatchDocumentRetiredHeader,

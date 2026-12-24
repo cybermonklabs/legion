@@ -97,23 +97,14 @@ func requireUnreadRenderedSetting(t *testing.T, name string, secret bool, first 
 			t.Errorf("%s=%s changed the boot configuration:\n%+v\nwant\n%+v", name, value, with, without)
 		}
 	}
-	hooks := []string{""}
-	if secret {
-		hooks = append(hooks, "1")
+	env := map[string]string{name: first}
+	out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
+	env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+	migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
+	if strings.Contains(migrated, name) {
+		t.Errorf("migrate refused %s:\n%s", name, migrated)
 	}
-	for _, hook := range hooks {
-		env := map[string]string{name: first}
-		if hook != "" {
-			env["DISPATCH_TEST_HOOKS"] = hook
-		}
-		out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
-		env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
-		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
-		if strings.Contains(migrated, name) {
-			t.Errorf("migrate refused %s:\n%s", name, migrated)
-		}
-		if secret && strings.Contains(out+errOut+migrated, first) {
-			t.Errorf("config check or migrate printed the value of %s (DISPATCH_TEST_HOOKS=%q):\n%s%s%s", name, hook, out, errOut, migrated)
-		}
+	if secret && strings.Contains(out+errOut+migrated, first) {
+		t.Errorf("config check or migrate printed the value of %s:\n%s%s%s", name, out, errOut, migrated)
 	}
 }

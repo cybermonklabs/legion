@@ -67,21 +67,33 @@ func golangciRun(repo repository, input *lintInput, exeFlag string, stdout io.Wr
 		return err
 	}
 	fmt.Fprintf(stdout, "golangci-lint: %s, version %s\n", lint.path, lint.version)
-	cmd := exec.Command(lint.path, append([]string{"run", "-c", file}, patterns...)...)
-	cmd.Dir = repo.envoy
-	cmd.Stdout, cmd.Stderr = stdout, stdout
-	err = cmd.Run()
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return nil
-	case errors.As(err, &exitErr) && exitErr.Exited() && exitErr.ExitCode() == 1:
-		return errors.New("golangci-lint reports the findings above")
-	case errors.As(err, &exitErr) && exitErr.Exited():
-		return fmt.Errorf("golangci-lint exited %d", exitErr.ExitCode())
-	default:
-		return fmt.Errorf("run %s run -c %s in %s: %w", lint.path, file, repo.envoy, err)
+	var failed []error
+	for _, build := range golangciBuilds {
+		args := append(append([]string{"run", "-c", file}, build.flags...), patterns...)
+		cmd := exec.Command(lint.path, args...)
+		cmd.Dir = repo.envoy
+		cmd.Stdout, cmd.Stderr = stdout, stdout
+		err := cmd.Run()
+		var exitErr *exec.ExitError
+		switch {
+		case err == nil:
+		case errors.As(err, &exitErr) && exitErr.Exited() && exitErr.ExitCode() == 1:
+			failed = append(failed, fmt.Errorf("golangci-lint reports the findings above in %s", build.name))
+		case errors.As(err, &exitErr) && exitErr.Exited():
+			failed = append(failed, fmt.Errorf("golangci-lint exited %d in %s", exitErr.ExitCode(), build.name))
+		default:
+			failed = append(failed, fmt.Errorf("run %s %s in %s: %w", lint.path, strings.Join(args[:len(args)-len(patterns)], " "), repo.envoy, err))
+		}
 	}
+	return errors.Join(failed...)
+}
+
+var golangciBuilds = []struct {
+	name  string
+	flags []string
+}{
+	{"the production build", nil},
+	{"the testhooks build", []string{"--build-tags", "testhooks"}},
 }
 
 func runBuildGolangci(dir string, args []string, stdout io.Writer) error {

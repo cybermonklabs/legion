@@ -16,7 +16,8 @@ action the CPUs and the memory its compiles take (_resources). The srcs are the 
 build reads, a go_srcs over the package's test (bazel/go/srcs.bzl), and //:go_work, so an edit to
 a file no Go build reads builds no new binary. The action copies the srcs, links dereferenced (a
 go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
-SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
+SDK's go test -c in the package's directory there, with the call's gotags as its -tags (testhooks
+in the Envoy module, whose every test builds with it): that SDK as GOROOT, the declared module tree
 (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
 file or toolchain switch, without cgo, and with -trimpath, so the binary's bytes depend on its
 declared inputs. Like bazel/go/sdk_command.bzl's action it also runs the host's shell and GNU
@@ -25,7 +26,7 @@ the binary is made of.
 """
 
 _BUILD = """set -euo pipefail
-go=$PWD/$1 goroot=$PWD/$2 proxy=$PWD/$3 out=$PWD/$4 dir=$5 coverpkg=$6 sources=$7 generated=$8
+go=$PWD/$1 goroot=$PWD/$2 proxy=$PWD/$3 out=$PWD/$4 dir=$5 coverpkg=$6 tags=$7 sources=$8 generated=$9
 tmp=$(mktemp -d)
 trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src" "$tmp/home"
@@ -39,7 +40,7 @@ cd "$tmp/src/$dir"
 export HOME="$tmp/home" GOROOT="$goroot" GOCACHE="$tmp/cache" GOMODCACHE="$tmp/modcache" \\
   GOPATH="$tmp/path" GOENV=off GOFLAGS=-modcacherw GOWORK='' GOTOOLCHAIN=local \\
   GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
-"$go" test -c -o "$out" -p 4 -trimpath -vet=off -covermode=atomic -coverpkg="$coverpkg" .
+"$go" test -c -o "$out" -p 4 -trimpath -vet=off -tags="$tags" -covermode=atomic -coverpkg="$coverpkg" .
 """
 
 def _resources(_os, _inputs_size):
@@ -62,6 +63,7 @@ def _go_coverage_test_binary_impl(ctx):
     args.add(binary)
     args.add(ctx.label.package)
     args.add(",".join(ctx.attr.coverpkg))
+    args.add(",".join(ctx.attr.gotags))
 
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")
@@ -93,6 +95,7 @@ go_coverage_test_binary = rule(
     implementation = _go_coverage_test_binary_impl,
     attrs = {
         "coverpkg": attr.string_list(mandatory = True, doc = "The packages whose statements the binary counts, go test's -coverpkg."),
+        "gotags": attr.string_list(doc = "The build tags of the binary, go test's -tags: in the Envoy module, testhooks, which every test of the module builds with."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
     },

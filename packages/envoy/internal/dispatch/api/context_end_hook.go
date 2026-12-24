@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -12,7 +14,7 @@ import (
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
 
 func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
-	if s.deps.TestHooksEnabled {
+	if s.deps.TestHooks.Enabled {
 		return s.reportsContextEnd(route.Handler)
 	}
 	return route.Handler
@@ -48,4 +50,11 @@ func sendsAttr(sends []dispatchenvoy.RecordedSend) slog.Attr {
 		attrs[i] = slog.String(send.Key, state)
 	}
 	return slog.Group("sends", attrs...)
+}
+
+func testHookEnvoyOptions(input DepsInput) []dispatchenvoy.Option {
+	if !input.TestHooks.Enabled {
+		return nil
+	}
+	return []dispatchenvoy.Option{dispatchenvoy.WithSendRecorder()}
 }

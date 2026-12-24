@@ -136,7 +136,7 @@ func latencySpec() string {
 // Run it from packages/envoy against the Postgres DISPATCH_TEST_DATABASE_URL names (storetest.Open
 // skips without it):
 //
-//	go test -run '^$' -bench '^BenchmarkDeleteOfAPendingInsertSettle$' -benchtime=1x ./internal/dispatch/api
+//	go test -tags testhooks -run '^$' -bench '^BenchmarkDeleteOfAPendingInsertSettle$' -benchtime=1x ./internal/dispatch/api
 //
 // -benchtime=1x is one iteration, so one measurement, for each document. Without it, B.Loop runs
 // iterations until a second has passed, and the percentiles are over all of their deletes.

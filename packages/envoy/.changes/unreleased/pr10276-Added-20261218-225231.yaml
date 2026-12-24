@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-    Dispatch's test hooks (`DISPATCH_TEST_HOOKS=1`) gain `GET /api/v1/artifacts/_test/schema-rechecks`
+    Dispatch's test hooks (`dispatchd-test`) gain `GET /api/v1/artifacts/_test/schema-rechecks`
     (`/api/v2/_test/artifacts/schema-rechecks`): it answers `{"passes": n, "closed": n, "live_window_ms": n}`,
     the passes the answering process's schema-admission re-check made on its own ticker since it
     started, the writable document sockets those passes closed, and the live window that paces

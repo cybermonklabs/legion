@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -11,9 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -364,7 +368,7 @@ func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling,
 			settling = room
 		}
 		if armed == "" && s.isSettleTimerArmed(state.settle) {
-			if remaining := state.settleDue.Sub(s.clock.Now()); settlesBeforeForTest(ctx, remaining) {
+			if remaining := state.settleDue.at.Sub(s.clock.Now()); settlesBeforeForTest(ctx, remaining) {
 				armed, left = room, remaining
 			}
 		}
@@ -469,7 +473,7 @@ func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
 func (s *Service) CommitNotesForTest(artifactID string) []byte {
 	var notes [][]byte
 	if live, rendering, err := s.residentRendering(context.Background(), artifactID); err == nil && rendering != nil {
-		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes) })
+		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes.raw) })
 	}
 	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
 }
@@ -575,4 +579,41 @@ func countDocumentRender(markdown string) {
 // DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
 func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
+}
+
+type roomSettleDue struct{ at time.Time }
+
+func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.at = c.Now().Add(delay) }
+
+type settleSeams struct {
+	afterSettleLock         func(room string)
+	beforeSettleStart       func(room string)
+	afterSettleVersionWrite func(room string) error
+}
+
+func (seams *settleSeams) afterLock(room string) {
+	if seams.afterSettleLock != nil {
+		seams.afterSettleLock(room)
+	}
+}
+
+func (seams *settleSeams) beforeStart(room string) {
+	if seams.beforeSettleStart != nil {
+		seams.beforeSettleStart(room)
+	}
+}
+
+func (seams *settleSeams) afterVersionWrite(room string) error {
+	if seams.afterSettleVersionWrite != nil {
+		return seams.afterSettleVersionWrite(room)
+	}
+	return nil
+}
+
+func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+	if h == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	return err
 }

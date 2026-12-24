@@ -61,7 +61,7 @@ func TestTheUnreadableKeySetAnswersAreTheFixture(t *testing.T) {
 		}
 	}
 	if want := unreadablekeysettest.Read(t); !reflect.DeepEqual(got, want) {
-		t.Fatalf("%s is not what this broker answers while a key set cannot be read; run UPDATE_UNREADABLE_KEY_SET_ANSWERS=1 with BROKER_TEST_DATABASE_URL set, go test -run %s ./internal/cipher/api, and check every client test that replays it.\nthe server answers:\n%s\nthe file holds:\n%s",
+		t.Fatalf("%s is not what this broker answers while a key set cannot be read; run UPDATE_UNREADABLE_KEY_SET_ANSWERS=1 with BROKER_TEST_DATABASE_URL set, go test -tags testhooks -run %s ./internal/cipher/api, and check every client test that replays it.\nthe server answers:\n%s\nthe file holds:\n%s",
 			path, t.Name(), indented(t, got), indented(t, want))
 	}
 }

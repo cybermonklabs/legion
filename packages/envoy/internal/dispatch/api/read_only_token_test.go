@@ -95,7 +95,7 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 }
 
 func readOnlyTable() []apiRoute {
-	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	return (&server{deps: everyRouteDeps()}).routes()
 }
 
 type readOnlyWalkToken struct {
@@ -216,7 +216,7 @@ func declaredClass(route apiRoute) readEntry {
 	name := route.Method + " " + route.Pattern
 	for _, declaration := range routeRegistry {
 		if declaration.Method+" "+declaration.Pattern == name ||
-			(declaration.TestHook && declaration.Method+" "+testHookV2Pattern(declaration.Pattern) == name) {
+			(declaration.TestHook && declaration.Method+" "+hookV2Pattern(declaration.Pattern) == name) {
 			return declaration.Read
 		}
 	}

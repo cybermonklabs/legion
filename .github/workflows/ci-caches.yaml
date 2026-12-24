@@ -323,8 +323,9 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
       # The race test binary of consumernames, a package the readers build under -race, built and
-      # started as go test starts it, running no test. The readers are the arm64 forced-order
-      # targets, whose `go test -tags odatrace -race` forced-order.sh runs against a hooked copy of
+      # started as go test starts it, running no test, with testhooks, the tag every go test of the
+      # module passes. The readers are the arm64 forced-order targets, whose
+      # `go test -tags odatrace,testhooks -race` forced-order.sh runs against a hooked copy of
       # nats-server in a directory of its own (nats-server, what imports it and the odatrace files
       # compile there), so they read the race standard library, the packages they share and their
       # vet facts. A `go build -race` would leave no vet facts, so the fill runs `go test`.

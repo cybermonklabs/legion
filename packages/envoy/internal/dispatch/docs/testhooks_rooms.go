@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -71,14 +73,6 @@ type RelayedAwarenessChanges struct {
 	Expired  int64 `json:"expired"`
 }
 
-type awarenessChange int
-
-const (
-	relayedState awarenessChange = iota
-	relayedRemoval
-	ownRemoval
-)
-
 type testHooks struct {
 	mu            sync.Mutex
 	counters      map[string]*RoomCounters
@@ -107,7 +101,10 @@ type livePause struct {
 	released chan struct{}
 }
 
-func newTestHooks() *testHooks {
+func newTestHooks(switched TestHooks) *testHooks {
+	if !switched.Enabled {
+		return nil
+	}
 	return &testHooks{
 		counters:      make(map[string]*RoomCounters),
 		catchUpCauses: make(map[string]catchUpCause),
@@ -509,6 +506,14 @@ func (h *testHooks) awaitPersistenceHold(ctx context.Context, artifactID string)
 	case <-flushed:
 	case <-ctx.Done():
 	}
+}
+
+func (h *testHooks) parkAfterFirstAppend(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseAfterFirstAppend)
+}
+
+func (h *testHooks) parkAfterCommit(logger *slog.Logger, artifactID string) {
+	h.parkLiveWrite(logger, artifactID, PauseAfterCommit)
 }
 
 func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point LiveWritePausePoint) {

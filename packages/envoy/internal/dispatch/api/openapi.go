@@ -8,9 +8,12 @@
 // a type for it, and a shape that changes cannot quietly disagree with the handler that answers it.
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
-// with its test hooks in and reflection over the Go types its routes name are the whole input.
-// `envoy-dispatch openapi` writes both ignored aggregates and their committed
-// per-path/component entries; --check holds those entries to the emitter.
+// with no test hook (routes() of a server with the hooks off) and reflection over the Go types its
+// routes name are the whole input of the two public documents, in both builds. The testhooks build
+// renders a third, the test hooks' own (openapi_testhooks.go), which the production build holds
+// no line of.
+// `envoy-dispatch openapi` writes the ignored aggregates and their committed per-path/component
+// entries for the documents of its build; --check holds those entries to the emitter.
 package api
 
 import (
@@ -34,12 +37,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs,
-// from the repository root. Their committed entries live in the directories
-// with the same names without .json.
+// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs for /api/v1
+// and /api/v2, from the repository root. OpenAPITestHooksDocumentPath is the test hooks'
+// aggregate, which only the testhooks build renders (RenderOpenAPI). All three documents'
+// committed entries live in the directories with the same names without .json.
 const (
-	OpenAPIDocumentPath   = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPIDocumentPath          = "packages/contracts/schemas/dispatch-openapi.json"
+	OpenAPIV2DocumentPath        = "packages/contracts/schemas/dispatch-openapi-v2.json"
+	OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 )
 
 const openAPISchemaPrefix = "#/components/schemas/"
@@ -48,8 +53,8 @@ const openAPISessionParameter = "the session the caller's credential acts for, w
 	"credential proved none; a credential that proved a session is refused a parameter naming " +
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
-// OpenAPIFile is one document `envoy-dispatch openapi` writes: its version,
-// aggregate output path, and bytes.
+// OpenAPIFile is one document `envoy-dispatch openapi` writes: the version of the API it
+// describes (0 for the test hooks of both versions), its aggregate output path, and its bytes.
 type OpenAPIFile struct {
 	Version int
 	Path    string
@@ -57,17 +62,18 @@ type OpenAPIFile struct {
 }
 
 // RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
-// each of every route that version mounts with its test hooks in, two spaces to the level and a
-// newline at its end. Two runs on one tree write identical bytes: every map it walks is sorted
-// and every list it writes is the table's own order. Both are rendered in one call because the
-// emitter's own tables serve both, and a row of them is stale only
-// when neither document reads it.
+// each of every route that version mounts with no test hook, and after them, in the testhooks
+// build alone, the test hooks' own document (renderOpenAPIHooks), each two spaces to the level and
+// a newline at its end. So the two public documents are the same bytes in both builds. Two runs on
+// one tree write identical bytes: every map it walks is sorted and every list it writes is the
+// table's own order. The public documents are rendered in one call because the emitter's own
+// tables serve both, and a row of them is stale only when neither document reads it.
 func RenderOpenAPI() ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments()
 	if err != nil {
 		return nil, err
 	}
-	files := make([]OpenAPIFile, 0, len(documents))
+	files := make([]OpenAPIFile, 0, len(documents)+1)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		rendered, err := encodeOpenAPISpec(version, documents[version].spec)
 		if err != nil {
@@ -75,18 +81,30 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		}
 		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
 	}
-	return files, nil
+	hooks, err := renderOpenAPIHooks()
+	if err != nil {
+		return nil, err
+	}
+	return append(files, hooks...), nil
 }
 
-func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error) {
+func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
 	var rendered bytes.Buffer
 	encoder := json.NewEncoder(&rendered)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(spec); err != nil {
-		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
+		return nil, err
 	}
 	return rendered.Bytes(), nil
+}
+
+func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error) {
+	rendered, err := encodeOpenAPI(spec)
+	if err != nil {
+		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
+	}
+	return rendered, nil
 }
 
 func openAPIDocumentPathOf(version apiVersion) string {
@@ -638,7 +656,7 @@ func openAPIIndirect(t reflect.Type) reflect.Type {
 	return t
 }
 
-func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operation, error) {
+func (e *openAPIEmitter) operation(route apiRoute) (*openapi31.Operation, error) {
 	name := route.Method + " " + route.Pattern
 	shape := route.shape()
 	operation := &openapi31.Operation{}
@@ -651,9 +669,6 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	}
 	if len(route.OAuthScopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
-	}
-	if hook {
-		extensions["x-test-hook"] = true
 	}
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))
@@ -872,21 +887,21 @@ func openAPICodeStatus(code apicode.Code) any {
 	return code.Status()
 }
 
-func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec) {
-	codes := map[string]any{}
-	for _, code := range apicode.All() {
+func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec, codes []apicode.Code) {
+	listed := map[string]any{}
+	for _, code := range codes {
 		if !code.InV2() {
 			continue
 		}
 		status := openAPICodeStatus(code)
-		if listed, named := codes[code.Name()]; named && listed != status {
-			e.fail("the code %s is answered at %v and at %v: one name has one status", code.Name(), listed, status)
+		if held, named := listed[code.Name()]; named && held != status {
+			e.fail("the code %s is answered at %v and at %v: one name has one status", code.Name(), held, status)
 		}
-		codes[code.Name()] = status
+		listed[code.Name()] = status
 	}
 	spec.WithMapOfAnythingItem("components", map[string]any{
 		"schemas":         spec.ComponentsEns().Schemas,
-		"x-refusal-codes": codes,
+		"x-refusal-codes": listed,
 	})
 	spec.Components = nil
 }

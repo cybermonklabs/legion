@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -23,9 +21,5 @@ type serverWriteState struct {
 	statusChangeAfterStep                                  func(ctx context.Context, step int)
 	afterMentionCopyRule                                   func()
 	deleteLeavesSettlement                                 bool
-	slowWrites                                             sync.Map
-	slowWritesArming                                       sync.Mutex
-	slowWriteRuns                                          sync.Map
-	newIssueOverride                                       atomic.Pointer[newIssueSettings]
 	loneCRCallers                                          auth.CallerLog
 }

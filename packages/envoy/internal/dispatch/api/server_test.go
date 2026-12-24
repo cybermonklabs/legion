@@ -79,7 +79,6 @@ const apiTestParallelism = 8
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
 // binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
-	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -265,12 +264,6 @@ func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	return handler, database
-}
-
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	t.Helper()
 	if envoyURL == "" {
@@ -368,11 +361,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		people = options.identity
 	}
 	agentPublisher := options.agentPublisher
-	switch {
-	case options.noAgentPublisher:
+	if options.noAgentPublisher {
 		agentPublisher = nil
-	case agentPublisher == nil:
-		agentPublisher = NewAgentPublishRecorder()
 	}
 	agentSecretsTokenFile := ""
 	if options.agentSecretsURL != "" {
@@ -382,7 +372,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if questionMapKeys == nil {
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
-	deps, err := NewDeps(DepsInput{
+	input := DepsInput{
 		Store:                    database,
 		Identity:                 people,
 		IdentityCache:            options.identityCache,
@@ -404,7 +394,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		GitHubAPIBase:            options.githubAPIBase,
 		GitHubTokenKeys:          testSigningKey,
 		GitHubOAuth:              options.githubOAuth,
-		TestHooksEnabled:         options.testHooks,
 		CredentialCheck:          options.credentialCheck,
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,
@@ -429,7 +418,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
-		TestModels:               options.testModels,
 		BuildCommit:              options.buildCommit,
 		QuestionMapETagKeys:      questionMapKeys,
 		DashboardAssets:          options.dashboardAssets,
@@ -447,7 +435,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		CIRecords:                options.ciRecords,
 
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
-	})
+	}
+	applyTestServerHooks(&input, options)
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
@@ -2477,7 +2467,7 @@ func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
 	handler := newTestHandler(t)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
 	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
+		t.Fatalf("quiesce hook without Deps.TestHooks: status=%d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 
@@ -2581,7 +2571,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			continue
 		}
 		joined[quiet.documents] = true
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		if err := documentsIdle(t, ctx, quiet.documents); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}

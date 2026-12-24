@@ -118,6 +118,84 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
+var testSettingNames = []string{
+	"DISPATCH_TEST_HOOKS",
+	"DISPATCH_TEST_SETTLE_DELAY",
+	"DISPATCH_TEST_MARK_WAIT",
+	"DISPATCH_TEST_UNRECORDED_MARK_TTL",
+	"DISPATCH_TEST_ROOM_QUERY_DEADLINE",
+	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
+	"DISPATCH_TEST_CREDENTIAL_CHECK",
+	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW",
+	"DISPATCH_TEST_DEFINE_BOUND",
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH",
+	"DISPATCH_TEST_HORIZON_STALL_AFTER",
+	"DISPATCH_TEST_HORIZON_WARN_EVERY",
+	"DISPATCH_TEST_EDIT_NOTICE_QUIET",
+	"DISPATCH_TEST_ROSTER_UNCACHED",
+	"DISPATCH_TEST_EMBEDDER_OFF",
+	"DISPATCH_TEST_CREATE_STAGED",
+	"DISPATCH_TEST_RECONCILE_AT_START",
+	"DISPATCH_TEST_HOLD_DECISIONS_STEP",     // kept for one release: decisions-step
+	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", // kept for one release: decisions-step
+	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	"DISPATCH_TEST_MERGE_BOT_FAST",
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE",
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE",
+	"DISPATCH_TEST_ENVOY_CALL_DEADLINE",
+	"DISPATCH_TEST_REDELIVERY_INTERVAL",
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY",
+	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
+	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD",
+	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
+	"DISPATCH_TEST_PROCESS_HEARTBEAT",
+	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT",
+	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
+	"DISPATCH_TEST_COVERAGE_FILL_FAILURES",
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT",
+	"DISPATCH_TEST_BOOT_REPAIR_RETRY",
+	"DISPATCH_TEST_HTTP_DRAIN",
+	"DISPATCH_TEST_POOL_BUDGET",
+	"DISPATCH_TEST_POOL_IDLE",
+	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
+	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
+	"DISPATCH_TEST_CI_RECONCILE_AT_START",
+	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF",
+	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
+	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND",
+	"DISPATCH_TEST_SEARCH_INDEX_RETRY",
+	"DISPATCH_TEST_RATE_READING_BEFORE_RESET",
+	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY",
+	"DISPATCH_TEST_RUM_INTAKE_ORIGIN",
+	"DISPATCH_TEST_MODEL_URL",
+	"DISPATCH_TEST_MODELS",
+	"DISPATCH_TEST_MODELS_AZURE_ENDPOINT",
+	"DISPATCH_TEST_MODELS_AZURE_API_VERSION",
+	"DISPATCH_TEST_MODELS_AZURE_SCOPE",
+	"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE",
+	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE",
+	"DISPATCH_TEST_BROKER_IAM_URL",
+}
+
+func refuseTestSettings(env settingValues, problems *settingProblems) {
+	if testSettingsTaken {
+		return
+	}
+	for _, name := range testSettingNames {
+		if env.get(name) != "" {
+			problems.add(name, "refused", fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name))
+			if problems.stop() {
+				return
+			}
+		}
+	}
+}
+
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
@@ -131,7 +209,11 @@ type settingValue struct {
 
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings))
+	count := len(rows) + len(removedSettings) + len(retiredSettings)
+	if !testSettingsTaken {
+		count += len(testSettingNames)
+	}
+	values := make(settingValues, count)
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -147,6 +229,11 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	}
 	for _, retired := range retiredSettings {
 		read(retired.Name)
+	}
+	if !testSettingsTaken {
+		for _, name := range testSettingNames {
+			read(name)
+		}
 	}
 	return values
 }

@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
+
 const (
 	tourExclusionProject = "TOURROSTER"
 	tourExclusionService = "roster-reader"

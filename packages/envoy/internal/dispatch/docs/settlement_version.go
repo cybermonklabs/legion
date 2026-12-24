@@ -97,10 +97,8 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture); err != nil {
 			return settleDone, st.abandon(err)
 		}
-		if s.afterSettleVersionWrite != nil {
-			if err := s.afterSettleVersionWrite(room); err != nil {
-				return settleDone, st.abandon(err)
-			}
+		if err := s.settleSeams.afterVersionWrite(room); err != nil {
+			return settleDone, st.abandon(err)
 		}
 		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {
 			return settleDone, st.abandon(err)

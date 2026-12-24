@@ -320,6 +320,8 @@ if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
+test_hooks_env=(DISPATCH_TEST_HOOKS=1)
+
 migrate_env=()
 if [ "$migrate_step" = "1" ]; then
   if ! env -i "$server_bin" migrate --help >/dev/null; then
@@ -336,7 +338,6 @@ if [ "$migrate_step" = "1" ]; then
   )
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
-
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
 [ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
@@ -372,7 +373,7 @@ exec "${listen[@]}" env \
   "${migrate_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
-  DISPATCH_TEST_HOOKS=1 \
+  "${test_hooks_env[@]}" \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \

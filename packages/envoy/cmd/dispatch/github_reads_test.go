@@ -72,7 +72,6 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	marker := " … (cut from " + strconv.Itoa(len(text)) + " bytes)"
 
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "100ms"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: gitHubReadsSigningKey, Env: env,
@@ -152,7 +151,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	}})
 
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"

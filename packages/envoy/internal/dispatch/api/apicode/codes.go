@@ -220,7 +220,6 @@ var (
 	// without trimming. This applies to POST /api/v1/issues and /api/v2/issues and PATCH on
 	// their /{key} paths. The request writes nothing and appends no event.
 	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
-	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
@@ -240,7 +239,6 @@ var (
 	FollowerInput         = both("FOLLOWER_INPUT", http.StatusBadRequest)
 	FollowerNotFound      = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)
 	ForeignChildOpen      = both("FOREIGN_CHILD_OPEN", http.StatusConflict)
-	FrameInput            = both("FRAME_INPUT", http.StatusBadRequest)
 	GitHubAppUnconfigured = both("GITHUB_APP_UNCONFIGURED", http.StatusServiceUnavailable)
 	GitHubUnreadable      = both("GITHUB_UNREADABLE", http.StatusBadGateway)
 	// GoingAskerNamesNobody refuses the POST of a question by a credential that names nobody:
@@ -491,9 +489,6 @@ var (
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
 	// decides a credential request or mints or changes a personal token).
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
-	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
@@ -543,9 +538,6 @@ var (
 	// proof store rather than the secrets broker, whose answer about the token was already in
 	// hand (brokerTokenActor).
 	ProofStoreUnavailable = both("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
-	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
-	// message to NATS, where the stream holds it (#4088).
-	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
 	// RankContended refuses a board move with nothing applied: one between equal neighbours while
 	// a live process of an earlier release serves (boardrank.ProbeOlderRelease), or any move whose
 	// placement changed three times under it. The caller can retry.
@@ -602,13 +594,12 @@ var (
 	SessionRequired                = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
-	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
-	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
-	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
-	SnoozeInput     = both("SNOOZE_INPUT", http.StatusBadRequest)
-	SourceAccess    = both("SOURCE_ACCESS", http.StatusConflict)
-	SourceInput     = both("SOURCE_INPUT", http.StatusBadRequest)
-	SourceNotFound  = both("SOURCE_NOT_FOUND", http.StatusNotFound)
+	SessionScope   = both("SESSION_SCOPE", http.StatusForbidden)
+	ShuttingDown   = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
+	SnoozeInput    = both("SNOOZE_INPUT", http.StatusBadRequest)
+	SourceAccess   = both("SOURCE_ACCESS", http.StatusConflict)
+	SourceInput    = both("SOURCE_INPUT", http.StatusBadRequest)
+	SourceNotFound = both("SOURCE_NOT_FOUND", http.StatusNotFound)
 	// SpecForm is an approval request or an approval whose document breaks the form of The Spec
 	// (spec_form.go), written whole with its findings (writeHandlerError).
 	SpecForm           = both("SPEC_FORM", http.StatusConflict)
@@ -629,9 +620,6 @@ var (
 	TargetNotFound = both("TARGET_NOT_FOUND", http.StatusNotFound)
 	// TargetSpansBlocks refuses an edit quote whose every match crosses textblock boundaries.
 	TargetSpansBlocks = both("TARGET_SPANS_BLOCKS", http.StatusBadRequest)
-	TestHookFailed    = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
-	TestHooksOff      = both("TEST_HOOKS_OFF", http.StatusNotFound)
-	NothingToAge      = both("NOTHING_TO_AGE", http.StatusNotFound)
 	ThreadForbidden   = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput     = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput      = both("TOKEN_ID_INPUT", http.StatusBadRequest)
@@ -646,7 +634,6 @@ var (
 	// which /api/v1 answers under the same name, and of the version a Define body names
 	// (definitions.go) in both.
 	VersionNotFound  = both("VERSION_NOT_FOUND", http.StatusNotFound)
-	WaitInput        = both("WAIT_INPUT", http.StatusBadRequest)
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 

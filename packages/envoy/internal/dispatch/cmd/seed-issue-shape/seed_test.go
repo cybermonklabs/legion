@@ -13,7 +13,7 @@
 //
 // To seed a database, name it and the shape file:
 //
-//	cd packages/envoy && ISSUE_SHAPE_DATABASE_URL=<url> ISSUE_SHAPE_FILE=<shape.json> go test ./internal/dispatch/cmd/seed-issue-shape -run TestSeedIssueShape -count=1 -v
+//	cd packages/envoy && ISSUE_SHAPE_DATABASE_URL=<url> ISSUE_SHAPE_FILE=<shape.json> go test -tags testhooks ./internal/dispatch/cmd/seed-issue-shape -run TestSeedIssueShape -count=1 -v
 //
 // The test migrates that database, seeds it and prints the report. go test runs a test in its
 // package's directory, so a relative ISSUE_SHAPE_FILE is read from the module's root,

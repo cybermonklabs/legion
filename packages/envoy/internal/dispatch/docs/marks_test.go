@@ -107,6 +107,13 @@ func holdMarkWaits(service *Service) (arms <-chan armedMarkWait, misses <-chan s
 	return armed, missed
 }
 
+func signal(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
 func startVerifyMark(service *Service, artifactID, id string) <-chan verifiedMark {
 	found := make(chan verifiedMark, 1)
 	go func() {

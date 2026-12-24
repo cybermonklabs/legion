@@ -18,12 +18,12 @@ func (s *server) requestModel(r *http.Request, base reviewer.Model) (reviewer.Mo
 	if name == "" {
 		return base, nil
 	}
-	if !s.deps.TestHooksEnabled {
+	chosen, listed, hooksOn := s.testModel(name)
+	switch {
+	case !hooksOn:
 		return reviewer.Model{}, errorf(apicode.TestModelRefused,
-			"the %s header names a test model, and this server runs without its test hooks (DISPATCH_TEST_HOOKS=1)", TestModelHeader)
-	}
-	chosen, ok := s.deps.TestModels[name]
-	if !ok {
+			"the %s header names a test model, and this server runs without its test hooks: only dispatchd-test, built with -tags testhooks, serves one", TestModelHeader)
+	case !listed:
 		return reviewer.Model{}, errorf(apicode.TestModelRefused,
 			"the %s header names %q, which DISPATCH_TEST_MODELS does not list", TestModelHeader, name)
 	}

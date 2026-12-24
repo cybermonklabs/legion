@@ -6,8 +6,10 @@ import {
   type DispatchEvent,
   type InboxThreadKind,
 } from "@legion/contracts";
+import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import type { Cookie } from "@playwright/test";
 import {
+  type Answer,
   type Body,
   type Op,
   type PathParams,
@@ -250,12 +252,14 @@ async function request<T>(
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
-type CallArgs<P extends keyof paths, M extends string> = {
-  body?: RequestBody<Op<P, M>> & object;
-  query?: QueryParams<Op<P, M>> & object;
-} & ([keyof PathParams<Op<P, M>>] extends [never]
+type ArgsOf<O> = {
+  body?: RequestBody<O> & object;
+  query?: QueryParams<O> & object;
+} & ([keyof PathParams<O>] extends [never]
   ? { params?: Record<never, never> }
-  : { params: PathParams<Op<P, M>> & object });
+  : { params: PathParams<O> & object });
+
+type CallArgs<P extends keyof paths, M extends string> = ArgsOf<Op<P, M>>;
 
 function send<T>(
   pattern: string,
@@ -317,6 +321,30 @@ function del<P extends PathsOf<"delete">>(
   options: ApiOptions = {}
 ): Promise<Result<P, "delete">> {
   return send(pattern, "DELETE", args, options);
+}
+
+type HookPathsOf<M extends string> = {
+  [P in keyof HookPaths]: HookPaths[P] extends { [K in M]: infer O }
+    ? O extends never
+      ? never
+      : P
+    : never;
+}[keyof HookPaths];
+
+type HookOp<P extends keyof HookPaths, M extends string> = HookPaths[P] extends {
+  [K in M]: infer O;
+}
+  ? O
+  : never;
+
+type HookBody<P extends keyof HookPaths, M extends string> = RequestBody<HookOp<P, M>>;
+
+function postHook<P extends HookPathsOf<"post">>(
+  pattern: P,
+  args: ArgsOf<HookOp<P, "post">>,
+  options: ApiOptions = {}
+): Promise<Answer<HookOp<P, "post">>> {
+  return send(pattern, "POST", args, options);
 }
 
 export function getDashboardBuilds(options: ApiOptions = {}) {
@@ -426,15 +454,10 @@ export function getIssueResults(issue: string, options: ApiOptions = {}) {
 }
 
 export function setNewIssueSettings(
-  input: { label: string; session: string },
+  input: HookBody<"/api/v1/settings/new-issue/_test", "post">,
   options: ApiOptions = {}
-): Promise<{ label: string; session: string }> {
-  return request<{ label: string; session: string }>(
-    "/api/v1/settings/new-issue/_test",
-    "POST",
-    input,
-    options
-  );
+) {
+  return postHook("/api/v1/settings/new-issue/_test", { body: input }, options);
 }
 
 export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
@@ -1187,19 +1210,19 @@ export function getMyState(login = "alice") {
 }
 
 export function disconnectLiveSockets(options: ApiOptions = {}) {
-  return post("/api/v1/live/_test/disconnect", {}, { as: "agent", ...options });
+  return postHook("/api/v1/live/_test/disconnect", {}, { as: "agent", ...options });
 }
 
 export function rotateLiveSockets(options: ApiOptions = {}) {
-  return post("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
+  return postHook("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
 }
 
 export function quiesceDocuments(options: ApiOptions = {}) {
-  return post("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+  return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
 }
 
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
-  return post("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
+  return postHook("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
 }
 
 export function slowWrites(
@@ -1208,11 +1231,16 @@ export function slowWrites(
   delayMs: number,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/writes/_test/slow", { body: { delay_ms: delayMs, method, path } }, options);
+  return postHook(
+    "/api/v1/writes/_test/slow",
+    { body: { delay_ms: delayMs, method, path } },
+    options
+  );
 }
 
 export function listQueuedMessages(options: ApiOptions = {}) {
-  return get("/api/v1/messages/_test/queued", {}, options);
+  const pattern = "/api/v1/messages/_test/queued" satisfies HookPathsOf<"get">;
+  return send<Answer<HookOp<typeof pattern, "get">>>(pattern, "GET", {}, options);
 }
 
 export async function queuedEnvelopesOf(messageId: string, options: ApiOptions = {}) {
@@ -1311,7 +1339,7 @@ function publishAgentStream(
   query: { as?: "drop" | "history" | "replay" | "responder"; before?: string },
   options: ApiOptions
 ) {
-  return post(
+  return postHook(
     "/api/v1/agents/{session_id}/stream/_test/publish",
     { body, params: { session_id: sessionID }, query },
     options

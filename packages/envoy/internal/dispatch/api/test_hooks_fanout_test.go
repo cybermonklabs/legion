@@ -31,14 +31,14 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
-		Store:            second,
-		Identity:         headerIdentity(second),
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		ServerURL:        "https://dispatch.example",
-		Docs:             documents,
-		Events:           broker,
-		TestHooksEnabled: true,
-		AgentStream:      agentstream.NewMemory(),
+		Store:       second,
+		Identity:    headerIdentity(second),
+		AgentTokens: sharedAgentTokens(t, "agent-token"),
+		ServerURL:   "https://dispatch.example",
+		Docs:        documents,
+		Events:      broker,
+		TestHooks:   TestHooks{Enabled: true},
+		AgentStream: agentstream.NewMemory(),
 	})
 	if err != nil {
 		t.Fatalf("second process's dependencies: %v", err)
@@ -46,7 +46,7 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
-	if _, err := served.testHooks.awaitOwnLock(testwait.Context(t)); err != nil {
+	if _, err := served.hooks.fanout.awaitOwnLock(testwait.Context(t)); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)

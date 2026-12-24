@@ -251,7 +251,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 
 	held := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 	held.waitHealthy(t)
 	if member, present := healthzMembers(t, held)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held, want no such member", member)
@@ -320,7 +320,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	stopProcess(t, held)
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms"}})
+		Env: map[string]string{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL": "100ms"}})
 	current.waitHealthy(t)
 	owed := -1.0
 	for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(time.Second) {
@@ -394,7 +394,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	stopProcess(t, current)
 	current = startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay,
-		Env: map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
+		Env: map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"}})
 	current.waitHealthy(t)
 	if member, present := healthzMembers(t, current)["decisions_step_owed"]; present {
 		t.Fatalf("/healthz answers decisions_step_owed %v while the step is held for the route checks, want no such member", member)

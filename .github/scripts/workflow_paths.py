@@ -16,7 +16,8 @@ the repository they check, running
 that repository's root, which keeps the caller's PYTHONPATH, where a Bazel target's declared
 PyYAML is (bazel/tools/defs.bzl).
 check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
-script leads back to.
+script leads back to. envoy_test_tags.py imports walk, mapping_get and scalar from beside its own
+file, which python3 puts first on sys.path.
 """
 
 import json

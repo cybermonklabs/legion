@@ -39,9 +39,7 @@ func (state *startupState) listenWhileStarting() {
 	state.gate = newReadinessGate(state.met.Handler())
 	state.observer = accesslog.NewObserver(state.met, nil)
 	state.server = newHTTPServer(state.gate, time.Now, state.observer)
-	if state.boot.TestHooksEnabled {
-		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-	}
+	state.server.Handler = recordRequestStarts(state.server.Handler)
 	state.serveErr = startServing(state.cancel, state.server, listener)
 }
 
@@ -213,9 +211,7 @@ func (state *startupState) serve() {
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
-		if boot.TestHooksEnabled {
-			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-		}
+		state.server.Handler = recordRequestStarts(state.server.Handler)
 		var err error
 		if state.listener, err = listenDispatch(boot); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)

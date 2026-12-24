@@ -117,9 +117,7 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if rendering := s.renderingOf(live); rendering == nil || !rendering.allClassified() {
 		return versions.Stored{}, "", false, nil
 	}
-	if hook := s.commitHooks.beforeStoredTextCounts.Load(); hook != nil {
-		(*hook)(artifactID)
-	}
+	s.commitHooks.storedTextCounts(artifactID)
 	if s.hasPendingUpdates(artifactID) || s.hasDurableAppend(artifactID) {
 		return versions.Stored{}, "", false, nil
 	}

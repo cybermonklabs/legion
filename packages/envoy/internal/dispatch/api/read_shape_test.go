@@ -214,7 +214,7 @@ func TestEveryMultiFormRouteNotesItsShape(t *testing.T) {
 	}
 
 	routes := map[string]apiRoute{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		routes[route.Method+" "+route.Pattern] = route
 	}
 	logged := captureLog(t)

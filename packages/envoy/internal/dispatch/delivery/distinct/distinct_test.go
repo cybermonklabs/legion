@@ -77,7 +77,8 @@ func TestAddingCostsAConstantNumberOfStepsAValue(t *testing.T) {
 		defer cancel()
 		timeout = max(time.Until(end), time.Millisecond).String()
 	}
-	child := exec.CommandContext(ctx, "go", "test", "-count=1", "-timeout="+timeout, "-run", "^TestAddingEachValueThreeTimesKeepsItOnce$",
+	child := exec.CommandContext(ctx, "go", "test", "-tags", testcheckout.Tags, "-count=1", "-timeout="+timeout,
+		"-run", "^TestAddingEachValueThreeTimesKeepsItOnce$",
 		"-coverpkg=slices,"+self, "-covermode=atomic", "-coverprofile="+profile, ".")
 	child.Dir = testcheckout.Dir(t)
 	out, err := child.CombinedOutput()

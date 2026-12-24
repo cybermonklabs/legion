@@ -102,9 +102,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		}
 		return settleOutcome{next: next, err: err, generation: settle.generation}
 	}
-	if s.beforeSettleStart != nil {
-		s.beforeSettleStart(room)
-	}
+	s.settleSeams.beforeStart(room)
 	state := s.lockState(room)
 	for retiring := state.retiring; retiring != nil; retiring = state.retiring {
 		s.unlockState(room, state)
@@ -137,10 +135,8 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer tx.Rollback(ctx)
-	if s.hooks != nil {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
-			return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
-		}
+	if err := s.hooks.nameSettlement(ctx, tx); err != nil {
+		return settle.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
 	}
 	ledger.writer = tx
 	settle.ledger, settle.tx = ledger, tx

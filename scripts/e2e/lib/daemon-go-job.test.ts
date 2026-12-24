@@ -3479,6 +3479,7 @@ ${scenario === "test also selected by CI" ? 'go_test_part(name = "api_ci_test", 
     const runnerBin = join(dir, "runner-bin");
     mkdirSync(runnerBin);
     fakePostgres(runnerBin);
+    const goTests = join(dir, "go-tests.log");
     const bazelRules = join(dir, "bazel-rules.jsonl");
     const target = "//packages/envoy/internal/dispatch/api";
     const rule = (
@@ -3549,8 +3550,8 @@ exit 3
 case " $* " in
   *" mod edit "*) echo '{"Module":{"Path":"github.com/sjawhar/envoy"}}';;
   *" list "*) printf '{"Dir":"%s/internal/dispatch/api","TestGoFiles":["ordinary_only_test.go"]}\\n' "$PWD";;
-  *" -list "*) cat "$GO_LIST";;
-  *) cat "$GO_LOG";;
+  *" -list "*) printf '%s\\n' "$*" >> "$GO_TESTS"; cat "$GO_LIST";;
+  *) printf '%s\\n' "$*" >> "$GO_TESTS"; cat "$GO_LOG";;
 esac
 `,
       { mode: 0o755 }
@@ -3597,6 +3598,7 @@ esac
           BAZEL_RULES: bazelRules,
           GO_LOG: goLog,
           GO_LIST: listing,
+          GO_TESTS: goTests,
           PATH: `${runnerBin}:${process.env.PATH}`,
         },
         stdout: "pipe",
@@ -3604,6 +3606,11 @@ esac
       }
     );
     expect(ran.exitCode, ran.stderr.toString()).toBe(0);
+    const goTestCalls = readFileSync(goTests, "utf8").trim().split("\n");
+    expect(goTestCalls.length).toBeGreaterThan(0);
+    for (const call of goTestCalls) {
+      expect(call).toStartWith("-C packages/envoy test -tags testhooks ");
+    }
     if (
       scenario === "missing skip detail" ||
       scenario === "missing disposition" ||
