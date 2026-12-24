@@ -3,6 +3,8 @@ package mergebot
 import (
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -14,7 +16,14 @@ const (
 )
 
 func QueueEntryID(repo string, number int, head string) string {
-	return strings.ReplaceAll(strings.ToLower(repo), "/", ":") + ":" + strconv.Itoa(number) + ":" + strings.ToLower(head)
+	var buf [192]byte
+	name := append(buf[:0], "https://github.com/"...)
+	name = append(name, strings.ToLower(repo)...)
+	name = append(name, "/pull/"...)
+	name = strconv.AppendInt(name, int64(number), 10)
+	name = append(name, '#')
+	name = append(name, strings.ToLower(head)...)
+	return uuid.NewSHA1(uuid.NameSpaceURL, name).String()
 }
 
 func (l LeftOut) QueueRefusals() []CheckRefusal {

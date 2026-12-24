@@ -87,6 +87,9 @@ func TestEachCarriedIssueGetsItsEntryChangeAndTheControllerNone(t *testing.T) {
 	if err := json.Unmarshal(body, &engine); err != nil || len(engine) != 2 || engine["entry_id"] != entries["QA-1"] || engine["state"] != "queued" {
 		t.Fatalf("engine payload = %s (%v); want only entry_id and state", body, err)
 	}
+	if strings.Contains(string(body), "acme") || strings.Contains(string(body), g.Members[0].Head) {
+		t.Fatalf("engine payload exposes the repository or head in its entry ID: %s", body)
+	}
 }
 
 func TestQueueRefusalsNameOnlyTheMemberAndIssueThatOwnThem(t *testing.T) {
