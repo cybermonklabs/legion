@@ -257,17 +257,32 @@ theorem oneSlotOfMatchedTemporal (original : CertifiedOriginal Temporal ParentRe
         rw [state] at durable
         parent_cases m <;> first | exact (durable rfl).elim | omega
       · exact (equalAt n equal).symm
-    all_goals
-      intro n
-      intros
+    · intro n req present _
       by_cases equal : n = 25
-      · subst n; contradiction
-      · first | exact equalAt n equal | exact (equalAt n equal).symm
+      · subst n; change none = some (.senderAccepted req) at present; cases present
+      · exact equalAt n equal
+    · intro n receipt present _
+      by_cases equal : n = 25
+      · subst n; change some (.senderAccepted (.parent duty)) = some (.stopFeed receipt) at present; cases present
+      · exact (equalAt n equal).symm
+    · intro n receipt present _
+      by_cases equal : n = 25
+      · subst n; change none = some (.stopFeed receipt) at present; cases present
+      · exact equalAt n equal
+    · intro n duty attempt present _
+      by_cases equal : n = 25
+      · subst n; change some (.senderAccepted (.parent ParentTrace.duty)) = some (.dutyTaken duty attempt) at present; cases present
+      · exact (equalAt n equal).symm
+    · intro n duty attempt present _
+      by_cases equal : n = 25
+      · subst n; change none = some (.dutyTaken duty attempt) at present; cases present
+      · exact equalAt n equal
   refine ⟨onlyParentFault, original, good, bad, aInput, bInput, 18, duty, aBoot, bBoot, aFit, bFit, rfl,
     pairMatches, causal, sameStates, sameMoves, aFair, bFair,
     ⟨aCapacity, parentCutAcceptedChild merge false⟩, ⟨bCapacity, parentCutAcceptedChild merge true⟩,
     ⟨20, by decide, ?_⟩, omits, original good aInput aBoot aFit aFair,
     overdueWithoutDutyRefutesParentRemedy bCapacity.2.2.2.1 omits⟩
+  change (fleet ((parentOriginalRun merge).state 20)).engine.owed duty ≠ none
   rw [paid]
   intro impossible
   cases impossible

@@ -33,8 +33,8 @@ private def labelsOwner : Nat → Part
 private def labelsEvent (faulty : Bool) : Nat → RuleRunner.Event
   | 0 => RuleRunner.grantLaunchEvent 0
   | 1 => RuleRunner.grantLaunchEvent 1
-  | 2 => RuleRunner.grantLaunchEvent 2
-  | 3 => RuleRunner.grantLaunchEvent 3
+  | 2 => .fleet (.base (.admission (.reserve 3)))
+  | 3 => .fleet (.base (.admission (.reply 3)))
   | 4 => RuleRunner.grantLaunchEvent 4
   | 5 => RuleRunner.grantLaunchEvent 5
   | 6 => .ingress (.ready 3)
@@ -100,6 +100,27 @@ private theorem tailTimed (faulty : Bool) (n : Nat) : timedEvent (wakeTailLabel 
   unfold wakeTailLabel
   split <;> rfl
 
+private theorem tailNoEnd (faulty : Bool) (n episode : Nat) :
+    wakeTailLabel faulty n ≠ .releaseEndInput episode := by
+  unfold wakeTailLabel
+  split <;> intro h <;> cases h
+
+private theorem tailNoLoss (faulty : Bool) (n id : Nat) :
+    wakeTailLabel faulty n ≠ .request (.lose id) := by
+  unfold wakeTailLabel
+  split <;> intro h <;> cases h
+
+private theorem tailNoDisconnect (faulty : Bool) (n : Nat) :
+    wakeTailLabel faulty n ≠ .gap .disconnect := by
+  unfold wakeTailLabel
+  split <;> intro h <;> cases h
+
+private theorem tailNoBegin (faulty : Bool) (n episode : Nat) :
+    timedEvent (wakeTailLabel faulty n) ≠ some (.beginRelease episode) := by
+  rw [tailTimed]
+  split <;> intro h <;> cases h
+
+
 private theorem startThree (merge : OpaqueMerge.State) (faulty : Bool) : StartSent (wakeRun merge faulty) 5 3 root := by
   have cut := ((wakeRunBefore merge faulty).1 6 (by decide)).1
   refine ⟨?_, ?_, ?_⟩
@@ -132,20 +153,19 @@ theorem wakeFitsInputs (merge : OpaqueMerge.State) (faulty : Bool) : CausalInput
   · intro n stop; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
   · intro n id seen
     simp only [Seen, atEvent] at seen
-    cases faulty <;> wake_cases n <;> simp only [labelsEvent, tailTimed] at seen <;> simp at seen
     all_goals first | (subst id; exact ⟨6, by decide, rfl⟩) | (subst id; exact ⟨19, by decide, rfl⟩) |
-      (split at seen <;> cases seen)
+      (split at seen <;> cases seen) | cases seen
   · intro n ask seen
     simp only [Seen, atEvent] at seen
     cases faulty <;> wake_cases n <;> simp only [labelsEvent, tailTimed] at seen <;> simp at seen
     all_goals first
       | (subst ask; rw [((wakeRunBefore merge _).1 11 (by decide)).1]; exact ⟨_, rfl, rfl⟩)
-      | (split at seen <;> cases seen)
+      | (split at seen <;> cases seen) | cases seen
   · intro n episode; simp only [Seen, atEvent]; cases faulty <;> wake_cases n <;>
-      simp only [labelsEvent, tailTimed] <;> simp <;> try (split <;> simp)
-  · intro n episode; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
-  · intro n id; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
-  · intro n; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [wakeTailLabel] <;> try (split <;> simp)
+      simp only [labelsEvent, tailTimed] <;> simp <;> first | exact tailNoBegin .. | try (split <;> simp)
+  · intro n episode; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [tailNoEnd]
+  · intro n id; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [tailNoLoss]
+  · intro n; rw [atEvent]; cases faulty <;> wake_cases n <;> simp [tailNoDisconnect]
   · intro n e; rw [atSender, atOwner, atEvent]; cases faulty <;> wake_cases n <;> simp
   · intro n req; rw [atSender]; wake_cases n <;> simp
   · intro n req; rw [atSender]; wake_cases n <;> simp
@@ -184,6 +204,7 @@ private theorem onlyWakeFault : SingleFault dropsWakeRules := by
   simp [dropsWakeRules] at member
   exact member
 
+set_option maxHeartbeats 1200000 in
 theorem wakeComparisonOfTemporal (original : CertifiedOriginal Temporal replay)
     (merge : OpaqueMerge.State) (aFair : Temporal (wakeOriginalRun merge))
     (bFair : Temporal (wakeMutantRun merge)) : r12_18_earlyAnswer dropsWakeRules := by
