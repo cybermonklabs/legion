@@ -29,7 +29,7 @@ def contents(root):
 def stage_layout(layout, archive):
     if archive:
         with tarfile.open(archive) as source:
-            source.extractall(layout, filter="tar")
+            source.extractall(layout, filter="data")
     else:
         manifest = b'{"schemaVersion":2,"manifests":[]}\n'
         digest = hashlib.sha256(manifest).hexdigest()
@@ -38,8 +38,8 @@ def stage_layout(layout, archive):
         (blobs / digest).write_bytes(manifest)
         (layout / "index.json").write_text(json.dumps({"manifests": [{"digest": f"sha256:{digest}"}]}))
         (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}\n')
-        for path in (blobs, blobs.parent, layout):
-            path.chmod(0o555)
+    for path in (layout / "blobs/sha256", layout / "blobs", layout):
+        path.chmod(0o555)
 
 
 def main():
