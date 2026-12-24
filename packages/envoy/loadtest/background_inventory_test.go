@@ -1,6 +1,9 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
@@ -203,15 +206,12 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 		reasons[out.Loop] = out.Reason
 	}
 	for _, loop := range slices.Sorted(maps.Keys(reasons)) {
-		cited := codeCited.FindAllString(reasons[loop], -1)
-		if len(cited) == 0 {
+		if len(codeCited.FindAllString(reasons[loop], -1)) == 0 {
 			t.Errorf("%s is out of R20 with a reason that cites no code: %q", loop, reasons[loop])
 		}
-		for _, path := range cited {
-			if _, err := os.Stat(filepath.Join("..", path)); err != nil {
-				t.Errorf("%s is out of R20 with a reason that cites %s, which the module does not hold", loop, path)
-			}
-		}
+	}
+	for _, problem := range citationProblems(backgroundTexts(), "..") {
+		t.Error(problem)
 	}
 	for _, drain := range backgroundDrains {
 		found, err := gosource.Declares(filepath.Join("..", drain.pkg), drain.function)
@@ -307,6 +307,88 @@ func TestThePushSenderOwesTheCopyNoDelivery(t *testing.T) {
 	}
 }
 
-var codeCited = regexp.MustCompile(`(?:cmd|internal)/[a-z0-9_/]+\.go`)
+var codeCited = regexp.MustCompile(`((?:cmd|internal)/[a-z0-9_/]+\.go)(?:'s ([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)|(:[0-9]))?`)
+
+func backgroundTexts() map[string]string {
+	texts := map[string]string{}
+	for _, def := range backgroundLoops {
+		texts[def.name+" why"] = def.why
+		texts[def.name+" uncounted"] = def.uncounted
+		texts[def.name+" unmeasured"] = def.unmeasuredWhy
+		if def.lane != nil {
+			texts[def.name+" lane"] = def.lane.why
+		}
+		if def.drain != nil {
+			texts[def.name+" drain"] = def.drain.how
+		}
+	}
+	for _, out := range backgroundOutLoops {
+		texts[out.Loop+" out"] = out.Reason
+	}
+	return texts
+}
+
+func citationProblems(texts map[string]string, module string) []string {
+	var problems []string
+	declared := map[string]map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(texts)) {
+		for _, m := range codeCited.FindAllStringSubmatch(texts[name], -1) {
+			path, symbol := m[1], m[2]
+			switch {
+			case m[3] != "":
+				problems = append(problems, name+" cites "+path+" by a line, which no test holds to the code: cite it as "+path+"'s <symbol>")
+				continue
+			case symbol == "":
+				problems = append(problems, name+" cites "+path+" with no symbol: cite it as "+path+"'s <symbol>")
+				continue
+			}
+			if declared[path] == nil {
+				declared[path] = fileDeclarations(filepath.Join(module, path))
+			}
+			if !declared[path][symbol] {
+				problems = append(problems, name+" cites "+path+"'s "+symbol+", which that file does not declare")
+			}
+		}
+	}
+	return problems
+}
+
+func fileDeclarations(path string) map[string]bool {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return map[string]bool{}
+	}
+	out := map[string]bool{}
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			out[d.Name.Name] = true
+			if d.Recv != nil && len(d.Recv.List) == 1 {
+				recv := d.Recv.List[0].Type
+				if star, ok := recv.(*ast.StarExpr); ok {
+					recv = star.X
+				}
+				if index, ok := recv.(*ast.IndexExpr); ok {
+					recv = index.X
+				}
+				if ident, ok := recv.(*ast.Ident); ok {
+					out[ident.Name+"."+d.Name.Name] = true
+				}
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					out[s.Name.Name] = true
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						out[n.Name] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}
 
 const envoyModule = "github.com/sjawhar/envoy"

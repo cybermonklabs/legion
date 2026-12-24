@@ -45,9 +45,89 @@ const (
 	copyStepBuildIndex = "buildindex"
 	copyStepNumbers    = "numbers"
 	copyStepRebuild    = "rebuild"
+	copyStepOwed       = "owed"
 )
 
 var errCopyStopped = errors.New("copy stopped by StopAfterSteps")
+
+const copyOwedSchema = "loadtest_copy_owed"
+
+func copyOwedTables() []string {
+	var tables []string
+	for table, rule := range copyRules {
+		if rule.Table == copyRuleOwed {
+			tables = append(tables, table)
+		}
+	}
+	slices.Sort(tables)
+	return tables
+}
+
+func saveOwedQueues(ctx context.Context, pool *store.Pool, progress copyProgress, scrubbed bool) error {
+	done, err := progress.done(ctx, copyStepOwed, "", 0)
+	if err != nil || done {
+		return err
+	}
+	if scrubbed {
+		return errors.New("the copy's scrub ran before its owed queues were saved, so what the snapshot owed can no longer be told from what the scrub's writes owe: copy the dump again from its start")
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `create schema if not exists `+copyOwedSchema); err != nil {
+		return fmt.Errorf("create schema %s: %w", copyOwedSchema, err)
+	}
+	for _, table := range copyOwedTables() {
+		var held bool
+		if err := tx.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, table).Scan(&held); err != nil {
+			return fmt.Errorf("look for the owed queue %s: %w", table, err)
+		}
+		if !held {
+			continue
+		}
+		saved := copyOwedSchema + "." + quoteIdent(table)
+		if _, err := tx.Exec(ctx, `drop table if exists `+saved); err != nil {
+			return fmt.Errorf("save the owed queue %s: %w", table, err)
+		}
+		if _, err := tx.Exec(ctx, `create table `+saved+` as select kind, id, enqueued_at from public.`+quoteIdent(table)); err != nil {
+			return fmt.Errorf("save the owed queue %s: %w", table, err)
+		}
+	}
+	if err := progress.mark(ctx, tx, copyStepOwed, "", 0, nil); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func restoreOwedQueues(ctx context.Context, tx pgx.Tx, multiple int, shift float64) error {
+	if shift < 1 && shift > -1 {
+		shift = 0
+	}
+	for _, table := range copyOwedTables() {
+		var saved bool
+		if err := tx.QueryRow(ctx, `select to_regclass($1) is not null`, copyOwedSchema+"."+quoteIdent(table)).Scan(&saved); err != nil {
+			return fmt.Errorf("look for the saved owed queue %s: %w", table, err)
+		}
+		if !saved {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `truncate `+quoteIdent(table)); err != nil {
+			return fmt.Errorf("empty the owed queue %s of the copy's own writes: %w", table, err)
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into %s (kind, id, enqueued_at)
+			select o.kind, case when r = 0 then o.id else loadtest_copy.uid(o.id, r) end, o.enqueued_at + make_interval(secs => $2)
+			from %s.%s o cross join generate_series(0, $1::integer - 1) r
+			on conflict (kind, id) do nothing`, quoteIdent(table), copyOwedSchema, quoteIdent(table)), multiple, shift); err != nil {
+			return fmt.Errorf("owe the copy's %s what the snapshot owed, at the multiple: %w", table, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `drop schema if exists `+copyOwedSchema+` cascade`); err != nil {
+		return fmt.Errorf("drop schema %s: %w", copyOwedSchema, err)
+	}
+	return nil
+}
 
 type copyExecer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -739,7 +819,7 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 	slices.Sort(names)
 	for _, table := range names {
 		rule, ok := copyRules[table]
-		if !ok || rule.Table == copyRuleOmit || table == "schema_migrations" {
+		if !ok || rule.Table == copyRuleOmit || rule.Table == copyRuleOwed || table == "schema_migrations" {
 			continue
 		}
 		var sets []string
@@ -1235,6 +1315,9 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	}
 	if _, err := tx.Exec(ctx, `insert into task_progress_owed (issue_key) select i.key from issues i where `+docs.TaskProgressDrift); err != nil {
 		return fmt.Errorf("owe the issues whose task count is drift: %w", err)
+	}
+	if err := restoreOwedQueues(ctx, tx, mp.rec.Multiple, mp.rec.TimeShiftSeconds); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `drop schema if exists loadtest_copy cascade`); err != nil {
 		return err

@@ -198,6 +198,14 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 			if strings.TrimSpace(rule.Why) == "" {
 				failures = append(failures, fmt.Sprintf("omit table %q has empty Why", table))
 			}
+		case copyRuleOwed:
+			var names []string
+			for _, c := range cols {
+				names = append(names, c.Name)
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(names)), []string{"enqueued_at", "id", "kind"}) {
+				failures = append(failures, fmt.Sprintf("owed table %q holds columns %v, and the copy saves and writes back an owed queue's kind, id and enqueued_at alone", table, names))
+			}
 		default:
 			failures = append(failures, fmt.Sprintf("table %q has unknown rule kind %q", table, rule.Table))
 		}
@@ -699,6 +707,97 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 				t.Errorf("the seed finished on the copy owes %v, and a seed of the whole copy %v", finishedOnTheCopy, whole)
 			}
 		})
+	}
+}
+
+// TestTheCopyOwesEachOwedQueueAtTheMultiple copies, at multiple 2, a snapshot in which every owed
+// queue holds one row, a comment of a public project, beside a private project whose comment the
+// scrub rewrites. Each queue of the copy holds exactly the snapshot's row and the row of its
+// source's replica, by the replica's id: none of the rows the scrub's rewrite and the replicas'
+// inserts owe through the triggers.
+func TestTheCopyOwesEachOwedQueueAtTheMultiple(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "OWED", 2)
+	writeSmallCopySource(t, database, "OWEDP", 1)
+	queues := copyOwedTables()
+	if len(queues) != 9 {
+		t.Fatalf("copyRules names %d owed queues, %v, want the 9 the copy owes production's backlog of", len(queues), queues)
+	}
+	var owedComment, privateComment string
+	if err := database.Pool.QueryRow(ctx, `select (select id::text from comments where issue_key = 'OWED-1'), (select id::text from comments where issue_key = 'OWEDP-1')`).Scan(&owedComment, &privateComment); err != nil {
+		t.Fatal(err)
+	}
+	for _, queue := range queues {
+		if _, err := database.Pool.Exec(ctx, `truncate `+quoteIdent(queue)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into `+quoteIdent(queue)+` (kind, id) values ('comment', $1)`, owedComment); err != nil {
+			t.Fatalf("plant a row of %s: %v", queue, err)
+		}
+	}
+	var replica string
+	if err := database.Pool.QueryRow(ctx, `select md5($1::uuid::text || ':' || 1)::uuid::text`, owedComment).Scan(&replica); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{"OWEDP"}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	var scrubbed bool
+	if err := database.Pool.QueryRow(ctx, `select body <> 'A comment on the copied issue.' from comments where id = $1`, privateComment).Scan(&scrubbed); err != nil || !scrubbed {
+		t.Fatalf("the private project's comment %s is not rewritten by the scrub (%v), so the copy's scrub owed nothing", privateComment, err)
+	}
+	want := slices.Sorted(slices.Values([]string{"comment " + owedComment, "comment " + replica}))
+	for _, queue := range queues {
+		rows, err := database.Pool.Query(ctx, `select kind || ' ' || id::text from `+quoteIdent(queue)+` order by 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the copy's %s holds %v, want the snapshot's row and its replica's, %v", queue, got, want)
+		}
+	}
+}
+
+// TestTheCopySavesItsOwedQueuesOnce: the save of the owed queues is a step of the copy's progress,
+// so a second run of it after a restart keeps the rows the first saved and saves no row written
+// since; and a copy whose scrub ran before the save refuses, since the scrub's own rows can no
+// longer be told from the snapshot's.
+func TestTheCopySavesItsOwedQueuesOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`truncate refs_forms_owed`)
+	exec(`insert into refs_forms_owed (kind, id) values ('comment', gen_random_uuid())`)
+	progress := copyProgress{pool: database.Pool, copyID: "owed-once"}
+	if err := progress.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveOwedQueues(ctx, database.Pool, copyProgress{pool: database.Pool, copyID: "owed-after-scrub"}, true); err == nil {
+		t.Error("the save after a scrub answered no error, want a refusal")
+	}
+	for range 2 {
+		if err := saveOwedQueues(ctx, database.Pool, progress, false); err != nil {
+			t.Fatalf("save the owed queues: %v", err)
+		}
+		exec(`insert into refs_forms_owed (kind, id) values ('comment', gen_random_uuid())`)
+	}
+	var saved int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from `+copyOwedSchema+`.refs_forms_owed`).Scan(&saved); err != nil || saved != 1 {
+		t.Errorf("the owed queues saved twice hold %d rows of refs_forms_owed (%v), want the 1 the first save read", saved, err)
 	}
 }
 

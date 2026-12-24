@@ -7,7 +7,12 @@ const (
 	copyRuleGlobal    copyRuleKind = "global"
 	copyRuleCache     copyRuleKind = "cache"
 	copyRuleOmit      copyRuleKind = "omit"
+	copyRuleOwed      copyRuleKind = "owed"
 )
+
+const copyOwedWhy = "; an owed queue: the copy saves its rows before its first write (saveOwedQueues) and, once multiplied, holds exactly those " +
+	"rows and one for each replica of each source, by the replica's id, and none of the rows its own scrub and replica writes owe through the triggers " +
+	"(restoreOwedQueues), so the copy owes production's backlog at the multiple"
 
 type copyTableRule struct {
 	Table             copyRuleKind
@@ -360,8 +365,8 @@ var copyRules = map[string]copyTableRule{
 		Why:   "credentials: production agent tokens are not carried into a load-test copy",
 	},
 	"block_grammar_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of block-grammar re-reads; the copy carries every block row, so nothing is owed, and the copy's own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed a re-read under the block grammar, which every write of a block id owes through its trigger and the block index reconciliation drains" + copyOwedWhy,
 	},
 	"block_index_event_cursors": {
 		Table: copyRuleOmit,
@@ -566,12 +571,12 @@ var copyRules = map[string]copyTableRule{
 		Why:   "rate-limit state: the reference-excerpt retry backoff",
 	},
 	"refs_forms_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of reference-form re-reads; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed an index under the reference forms, which every write of a text and every delete of its edges owes through the triggers, and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_grammar_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of reference-grammar re-reads; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts and ask scopes owed a re-index under the reference grammar, which every write of a text owes through the triggers and the block index reconciliation drains" + copyOwedWhy,
 	},
 	"request_key_steps": {
 		Table: copyRuleOmit,
@@ -2102,39 +2107,31 @@ var copyRules = map[string]copyTableRule{
 		Why:   "the merge-group cancel's queue of merge-group events to act on, with their claims; the copy acts on none of production's",
 	},
 	"refs_decisions_forms_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the decisions' reference forms; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed the decisions' reference forms, which the relay on refs_forms_owed's delete and the block edges' inserts owe, and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_decisions_forms_seed_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the decisions' reference forms to seed; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts stored before the decisions' reference forms that owe them, which only their seed migration writes (20261126040600) and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_result_forms_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the results' reference forms; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed the check results' reference forms, which the relay on refs_forms_owed's delete owes and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_store_forms_owed": {
-		Table: copyRuleOmit,
-		Why:   "backfill queue of the stored texts' reference forms; the copy carries every refs row, and its own writes fill it again",
+		Table: copyRuleOwed,
+		Why:   "the texts owed the stored texts' reference forms, which the relay on refs_forms_owed's delete owes and the forms duty drains" + copyOwedWhy,
 	},
 	"refs_one_source_owed": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"id"},
-		MetaTextCols: []string{"kind"},
-		PKCols:       []string{"kind", "id"},
+		Table: copyRuleOwed,
 		Why: "the one source rule's live queue (migration 20261224033128): each text an older build indexed and settled, which the relay on refs_forms_owed's delete " +
-			"owes this build's index (migration 20261224033129); each replica holds its source's refs rows, so each replica's row, its id the replica's, " +
-			"owes the replica what its source owes",
+			"owes this build's index (migration 20261224033129)" + copyOwedWhy,
 	},
 	"refs_one_source_seed_owed": {
-		Table:        copyRuleReplicate,
-		UUIDCols:     []string{"id"},
-		MetaTextCols: []string{"kind"},
-		PKCols:       []string{"kind", "id"},
+		Table: copyRuleOwed,
 		Why: "the one source seed's queue (migration 20261224033128): each text stored before the one source rule whose edges the rule moves, which only the forms " +
 			"duty's seed writes (refs.SeedOneSourceBatch) and its drain takes only once the seed is finished (docs.Service.oneSourcePass); the seed reads no " +
-			"source behind its cursor again (refs_one_source_seed_cursor), and each replica holds its source's refs rows, so each replica's row, its id the " +
-			"replica's, owes the replica what its source owes",
+			"source behind its cursor again (refs_one_source_seed_cursor)" + copyOwedWhy,
 	},
 	"file_text": {
 		Table: copyRuleOmit,
