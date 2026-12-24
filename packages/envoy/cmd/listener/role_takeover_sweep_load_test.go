@@ -97,11 +97,11 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.previous++
 		case strings.HasPrefix(read.Last, bus.TakeoverSubjectPrefix):
 			reads.records++
-		case read.Next == bus.KeptRoleSubject(">"):
-			reads.walks++
-		case read.Last == bus.KeptRoleSubject(">"):
-			reads.walkBounds++
 		case read.Next == bus.KeptTopicPrefix+">":
+			reads.walks++
+		case read.Last == bus.KeptTopicPrefix+">":
+			reads.walkBounds++
+		case read.Seq > 0 && read.Next == "" && read.Last == "":
 			reads.readBacks++
 		default:
 			for _, prefix := range []string{bus.KeptRoleSubjectPrefix, bus.KeptRoleCursorSubject("")} {

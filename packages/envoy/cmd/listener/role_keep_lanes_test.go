@@ -238,7 +238,7 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}
 		t.Cleanup(func() { faulty.Close() })
-		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.role.`, before.sequence+1), 1, faulty.Conn.Close)
+		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.`, before.sequence+1), 1, faulty.Conn.Close)
 		cfg := listener.cfg
 		cfg.client = faulty
 		sweep := newKeptRoleSweep()
@@ -270,8 +270,8 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		}
 		walked := rig.count(sweepWalkedSeries)
 		sweepAgain(t, listener.cfg, sweep)
-		if got := rig.count(sweepWalkedSeries) - walked; got != 3 {
-			t.Errorf("scan held at %d read %d copies, want all three from that position (through %d and %d)", waiting.Sequence, got, ends.Sequence, after.sequence)
+		if got := rig.count(sweepWalkedSeries) - walked; got != 0 {
+			t.Errorf("scan held at %d read %d copies, want none: it carries the copies from that position (through %d and %d) and the stream stored none since the last pass", waiting.Sequence, got, ends.Sequence, after.sequence)
 		}
 		rig.holdClock(waiting.Time.Add(3*time.Hour + time.Minute))
 		sweepAgain(t, listener.cfg, sweep)

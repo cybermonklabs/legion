@@ -117,10 +117,10 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	}
 	second := pass()
 	freshHeads, otherHeads := headsOf(second, roles[:fresh]), headsOf(second, roles[fresh:])
-	t.Logf("the pass after %d lanes took one more ended copy each sent %d bound reads, %d next-copy reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walkBounds, second.walks, freshHeads, otherHeads, lanes-fresh)
-	if second.walkBounds != 1 || second.walks != fresh || second.readBacks != 1 || otherHeads != 0 {
-		t.Fatalf("the pass sent %d bound reads, %d next-copy reads, %d read backs and %d head and cursor reads of the %d other lanes; want one bound read, %d next-copy reads, one read back and no other lane reads",
-			second.walkBounds, second.walks, second.readBacks, otherHeads, lanes-fresh, fresh)
+	t.Logf("the pass after %d lanes took one more ended copy each sent %d bound reads, %d kept-prefix reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walkBounds, second.walks, freshHeads, otherHeads, lanes-fresh)
+	if second.walkBounds != 1 || second.walks != 2*fresh || second.readBacks != 1 || otherHeads != 0 {
+		t.Fatalf("the pass sent %d bound reads, %d kept-prefix reads, %d read backs and %d head and cursor reads of the %d other lanes; want one bound read, %d kept-prefix reads (each fresh lane's copy and the cursor its end wrote, all stored since the last pass read through), one read back and no other lane reads",
+			second.walkBounds, second.walks, second.readBacks, otherHeads, lanes-fresh, 2*fresh)
 	}
 	if first.readBacks != 0 {
 		t.Fatalf("the first pass sent %d read backs, want none: it had no start to read back", first.readBacks)
@@ -527,8 +527,11 @@ func TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt(t *testing.T) {
 		t.Fatalf("the next walk starts at %d, want %d, the oldest copy a lane holds it at", sweep.from, oldest)
 	}
 	sweepAgain(t, harness.config, sweep)
-	if got := walked(); got != 12 {
-		t.Fatalf("%s is %d after the second pass, want twelve: the six copies again, from the oldest held one on", sweepWalkedSeries, got)
+	if got := walked(); got != 6 {
+		t.Fatalf("%s is %d after the second pass, want still six: the pass carries the copies from the oldest held one on and reads only what the stream stored since the first pass read through", sweepWalkedSeries, got)
+	}
+	if sweep.from != oldest {
+		t.Fatalf("the walk after the second pass starts at %d, want %d, the oldest copy a lane still holds it at", sweep.from, oldest)
 	}
 }
 

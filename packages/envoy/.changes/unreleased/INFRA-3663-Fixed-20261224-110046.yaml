@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  The listener's kept-role sweep and its kept-lane drains no longer make the stream leader walk
+  the notification stream block by block. A filtered stored-message read (`next_by_subj`) loads
+  every block from its start to the next match under the stream's read lock, and every publish to
+  the stream waits behind it: on 2026-12-24 one such read held `ENVOY_NOTIFICATIONS` for 23 s and
+  read about 6 GB, and the webhook listener's GitHub publishes failed meanwhile.
+  - A sweep pass walks one filter, `notifications.envoy.kept.>`, which the lanes' cursors keep
+    dense, in place of the default lanes' filter and the sparse keep-time lanes' filter.
+  - A pass walks only what the stream stored since the last completed pass read through, and
+    carries in memory the copies that pass walked from where the walk is held, so a copy that waits
+    inside its hour no longer makes each pass read that hour of the stream again.
+    `envoy_role_kept_sweep_walked_total` counts only the copies a pass reads.
+  - A listener's first pass, and a pass after the stream was created again, its sequences went
+    back or it ends before the sequence the last pass read through, walks the kept copies stored
+    within four hours of the stream's newest message (the three-hour longest keep and an hour), not
+    every kept copy of the stream. A copy older than that which no lane's cursor has passed is no
+    longer ended by that listener's sweep. This first walk is the one remaining read that can cross
+    up to four hours of the stream.
+  - A drain, and the scan that decides whether a lane's copies wake its role, read the lane's copies
+    at the sequences the last pass found them at, and past where it read through; until a
+    listener's first pass completes they read no further back than its first walk.
+  - The read-back of the sequence the walk rests on, and a kept copy's read at a known sequence,
+    name that sequence alone.
+time: 2026-12-24T11:00:46Z
+custom:
+    Issue: INFRA-3663
