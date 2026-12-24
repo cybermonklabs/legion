@@ -19,6 +19,7 @@ import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityMargin } from "./PriorityMargin";
+import { useDescriptionEntrance } from "./description-entrance";
 import {
   buildPriorityItems,
   ownerOf,
@@ -139,6 +140,7 @@ const PriorityShown = memo(function PriorityShown({
   const [ownerNoticeAt, setOwnerNoticeAt] = useState<HTMLElement | null>(null);
   const shown = useMemo(() => [id], [id]);
   const { canWrite, describe, keep, kept, keptMadeOn, patch, rename } = usePriorityWrites(shown);
+  const entrance = useDescriptionEntrance();
   const keptDescription = kept(id, "description", description);
 
   return (
@@ -204,10 +206,10 @@ const PriorityShown = memo(function PriorityShown({
               <PriorityDescription
                 boxed={false}
                 canWrite={canWrite}
-                deferEditor
                 description={description}
                 descriptionTree={descriptionTree}
                 descriptionTreeExact={descriptionTreeExact}
+                entrance={entrance}
                 kept={keptDescription}
                 keptMadeOn={(text) => keptMadeOn(id, "description", text)}
                 label="Description"
