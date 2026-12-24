@@ -41,7 +41,7 @@ func TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := run(t, ghCheckAt(t, ghCheckPasses), "", tc.args...)
-			if got.code != 7 || !strings.Contains(got.gh, "gh "+strings.Join(tc.args, " ")+"\n") || got.checked == "" {
+			if got.code != 7 || strings.Count(got.gh, "gh "+strings.Join(tc.args, " ")+"\n") != 1 || got.checked == "" {
 				t.Errorf("legion gh %q = exit %d, gh %q, check %q, stderr %q; want the guard's check, then gh run once as written and its own exit 7", tc.args, got.code, got.gh, got.checked, got.stderr)
 			}
 		})
