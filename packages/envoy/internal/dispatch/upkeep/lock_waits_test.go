@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Search upkeep's batch, counts fill, reconcile, activation and gate turn-off wait for the tables
+// Search upkeep's batch, reconcile, activation and gate turn-off wait for the tables
 // and the rows they lock past the role's default statement_timeout and give their transaction
 // back the bound in force before (store.ExecLockWait): a writer ahead holds a table, or another
 // transaction holds the state row or an item's vector row, through its whole transaction.
@@ -31,7 +31,7 @@ func TestTheUpkeepsLockWaitsPastTheRolesDefault(t *testing.T) {
 		return lockReconcileVectors(ctx, tx, []string{"comment"}, []string{"LOCK-1"})
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
-		{Name: "the batch's and the counts fill's input tables (lockInputs)", Hold: held(`lock table handoffs in access exclusive mode`), Wait: lockInputs},
+		{Name: "the batch's input tables (lockInputs)", Hold: held(`lock table handoffs in access exclusive mode`), Wait: lockInputs},
 		{Name: "a reconcile's issues (lockReconcileIssues)", Hold: held(`lock table issues in access exclusive mode`), Wait: lockReconcileIssues},
 		{Name: "a reconcile's vectors (lockReconcileEmbeddings)", Hold: held(`lock table embeddings in access exclusive mode`), Wait: lockReconcileEmbeddings},
 		{Name: "a reconcile's vector rows (lockReconcileVectors)", Hold: held(`select from embeddings where (kind, id) = ('comment', 'LOCK-1') for update`), Wait: vectors},

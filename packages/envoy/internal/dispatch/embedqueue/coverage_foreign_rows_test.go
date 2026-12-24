@@ -187,17 +187,24 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 		     lateral (select 'A text of the plan fixture ' || k.kind || ' ' || g as text) t,
 		     lateral (select t.text, ` + contentHash("t.text") + ` as hash) s`
 	withTablesTriggersOff(t, database, []string{"embeddings", "embedding_queue"}, func(q querier) {
-		mustExec(t, q, `
+		if err := storetest.WithoutStatementTimeout(ctx, q.(pgx.Tx), func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `
 			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
 			select k.kind, k.kind || '-' || g, s.text, s.hash, s.hash, $2::text, $4::vector, now()`+items+`
 			where g % 100 >= 2`,
-			coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind, zeroVector)
-		mustExec(t, q, `
+				coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind, zeroVector); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
 			insert into embedding_queue (kind, id, text_snapshot, content_hash, dead, dead_model, confirmed_failures)
 			select k.kind, k.kind || '-' || g, s.text, s.hash,
 			       g % 100 = 1, case when g % 100 = 1 then $2::text end, case when g % 100 = 1 then 10 else 0 end`+items+`
 			where g % 100 < 2`,
-			coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind)
+				coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind)
+			return err
+		}); err != nil {
+			t.Fatalf("seed the plan fixture: %v", err)
+		}
 	})
 	mustMaintain(t, database.Pool, `vacuum analyze embeddings, embedding_queue`)
 

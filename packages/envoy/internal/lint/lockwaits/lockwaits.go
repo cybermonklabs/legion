@@ -75,8 +75,10 @@
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
-// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller;
-// cmd/dispatch/doc.go says more); review, not this rule, holds it and any new one to it.
+// two of these forms: a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller),
+// and a row lock's clause appended with += (duty.CheckHolder, upkeep's requireActivation and
+// ReadIssueTextStates); cmd/dispatch/doc.go says more. Review, not this rule, holds them and any
+// new one to it.
 //
 // An exemption's reason is checked as far as its statement shows it (reason.problem): a row lock
 // whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
@@ -459,6 +461,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/textversions/fill.go": {
 		"lockCursor":      {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
 		"lockCursorQuery": {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/upkeep/activate.go": {
+		"fillCounts": {{"lock table issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs in access share mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/upkeep/apply.go": {
 		"applyIssueClasses": {{"with previous as materialized ( select key, has_text, matched, model, dead from search_upkeep_issues", lockInsideALargerStatement}}},
 	"internal/dispatch/upkeep/gate.go": {

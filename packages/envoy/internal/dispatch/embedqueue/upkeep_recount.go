@@ -23,7 +23,7 @@ const coverageBackoffCeiling = 10 * time.Minute
 
 const CoverageFirstBackoff = 10 * time.Second
 
-const coverageRecountTimeout = 80 * time.Second
+const coverageRecountTimeout = upkeep.RecountTimeout
 
 var coverageFirstBackoff = CoverageFirstBackoff
 
@@ -166,6 +166,8 @@ const upkeepRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upk
 const upkeepRecountInputs = `lock table issues, artifacts, artifact_versions, embeddings,
 	components, check_results, handoffs, embedding_queue in access share mode`
 
+const upkeepRecountInputsNoWait = upkeepRecountInputs + ` nowait`
+
 func lockRecountInputs(ctx context.Context, tx pgx.Tx) error {
 	return store.ExecLockWait(ctx, tx, upkeepRecountInputs)
 }
@@ -259,7 +261,7 @@ func (d CountsDeps) measureUpkeepRecount(ctx context.Context, deadline time.Time
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if _, err := tx.Exec(ctx, upkeepRecountInputs+` nowait`); err != nil {
+	if _, err := tx.Exec(ctx, upkeepRecountInputsNoWait); err != nil {
 		return measured, err
 	}
 	if d.measuring != nil {

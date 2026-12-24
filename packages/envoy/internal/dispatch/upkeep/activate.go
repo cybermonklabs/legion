@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const lockUpkeepInputs = `lock table issues, artifacts, artifact_versions, embeddings,
-	components, check_results, handoffs in access share mode`
+const upkeepInputTables = `issues, artifacts, artifact_versions, embeddings, components, check_results, handoffs`
+
+const lockUpkeepInputs = `lock table ` + upkeepInputTables + ` in access share mode`
 
 func lockInputs(ctx context.Context, tx pgx.Tx) error {
 	return store.ExecLockWait(ctx, tx, lockUpkeepInputs)
@@ -416,13 +417,20 @@ select kind, id, model, written_at from kept order by kind, id
 on conflict (kind, id) do update set model = excluded.model, written_at = excluded.written_at
 where (a.model, a.written_at) is distinct from (excluded.model, excluded.written_at)`
 
+// RecountTimeout bounds each statement that reads search upkeep's whole input tables: the
+// activation's counts fill (fillCounts) and the coverage recount's measure (embedqueue).
+const RecountTimeout = 80 * time.Second
+
 func (r *runner) fillCounts(ctx context.Context) error {
-	tx, err := r.Leases.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := r.Leases.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin isolation level repeatable read; " + store.StatementTimeoutSetting(RecountTimeout)})
 	if err != nil {
 		return err
 	}
 	defer rollback(ctx, tx)
-	if err := lockInputs(ctx, tx); err != nil {
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, RecountTimeout.Milliseconds())); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `lock table `+upkeepInputTables+` in access share mode`); err != nil {
 		return err
 	}
 	if err := r.checkHold(ctx, tx, false); err != nil {
