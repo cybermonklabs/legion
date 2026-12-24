@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/testservicetiming"
 
@@ -27,10 +28,12 @@ type Template struct {
 	server   string
 	admin    *pgxpool.Pool
 	template string
+	borrowed string
 
-	spare      chan spareClone
-	stopSpares chan struct{}
-	spares     sync.WaitGroup
+	spare       chan spareClone
+	startSpares sync.Once
+	stopSpares  chan struct{}
+	spares      sync.WaitGroup
 
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
@@ -46,22 +49,55 @@ const spareMakers = templateAdminConns / 2
 
 func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
+	return s.clone(t, prefix, "")
+}
+
+// PreparedName returns the immutable template for this run without starting spare clones.
+func (s *Template) PreparedName(t testing.TB) string {
+	t.Helper()
+	s.prepareFor(t, "")
+	return s.template
+}
+
+// ClonePrepared clones a database owned by another process on the same test server.
+func (s *Template) ClonePrepared(t testing.TB, prefix, name string) string {
+	t.Helper()
+	if name == "" {
+		t.Fatal("testdb: no prepared template name")
+	}
+	return s.clone(t, prefix, name)
+}
+
+func (s *Template) prepareFor(t testing.TB, borrowed string) {
+	t.Helper()
 	if s.initialize == nil {
 		t.Fatal("enclose the package's test run with testdb.Template.Main or testpg.Main before cloning a database")
 	}
 	dsn := ServerDSN(t)
 	s.once.Do(func() {
-		if s.err = s.prepare(dsn); s.err == nil {
-			for range spareMakers {
-				s.spares.Go(s.makeSpares)
-			}
-		}
+		s.borrowed = borrowed
+		s.err = s.prepare(dsn)
 	})
+	if s.borrowed != borrowed {
+		t.Fatal("testdb: the test process cannot change its template")
+	}
 	if s.err != nil {
 		t.Fatal(s.err)
 	}
+}
+
+func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
+	t.Helper()
+	s.prepareFor(t, borrowed)
+	if borrowed == "" {
+		s.startSpares.Do(func() {
+			for range spareMakers {
+				s.spares.Go(s.makeSpares)
+			}
+		})
+	}
 	var made spareClone
-	if prefix == s.prefix {
+	if borrowed == "" && prefix == s.prefix {
 		select {
 		case made = <-s.spare:
 		case <-testwait.Context(t).Done():
@@ -90,7 +126,11 @@ func (s *Template) newClone(prefix string) (string, error) {
 		return "", err
 	}
 	ctx := context.Background()
-	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
+	source := s.template
+	if s.borrowed != "" {
+		source = s.borrowed
+	}
+	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+pgx.Identifier{source}.Sanitize()+" strategy file_copy"); err != nil {
 		return "", fmt.Errorf("clone %s from the template: %w", name, err)
 	}
 	if _, err := s.admin.Exec(ctx, WithoutJIT(name)); err != nil {
@@ -207,6 +247,16 @@ func (s *Template) prepare(dsn string) error {
 		return fmt.Errorf("open the admin pool: %w", err)
 	}
 	s.admin = admin
+	if s.borrowed != "" {
+		var immutable bool
+		if err := admin.QueryRow(ctx, "select not datallowconn from pg_database where datname = $1", s.borrowed).Scan(&immutable); err != nil {
+			return fmt.Errorf("read prepared template %s: %w", s.borrowed, err)
+		}
+		if !immutable {
+			return fmt.Errorf("prepared template %s still allows connections", s.borrowed)
+		}
+		return nil
+	}
 	started := time.Now()
 	name := s.prepared
 	if name == "" {
@@ -245,7 +295,7 @@ func (s *Template) prepare(dsn string) error {
 			return err
 		}
 	}
-	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
+	if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the template database to connections: %w", err)
 	}
 	s.template = name

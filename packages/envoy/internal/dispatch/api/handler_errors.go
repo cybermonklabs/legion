@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -80,6 +81,54 @@ type editLostError struct {
 	LostOps      *[]int        `json:"lost_ops,omitempty"`
 	Participants []model.Actor `json:"participants"`
 	Suggestion   *string       `json:"suggestion,omitempty"`
+}
+
+func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *docs.ErrEditLost {
+	if r == nil || len(original.Participants) == 0 {
+		return original
+	}
+	ctx := r.Context()
+	viewer, limited := restrictedPersonViewer(ctx)
+	if !limited {
+		return original
+	}
+	filtered := *original
+	filtered.Participants = nil
+	if original.ArtifactID == "" {
+		return &filtered
+	}
+	pool := s.deps.Store.Pool
+	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &original.ArtifactID)
+	if err != nil {
+		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
+		return &filtered
+	}
+	if project == "" || !viewerReads(viewer, project) {
+		return &filtered
+	}
+	candidates := make([]string, 0, len(original.Participants))
+	for _, participant := range original.Participants {
+		if login, ok := actorPerson(participant); ok {
+			candidates = append(candidates, login)
+		}
+	}
+	if len(candidates) == 0 {
+		return &filtered
+	}
+	names, err := projectNamedPeople(ctx, pool, viewer, project, candidates)
+	if err != nil {
+		slog.Warn("dispatch: read visible participants of a concurrent edit refusal", "error", err)
+		return &filtered
+	}
+	slices.Sort(names)
+	for _, participant := range original.Participants {
+		if login, ok := actorPerson(participant); ok {
+			if _, visible := slices.BinarySearch(names, login); visible {
+				filtered.Participants = append(filtered.Participants, participant)
+			}
+		}
+	}
+	return &filtered
 }
 
 func deletedPostError(kind refs.ItemKind) *apiError {
@@ -174,6 +223,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
+		lostEdit = s.visibleLostEdit(r, lostEdit)
 		code, status := refusalPair(r, apicode.EditLostToConcurrentChange)
 		body := editLostError{
 			Code:         code,
@@ -313,10 +363,22 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.IssueClosed, err.Error())
 		return
 	}
+	if errors.Is(err, docs.ErrEarlierPageRefused) {
+		writeError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
+		return
+	}
+	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
+		writeError(w, r, apicode.DocumentDeletedSinceRead, docs.DocumentDeletedSinceReadMessage)
+		return
+	}
 	var retired *docs.RetiredDocumentError
 	if errors.As(err, &retired) {
 		artifact := model.Artifact{ID: retired.ID, IssueKey: retired.IssueKey, Name: retired.Name, Slug: retired.Slug}
 		s.writeHandlerError(w, r, retiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
+		return
+	}
+	if refusal := transactionTimeoutError(r, err); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
