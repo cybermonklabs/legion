@@ -338,13 +338,3 @@ go_tagged_test(
         "requires-network",
     ],
 )
-
-# keep
-exports_files(
-    [
-        "nats.go",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
