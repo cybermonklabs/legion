@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -72,7 +73,7 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, useMigratedClo
 	if !useMigratedClone {
 		cfg.PostgresDSN = testdb.Database(t, "legion_daemon_upgrade")
 	}
-	return newLiveProofWithConfig(t, cfg, createStream, useMigratedClone && testdb.ServerDSN(t) != processDSN)
+	return newLiveProofWithConfig(t, cfg, createStream, useMigratedClone && testdb.ServerDSN(t) != testsupport.ProcessDSN())
 }
 
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
