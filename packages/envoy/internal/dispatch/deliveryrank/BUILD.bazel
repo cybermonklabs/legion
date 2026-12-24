@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "deliveryrank_test",
+    size = "small",
     srcs = [
         "explain_test.go",
         "export_test.go",
@@ -29,6 +30,7 @@ go_test(
     ],
     embed = [":deliveryrank"],
     services = ["postgres"],
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
