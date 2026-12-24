@@ -150,7 +150,7 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 		return batch, fmt.Errorf("catch up the recipients: begin a batch: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`); err != nil {
+	if err := lockRecipientsCatchUp(ctx, tx); err != nil {
 		return batch, fmt.Errorf("catch up the recipients: take the pass's lock: %w", err)
 	}
 	var cursor *catchUpKey
@@ -241,6 +241,13 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 		read.position = &keys[len(keys)-1]
 	}
 	return batch, nil
+}
+
+// lockRecipientsCatchUp takes the catch-up pass's lock for tx's transaction through the lock-wait
+// helper: a second process's pass waits there for as long as the first process's batch runs, which
+// the role's default statement_timeout does not bound.
+func lockRecipientsCatchUp(ctx context.Context, tx pgx.Tx) error {
+	return ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-recipients-catch-up'), 0)`)
 }
 
 // catchUpUnpublished writes the rows of every unpublished person's event of types whose
