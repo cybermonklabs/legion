@@ -945,10 +945,13 @@ func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 	readerDone := make(chan struct{})
 	t.Cleanup(func() {
 		_ = conn.Close()
+		socketCleanupReleased("fragmentreader")
+		socketCleanupJoin("fragmentreader")
 		joinWorker(t, "the fragment client's reader to stop", readerDone)
 	})
 	go func() {
 		defer close(readerDone)
+		defer socketCleanupWorker("fragmentreader")()
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
@@ -965,6 +968,7 @@ func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 			}
 		}
 	}()
+	socketCleanupSentinel(t, "fragmentreader")
 	before := counted.read.Load()
 	held.hold(t)
 	flood(t, rig.owner.url, session, 1)
