@@ -228,19 +228,26 @@ type itemRowFixture struct {
 	database   *store.Store
 	deps       Deps
 	served     *server
+	projectKey string
 	issueKey   string
 	artifactID string
 }
 
 func newItemRowFixture(t *testing.T, options testServerOptions, title, spec string) itemRowFixture {
 	t.Helper()
+	return newItemRowFixtureInProject(t, options, "LOCK", title, spec)
+}
+
+func newItemRowFixtureInProject(t *testing.T, options testServerOptions, project, title, spec string) itemRowFixture {
+	t.Helper()
 	handler, database, deps, served := newRegisteredTestServer(t, options)
-	issue := createInteractionIssue(t, handler, "LOCK", title, spec)
+	issue := createInteractionIssue(t, handler, project, title, spec)
 	return itemRowFixture{
 		handler:    handler,
 		database:   database,
 		deps:       deps,
 		served:     served,
+		projectKey: project,
 		issueKey:   issue.Key,
 		artifactID: issue.PrimaryArtifactID,
 	}

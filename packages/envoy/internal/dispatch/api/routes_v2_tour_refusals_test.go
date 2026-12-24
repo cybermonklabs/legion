@@ -2,11 +2,11 @@ package api
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -247,7 +247,7 @@ var tourRefusals = map[string][]tourRefusal{
 	},
 }
 
-// If this test fails because it is brittle, delete it.
+// Each non-public route must also answer 401 with NO_IDENTITY when given no credential.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -261,24 +261,28 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		t.Run(step.name(), func(t *testing.T) {
 			route := tour.stepRoute(t, step)
 			setup := step.Setup(t, tour)
+			if route.Auth != authPublic {
+				t.Run("no credential", func(t *testing.T) {
+					request := setup
+					request.As = tourCaller{}
+					response := tour.send(t, route, request, "")
+					if response.Code != http.StatusUnauthorized {
+						t.Fatalf("with no credential: answered %d %s, want 401 NO_IDENTITY", response.Code, response.Body.String())
+					}
+					contract.holdRefusal(t, route, response, apicode.NoIdentity)
+				})
+			}
 			t.Run("an undeclared query key", func(t *testing.T) {
 				request := setup
 				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-				contract.holdRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
+				contract.holdRefusal(t, route, tour.send(t, route, request, ""), apicode.QueryKeyUnknown)
 			})
 			for _, missing := range step.Missing {
 				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
 					request := setup
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
-					contract.holdRefusal(t, route, tour, request, missing.Code)
-				})
-			}
-			if route.Auth != authPublic {
-				t.Run("no credential", func(t *testing.T) {
-					request := setup
-					request.As = tourCaller{}
-					contract.holdRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
+					contract.holdRefusal(t, route, tour.send(t, route, request, ""), missing.Code)
 				})
 			}
 		})
@@ -293,15 +297,14 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 			t.Run(name+": "+refusal.Name, func(t *testing.T) {
 				route := tour.stepRoute(t, step)
 				request := refusal.Change(t, tour, step.Setup(t, tour))
-				contract.holdRefusal(t, route, tour, request, refusal.Code)
+				contract.holdRefusal(t, route, tour.send(t, route, request, ""), refusal.Code)
 			})
 		}
 	}
 }
 
-func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
+func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, response *httptest.ResponseRecorder, want apicode.Code) {
 	t.Helper()
-	response := tour.send(t, route, request, "")
 	code, words := refusalOf(t, response)
 	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())

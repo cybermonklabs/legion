@@ -36,7 +36,6 @@ type tourStep struct {
 	Setup             func(t *testing.T, tour *routeTour) tourRequest
 	Status            int
 	Missing           []tourMissing
-	NoCredential      apicode.Code
 	ReplayMoves       []string
 	RefusesUndeclared bool
 }
@@ -114,8 +113,6 @@ func tourSteps() []tourStep {
 //     route does not declare is answered the status the step names, as it is without it (R4).
 //   - missing-objects: each step whose path names a stored object, sent naming one that does not
 //     exist, is answered 404 with that object's code (decision 11, R7).
-//   - unauthenticated: each step of a route that is not public, sent with no credential, is
-//     answered 401 with the identity layer's code.
 //   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
 //     second time (the same JSON value, for a route whose Replay or Reread answers the resource
 //     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
@@ -268,27 +265,6 @@ func TestV2RouteTour(t *testing.T) {
 					}
 				})
 			}
-		}
-	})
-
-	t.Run("unauthenticated", func(t *testing.T) {
-		t.Parallel()
-		tour := newRouteTour(t)
-		steps := tourSteps()
-		for _, step := range steps {
-			if tour.stepRoute(t, step).Auth == authPublic {
-				continue
-			}
-			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				request := step.Setup(t, tour)
-				request.As = tourCaller{}
-				response := tour.send(t, route, request, "")
-				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
-				if code, _ := refusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
-					t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
-				}
-			})
 		}
 	})
 

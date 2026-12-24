@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,14 +21,16 @@ import (
 )
 
 type routeOwnerLockCase struct {
-	name  string
-	route string
-	ready func(t *testing.T, base routeFixture) lockedItemWrite
+	name     string
+	route    string
+	ready    func(t *testing.T, base routeFixture) lockedItemWrite
+	isolated bool
 }
 
 type routeFixture struct {
-	options testServerOptions
-	spec    string
+	options    testServerOptions
+	spec       string
+	projectKey string
 }
 
 func (b routeFixture) issue(t *testing.T, title string) itemRowFixture {
@@ -36,7 +39,7 @@ func (b routeFixture) issue(t *testing.T, title string) itemRowFixture {
 	if spec == "" {
 		spec = "A spec.\n"
 	}
-	return newItemRowFixture(t, b.options, title, spec)
+	return newItemRowFixtureInProject(t, b.options, cmp.Or(b.projectKey, "LOCK"), title, spec)
 }
 
 var routeOwnerLockTable = []routeOwnerLockCase{
@@ -48,8 +51,8 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the document removal route", route: "DELETE /api/v1/artifacts/{id} (removeArtifact)", ready: readyArtifactRemoval},
 	{name: "the named version route", route: "POST /api/v1/artifacts/{id}/versions (createNamedVersion)", ready: readyNamedVersion},
 	{name: "the document edit route", route: "POST /api/v1/artifacts/{id}/edits (editArtifact)", ready: readyDocumentEdit},
-	{name: "the mention retry route", route: "POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMentionRetry},
-	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)", ready: readyMessageRetry},
+	{name: "the mention retry route", route: "POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMentionRetry, isolated: true},
+	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)", ready: readyMessageRetry, isolated: true},
 	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue},
 	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue},
 	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
@@ -66,11 +69,18 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
 // of each route of routeOwnerLockTable and requires the route to wait for it having written
 // nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock).
-// If this test fails because it is brittle, delete it.
 func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
-	for _, row := range routeOwnerLockTable {
-		t.Run(row.name, func(t *testing.T) { holdWriterBehindOwnerLock(t, row.route, row.ready(t, routeFixture{})) })
+	database := storetest.Open(t)
+	for i, row := range routeOwnerLockTable {
+		t.Run(row.name, func(t *testing.T) {
+			base := routeFixture{projectKey: fmt.Sprintf("LOCK%d", i+1)}
+			// Delivery workers scan all pending intents, not only those of the row's project.
+			if !row.isolated {
+				base.options.store = database
+			}
+			holdWriterBehindOwnerLock(t, row.route, row.ready(t, base))
+		})
 	}
 }
 
@@ -184,7 +194,7 @@ func readyProjectDocumentRename(t *testing.T, base routeFixture) lockedItemWrite
 
 func projectDesignNotes(t *testing.T, fixture itemRowFixture, spec string) model.Artifact {
 	t.Helper()
-	document := createProjectDocument(t, fixture.handler, "LOCK", "Design notes", spec)
+	document := createProjectDocument(t, fixture.handler, fixture.projectKey, "Design notes", spec)
 	waitForArtifactVersion(t, fixture.handler, document.ID, 1)
 	return document
 }
@@ -231,7 +241,8 @@ func readyNamedVersion(t *testing.T, base routeFixture) lockedItemWrite {
 
 func readyDocumentEdit(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
-	fixture := newItemRowFixture(t, base.options, "Document edit", "before\n")
+	base.spec = "before\n"
+	fixture := base.issue(t, "Document edit")
 	return fixture.routeWrite(t, "the document's edit",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.artifactID+"/edits", map[string]any{
@@ -344,7 +355,7 @@ func readyResultRecord(t *testing.T, base routeFixture, heldOnTheChecksIssue boo
 	fixture := base.issue(t, "Result record")
 	verification := uploadDocument(t, fixture.handler, "/api/v1/issues/"+fixture.issueKey, "verification.md", twoChecks)
 	child := decodeBody[model.Issue](t, dispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "LOCK", "title": "Child", "parent": fixture.issueKey, "force": true}, "alice"))
+		map[string]any{"project": fixture.projectKey, "title": "Child", "parent": fixture.issueKey, "force": true}, "alice"))
 	var reworded int
 	write := fixture.routeWrite(t, "the result it records",
 		func(handler http.Handler) *httptest.ResponseRecorder {
@@ -444,7 +455,7 @@ func readyProjectDefaultAssignee(t *testing.T, base routeFixture) lockedItemWrit
 	fixture := base.issue(t, "Default assignee")
 	write := fixture.routeWrite(t, "the project's default assignee",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/default-assignee",
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+fixture.projectKey+"/default-assignee",
 				map[string]any{"assignee": "alice"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -452,11 +463,11 @@ func readyProjectDefaultAssignee(t *testing.T, base routeFixture) lockedItemWrit
 				t.Fatalf("set the default assignee once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_assignee is not null`, "LOCK"); set != 1 {
+			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_assignee is not null`, fixture.projectKey); set != 1 {
 				t.Fatal("the project names no default assignee after the route answered 200")
 			}
 		})
-	write.owner = store.ProjectOwner("LOCK")
+	write.owner = store.ProjectOwner(fixture.projectKey)
 	return write
 }
 
@@ -464,16 +475,16 @@ func readyProjectFileUpload(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	base.options.files = filestest.NewMemory()
 	fixture := base.issue(t, "Project file upload")
-	first := multipartRequest(t, fixture.handler, "/api/v1/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
-		"shot.png", "image/png", pngBytes("first"), "alice")
+	first := multipartRequest(t, fixture.handler, "/api/v1/projects/"+fixture.projectKey+"/artifacts",
+		map[string]string{"name": "shot.png"}, "shot.png", "image/png", pngBytes("first"), "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("upload the project's file: status=%d body=%s", first.Code, first.Body.String())
 	}
 	file := decodeBody[uploadedArtifact](t, first).Artifact
 	write := fixture.routeWrite(t, "the file's next version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return multipartRequest(t, handler, "/api/v1/projects/LOCK/artifacts", map[string]string{"name": "shot.png"},
-				"shot.png", "image/png", pngBytes("second"), "alice")
+			return multipartRequest(t, handler, "/api/v1/projects/"+fixture.projectKey+"/artifacts",
+				map[string]string{"name": "shot.png"}, "shot.png", "image/png", pngBytes("second"), "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated {
@@ -517,7 +528,7 @@ func readyProjectGatedSteps(t *testing.T, base routeFixture) lockedItemWrite {
 	fixture := base.issue(t, "Gated steps")
 	write := fixture.routeWrite(t, "the project's gated steps",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return agentRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/gated-steps",
+			return agentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+fixture.projectKey+"/gated-steps",
 				map[string]any{"steps": []string{"spec"}, "actor": sessionActor()}, "agent-token")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -525,11 +536,11 @@ func readyProjectGatedSteps(t *testing.T, base routeFixture) lockedItemWrite {
 				t.Fatalf("publish the gated steps once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and gated_steps = array['spec']`, "LOCK"); set != 1 {
+			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and gated_steps = array['spec']`, fixture.projectKey); set != 1 {
 				t.Fatal("the project gates nothing after the route answered 200")
 			}
 		})
-	write.owner = store.ProjectOwner("LOCK")
+	write.owner = store.ProjectOwner(fixture.projectKey)
 	return write
 }
 
@@ -538,41 +549,41 @@ func readyProjectProvenSessionsOn(t *testing.T, base routeFixture) lockedItemWri
 	fixture := base.issue(t, "Proven sessions on")
 	write := fixture.routeWrite(t, "the project's proven-sessions setting",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/proven-sessions", nil, "alice")
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+fixture.projectKey+"/proven-sessions", nil, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("turn the setting on once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if on := fixture.rowCount(t, `select count(*) from projects where key = $1 and proven_sessions`, "LOCK"); on != 1 {
+			if on := fixture.rowCount(t, `select count(*) from projects where key = $1 and proven_sessions`, fixture.projectKey); on != 1 {
 				t.Fatal("the project's setting is off after the route answered 200")
 			}
 		})
-	write.owner = store.ProjectOwner("LOCK")
+	write.owner = store.ProjectOwner(fixture.projectKey)
 	return write
 }
 
 func readyProjectProvenSessionsOff(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Proven sessions off")
-	if on := dispatchRequest(t, fixture.handler, http.MethodPut, "/api/v1/projects/LOCK/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
+	if on := dispatchRequest(t, fixture.handler, http.MethodPut, "/api/v1/projects/"+fixture.projectKey+"/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
 		t.Fatalf("turn the project's setting on: status=%d body=%s", on.Code, on.Body.String())
 	}
 	write := fixture.routeWrite(t, "the project's proven-sessions setting",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/LOCK/proven-sessions", nil, "alice")
+			return dispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/"+fixture.projectKey+"/proven-sessions", nil, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("turn the setting off once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if on := fixture.rowCount(t, `select count(*) from projects where key = $1 and proven_sessions`, "LOCK"); on != 0 {
+			if on := fixture.rowCount(t, `select count(*) from projects where key = $1 and proven_sessions`, fixture.projectKey); on != 0 {
 				t.Fatal("the project's setting is on after the route answered 200")
 			}
 		})
-	write.owner = store.ProjectOwner("LOCK")
+	write.owner = store.ProjectOwner(fixture.projectKey)
 	return write
 }
 
@@ -581,7 +592,7 @@ func readyProjectDefaultRepository(t *testing.T, base routeFixture) lockedItemWr
 	fixture := base.issue(t, "Default repository")
 	write := fixture.routeWrite(t, "the project's default repository",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/default-repository",
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+fixture.projectKey+"/default-repository",
 				map[string]any{"repo": "acme/widgets"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -589,11 +600,11 @@ func readyProjectDefaultRepository(t *testing.T, base routeFixture) lockedItemWr
 				t.Fatalf("set the default repository once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, "LOCK"); set != 1 {
+			if set := fixture.rowCount(t, `select count(*) from projects where key = $1 and default_repo = 'acme/widgets'`, fixture.projectKey); set != 1 {
 				t.Fatal("the project names no default repository after the route answered 200")
 			}
 		})
-	write.owner = store.ProjectOwner("LOCK")
+	write.owner = store.ProjectOwner(fixture.projectKey)
 	return write
 }
 
