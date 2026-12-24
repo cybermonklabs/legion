@@ -315,7 +315,7 @@ private theorem originalTables (merge : OpaqueMerge.State) (n : Nat) : NoQueuedN
       · subst id; cases blank
       · change put (fun _ => none) 21 (some (WorkStop.request replacementStop)) id = some req at sent
         simp [put, hit] at sent
-    all_goals intros; rfl
+    all_goals first | (unfold EmptyDialogue; intro _; rfl) | (intros; rfl)
   all_goals first | (intros; rfl) | (intro h; cases h)
 
 private theorem originalClock (merge : OpaqueMerge.State) (n : Nat) :

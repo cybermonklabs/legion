@@ -336,7 +336,9 @@ private theorem tables (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
       · cases fault <;>
           change put (fun _ => none) 11 (some WorkCommit.queuedDuty) id = some req at sent <;> simp [put, same] at sent
     case terminalSettled => intro id r sent; cases fault <;> cases sent
-    all_goals cases fault <;> intros <;> rfl
+    all_goals first
+      | (unfold EmptyDialogue; cases fault <;> intro _ <;> rfl)
+      | (cases fault <;> intros <;> rfl)
   all_goals cases fault <;> first | (intros; rfl) | (intro h; cases h)
 
 theorem quietFleetFrame (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :

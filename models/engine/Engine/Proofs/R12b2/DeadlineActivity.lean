@@ -343,7 +343,9 @@ private theorem activityIdle (fault : Bool) (merge : OpaqueMerge.State) (n : Nat
       · cases fault <;>
           change put (fun _ => none) 21 (some (.stop key (.person 0) 0 3 : TerminalRequest)) id = some req at sent <;>
           simp [put, hit] at sent
-    all_goals cases fault <;> intros <;> rfl
+    all_goals first
+      | (unfold Contracts.Proofs.R12b2.EmptyDialogue; cases fault <;> intro _ <;> rfl)
+      | (cases fault <;> intros <;> rfl)
   all_goals cases fault <;> first | (intros; rfl) | (intro h; cases h)
 
 private theorem activityClock (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
