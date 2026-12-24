@@ -37,7 +37,7 @@ func TestLostBuildCASPreservesTheOtherPodsProgress(t *testing.T) {
 			r := newStagingRig(t)
 			r.g.noRuns = true
 			stage := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members}
-			if ok, err := r.s.StartStaging(t.Context(), stage); err != nil || !ok {
+			if ok, err := r.s.StartStaging(t.Context(), stage, nil); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set started_at=now()-interval '31 minutes' where id=$1`, stage.ID); err != nil {

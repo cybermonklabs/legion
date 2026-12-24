@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
+        "//tools/moves/internal/testrepo",
         "//tools/moves/internal/transform",
     ],
 )

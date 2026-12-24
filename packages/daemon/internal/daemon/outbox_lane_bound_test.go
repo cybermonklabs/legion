@@ -272,11 +272,6 @@ func TestParkedLanesQueueInWakeOrder(t *testing.T) {
 	}
 }
 
-// TestRunGrantedReleasesItsPermitOnEveryExit drives the granted segment's early exit (ctx ended
-// before the drain) and checks the permit returns. runGranted releases through one deferred owner,
-// so this covers the path a hand-written release is most likely to miss; the Postgres lane suite
-// (TestRunningLanesStayWithinTheirBound, TestRunReturnsWhileLanesWaitForAPermit) covers the normal
-// and waiting exits.
 func TestRunGrantedReleasesItsPermitOnEveryExit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

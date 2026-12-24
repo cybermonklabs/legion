@@ -3,39 +3,8 @@
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "soft_breaks": "inline",
   "schema_defaults": {
-    "rule": "plan_task size/skills/docs/issue and check branches absent -> null; preserve every other attribute, text, mark and node",
+    "rule": "plan_task attests/size/skills/docs/issue/pull_request/workspace and check branches absent -> null; preserve every other attribute, text, mark and node",
     "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
-    "sources": [
-      {
-        "node": "plan_task",
-        "attributes": [
-          "size",
-          "skills",
-          "docs"
-        ],
-        "block_schema_version": 16,
-        "pull_request": "https://github.com/cybermonklabs/legion/pull/8725",
-        "commit": "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754"
-      },
-      {
-        "node": "plan_task",
-        "attributes": [
-          "issue"
-        ],
-        "block_schema_version": 17,
-        "pull_request": "https://github.com/cybermonklabs/legion/pull/8196",
-        "commit": "d32f68c975525d044be20acb3deb455818487cab"
-      },
-      {
-        "node": "check",
-        "attributes": [
-          "branches"
-        ],
-        "block_schema_version": 18,
-        "pull_request": "https://github.com/cybermonklabs/legion/pull/6335",
-        "commit": "aa8dc2d493a6bf87db13eeed418ff02ef512e217"
-      }
-    ],
     "raw_capture": "task-form-live-main.json: pinned-main captures without live-policy derivation"
   },
   "table_alignments": {
@@ -4782,6 +4751,7 @@
                       "serves": [
                         "dispatch://CORE-1/artifact/plan-md#b-r1"
                       ],
+                      "attests": null,
                       "parent": null,
                       "owner": null,
                       "merges": null,
@@ -4789,6 +4759,8 @@
                       "skills": null,
                       "docs": null,
                       "issue": null,
+                      "pull_request": null,
+                      "workspace": null,
                       "blockId": "t1"
                     },
                     "content": [

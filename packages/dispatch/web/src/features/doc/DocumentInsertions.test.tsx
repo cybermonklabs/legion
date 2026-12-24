@@ -73,7 +73,6 @@ interface Attempt {
   answer(response: Response): void;
 }
 
-/** Records each multipart request before giving the test its answer. */
 function uploadRoute() {
   const attempts: Attempt[] = [];
   async function record(request: Request) {
@@ -346,7 +345,6 @@ test.each([
       view.unmount();
     }
   } finally {
-    // Give any held first attempt its answer after the client stopped listening to it.
     for (const attempt of route.attempts) attempt.answer(refusal("try again", 503));
     fake.dispose();
     realClock();

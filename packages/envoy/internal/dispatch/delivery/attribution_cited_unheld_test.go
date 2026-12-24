@@ -7,22 +7,6 @@ import (
 	"time"
 )
 
-// A GitHub issue the body cites stops the walk only where the issue that links it holds the pull
-// request's repository. A pull request of acme/widgets on branch legion/ATTR-931,
-// with the trailer `Dispatch: ATTR-931`, cites a bare #711, which NORP-1 links; NORP-1 resolves
-// to no repository, so it fails the hold (attributionHeld). The citation does not stop the walk:
-// the branch, the next source, credits ATTR-931. Where a citation whose linking issue fails the
-// hold stopped the walk, the pull request was credited to nobody, and neither its branch nor its
-// trailer was read. The same holds where the linking issue resolves to another repository: a bare
-// #713 that OTHR-1, an issue of acme/other, links, and a full URL of acme/other's issue 5, which
-// OTHR-2 links. The control cites #712, which ATTR-932 links, an issue of acme/widgets: that
-// citation holds, and it is credited to ATTR-932, since a held citation ranks above the branch.
-// Each is read three times, by the three statements that splice the citations' hold: as one pull
-// request (resolveAttributionCandidates, which the head rows take), as a stored row
-// (AttributePullRequests) and as a stored row's ranked candidates (ResolvedCandidates). The three
-// must agree on every case, as well as with the issue each case wants: the URL a citation is
-// matched by comes from the hold's own term, so a reader that drifted from it would credit a
-// citation the others pass over.
 func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

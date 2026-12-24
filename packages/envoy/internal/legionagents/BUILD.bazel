@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
 # keep
 ALONE = ["TestAStalledListingFailsWithinTheReadTimeout"]
 
@@ -25,6 +24,7 @@ go_library(
 
 go_test(
     name = "legionagents_test",
+    size = "small",  # keep
     srcs = [
         "callers_loss_recovery_test.go",
         "export_test.go",
@@ -52,12 +52,16 @@ go_test(
 # keep
 go_test_part(
     name = "legionagents_alone_test",
+    size = "small",
     of = "legionagents_test",
     args = [
         "-test.run",
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    deadline = 600,
-    tags = ["exclusive"],
+    deadline = 60,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )

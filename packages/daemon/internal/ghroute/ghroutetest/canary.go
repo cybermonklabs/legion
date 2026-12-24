@@ -8,31 +8,14 @@ import (
 	"testing"
 )
 
-// Canary is the made-up value the canary rows (CanaryRows) put in every slot of the call they
-// make — each argument, each option's value, each selector, each environment value and each
-// search query — shaped as the slot reads it (a token in a URL's user info, an owner's place, a
-// search word), so that no refusal of legion gh can print any part of it but by quoting a slot's
-// value whole.
 const Canary = "zqcanary0123"
 
-// CanaryRow is one ghroute.TargetOf call that reaches a refusal path, a call of ghroute.Shown,
-// with Canary in its slots: Argv and Env, read under gh's saved help (SavedHelp) with no git
-// remotes (NoGitRepository) and every owner's own directory (OwnersOwnDirectories); Names is what
-// the refusal must say, the place the path names the value by, which shows the row reached that
-// path.
 type CanaryRow struct {
 	Argv  []string
 	Env   map[string]string
 	Names string
 }
 
-// CanaryRows are the rows of every refusal path of internal/ghroute that ghroute.TargetOf
-// reaches, keyed as shownPaths keys a call of ghroute.Shown in ghroute's own source: the function
-// that makes it (a method by its receiver's type) and the source of the place it names the value
-// by. ghroute's TestNoRefusalPathPrintsACanary holds this table to its source and prints each
-// row's refusal as legion gh prints it (ghroute.PrintRefusal), through RequireCanaryRows;
-// cmd/legion's test of that name runs each row as `legion gh` itself. TargetOf reaches every
-// refusal path of ghroute's, so every path's rows are here.
 var CanaryRows = map[string][]CanaryRow{
 	`TargetOf: "another host than github.com"`: {
 		{Argv: []string{"pr", "list", "--search", Canary}, Env: map[string]string{"GH_HOST": "x-access-token:" + Canary + "@ghe.example.com"}, Names: "GH_HOST names another host than github.com"},
@@ -121,25 +104,11 @@ var CanaryRows = map[string][]CanaryRow{
 	},
 }
 
-// CanaryRun is one row of a refusal path as RequireCanaryRows runs it: Run makes the refusal, with
-// Canary in every slot of its call, and Names is what the refusal must say, the place the path
-// names the value by, which shows the row reached that path. ghroute's test makes one of each
-// CanaryRows row, a ghroute.TargetOf call; cmd/legion's test holds one for each path of its gh*.go
-// (its ghCanaryRows).
 type CanaryRun struct {
 	Run   func() error
 	Names string
 }
 
-// RequireCanaryRows fails t unless every refusal path of the non-test files glob matches
-// (shownPaths) has rows in rows, the table named table, and every path rows names is one the
-// source holds: a new path fails this until it joins the table, and so does a function holding
-// one that is renamed, under its new name. Each row runs as a subtest of t named by its path and
-// its index (`<path>/<i>`) and must make a refusal that, printed as legion gh prints it
-// (printRefusal), holds no part of Canary and says the row's Names. It returns how many paths the
-// source holds and how many rows ran. A source holding no path at all is refused (shownPaths): the
-// table would test nothing. ghroute's TestNoRefusalPathPrintsACanary and cmd/legion's test of
-// that name each hold their own source to their own rows through this one check.
 func RequireCanaryRows(t *testing.T, glob string, rows map[string][]CanaryRun, printRefusal func(error) string, table string) (pathCount, rowCount int) {
 	t.Helper()
 	paths := shownPaths(t, glob)

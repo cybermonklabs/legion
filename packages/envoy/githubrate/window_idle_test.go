@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// windowServer answers with the core reset and used count set between calls.
 type windowServer struct {
 	mu    sync.Mutex
 	reset time.Time
@@ -37,8 +36,6 @@ func newWindowServer(t *testing.T) (*windowServer, string) {
 	return s, server.URL + "/repos/acme/widgets/actions/workflows?per_page=1"
 }
 
-// Idle answers every four minutes must not move the real hour or discard its calls.
-// The real-answer-only run controls for ordinary expiry.
 func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 	for _, anomalies := range []bool{false, true} {
 		name := "control: real answers only"
@@ -53,12 +50,12 @@ func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 			now := start.Add(10 * time.Second)
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport("", nil)}
 
 			server.set(real, 10)
 			call(t, client, path, "Bearer ghs_first", "api")
 			realCalls := 1
-			for step := 1; step <= 14; step++ { // 14 x 4 min = 56 min, up to 15:31:25
+			for step := 1; step <= 14; step++ {
 				now = start.Add(time.Duration(step) * 4 * time.Minute)
 				if anomalies {
 					server.set(now.Add(time.Hour-time.Second), 0)
@@ -70,7 +67,6 @@ func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 				realCalls++
 			}
 
-			// The scheduled reading 45 s before the real reset.
 			now = real.Add(-BeforeReset)
 			held, err := counter.Observe("101", Core, Bucket{Used: 14000, Limit: 15000, Reset: real})
 			core, _ := counter.Own("101")
@@ -82,7 +78,6 @@ func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 				t.Errorf("own api calls = %d, want the %d real-window calls made", core["api"], realCalls)
 			}
 
-			// Ten minutes after the real reset, the real hour is over.
 			now = real.Add(10 * time.Minute)
 			core, _ = counter.Own("101")
 			t.Logf("10 min after the real reset: own %v", core)
@@ -93,7 +88,6 @@ func TestIdleAnswersDoNotExtendLiveWindows(t *testing.T) {
 	}
 }
 
-// An idle first answer starts no window; the first non-idle answer establishes the real hour.
 func TestIdleFirstAnswerDoesNotEstablishWindow(t *testing.T) {
 	for _, first := range []string{"real", "anomaly"} {
 		t.Run("first answer "+first, func(t *testing.T) {
@@ -103,7 +97,7 @@ func TestIdleFirstAnswerDoesNotEstablishWindow(t *testing.T) {
 			now := time.Date(2026, 11, 30, 15, 5, 8, 0, time.UTC)
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport("", nil)}
 			if first == "anomaly" {
 				server.set(now.Add(time.Hour-time.Second), 0)
 			} else {

@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// `worker_background_hours` is the bound the daemon reads a worker's own report of background
-// work against before it names that worker to its architect, and four hours is what a file that
-// names the key nowhere runs on.
 func TestWorkerBackgroundDefaultsToFourHours(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {
@@ -22,9 +19,6 @@ func TestWorkerBackgroundDefaultsToFourHours(t *testing.T) {
 	}
 }
 
-// A value above the silence bound is read as written, a decimal among them: the floor is a
-// relation to `worker_silence_minutes` and not a number of this key's own, so a deployment that
-// shortens one may shorten the other with it.
 func TestWorkerBackgroundTakesEveryValueAboveTheSilenceBound(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -54,11 +48,6 @@ func TestWorkerBackgroundTakesEveryValueAboveTheSilenceBound(t *testing.T) {
 	}
 }
 
-// A value at the silence bound and one under it are both refused, and each refusal names both
-// keys and both values: the floor is a relation, so which of the two the operator moves is
-// theirs to choose and neither number means anything without the other. A value whose text holds
-// a token's run (tokenShaped), as a decimal of many places can, is named by its key alone
-// (keyWithDuration).
 func TestWorkerBackgroundRefusesAValueAtOrUnderTheSilenceBound(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{
@@ -96,8 +85,6 @@ func TestWorkerBackgroundRefusesAValueAtOrUnderTheSilenceBound(t *testing.T) {
 	}
 }
 
-// readHours' own refusals, which run before the relation above is reckoned at all: a value that
-// is no number, one that is not positive, and one past the timer bound in whole hours.
 func TestWorkerBackgroundRefusesAValueThatIsNoPositiveBoundedNumber(t *testing.T) {
 	for _, tc := range []struct{ value, want string }{
 		{"soon", "worker_background_hours must be a number"},
@@ -118,8 +105,6 @@ func TestWorkerBackgroundRefusesAValueThatIsNoPositiveBoundedNumber(t *testing.T
 	}
 }
 
-// A key the file writes with no value at all leaves the default standing, as `!!null` does for
-// every other duration key (readHours).
 func TestWorkerBackgroundReadsAnEmptyKeyAsTheDefault(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_background_hours:\n"), noEnv)
 	if err != nil {

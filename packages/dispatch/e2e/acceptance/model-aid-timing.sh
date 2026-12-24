@@ -1,39 +1,4 @@
 #!/usr/bin/env bash
-# Reads in production how soon Rewrite and Define showed people their words, by build, for each
-# aid a file of model-aid-timing.d/ names (`<aid>.env`: RUM_AID and RECORD_AID, the aid's value in
-# the page's RUM action and in the server's run record; SHOWN_OUTCOME, the run record's outcome
-# of a run whose words were stored; READY, how many shown presses make an after window ready).
-#
-# Two modes, each over the last DAYS days (30 unless set):
-# - `visible`: the page's RUM action `dispatch.model-aid`, read with `pup rum events` in the RUM
-#   environment RUM_ENV and split by its `web_build`, the page's entry chunk path. Its outcomes are
-#   `shown`, `failed` and `abandoned`; its times `first_word_ms` and `whole_ms`, which only a shown
-#   press carries.
-# - `server`: the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container
-#   logs in the project LOGGING_PROJECT, read with `gcloud logging read` and split by their `build`,
-#   the server's commit. Its outcomes are the record's own; its times `first_text_ms` and
-#   `whole_ms` of each run whose outcome is SHOWN_OUTCOME, and `refined_ms` of each that refined.
-#   The record carries no queue time until something measures a call's wait for the pacer.
-#
-# AFTER_BUILD names the after window's builds and BEFORE_BUILD the before window's, each a build or
-# several split by commas; BEFORE_BUILD may be `none`, where no build before records the measure.
-# FIXTURE, where set, names a directory whose saved answers the script reads in place of the
-# network: `rum-<aid>.json`, a `pup rum events` answer, and `log-<aid>.txt`, the text of the log
-# lines, one a line. A file it lacks is a read that failed.
-#
-# Output: for each aid and window, one line with the aid, the window's builds, the count of each
-# outcome, the failed share and the p50 and p90 of each time, a p90 being the value at rank
-# ceil(0.9 n) of the values in ascending order; with fewer than 10 values that is the largest, and
-# the line says so. A failed or abandoned press enters no time. Then a line that says whether the
-# after window is ready: READY shown presses or more.
-#
-# Exit codes: 0 every after window read is ready (a before window may be `none`); 3 one is not, with
-# when to read again; 2 the script cannot measure, printing UNKNOWN and what it could not read (an
-# input unset or malformed, a read that failed, a RUM answer cut short, a read that found no record
-# of the aid at all, RUM actions of the aid none of which is in RUM_ENV, records none of which names
-# its build, or a before window BEFORE_BUILD names that holds no record). A window that enumerated
-# nothing because its read failed, found nothing, or a filter dropped all it read is a 2, never a 0
-# or a 3. Exit 2 comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -48,7 +13,6 @@ Usage: RUM_ENV=<RUM environment> AFTER_BUILD=<web build[,...]> BEFORE_BUILD=<web
 USAGE
 }
 
-# unknown WHY: the script cannot measure (exit 2).
 unknown() {
   printf 'UNKNOWN: %s\n' "$1"
   exit 2
@@ -96,10 +60,6 @@ fi
 work_dir
 trap 'rm -rf "$work"' EXIT
 
-# rum_read AID: the RUM actions of AID's presses in RUM_ENV into $work/records, one JSON object a
-# line ({build, at, outcome, first_word_ms, whole_ms}). A read that fails, an answer that is not
-# done, one with a page after it, or one whose actions of AID are all outside RUM_ENV, cannot
-# measure.
 rum_read() {
   local answer="$work/rum.json"
   if [[ -n "${FIXTURE:-}" ]]; then
@@ -130,14 +90,10 @@ rum_read() {
   fi
 }
 
-# record_read AID SHOWN: the run records of AID into $work/records ({build, at, outcome,
-# first_text_ms, whole_ms, refined_ms}), the times only of a run whose outcome is SHOWN. A read
-# that fails cannot measure.
 record_read() {
   if [[ -n "${FIXTURE:-}" ]]; then
     cp "$FIXTURE/log-$1.txt" "$work/log" 2>/dev/null || unknown "the run records of $1: no saved lines $FIXTURE/log-$1.txt"
   else
-    # container_log ends its shell on a failed read; its subshell's end is this script's UNKNOWN.
     (container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: model aid run\""' \
       "textPayload:\"aid=$1 \"" "timestamp>=\"$(stamp "$(($(date -u +%s) - days * 86400))")\"") ||
       unknown "the run records of $1: gcloud logging read failed"
@@ -149,14 +105,11 @@ record_read() {
     | {build, at: (.started | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601), outcome,
        first_text_ms: (if .outcome == $shown then (.first_text_ms | tonumber) else null end),
        whole_ms: (if .outcome == $shown then (.whole_ms | tonumber) else null end),
-       refined_ms: (if .outcome == $shown and (.refined_ms | tonumber) > 0 then (.refined_ms | tonumber) else null end)}
+       refined_ms: (if .outcome == $shown and (.refined_ms | tonumber) > 0 then (.refined_ms | tonumber) else null end),
+       queued_ms: (if .queued_ms == null then null else (.queued_ms | tonumber) end)}
   ' "$work/log" >"$work/records" || unknown "the run records of $1: a line is not one the server writes"
 }
 
-# window AID LABEL BUILDS TIMES SHOWN: prints the window's line, and sets `shown`, `first_at` and
-# `rows`: the count of shown presses, the epoch second of the window's first record, and the count
-# of its records. A press failed where the page drew its failure; a run failed where its outcome is
-# not SHOWN, since a run whose rewrite was not applied left the person a failure too.
 window() {
   local line
   line="$(jq -rs --arg mode "$mode" --arg aid "$1" --arg label "$2" --arg builds "$3" --arg times "$4" --arg shown "$5" '
@@ -176,6 +129,12 @@ window() {
     | "\($aid) \($label) \($builds): \(if $all == 0 then "no record" else $counts end); "
       + "failed share \(if $all == 0 then "none" else "\(($failed * 1000 / $all | round) / 10)%" end); "
       + ([$times | split(" ")[] | figure(.)] | join("; "))
+      + (if $mode != "server" then ""
+         else [$rows[] | .queued_ms | select(. != null)] as $q
+           | if ($q | length) == 0 then "; queued: not recorded"
+             else "; \(figure("queued_ms")), waited in \([$q[] | select(. > 0)] | length) of \($q | length) runs"
+             end
+         end)
       + "\t\($shownCount)\t\([$rows[].at] | min // 0)\t\($all)"
   ' "$work/records")"
   printf '%s\n' "${line%%$'\t'*}"
@@ -198,7 +157,6 @@ for file in "${aid_files[@]}"; do
     record_read "$aid" "$shown_outcome"
   fi
   read_count="$(wc -l <"$work/records")"
-  # Nothing read at all is no window still to fill: a wrong project or environment reads the same.
   if ((read_count == 0)); then
     if [[ "$mode" == visible ]]; then
       unknown "the RUM actions of $aid: none was read in the last $days days; check RUM_ENV and DAYS"

@@ -96,7 +96,9 @@ func askShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKe
 func askingShared(t *testing.T, m *Machine, enrollment string, key *ecdsa.PrivateKey) <-chan callAnswer[Request] {
 	t.Helper()
 	signed := signShared(t, m, key)
-	return onItsOwn(func() (Request, error) { return m.Create(context.Background(), enrollment, signed, "") })
+	return onItsOwn(func() (Request, error) {
+		return m.Create(context.Background(), fixturePrincipal(t, m, enrollment), signed, "")
+	})
 }
 
 // signShared is the request object askShared asks with, signed by key.
@@ -226,8 +228,10 @@ func TestASharedRequestIsListedForTheClaimIssuesAssignee(t *testing.T) {
 // error and whether the bound was reached, so an operator sees that the step is off, and the line
 // holds nothing of what the read held; a row that read nothing, or read an issue nobody is
 // assigned to, logs none.
+// If this test fails because it is brittle, delete it.
 func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) {
 	t.Parallel()
+	m, _, _, _ := newFixture(t)
 	for _, c := range []struct {
 		name      string
 		claim     string
@@ -247,18 +251,16 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 		{name: "the issue has no assignee", claim: legionPlanner, assignees: &standInAssignees{}},
 		{name: "Dispatch answers too late", claim: legionPlanner, assignees: &standInAssignees{answer: dave, block: make(chan struct{})},
 			warned: true, boundReached: true, errorText: context.DeadlineExceeded.Error()},
-		// The read panics with a value naming the reader's token, as a defect could: the request
-		// is listed as a failed read leaves it, and the line says the read panicked and nothing of
-		// the value. Unrecovered, the panic ends the test binary, as it would the broker.
 		{name: "the read panics", claim: legionPlanner, assignees: &standInAssignees{panics: "the reader's token is the-dispatch-token"},
 			warned: true, errorText: "the assignee read panicked: a panic of type string"},
 		{name: "a machine whose fleet names no person", machine: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m, _, _, _ := newFixture(t)
 			capture := captureRecords(m)
 			fake := clocktest.New(time.Now())
 			m.Clock = fake
+			m.Assignees = nil
+			m.Exchange = nil
 			if !c.noReader && c.assignees != nil {
 				m.Assignees = c.assignees
 				if c.assignees.block != nil {
@@ -322,7 +324,7 @@ func TestTheFirstResponsiblePersonWins(t *testing.T) {
 }
 
 // TestIssueKeyOfClaim reads a Dispatch issue key out of a Legion role claim token and nothing
-// else: the token of one of Legion's six roles, of a role the deployment defines or of a role the
+// else: the token of one of Legion's six roles, of a role the issue's plan defines or of a role the
 // issue's plan defines, a name of the role grammar (legionclaim.IsRole), a "-" in it included. The
 // controller's token, a claim on the controller's name, a token that ends in no role and a role
 // outside the grammar name no issue.
@@ -363,7 +365,7 @@ func TestAPersonsOwnSecretIsListedForItsOwnerAlone(t *testing.T) {
 		name, enrollment string
 		key              *ecdsa.PrivateKey
 	}{{"alice's session", session, sessionKey}, {"a Legion pod", pod, podKey}} {
-		req, err := m.Create(context.Background(), asker.enrollment, signRequest(t, m, asker.key, "need the owner's key", "DEEL_API_KEY"), "")
+		req, err := m.Create(context.Background(), fixturePrincipal(t, m, asker.enrollment), signRequest(t, m, asker.key, "need the owner's key", "DEEL_API_KEY"), "")
 		if err != nil || req.State != "pending" || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) as %s = %+v, %v; want it pending on %s", asker.name, req, err, owner)
 		}
@@ -383,7 +385,7 @@ func TestAnAgentTierPodRequestReadsNoAssignee(t *testing.T) {
 	assignees := &standInAssignees{answer: dave}
 	m.Assignees = assignees
 	pod, key := newClaimPod(t, m, legionPlanner)
-	req, err := m.Create(context.Background(), pod, signRequest(t, m, key, "need the shared token", sharedToken), "")
+	req, err := m.Create(context.Background(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "need the shared token", sharedToken), "")
 	if err != nil || req.State != "granted" {
 		t.Fatalf("Create(%s) = %+v, %v; want it granted at once", sharedToken, req, err)
 	}
@@ -403,14 +405,14 @@ func TestAWithheldSharedAgentTierRequestIsListedForTheResponsiblePerson(t *testi
 	m, enr, key, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
-	auto, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", sharedToken), "")
+	auto, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", sharedToken), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want granted at once", sharedToken, auto, err)
 	}
 	if err := m.RevokeByApprover(ctx, *auto.GrantID, operator, record.HumanActor(operator)); err != nil {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
-	again, err := m.Create(ctx, enr, signRequest(t, m, key, "again", sharedToken), "")
+	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "again", sharedToken), "")
 	if err != nil || again.State != "pending" || again.RecordID == nil || recordApprover(t, m, again) != record.AnyoneApprover {
 		t.Fatalf("Create(%s) after the withhold = %+v, %v; want it pending on %s", sharedToken, again, err, record.AnyoneApprover)
 	}

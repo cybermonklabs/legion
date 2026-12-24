@@ -43,16 +43,12 @@ const base = resolve(KIND_AT_CUT_BASE_BUILD ?? server);
 if (readFileSync(join(base, "COMMIT"), "utf8").trim() !== BASE_COMMIT) {
   throw new Error(`KIND_AT_CUT_BASE_BUILD must name a stamped build of ${BASE_COMMIT}`);
 }
-// Refuse before starting any process or database if the caller supplied no proof deadline.
 timeLeft();
 mkdirSync(out, { recursive: true });
 if (readdirSync(out).length !== 0) throw new Error(`Capture output ${out} must be empty`);
 const exchanges: Exchange[] = [];
 const reads: Record<string, number> = {};
 const seeds: Capture["seeds"][number][] = [];
-// A signal stops the capture at any await: the database, client, server and readers it holds or is
-// making are released, and nothing more starts (lifetime.ts). The handlers stay installed until
-// that stop ends, so a repeated signal joins it and keeps the first signal's exit status.
 const owner = lifetime("the kind-at-cut capture");
 let stoppedBy: "SIGINT" | "SIGTERM" | undefined;
 const onSignal = (signal: "SIGINT" | "SIGTERM") => {
@@ -217,8 +213,6 @@ try {
     };
   }
 
-  // These are the only application-state SQL writes. Each seed is in the capture-owned database.
-  // Keep the statements and parameter meanings of the helpers at seedSource unchanged.
   const seedSource = "d6685b59c3512fdbdcf36df84750414fb8fc7d28";
   const roleFile = "packages/envoy/internal/dispatch/api/apitest/role_file.go:26";
   const emptyVersion = "packages/envoy/internal/dispatch/api/as_of_converted_document_test.go:375";
@@ -228,8 +222,6 @@ try {
   const versionSQL = `insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
       values ($1, 1, $2, $3, $4, $5, '[{"kind":"user","id":"alice"}]')`;
   const nothingSQL = `insert into artifact_versions (artifact_id, number, authors) values ($1, 2, '[{"kind":"user","id":"alice"}]')`;
-  // A seed's parameters as `seeds` records them: the values its statement took, each Buffer as
-  // its base64.
   const recorded = (parameters: readonly unknown[]): unknown[] =>
     parameters.map((value) =>
       Buffer.isBuffer(value) ? { base64: value.toString("base64") } : value
@@ -294,7 +286,6 @@ try {
     }
   }
 
-  // From this point every application-state write uses the stamped server's real routes.
   for (const name of SCENARIO_NAMES) {
     const scenario = scenarios[name];
     const form = new FormData();
@@ -333,9 +324,6 @@ try {
     );
     await request(`${name}-before-conversion`, "GET", `/api/v1/artifacts/${scenario.artifact}`);
   }
-  // A document of the bytes project that no issue holds. `read --project` lists only such
-  // documents, so the project-list command reads this one at the cut. Its upload answer, under
-  // `reads`, is the document's identity.
   await write(
     "create-bytes-project-document",
     "POST",
@@ -382,8 +370,6 @@ try {
       slug: `/api/v1/issues/${scenario.issue}/artifacts/${scenario.slug}`,
       list: `/api/v1/issues/${scenario.issue}/artifacts`,
       issue: `/api/v1/issues/${scenario.issue}`,
-      // The issue read this reader sends (DispatchClient.getIssue): it asks Dispatch to count no
-      // backlinks, which a Dispatch older than the parameter ignores.
       "issue-no-count": `/api/v1/issues/${scenario.issue}?referenced_by_count=none`,
       "project-list": `/api/v1/projects/${scenario.project}/artifacts`,
       "data-slug": `/api/v1/issues/${scenario.issue}/artifacts/data-txt`,

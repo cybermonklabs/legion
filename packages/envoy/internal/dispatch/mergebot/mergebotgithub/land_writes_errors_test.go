@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-// GitHub's text in an error is cut at 512 runes, and a credential the answer repeats across that
-// cut leaves none of itself in the error: neither the part before the cut of a server error's
-// text, nor any of a refusal's reason, whose credentials are taken out before the body is cut.
-// The control: the cut fell inside the placeholder, so its start is what a plain replace would
-// have left.
 func TestLandWriteErrorsLeaveNoPartOfACredentialAtACut(t *testing.T) {
 	placeholder := placeholder(brokertokens.GITHUB_MERGE_BOT_LAND)
 	body := `{"message":"` + strings.Repeat("x", 512-len(`{"message":"`)-12) + placeholder + `"}`

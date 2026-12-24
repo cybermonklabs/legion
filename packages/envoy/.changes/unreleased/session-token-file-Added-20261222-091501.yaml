@@ -1,0 +1,5 @@
+kind: Added
+body: The Go Cipher client can prove a runtime-issued session token without exchanging or renewing it.
+time: 2026-12-22T09:15:01Z
+custom:
+  Issue: INFRA-9357

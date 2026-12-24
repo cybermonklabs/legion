@@ -9,8 +9,9 @@ go_library(
 
 go_test(
     name = "diag_test",
+    size = "small",  # keep
     srcs = ["diag_test.go"],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     deps = [
         ":diag",
         "//tools/quality/internal/report",

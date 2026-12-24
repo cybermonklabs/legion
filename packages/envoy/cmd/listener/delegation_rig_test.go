@@ -56,7 +56,6 @@ func delegationListenerReceiver(t *testing.T, rig *brokerRig, sessionID string) 
 			relays.stop(testwait.Context(t))
 		})
 	})
-	// The test judges delivery and authorization, not receipt timeouts or relay backoff.
 	relays.clock = clocktest.New(time.Now())
 	relays.setOwned(true)
 	standIn := startSessionStandIn(t, testnats.URL(t), sessionID, answerDone)
@@ -71,7 +70,6 @@ func delegationListenerReceiver(t *testing.T, rig *brokerRig, sessionID string) 
 func delegationListenerState(t *testing.T, rig *brokerRig) map[string]uint64 {
 	t.Helper()
 	state := (&bodyLimitRig{client: rig.deps.client}).storedState(t)
-	// Authenticating a refused request spends its proof, but must change no application state.
 	delete(state, "KV_"+bus.DPoPProofBucket)
 	return state
 }

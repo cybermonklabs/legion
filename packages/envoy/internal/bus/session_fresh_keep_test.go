@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// In the fresh mode KeepListed keeps a listed consumer only when the session's record names it as
-// the current. A consumer of the session that the record retired, made after the current with the
-// session's own metadata, filters and configuration (as an abandoned candidate whose create landed
-// late is), passes every other test KeepListed applies: no message awaits an ack, its filters are
-// the session's, and the owner check takes it. It is not kept, and the relay would not pull it; a
-// relay that pulled it beside the current would deliver each message twice. The control is the
-// record's current, which is kept. Before this row, deleting the current check in freshKeepListed
-// left every test of the package green (the review's planted fault).
 func TestTheFreshModeKeepsOnlyTheRecordsCurrentListed(t *testing.T) {
 	t.Parallel()
 	_, consumers, store := freshSessionConsumersOnStream(t)

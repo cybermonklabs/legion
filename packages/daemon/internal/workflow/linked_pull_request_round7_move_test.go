@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A link that moves to another issue is that issue's new link, whose read is owed: it holds the
-// close of the issue that takes it until its read lands (dispatch://INFRA-5910 decision 4), whatever
-// the issue that held it had marked on it. LEGION-286 links acme/gadgets#7, and the read a clear of
-// its generation queued found #7 merged and marked the link (record.PullRequestLink.ClearedRead,
-// D3). A person then links #7 on LEGION-287, which moves the link: the link LEGION-287 holds carries
-// no mark, and holds LEGION-287's close, since the record holds no row of #7.
-//
-// The fault it catches: a move of a link that keeps the mark of the clear's read of the issue that
-// held it (record.Store.ReplacePullRequestLinks), under which the issue that takes it closes before
-// its read, and a read that keys on the mark records nothing of the pull request.
 func TestALinkMovedToAnotherIssueHoldsItsCloseUntilItsRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

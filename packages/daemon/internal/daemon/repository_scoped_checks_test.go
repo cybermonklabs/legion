@@ -24,8 +24,6 @@ const (
 	scopedClosePull   = 9
 )
 
-// Each repository has the existing rig's independent commit graph, refs and pull requests.
-// Only GitHub is a stand-in: Dispatch and the daemon use their actual routes.
 func repositoryScopedCloseRig(t *testing.T, when, base string) (*doneByChecksRig, *doneByChecksGitHub) {
 	t.Helper()
 	source := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
@@ -65,8 +63,6 @@ func repositoryScopedCloseRig(t *testing.T, when, base string) (*doneByChecksRig
 	return r, source
 }
 
-// sourceFirstAtClose makes the actual linked source merge arrive before the primary's.
-// The daemon must retain both repository facts without changing the primary snapshot.
 func sourceFirstAtClose(t *testing.T, r *doneByChecksRig, source *doneByChecksGitHub) time.Time {
 	t.Helper()
 	r.linkTo(scopedCloseSource, scopedClosePull)
@@ -118,7 +114,6 @@ func scopedReadState(id string, state record.CheckState, repo, head string) func
 			if check.PassStands.Answer != subject.Answer {
 				return fmt.Errorf("%s aggregate answer = %q, want its sole subject's %q", id, check.PassStands.Answer, subject.Answer)
 			}
-			// Before-merge aggregates omit per-head reasons; classify the required subject.
 			check.PassStands = dispatch.PassStands{
 				Answer: subject.Answer, Reason: subject.Reason, Results: subject.Results, Commit: subject.Basis.Commit,
 			}
@@ -146,8 +141,6 @@ func requireScopedCloseHeld(t *testing.T, r *doneByChecksRig, after string) {
 	}
 }
 
-// The new field must survive the real process's JSON decode and influence the actual close.
-// A source pass never covers the unscoped primary obligation, even after the source merged first.
 func TestRepositoryScopedBeforeMergeChecksUseTheirOwnHeadsAtClose(t *testing.T) {
 	t.Parallel()
 	r, source := repositoryScopedCloseRig(t, dispatch.CheckBeforeMerge, "main")
@@ -169,12 +162,10 @@ func TestRepositoryScopedBeforeMergeChecksUseTheirOwnHeadsAtClose(t *testing.T) 
 	})
 	requireScopedCloseHeld(t, r, "source proof without the unscoped primary proof")
 	primary := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
-	r.awaitCloseRead(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, scopedCloseSource, doneByChecksSecondHead))
+	r.awaitCloseReadApplied(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, scopedCloseSource, doneByChecksSecondHead))
 	r.awaitIssue(r.key, "both applicable proofs", inPhase(phase.Done))
 }
 
-// The Legion source merges into source-release first; the primary merges into main last.
-// Neither the primary's branch nor the source's unmerged default branch proves source-release.
 func TestRepositoryScopedAfterMergeChecksUseTheirOwnMergedBranch(t *testing.T) {
 	t.Parallel()
 	r, source := repositoryScopedCloseRig(t, dispatch.CheckAfterMerge, "source-release")
@@ -214,6 +205,6 @@ func TestRepositoryScopedAfterMergeChecksUseTheirOwnMergedBranch(t *testing.T) {
 	})
 	requireScopedCloseHeld(t, r, "source-release proof without primary proof")
 	primary := r.awaitResultFact(r.recordCheck(doneByChecksBeforeCheck, "pass", stepRecordsHead))
-	r.awaitCloseRead(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, "", ""))
+	r.awaitCloseReadApplied(r.key, "actual primary proof", primary, scopedReadState(scopedCloseCheck, record.CheckStatePass, "", ""))
 	r.awaitIssue(r.key, "source merged branch and unchanged primary proof", inPhase(phase.Done))
 }

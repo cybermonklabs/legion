@@ -9,29 +9,10 @@ import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
 import { buildItems, type EpicAncestor, isEpic } from "./issues-table-model";
 
-/** How many parent reads the ancestry walk keeps in flight. A project that has been running a
- *  while has many closed parents, and one table load must not be a burst of detail reads. */
 const PARENT_READS_IN_FLIGHT = 8;
 
-/**
- * What a table lists. A project's table lists that project's issues; a scoped table lists the
- * issues that advance one priority, where `advances` is the priority node's id and the server
- * narrows the listing by it (`GET /api/v1/issues?advances=<id>`). A priority belongs to no
- * project, so a scoped table lists the work of every project and stands on none of them: it
- * can make no write that names a project, and it offers none (`issues-table-actions.ts`).
- */
 export type IssueListing = { readonly project: string } | AdvancesListing;
 
-/**
- * The issues of every project the server narrows by what they advance: one priority's id, or
- * `none` for the work that advances no live priority and `any` for the work that advances one.
- * `statuses`, where it is set, is the whole of what the listing holds - the issues standing in
- * one of those statuses, which is how the priorities page asks for each of its two faults (see
- * `answeredWhole` for when its open read is every row of it). `own` keeps the issues whose own
- * row names what they advance, and leaves out those that inherit it from an issue above them.
- * `moved` asks for the time each row standing in backlog or icebox was moved there and who moved
- * it.
- */
 export type AdvancesListing = {
   readonly advances: string;
   readonly own?: boolean;
@@ -39,13 +20,6 @@ export type AdvancesListing = {
   readonly moved?: boolean;
 };
 
-/**
- * Whether a listing's one open read (`open: true`) answers every row its table can show, so the
- * table never reads the closed issues beside it: a listing that names its statuses, every one of
- * them open. A listing whose statuses include `done` holds closed issues the open read leaves
- * out, and a project's listing, or a listing that names no status, holds every closed issue it
- * has: each of those reads the full listing once the reader lets closed issues through.
- */
 export function answeredWhole(listing: IssueListing): boolean {
   return (
     "advances" in listing &&
@@ -54,64 +28,25 @@ export function answeredWhole(listing: IssueListing): boolean {
   );
 }
 
-/**
- * Whether a listing can hold an issue in Legion's queue, the one row a row's Start next acts on:
- * an issue is queued only while it stands in `todo` (`isQueued`), so a listing that names its
- * statuses without `todo` - each fault list of the priorities page - never holds one, and its
- * table draws no column for that action, which would stand empty on every row.
- */
 export function listsQueued(listing: IssueListing): boolean {
   return (
     !("advances" in listing) || listing.statuses === undefined || listing.statuses.includes("todo")
   );
 }
 
-/**
- * Whether a table draws its listing's first page while the listing's whole read is out
- * (`useListingRead`), rather than waiting for the whole read alone:
- * - the work under one priority, a listing that names no statuses: it grows with the priority,
- *   and its whole read answers too late for the page's first rows;
- * - the work in flight under no priority, the priorities page's first fault list, whose whole read
- *   is over the same bound.
- *
- * A project's listing is read whole alone, and so is the second fault list, the priority work
- * parked in backlog or icebox, whose whole read answers within the bound.
- */
 export function readsInPages(listing: IssueListing): listing is AdvancesListing {
   return "advances" in listing && (listing.statuses === undefined || listing.advances === "none");
 }
 
-/** What a table reads of its listing (`useListingRead`). */
 export interface ListingRead {
-  /** The rows read so far, in the order the server answers them, or undefined before the first
-   *  answer: the whole read's, else the first page's. */
   readonly data: readonly IssueSummary[] | undefined;
-  /** Whether the whole listing is in: the whole read answered. While a table read in pages
-   *  draws its first page alone, this is false. */
   readonly allIn: boolean;
-  /** How many rows the listing holds: the rows of the whole read, else the count the first page
-   *  carries. Undefined before the first answer. */
   readonly total: number | undefined;
   readonly isPending: boolean;
-  /** Whether the whole read failed, once the client's own retries of it (`queryRetry`) are spent. */
   readonly isError: boolean;
-  /** Reads the listing again: the whole read. */
   readonly refetch: () => Promise<unknown>;
 }
 
-/**
- * One read of a table's listing, its open issues alone (`open`) or every issue. It reads the
- * listing whole (`issueListingQuery`). A listing read in pages (`readsInPages`) also reads its
- * first page (`listingFirstPageQuery`), but only while the whole read has not answered: the table
- * draws the first page as soon as it answers, in the server's order (lifecycle status, then rank),
- * and swaps to the whole list when the whole read answers. Until then `allIn` is false, and what
- * waits for it is `AllInContext`'s rule. Once the whole read holds the listing, nothing reads the
- * first page again: a refresh reads the whole read alone.
- *
- * The priority page's table and its links out of the scope both take this read of the work under
- * the priority, so the two share one set of requests. The priorities page's table of the work in
- * flight under no priority reads its listing the same way. `enabled` false holds both reads.
- */
 export function useListingRead(listing: IssueListing, open: boolean, enabled = true): ListingRead {
   const whole = useQuery({ ...issueListingQuery(listing, open), enabled });
   const first = useInfiniteQuery({
@@ -119,10 +54,11 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
     enabled: enabled && readsInPages(listing) && whole.data === undefined,
   });
   const page = first.data?.pages[0];
+  const complete = page !== undefined && (page.issues ?? []).length >= page.total;
   const rows = whole.data ?? page?.issues ?? undefined;
   return {
     data: rows,
-    allIn: whole.data !== undefined,
+    allIn: whole.data !== undefined || complete,
     total: whole.data?.length ?? page?.total,
     isPending: rows === undefined && !whole.isError,
     isError: whole.isError,
@@ -130,8 +66,6 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   };
 }
 
-/** The name what a table keeps of its listing is held under: the ancestry it walked and the
- *  action a reload interrupted. Two listings of different rows never share one. */
 export const listingName = (listing: IssueListing): string =>
   "project" in listing
     ? listing.project
@@ -141,33 +75,11 @@ export const listingName = (listing: IssueListing): string =>
         ...(listing.statuses ?? []),
       ].join(":");
 
-/**
- * One project's issues as the table shows them - or, under a scope, every project's issues that
- * advance one priority: the open listing, the full one once the reader lets closed issues
- * through, and the parents neither listing carries, so every row knows which epic it belongs to.
- *
- * Two listing reads, never three (`useListingRead`), each one whole read with, where the listing
- * is read in pages, its first page beside it until the whole read answers. The open-only listing
- * stops once the full one has answered, so a live event refetches one listing. The ancestry walk
- * has a key of its own, outside the listing's, and reads each parent with no staleness of its own.
- * Nothing observes `["issue", key]`, so an event on a parent only marks it stale: this query runs
- * again when the set of missing parents changes — a parent that joins the listing, a row whose
- * parent changes — and on the whole-cache refresh after a reconnect. Until one of those happens,
- * or the page is reloaded, a closed parent renamed somewhere else keeps the title it was read
- * with. A paged listing's walk waits for its whole read: a parent beyond the first page is no
- * missing parent, and walking the first page's would read it once for nothing.
- *
- * `readsRegistry`: the Claimed by filter asks which claims have lapsed, so the registry read
- * names the claim holder of every listed issue, drawn or not (`registry`).
- */
 export function useIssueTableItems(
   listing: IssueListing,
   { readsRegistry, wantsDone }: { readsRegistry: boolean; wantsDone: boolean }
 ) {
   const queryClient = useQueryClient();
-  // Scoped, the listing is the priority's own, which names no project: a priority belongs to
-  // none, so the work under it is every project's. A listing its open read answers whole never
-  // asks for this one (`answeredWhole`, which `IssuesTable` reads).
   const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
   const openIssues = useListingRead(listing, true, !doneLoaded);
@@ -193,9 +105,6 @@ export function useIssueTableItems(
     queryFn: async () => {
       const known = new Map<string, EpicAncestor>(all.map((issue) => [issue.key, issue]));
       const ancestors: EpicAncestor[] = [];
-      // A parent this reader cannot read — deleted, or in a project they are not in — costs
-      // its own rows their epic and nothing else: the walk keeps every ancestor it did read,
-      // and stops asking for the one that failed.
       const unreadable = new Set<string>();
       for (;;) {
         const missing = [

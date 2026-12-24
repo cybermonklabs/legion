@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. A live document keeps the items its earlier versions deleted, so an edit can leave a live state past the 1,048,576 items ygo decodes in one update even with small text. When no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold it, the edit is 413 REQUEST_TOO_LARGE with the cause and the next step, and writes nothing.",
+    "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. A live document keeps the items its earlier versions deleted, so an edit can leave a live state past the 1,048,576 items ygo decodes in one update even with small text. When no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold the room, or another rebuild of the document runs, the edit is refused with the cause and the next step: 413 REQUEST_TOO_LARGE, and it writes nothing.",
     "operationId": "postApiV2ArtifactsByIdEdits",
     "parameters": [
       {
@@ -141,6 +141,7 @@
       "OIDC_TOKEN_INVALID": 401,
       "PRECONDITION_FAILED": 409,
       "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REPLACE_FIELDS": 400,
@@ -153,6 +154,7 @@
       "TARGET_AMBIGUOUS": 409,
       "TARGET_NOT_FOUND": 404,
       "TARGET_SPANS_BLOCKS": 400,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },

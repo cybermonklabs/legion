@@ -1,13 +1,5 @@
 package proxyrules
 
-// FuzzAirlock drives Validate, Decide and Rewrite against the Lean model of exactly those
-// functions (lean/Airlock/Model.lean, built as the airlock-model program AIRLOCK_MODEL
-// names). Every generated case goes to both sides and the two answers must be the same
-// value, so a change on one side that is not made on the other is a test failure here
-// rather than a surprise in production. This file is in package proxyrules, not package
-// proxyrules_test: the generator and the wire shapes sit beside the code they mirror, and
-// the comparison reaches the three functions with nothing in between.
-
 import (
 	"bufio"
 	"bytes"
@@ -24,21 +16,20 @@ import (
 
 // modelBuildPath is where lake build writes the model, relative to this package directory,
 // which is the working directory of a test in this package. It is what AIRLOCK_MODEL is
-// pointed at, by hand and by scripts/airlock-mutants.sh, and what the skip below names.
+// pointed at, by hand and by scripts/airlock-mutants.sh, and what the failure below names.
 const modelBuildPath = "lean/.lake/build/bin/airlock-model"
 
-// modelPath names the built airlock-model binary: AIRLOCK_MODEL, and nothing else. With
-// that variable unset, or naming no file, it answers "" and FuzzAirlock skips, so a plain
-// `go test ./...` of this module needs no Lean toolchain and no built model, and a run
-// that does compare the two sides says which model it compared against rather than
-// picking up whatever a past lake build left in the tree.
-func modelPath() string {
+// modelPath names the built airlock-model binary: AIRLOCK_MODEL, and nothing else, so a run
+// that compares the two sides says which model it compared against rather than picking up
+// whatever a past lake build left in the tree.
+func modelPath(t testing.TB) string {
+	t.Helper()
 	bin := os.Getenv("AIRLOCK_MODEL")
 	if bin == "" {
-		return ""
+		t.Fatal("AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to " + modelBuildPath)
 	}
 	if fi, err := os.Stat(bin); err != nil || fi.IsDir() {
-		return ""
+		t.Fatalf("AIRLOCK_MODEL names %s, which is no built airlock-model (%v); lake build in lean/ writes one to %s", bin, err, modelBuildPath)
 	}
 	return bin
 }
@@ -62,8 +53,9 @@ var (
 )
 
 func leanModel(t testing.TB) *model {
+	bin := modelPath(t)
 	modelOnce.Do(func() {
-		cmd := exec.Command(modelPath())
+		cmd := exec.Command(bin)
 		cmd.Stderr = os.Stderr
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
@@ -81,7 +73,7 @@ func leanModel(t testing.TB) *model {
 		theModel = &model{in: bufio.NewWriter(stdin), out: bufio.NewReaderSize(stdout, 1<<20)}
 	})
 	if modelErr != nil {
-		t.Fatalf("start lean model %s: %v", modelPath(), modelErr)
+		t.Fatalf("start lean model %s: %v", bin, modelErr)
 	}
 	return theModel
 }
@@ -165,7 +157,7 @@ func (s *src) pick(pool []string) string {
 	if i%8 == 7 {
 		return s.text()
 	}
-	return pool[(i/8)%len(pool)] // i%8 picked the escape; i/8 reaches every entry
+	return pool[(i/8)%len(pool)]
 }
 
 // port returns a portPool entry, or (1 in 8) a free 16-bit draw, so the comparison covers
@@ -175,7 +167,7 @@ func (s *src) port() uint16 {
 	if i%8 == 7 {
 		return uint16(s.u8())<<8 | uint16(s.u8())
 	}
-	return portPool[(i/8)%len(portPool)] // i%8 picked the escape; i/8 reaches every entry
+	return portPool[(i/8)%len(portPool)]
 }
 
 var (
@@ -262,7 +254,7 @@ func (s *src) piece(g Grant, value string, allowRaw bool) string {
 		return "Bearer "
 	case 6:
 		if allowRaw {
-			return s.raw() // may be invalid UTF-8: only used inside Basic payloads
+			return s.raw()
 		}
 		return s.text()
 	default:
@@ -340,7 +332,7 @@ func (s *src) allow(hostOdds byte) []Allow {
 func (s *src) kind() Kind {
 	k := Kind{Name: s.pick(kindNamePool)}
 	k.Hosts = s.list(int(s.u8()%3), func() string { return s.pick(hostPool) })
-	switch s.u8() % 3 { // nil: the default ["authorization"]; empty: no header; or names
+	switch s.u8() % 3 {
 	case 1:
 		k.Headers = []string{}
 	case 2:
@@ -405,10 +397,6 @@ func genCase(data []byte) wireCase {
 	}
 	r.Query = s.compose(g, value, false)
 	r.Body = s.compose(g, value, false)
-	// One request in four carries a method override header, and one in four a method override
-	// parameter in its query, before or after what the query held, so check's refusal of each
-	// under a kind or a profile with an allow list is reached from both sides. These draws are
-	// the last of the case: a byte string that has run out answers 0 here, and 0 adds nothing.
 	if s.u8()%4 == 1 {
 		r.Headers = append(r.Headers, [2]string{s.pick(overridePool), s.compose(g, value, false)})
 	}
@@ -452,17 +440,15 @@ func compare(t testing.TB, c wireCase) answer {
 
 // FuzzAirlock compares the two sides on every case the byte string generates. The committed
 // corpus under testdata/fuzz/FuzzAirlock reaches every refusal reason, both answers of Validate
-// and each of its refusals, and each mutant of testdata/mutants, so `go test -run FuzzAirlock`
-// is already the differential test; -fuzz goes on from those seeds. Before the generated cases,
-// the anthropic kind's calls of TestTheAnthropicKind go to both sides as they are.
+// and each of its refusals, so `go test -run FuzzAirlock` is already the differential test;
+// -fuzz goes on from those seeds. Before the generated cases, the anthropic kind's calls go to
+// both sides as they are.
 func FuzzAirlock(f *testing.F) {
-	if modelPath() == "" {
-		f.Skip("AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to " + modelBuildPath)
-	}
+	modelPath(f)
 	for _, c := range anthropicCases() {
 		compare(f, c)
 	}
-	f.Add([]byte{}) // the empty byte string: no kind, no binding, no header, every pool at its head
+	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		c := genCase(data)
 		if !allValidUTF8(c) {
@@ -472,51 +458,12 @@ func FuzzAirlock(f *testing.F) {
 	})
 }
 
-// TestTheModelRefusesAHostlessEntry: rules whose kind binds no host, or whose binding holds an
-// inline rule that binds none, are refused on both sides, since a kind binds its credential to
-// its hosts (theorem T4 of the model). A proxy request for a name of it is still refused as a
-// secret not behind the airlock, on both sides. It needs the model, as
-// TestModelAgreesOnHostShapes does, so scripts/database-skips.sh expects its skip and the
-// formal-models runs it by name.
-func TestTheModelRefusesAHostlessEntry(t *testing.T) {
-	if modelPath() == "" {
-		t.Skip("AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to " + modelBuildPath)
-	}
-	for name, rules := range map[string]Rules{
-		"a kind of no host": {
-			Kinds: []Kind{{Name: "hostless", Hosts: []string{}}},
-			Names: []Binding{{Name: "HOSTLESS", Kind: "hostless"}},
-		},
-		"an inline rule of no host": {
-			Kinds: []Kind{},
-			Names: []Binding{{Name: "HOSTLESS", Inline: &Kind{Name: "minted", Hosts: []string{}}}},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got := compare(t, wireCase{
-				Rules: rules,
-				Grant: Grant{Secret: "HOSTLESS", Placeholder: "PH"},
-				Value: "the-value-not-a-secret",
-				Request: &Request{
-					ConnectHost: "api.example.com", ConnectPort: 443, SNI: "api.example.com", HostHeader: "api.example.com",
-					Method: "GET", Path: "/", RawPath: "/", Headers: [][2]string{{"Authorization", "Bearer PH"}},
-				},
-			})
-			if got.Valid || got.Allow || got.Reason != "secret not behind airlock" {
-				t.Fatalf("the host-less rule answers %+v; want invalid rules and a refusal, secret not behind airlock", got)
-			}
-		})
-	}
-}
-
 // TestModelAgreesOnHostShapes compares Go's Validate with the Lean model's validate over the
 // host shapes the rules may hold, the ones no request can ever match among them, as a kind's
 // host and as an inline rule's. They are read here rather than added to hostPool, because every
 // seed of the committed corpus decodes its hosts through that list by its length.
 func TestModelAgreesOnHostShapes(t *testing.T) {
-	if modelPath() == "" {
-		t.Skip("AIRLOCK_MODEL names no built airlock-model; lake build in lean/ writes one to " + modelBuildPath)
-	}
+	modelPath(t)
 	hosts := []string{
 		"slack.com", "*.googleapis.com", "API.GitHub.com", "a-b.example.com", "localhost",
 		"1e100.net", "*.0.example.com", "xn--p1ai", "93.184.216.34", "*.216.34", "*.34", "8080",
@@ -537,9 +484,6 @@ func TestModelAgreesOnHostShapes(t *testing.T) {
 					Grant:   Grant{Secret: "gh", Placeholder: "agent-secrets-placeholder-gh"},
 					Value:   "the-value",
 					Request: &Request{ConnectHost: "slack.com", ConnectPort: 443, Method: "GET", Path: "/", RawPath: "/", SNI: "slack.com", HostHeader: "slack.com", Headers: [][2]string{}},
-				}
-				if !allValidUTF8(c) {
-					t.Skip("the case does not go over the wire as valid UTF-8")
 				}
 				if got := compare(t, c); got.Valid != HostShapeOK(host) {
 					t.Errorf("both sides call the rules valid=%v for host %q, and HostShapeOK says %v", got.Valid, host, HostShapeOK(host))

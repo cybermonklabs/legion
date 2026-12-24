@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// secretUpdates are the Secret updates among writes, by name.
 func secretUpdates(writes []action) []string {
 	var names []string
 	for _, w := range writes {
@@ -37,7 +36,6 @@ func secretUpdates(writes []action) []string {
 	return names
 }
 
-// secretReadsByName counts Secret gets by name among the runtime's requests.
 func secretReadsByName(requests []action) map[string]int {
 	reads := map[string]int{}
 	for _, request := range requests {
@@ -48,7 +46,6 @@ func secretReadsByName(requests []action) map[string]int {
 	return reads
 }
 
-// linesHolding are the lines of logged that hold text.
 func linesHolding(logged, text string) []string {
 	var held []string
 	for _, line := range strings.Split(logged, "\n") {
@@ -59,8 +56,6 @@ func linesHolding(logged, text string) []string {
 	return held
 }
 
-// The implementer slot has a stored tester claim. Its bundle follows that claim both at
-// build and at refresh. With the same owner directories, the change of App causes no drift.
 func TestASlotsGhFilesFollowItsClaimsRole(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -93,13 +88,6 @@ func TestASlotsGhFilesFollowItsClaimsRole(t *testing.T) {
 	}
 }
 
-// The refresher brings a live pod's role Secrets to the current render of each role's credential
-// for the default owner its Secret records, and touches nothing else, the controller's included: a
-// Secret whose owners' hosts.yml are already the render is not written, one another Sandbox owns is
-// skipped, one that records no default is logged and left, and a rewrite changes the stale owner's
-// two gh keys alone — the other owner's, the default, the launcher token and the annotations the
-// binding wrote stay — and is logged naming the sandbox, the role, its App, the lease's expiry and
-// the owner it rewrote.
 func TestTheRefresherRewritesOnlyTheOwnersWhoseGhFilesAreStale(t *testing.T) {
 	t.Parallel()
 	logs := &lockedLog{}
@@ -178,19 +166,6 @@ func TestTheRefresherRewritesOnlyTheOwnersWhoseGhFilesAreStale(t *testing.T) {
 	}
 }
 
-// A lease the daemon re-minted reaches every role of every live pod on the next tick, the
-// controller's included: each role's Secret is rewritten to its own App's new tokens, every
-// owner's. A role whose render fails keeps its last files, logged, while the roles of the
-// pod's other App are refreshed.
-//
-// The stand-in answers by App role and repository and by nothing else, as the daemon's own
-// function does (appauth.GitHubCredential): a bundle is that pair, which is why the walk builds
-// one per pair and hands it to every role of it (appauth.Bundles). So the implement App's
-// failure is the implementer's and the merger's, and the review App's new lease is the four
-// roles' that run as it; the controller's bundle comes from the function that answers by owner,
-// and a render of it that holds no directory for the owner its Secret records — that owner's
-// last live issue closed (appauth.ControllerCredential) — is written all the same, the recorded
-// owner's directory keeping what it holds.
 func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	t.Parallel()
 	var lease atomic.Pointer[string]
@@ -202,7 +177,7 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			if refuse.Load() {
-				app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+				app, err := appauth.AppRoleFor(role, appauth.Planned{})
 				if err != nil {
 					return ghconfig.Bundle{}, err
 				}
@@ -213,20 +188,16 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 			return namedAppBundle(*lease.Load())(ctx, issue, role, repo)
 		}
 		o.GitHubBundles = appauth.BundlesOf(credential)
-		// The controller's bundle comes from the one function that answers by owner, over the same
-		// lease: its launch asks for no owner and its refresh for the one its Secret records.
-		// Once refuse holds, its bundle holds no directory for the owner the pod was fixed at.
-		o.ControllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-			bundle, err := credential(ctx, "", claim.RoleController, ghrepo.MustParse("sjawhar/legion"))
-			if err != nil || defaultOwner == "" {
-				return bundle, err
+		o.ControllerCredential = func(_ context.Context, defaultOwner string) (ghconfig.Bundle, error) {
+			if defaultOwner == "" {
+				defaultOwner = "sjawhar"
 			}
-			bundle.Default = defaultOwner
-			if refuse.Load() {
-				bundle.Default = "acme"
-				delete(bundle.Dirs, defaultOwner)
+			dirs := make(map[string]ghconfig.Rendered, 2)
+			for _, owner := range []string{"acme", "sjawhar"} {
+				token := "ghs_review_" + *lease.Load() + "_read_" + owner
+				dirs[owner] = ghconfig.Render(token, string(appauth.Review), staticCredentialExpiry)
 			}
-			return bundle, nil
+			return ghconfig.Bundle{Default: defaultOwner, Dirs: dirs}, nil
 		}
 	}))
 	g.spawn(rootSpec(t))
@@ -265,28 +236,21 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 		}
 	}
 	secret := g.secret(roleSecretName(SandboxName(controllerToken), claim.RoleController))
-	if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey("sjawhar")]); err != nil || token != "ghs_review_first" {
-		t.Errorf("the controller's sjawhar hosts.yml holds %q (%v), want the files its launch wrote, %q", token, err, "ghs_review_first")
-	}
-	if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey("acme")]); err != nil || token != "ghs_review_second_read" {
-		t.Errorf("the controller's acme hosts.yml holds %q (%v), want the re-minted lease %q", token, err, "ghs_review_second_read")
+	for _, owner := range []string{"sjawhar", "acme"} {
+		want := "ghs_review_second_read_" + owner
+		if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
+			t.Errorf("the controller's %s hosts.yml holds %q (%v), want the read lease %q", owner, token, err, want)
+		}
 	}
 	logged := logs.String()
 	if !strings.Contains(logged, "github credential refresh failed") || !strings.Contains(logged, "role="+string(claim.RoleMerger)) {
 		t.Errorf("the runtime logged %q, want the merger's failed refresh named", logged)
 	}
 	if strings.Contains(logged, "holds no directory for the Secret's default owner") {
-		t.Errorf("the runtime logged %q, want the controller's refresh to go on without its default owner's directory", logged)
+		t.Errorf("the runtime logged %q, want the controller's default owner refreshed", logged)
 	}
 }
 
-// One tick builds one gh bundle per App role and repository, however many of the pod's roles
-// run as that App (appauth.Bundles): a bundle is that pair and no more, and each build opens
-// with a live read of every page of its App's installations under a fresh JWT
-// (appauth.GitHubCredential), so a six-role issue pod asking for six cost four of those reads
-// for nothing. The memo is the tick's own: the next tick builds afresh, which is what a
-// bundle's directories must rest on (INFRA-2543 R2). A build that fails is kept by nothing, so
-// the tick's next role of that App asks again and fails naming itself.
 func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	t.Parallel()
 	var built sync.Map
@@ -299,7 +263,7 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+			app, err := appauth.AppRoleFor(role, appauth.Planned{})
 			if err != nil {
 				return ghconfig.Bundle{}, err
 			}
@@ -325,8 +289,6 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 		t.Fatalf("the next tick built %d implement and %d review bundles, want it to read GitHub afresh, once per App", implement, review)
 	}
 
-	// A failure is memoised by nothing: both roles of the implement App ask, and each is logged
-	// under its own name.
 	built.Clear()
 	fail.Store(true)
 	g.r.refreshGitHubCredentials(g.ctx)
@@ -340,25 +302,13 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	}
 }
 
-// A controller's bundle is asked for by owner at its launch and at every refresh
-// (Options.ControllerCredential), so a project that gains an owner sorting before the one its
-// Secret records still refreshes it for that owner: the controller works no repository, and a
-// bundle asked for by repository takes its default from the first owner the project serves,
-// which would be another owner than the one the pod's GH_CONFIG_DIR was fixed at. Asked for by
-// the recorded owner, the bundle is built around the directory the pod reads, the one a mint
-// may not leave out (appauth's mintBundle), and the recorded default stays as the launch wrote
-// it.
 func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 	t.Parallel()
 	var gained atomic.Bool
-	// asked is the owner the controller's bundle was last asked for: none by its launch, and
-	// the recorded one by its refresh, which is what this test holds the tick to.
 	var asked atomic.Pointer[string]
 	asked.Store(new(string))
 	logs := &lockedLog{}
 	app := string(appOf(t, claim.RoleController))
-	// The project served sjawhar alone when the controller's pod was launched, and has since
-	// gained acme, which sorts before it.
 	bundle := func(dflt string) ghconfig.Bundle {
 		rendered := ghconfig.Bundle{Default: dflt, Dirs: map[string]ghconfig.Rendered{
 			"sjawhar": ghconfig.Render("ghs_review_read_sjawhar", app, staticCredentialExpiry),
@@ -422,9 +372,6 @@ func TestAControllerIsRefreshedForTheOwnerItsSecretRecords(t *testing.T) {
 	}
 }
 
-// A write the API server refuses as a conflict — a launch bound the Secret to its new pod between
-// the refresher's read and its write — is retried once on a fresh read, so the binding's annotation
-// and the new gh files both land.
 func TestTheRefresherRetriesAConflictedWriteOnce(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -445,8 +392,6 @@ func TestTheRefresherRetriesAConflictedWriteOnce(t *testing.T) {
 
 	g.r.refreshGitHubCredentials(g.ctx)
 
-	// The rig records a request once the conflict reactor has let it through, so the refused write
-	// is the reactor's own evidence and the retry the one recorded update.
 	if updated := secretUpdates(g.writes()); !conflicted.Load() || !slices.Equal(updated, []string{stale}) {
 		t.Fatalf("the refresher's recorded updates were %v after a conflict served: %t; want one retry of %s", updated, conflicted.Load(), stale)
 	}
@@ -459,8 +404,6 @@ func TestTheRefresherRetriesAConflictedWriteOnce(t *testing.T) {
 	}
 }
 
-// A pod that is not live is not refreshed: one whose phase is past Running, or one being deleted,
-// runs its launchers no more, so its Secrets are left as they are.
 func TestTheRefresherLeavesAPodThatIsNotLiveAlone(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string]func(*corev1.Pod){
@@ -488,10 +431,6 @@ func TestTheRefresherLeavesAPodThatIsNotLiveAlone(t *testing.T) {
 	}
 }
 
-// leaseTokens is a provisioning token source whose lease the test re-mints: each token is the
-// lease's name and the owner's. Every mint is counted under the lower-cased repository the
-// walk's own memo keys by, so a test reads what a tick cost, and the repository refuse names is
-// refused, so a test reads what a tick does when GitHub mints nothing.
 type leaseTokens struct {
 	lease  atomic.Pointer[string]
 	refuse atomic.Pointer[string]
@@ -512,21 +451,17 @@ func (l *leaseTokens) Token(_ context.Context, repo ghrepo.Repository) (string, 
 	return "ghs_" + *l.lease.Load() + "_" + repo.Owner(), nil
 }
 
-// minted is how often repo's token has been asked for.
 func (l *leaseTokens) minted(repo ghrepo.Repository) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.mints[strings.ToLower(repo.String())]
 }
 
-// spawnIssue launches the architect of the issue named key on g — an issue of the test tree with a
-// pod of its own — and returns that pod's name.
 func spawnIssue(t *testing.T, g *rig, key string) string {
 	t.Helper()
 	return spawnIssueOn(t, g, key, ghrepo.Repository{})
 }
 
-// spawnIssueOn launches an issue whose pod and cache are both for repo.
 func spawnIssueOn(t *testing.T, g *rig, key string, repo ghrepo.Repository) string {
 	t.Helper()
 	token, err := claim.NewToken(testProject, key, claim.RoleArchitect)
@@ -541,7 +476,6 @@ func spawnIssueOn(t *testing.T, g *rig, key string, repo ghrepo.Repository) stri
 	return SandboxName(token)
 }
 
-// provisioned is the token the provisioning Secret of the pod named name holds.
 func provisioned(g *rig, name string) string {
 	g.t.Helper()
 	secret := g.secret(secretName(name))
@@ -551,23 +485,11 @@ func provisioned(g *rig, name string) string {
 	return string(secret.Data[provisionTokenKey])
 }
 
-// refreshTick is the refresher's tick over the Secrets: the walk of the pod store and then the
-// repository caches, the pair refreshGitHubCredentialsEvery runs, since a cache's Secret is the
-// second call's.
 func refreshTick(g *rig) {
 	g.r.refreshGitHubCredentials(g.ctx)
 	g.r.refreshCacheTokens(g.ctx)
 }
 
-// A re-minted lease reaches the provisioning Secret of every live issue pod on one tick, whatever
-// its workspace-init has done. The kubelet can run the init container again after it rebuilds the
-// pod's sandbox, and workspace-init reads the token's file anew before every transfer from GitHub,
-// so a boot token aged past the hour GitHub gives one would leave the pod unable to fetch its
-// repository again. The repository cache's Secret follows on the same tick. The cache's bearer
-// token in each pod's Secret stays because the cache's token did not change. A pod no launcher
-// runs in any more, one the walk can judge nothing by, and a Secret another Sandbox owns are left
-// as they are. The lease is minted once per repository, and a repository whose mint fails is
-// logged once and left to the next tick.
 func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 	t.Parallel()
 	t.Run("every live pod and the repository cache follow the lease", func(t *testing.T) {
@@ -589,9 +511,6 @@ func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 		unparsed := spawnIssue(t, g, "LEGION-309")
 		foreign := spawnIssue(t, g, "LEGION-310")
 		live := []string{running, pastFetch, inFetch}
-		// skipped are the pods whose provisioning Secret the walk never reads; left is every pod
-		// whose Secret stays as it was, which is those and the one another Sandbox owns; minting
-		// is every pod whose Secret the walk reads.
 		skipped := []string{deleting, succeeded, failed, unlabelled, unowned, unparsed}
 		left := append(slices.Clone(skipped), foreign)
 		minting := append(slices.Clone(live), foreign)
@@ -677,10 +596,6 @@ func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 			}
 		}
 
-		// The same tick again with the lease where it is: the walk mints once for the repository
-		// however many of its pods it holds — the mint refreshCacheTokens makes is the repository
-		// cache's own (writeCacheSecret) — reads each live pod's provisioning Secret once, and
-		// writes nothing at all.
 		g.clearActions()
 		minted := tokens.minted(repo)
 		g.r.refreshGitHubCredentials(g.ctx)
@@ -805,7 +720,6 @@ const (
 	cacheTokenReadFailed = "sandbox runtime: repository cache token read failed"
 )
 
-// newCacheRefreshRig starts the refresher fixtures on the first GitHub lease.
 func newCacheRefreshRig(t *testing.T) (*rig, *leaseTokens, *logBuffer) {
 	t.Helper()
 	tokens := &leaseTokens{}
@@ -815,7 +729,6 @@ func newCacheRefreshRig(t *testing.T) (*rig, *leaseTokens, *logBuffer) {
 	return newRig(t, nil, withLog(logs), withOptions(func(o *Options) { o.Tokens = tokens })), tokens, logs
 }
 
-// deleteCacheSecret models loss of the Secret without a delete by the runtime.
 func deleteCacheSecret(g *rig, cache string) {
 	g.t.Helper()
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, cacheSecretName(cache)); err != nil {
@@ -823,13 +736,11 @@ func deleteCacheSecret(g *rig, cache string) {
 	}
 }
 
-// setCacheToken changes the API's cache token without changing the runtime's remembered copy.
 func setCacheToken(g *rig, cache, token string) {
 	g.t.Helper()
 	editSecret(g, cacheSecretName(cache), func(s *corev1.Secret) { s.Data[cacheTokenKey] = []byte(token) })
 }
 
-// cacheSecretToken reads the fixture's cache token without recording an API request.
 func cacheSecretToken(g *rig, cache string) string {
 	g.t.Helper()
 	secret := g.secret(cacheSecretName(cache))
@@ -839,7 +750,6 @@ func cacheSecretToken(g *rig, cache string) string {
 	return string(secret.Data[cacheTokenKey])
 }
 
-// wantBootTokens checks both keys without printing any of their values.
 func wantBootTokens(g *rig, pod, cacheToken, lease, cacheTokenDescription string) {
 	g.t.Helper()
 	s := g.secret(secretName(pod))
@@ -862,7 +772,6 @@ func wantBootTokens(g *rig, pod, cacheToken, lease, cacheTokenDescription string
 	}
 }
 
-// wantCacheReadWarnings checks the count and fields of cache read failures without printing logs.
 func wantCacheReadWarnings(t *testing.T, logged string, repo ghrepo.Repository, cache string, want int) {
 	t.Helper()
 	lines := linesHolding(logged, cacheTokenReadFailed)
@@ -878,8 +787,6 @@ func wantCacheReadWarnings(t *testing.T, logged string, repo ghrepo.Repository, 
 	}
 }
 
-// Every regenerated cache token reaches the boot Secrets of live issue pods in both init layouts.
-// A missing or malformed token leaves the boot Secrets alone on the tick that repairs the cache.
 func TestEveryWayACachesTokenChangesReachesEveryLivePod(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -927,8 +834,6 @@ func TestEveryWayACachesTokenChangesReachesEveryLivePod(t *testing.T) {
 			var legacySpec corev1.PodSpec
 			var legacyStatus corev1.PodStatus
 			g.update(g.pod(legacy), func(p *corev1.Pod) {
-				// In legion-v25.2.3 workspace-fetch mounts the whole boot Secret.
-				// workspace-init provisions from the feed without mounting that Secret.
 				image := p.Spec.InitContainers[0].Image
 				p.Spec.InitContainers = []corev1.Container{
 					{
@@ -1041,8 +946,6 @@ func TestEveryWayACachesTokenChangesReachesEveryLivePod(t *testing.T) {
 	}
 }
 
-// The walk keeps the last token when it cannot judge a pod or its cache.
-// An available lease or cache token is refreshed independently, with one write when needed.
 func TestTheCacheTokenRefreshLeavesWhatItCannotJudge(t *testing.T) {
 	t.Parallel()
 	const firstLease = "ghs_first_acme"
@@ -1258,7 +1161,6 @@ func TestTheCacheTokenRefreshLeavesWhatItCannotJudge(t *testing.T) {
 		tokens.lease.Store(new("second"))
 		g.clearActions()
 
-		// The cache maintenance pass also reads the cache Secret. Count only the walk's reads.
 		g.r.refreshGitHubCredentials(g.ctx)
 
 		if updated := secretUpdates(g.writes()); conflicts.Load() != 1 || !slices.Equal(updated, []string{boot}) {
@@ -1306,13 +1208,6 @@ func TestTheCacheTokenRefreshLeavesWhatItCannotJudge(t *testing.T) {
 	})
 }
 
-// A launch can make a pod's cache again and write the cache's new token into the pod's boot
-// Secret after the walk has read that cache's Secret and before it reads the boot Secret. The
-// walk's read of the boot Secret then carries the launch's write, so its update is no conflict,
-// and a token the walk decided from its earlier read of the cache would put the old cache's token
-// back: the token the new cache answers 401 to. Each row makes that launch at one read of a boot
-// Secret and requires the launched pod to keep the cache's current token; the second row makes it
-// at the second pod of a repository, after the walk has read the cache's Secret for the first.
 func TestTheWalkNeverWritesAnOlderCacheTokenOverALaunchsNewerOne(t *testing.T) {
 	t.Parallel()
 	const lease = "ghs_first_acme"
@@ -1343,8 +1238,6 @@ func TestTheWalkNeverWritesAnOlderCacheTokenOverALaunchsNewerOne(t *testing.T) {
 				if !slices.Contains(boots, name) || bootReads.Add(1) != int32(len(boots)) {
 					return false, nil, nil
 				}
-				// The launch: the cache made again with a new token, and the pod provisioned with it
-				// (issuePod.provision), before the get it answers reads the boot Secret.
 				setCacheToken(g, cache, newer)
 				editSecret(g, name, func(s *corev1.Secret) { s.Data[cacheTokenKey] = []byte(newer) })
 				launched.Store(&name)
@@ -1368,19 +1261,12 @@ func TestTheWalkNeverWritesAnOlderCacheTokenOverALaunchsNewerOne(t *testing.T) {
 	}
 }
 
-// recordedSmoke is the repository every test spec records (testSpec), and servingSmoke the one
-// GitHub holds it under after the transfer: the pair a deployment configures over that move,
-// and the only repository the project serves.
 var (
 	recordedSmoke = ghrepo.MustParse("sjawhar/legion-smoke")
 	servingSmoke  = ghrepo.MustParse("cybermonklabs/legion-smoke")
 	smokeRename   = ghrepo.MustRename("sjawhar/legion-smoke", "cybermonklabs/legion-smoke")
 )
 
-// namedLeases is the daemon's lease source as appauth.GitHubCredential asks it: each token names
-// the App, the owner the lease was minted for and whether it writes, so a Secret's hosts.yml says
-// which installation its token came from, and every mint is recorded, so a test reads which
-// installations GitHub was asked about at all.
 type namedLeases struct {
 	mu     sync.Mutex
 	minted []string
@@ -1393,35 +1279,24 @@ func (l *namedLeases) lease(role appauth.AppRole, owner, kind string) (appauth.L
 	return appauth.Lease{Token: leaseNamed(role, owner, kind), ExpiresAt: staticCredentialExpiry}, nil
 }
 
-func (l *namedLeases) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (l *namedLeases) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return l.lease(role, strings.ToLower(owner), "write")
 }
 
-func (l *namedLeases) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (l *namedLeases) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return l.lease(role, strings.ToLower(owner), "read")
 }
 
-// asked is every lease GitHub was asked for, deduplicated and sorted.
 func (l *namedLeases) asked() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Compact(slices.Sorted(slices.Values(l.minted)))
 }
 
-// leaseNamed is the token namedLeases mints for an App, an owner and a kind of lease.
 func leaseNamed(role appauth.AppRole, owner, kind string) string {
 	return "ghs_" + string(role) + "_" + kind + "_" + owner
 }
 
-// An issue recorded on the repository as it was keeps writing the repository as GitHub holds it
-// now across a refresh, pod after pod. The refresher reads the repository from the pod itself
-// (fetchRepository, the --repo workspace-init names) and asks the credential by it, so the
-// configured pair is resolved for that one repository: the sjawhar directory, the name the record
-// spells, holds the write lease minted for cybermonklabs, and so does cybermonklabs' own
-// directory — the one the record's repository routes to, which the pod's GH_CONFIG_DIR names,
-// fixed at its launch — the two of them holding that one lease. A refresh that asked by the owner
-// its Secret records instead would mint sjawhar's own token and leave it there, which is every
-// push of the issue's trees refused.
 func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T) {
 	t.Parallel()
 	leases := &namedLeases{}
@@ -1431,10 +1306,10 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 	installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 	installs := installedOnServed{repos: listed}
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, claimsOfListed(listed), nil)
-		o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, listed, nil)
+		o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, nil)
+		o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
+			return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 		}
 	}))
 	g.spawn(rootSpec(t))
@@ -1447,8 +1322,6 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 		t.Fatalf("the pod's fetch names %s (%t), want the repository the issue is recorded on, %s", repo, named, recordedSmoke)
 	}
 
-	// One tick after the launch changes nothing: the refresh renders the bundle the launch
-	// wrote, so the lease minted for cybermonklabs stays in sjawhar's directory.
 	g.clearActions()
 	g.r.refreshGitHubCredentials(g.ctx)
 	if updated := secretUpdates(g.writes()); len(updated) != 0 {
@@ -1458,12 +1331,6 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 		t.Fatalf("the sjawhar directory holds %q (%v) one tick after the launch, want %q", token, err, write)
 	}
 
-	// A pod created before this change holds, in that same sjawhar directory, the token the
-	// owner rule minted: the sjawhar installation's own, which cannot push a repository that
-	// installation no longer covers. The directory's name authorises nothing, so the tick
-	// writes the lease of the owner serving the repository now over it, and nothing else of the
-	// Secret moves — the other owner's files, the recorded default, the launcher token and the
-	// annotations the binding wrote all stay.
 	editSecret(g, name, func(s *corev1.Secret) {
 		s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts(leaseNamed(app, "sjawhar", "write")))
 	})
@@ -1498,11 +1365,6 @@ func TestTheRefresherKeepsARenamedIssuesWriteLeaseInItsOwnDirectory(t *testing.T
 	}
 }
 
-// renamedIssueOnBothOwners launches the issue recorded on the smoke repository's pair's `from`,
-// sjawhar/legion-smoke, under a daemon serving the repository it moved to and another repository
-// of sjawhar's, so the pair resolves while the App is installed on both owners: the case where the
-// directory a request is answered from turns on the repository and not on the owner. It answers
-// the rig, the issue pod's name, the architect's Secret's name and App, and the runtime's log.
 func renamedIssueOnBothOwners(t *testing.T) (g *rig, pod, name string, app appauth.AppRole, logs *lockedLog) {
 	t.Helper()
 	logs = &lockedLog{}
@@ -1514,9 +1376,6 @@ func renamedIssueOnBothOwners(t *testing.T) (g *rig, pod, name string, app appau
 	return g, pod, roleSecretName(pod, claim.RoleArchitect), appOf(t, claim.RoleArchitect), logs
 }
 
-// staleGhKeys records dflt as the default of every role's Secret of the issue pod named pod, and
-// writes into each of dirs a token no render holds, as a Secret an earlier daemon wrote looks once
-// the hour its tokens last has passed.
 func staleGhKeys(g *rig, pod, dflt string, dirs ...string) {
 	g.t.Helper()
 	for _, role := range podKindFor(claim.RoleArchitect).roles(g.r.issueRoles) {
@@ -1534,16 +1393,12 @@ func staleGhKeys(g *rig, pod, dflt string, dirs ...string) {
 	}
 }
 
-// ownerRoutedItems is what a gh volume projected for dirs before the bundle carried a pairs file:
-// each directory's two files, and neither the pairs file nor the trusted list, which came after
-// it, which is how the refresher reads that the pod's wrappers route by owner alone.
 func ownerRoutedItems(dirs ...string) []corev1.KeyToPath {
 	return slices.DeleteFunc(ghItemsFor(dirs...), func(item corev1.KeyToPath) bool {
 		return item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey
 	})
 }
 
-// hostsTokens is the token each of dirs' hosts.yml holds in secret.
 func hostsTokens(t *testing.T, secret *corev1.Secret, dirs ...string) map[string]string {
 	t.Helper()
 	tokens := make(map[string]string, len(dirs))
@@ -1567,10 +1422,6 @@ func slotHostsToken(t *testing.T, g *rig, name string, slot claim.Role) string {
 	return hostsTokens(t, secret, dir)[dir]
 }
 
-// A pod a launch of this daemon made projects the pairs file, and its refresh writes the bundle as
-// it is built now: each owner's directory holding that owner's own lease. The default the launch
-// recorded stays: cybermonklabs, the directory the issue's repository routes to
-// (ghconfig.RouteDir), the owner holding the repository the pair moved.
 func TestTheRefresherServesAPodProjectingThePairsTheLayoutBuiltNow(t *testing.T) {
 	t.Parallel()
 	g, pod, name, app, logs := renamedIssueOnBothOwners(t)
@@ -1594,12 +1445,6 @@ func TestTheRefresherServesAPodProjectingThePairsTheLayoutBuiltNow(t *testing.T)
 	}
 }
 
-// A pod a daemon of before the pairs file launched projects none, so its wrappers route by owner
-// alone, and until its update round replaces it (movedGhDirs) the refresh serves it the layout it
-// was launched with: the sjawhar directory, which /sjawhar/legion-smoke.git is answered from in
-// that pod, holds cybermonklabs' lease, the installation holding the repository the pair moved,
-// and the default stays the sjawhar its Secret records. Served the layout built now, its refresh
-// would put sjawhar's own lease where that pod's push of the moved repository reads it.
 func TestTheRefresherServesAPodProjectingNoPairsTheLayoutItWasLaunchedWith(t *testing.T) {
 	t.Parallel()
 	g, pod, name, app, logs := renamedIssueOnBothOwners(t)
@@ -1621,13 +1466,6 @@ func TestTheRefresherServesAPodProjectingNoPairsTheLayoutItWasLaunchedWith(t *te
 	}
 }
 
-// A pod a daemon of before INFRA-2543 launched projects a `<owner>/<repo>` directory for each
-// repository of an owner it served beside the one its role writes to, and its wrappers still read
-// them. No bundle holds such a directory now, so the refresh fills each with the lease that
-// repository routes to (ghconfig.RouteDir) at every tick, where a key left as the launch wrote it
-// expires within the hour while the pod lives: sjawhar/other takes sjawhar's own lease, and
-// sjawhar/legion-smoke, the pair's `from`, takes cybermonklabs' — the installation holding the
-// repository GitHub serves for that name — and never sjawhar's, which cannot write it.
 func TestTheRefresherFillsTheRepositoryDirectoriesAnOlderPodProjects(t *testing.T) {
 	t.Parallel()
 	g, pod, name, app, logs := renamedIssueOnBothOwners(t)
@@ -1649,9 +1487,6 @@ func TestTheRefresherFillsTheRepositoryDirectoriesAnOlderPodProjects(t *testing.
 	}
 }
 
-// A Secret recording an owner the pod's own layout holds no directory for is no Secret of this
-// issue's role: the refresh is refused and writes nothing, whichever layout the pod's projection
-// names.
 func TestTheRefresherRefusesASecretRecordingAnotherIssuesDefault(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1681,23 +1516,19 @@ func TestTheRefresherRefusesASecretRecordingAnotherIssuesDefault(t *testing.T) {
 	}
 }
 
-// installedOnOwners is a role's App installed on a fixed set of owner accounts, whatever
-// repositories the daemon serves (appauth.OwnerInstallations): the account that installs an App
-// decides where it is installed, and no change of the served names moves that (INFRA-2543), which
-// is what a test that moves the served names alone wants.
 type installedOnOwners []string
 
 func (i installedOnOwners) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return slices.Clone(i), nil
 }
 
-// A controller's refresh goes on when the last live issue of its default owner closes: a project
-// whose small owner, alpha, goes from two live issues to none while its other owner, zeta, keeps
-// three. The controller's launch defaulted to alpha, the first owner sorted. The refresh still
-// asks for alpha, the daemon answers the owners the project's live repositories are still of,
-// zeta, and the refresher writes zeta's directory its fresh lease and leaves alpha's as it was,
-// rather than refuse the whole refresh and let every token of the pod expire.
-func TestAControllersRefreshGoesOnWhenItsDefaultOwnerLeavesTheProject(t *testing.T) {
+type changingInstalledOwners struct{ owners atomic.Pointer[[]string] }
+
+func (i *changingInstalledOwners) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
+	return slices.Clone(*i.owners.Load()), nil
+}
+
+func TestAControllersRefreshKeepsItsInstalledDefaultOwnerAfterItsIssuesClose(t *testing.T) {
 	t.Parallel()
 	small := []ghrepo.Repository{ghrepo.MustParse("alpha/one"), ghrepo.MustParse("alpha/two")}
 	big := []ghrepo.Repository{ghrepo.MustParse("zeta/a"), ghrepo.MustParse("zeta/b"), ghrepo.MustParse("zeta/c")}
@@ -1711,9 +1542,9 @@ func TestAControllersRefreshGoesOnWhenItsDefaultOwnerLeavesTheProject(t *testing
 		served := servesOneOf(listed)
 		installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 		apps := sourceOf(&namedLeases{}, installedOnOwners{"alpha", "zeta"})
-		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, listed, o.Log)
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, o.Log)
 		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, listed, roles, repo)
+			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
 		}
 	}))
 	loc := g.spawn(controllerSpec(t))
@@ -1733,40 +1564,142 @@ func TestAControllersRefreshGoesOnWhenItsDefaultOwnerLeavesTheProject(t *testing
 	if failed := linesHolding(logs.String(), "github credential refresh failed"); len(failed) > 0 {
 		t.Errorf("the runtime logged %q, want the refresh to go on", failed)
 	}
-	want := map[string]string{"alpha": "ghs_expired_alpha", "zeta": leaseNamed(appauth.Review, "zeta", "read")}
+	want := map[string]string{"alpha": leaseNamed(appauth.Review, "alpha", "read"), "zeta": leaseNamed(appauth.Review, "zeta", "read")}
 	if got := hostsTokens(t, g.secret(name), "alpha", "zeta"); !maps.Equal(got, want) {
-		t.Errorf("the refresh left the controller's directories holding %v, want %v: zeta's lease fresh, alpha's as it was", got, want)
+		t.Errorf("the refresh left the controller's directories holding %v, want fresh read leases %v", got, want)
 	}
 }
 
-// A change of the served names that starts or stops a configured pair resolving moves the default
-// of every bundle built after it, and a live pod's refresh goes on all the same. A pair resolves
-// only while the daemon serves its `to` and not its `from` (ghrepo.Renames.Moving), and a bundle's
-// default is the directory the issue's repository routes to by the pairs that resolve
-// (appauth's bundleDirs). So with the App installed on both owners and the claim working
-// sjawhar/oh-my-pi beside the served names, so each owner's directory holds a lease of its own,
-// the issue recorded on sjawhar/legion-smoke defaults to sjawhar while the daemon serves both
-// names, and to cybermonklabs once it no longer serves the old name.
-//
-// The pod's GH_CONFIG_DIR stays at the directory its launch recorded. The directory set is the
-// same two owners in both states and the pod projects the pairs file, so nothing opens an
-// update round over it (movedGhDirs): a refresh that refused the moved default would stop for
-// the rest of the pod's life, and every token in the pod would expire within the hour. Each
-// tick after a change, in either direction, therefore writes every role's two directories their
-// owners' current leases, rewrites the pairs key (GitHubPairsKey) from the pairs the Secret
-// held to the ones that resolve now, which is what the pod's wrappers route the moved
-// repository by, and leaves the recorded default where the launch fixed it.
+func TestAControllerRefreshRetriesWhenItsDefaultInstallationReturns(t *testing.T) {
+	t.Parallel()
+	both := []ghrepo.Repository{ghrepo.MustParse("alpha/one"), ghrepo.MustParse("zeta/a")}
+	zeta := []ghrepo.Repository{ghrepo.MustParse("zeta/a")}
+	var installations atomic.Pointer[[]ghrepo.Repository]
+	installations.Store(&both)
+	listed := func() []ghrepo.Repository { return *installations.Load() }
+	logs := &lockedLog{}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		served := servesOneOf(func() []ghrepo.Repository { return both })
+		installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
+		apps := sourceOf(&namedLeases{}, installedOnServed{repos: listed})
+		o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, o.Log)
+		o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
+			return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
+		}
+	}))
+	loc := g.spawn(controllerSpec(t))
+	name := roleSecretName(loc.Sandbox.Name, claim.RoleController)
+	if got := string(g.secret(name).Data[GitHubDefaultKey]); got != "alpha" {
+		t.Fatalf("the controller's launch recorded %q, want alpha", got)
+	}
+	editSecret(g, name, func(s *corev1.Secret) {
+		for _, owner := range []string{"alpha", "zeta"} {
+			s.Data[GitHubHostsKey(owner)] = []byte(ghconfig.Hosts("ghs_expired_" + owner))
+		}
+	})
+	installations.Store(&zeta)
+	g.clearActions()
+	g.r.refreshGitHubCredentials(g.ctx)
+	if updated := secretUpdates(g.writes()); slices.Contains(updated, name) {
+		t.Errorf("the refresh updated %v despite the missing default installation", updated)
+	}
+	if got := hostsTokens(t, g.secret(name), "alpha", "zeta"); !maps.Equal(got, map[string]string{"alpha": "ghs_expired_alpha", "zeta": "ghs_expired_zeta"}) {
+		t.Errorf("the failed refresh wrote controller tokens %v", got)
+	}
+	if failed := linesHolding(logs.String(), "github credential refresh failed"); !slices.ContainsFunc(failed, func(line string) bool {
+		return strings.Contains(line, "alpha")
+	}) {
+		t.Errorf("the refresh logged %q, want the missing default alpha named", failed)
+	}
+	installations.Store(&both)
+	g.clearActions()
+	g.r.refreshGitHubCredentials(g.ctx)
+	if updated := secretUpdates(g.writes()); !slices.Contains(updated, name) {
+		t.Errorf("the retry updated %v, want the controller's Secret %s", updated, name)
+	}
+	want := map[string]string{"alpha": leaseNamed(appauth.Review, "alpha", "read"), "zeta": leaseNamed(appauth.Review, "zeta", "read")}
+	if got := hostsTokens(t, g.secret(name), "alpha", "zeta"); !maps.Equal(got, want) {
+		t.Errorf("the retry left controller tokens %v, want %v", got, want)
+	}
+}
+
+func TestARecreatedControllerPodWhoseDefaultOwnerLeftIsReplacedAtLaunch(t *testing.T) {
+	t.Parallel()
+	both := []ghrepo.Repository{ghrepo.MustParse("alpha/one"), ghrepo.MustParse("zeta/two")}
+	for _, tc := range []struct {
+		name      string
+		installed []string
+		replaced  bool
+		want      string
+	}{
+		{"the review App left alpha", []string{"zeta"}, true, "zeta"},
+		{"the review App is installed on no owner", []string{}, true, ""},
+		{"alpha is still installed", []string{"alpha", "zeta"}, false, "alpha"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			installations := &changingInstalledOwners{}
+			initial := []string{"alpha", "zeta"}
+			installations.owners.Store(&initial)
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				served := servesOneOf(func() []ghrepo.Repository { return both })
+				installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
+				apps := sourceOf(&namedLeases{}, installations)
+				o.ControllerCredential = appauth.ControllerCredential(apps, served, ghrepo.Renames{}, installed, left, o.Log)
+				o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
+					return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
+				}
+			}))
+			spec := controllerSpec(t)
+			first := g.spawn(spec)
+			sandboxUID := g.sandbox(first.Sandbox.Name).UID
+			secretName := roleSecretName(first.Sandbox.Name, claim.RoleController)
+			if got := string(g.secret(secretName).Data[GitHubDefaultKey]); got != "alpha" {
+				t.Fatalf("the controller's launch recorded the default %q, want alpha, the first owner sorted", got)
+			}
+
+			installations.owners.Store(&tc.installed)
+			recreated := g.recreatePod(first.Sandbox.Name, first.Sandbox.PodUID)
+			if handler, _, reason := g.r.LauncherResolver()(rigLauncherHello(g, first.Sandbox.Name, recreated, claim.RoleController)); handler == nil {
+				t.Fatalf("the recreated controller's hello was refused: %s", reason)
+			}
+			g.connect(spec.Claim)
+			wantBound(t, g, first.Sandbox.Name, recreated, claim.RoleController)
+			g.clearActions()
+
+			next := g.resumeNext(first, &spec)
+
+			if replaced := next.Sandbox.PodUID != recreated; replaced != tc.replaced {
+				t.Fatalf("the launch replaced the recreated pod %s: %t, want %t", recreated, replaced, tc.replaced)
+			}
+			if got := g.sandbox(first.Sandbox.Name).UID; got != sandboxUID {
+				t.Errorf("the controller's Sandbox changed from %s to %s, taking its volume", sandboxUID, got)
+			}
+			if got := string(g.secret(secretName).Data[GitHubDefaultKey]); got != tc.want {
+				t.Errorf("the Secret records the default %q after the launch, want %q", got, tc.want)
+			}
+			start := lastStart(t, g, controllerToken)
+			wantDir := GHConfigDir
+			if tc.want != "" {
+				wantDir += "/" + tc.want
+			}
+			if got := startEnv(start)["GH_CONFIG_DIR"]; got != wantDir {
+				t.Errorf("the resumed controller's GH_CONFIG_DIR is %q, want %q", got, wantDir)
+			}
+			if start.ResumeFile != resumeSession {
+				t.Errorf("the resumed controller's session is %q, want %q", start.ResumeFile, resumeSession)
+			}
+		})
+	}
+}
+
 func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *testing.T) {
 	t.Parallel()
-	// state is one state of the served names the pair turns on: the repositories served, the
-	// directory a bundle built under it routes sjawhar/legion-smoke to, and the pairs file
-	// such a bundle carries.
 	type state struct {
 		repos         []ghrepo.Repository
 		routed, pairs string
 	}
-	// With both names served each is a repository of its own and the pair moves nothing; with
-	// the old name gone the pair moves it to cybermonklabs.
 	bothNames := state{[]ghrepo.Repository{servingSmoke, recordedSmoke}, "sjawhar", ""}
 	oldNameGone := state{[]ghrepo.Repository{servingSmoke}, "cybermonklabs", ghconfig.RenderPairs([]ghrepo.Rename{smokeRename})}
 	dirs := []string{"cybermonklabs", "sjawhar"}
@@ -1789,19 +1722,16 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 				o.CacheRepositories = listed
 				o.Tokens = servingTokens{served: served, renames: renames}
-				claims := claimsOfListed(func() []ghrepo.Repository { return append(listed(), ghrepo.MustParse("sjawhar/oh-my-pi")) })
-				o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, claims, nil)
-				o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, listed, nil)
+				o.GitHubBundles = appauth.GitHubBundles(sourceOf(leases, installs), served, renames, installed, left, appauth.RoleApps{}, nil)
+				o.ControllerCredential = appauth.ControllerCredential(sourceOf(leases, installs), served, renames, installed, left, nil)
 				o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-					return appauth.GitHubDirs(served, renames, installed, left, listed, roles, repo)
+					return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 				}
 			}))
 			g.spawn(rootSpec(t))
 			pod := SandboxName(rootToken)
 			roles := podKindFor(claim.RoleArchitect).roles(g.r.issueRoles)
 			recorded := tc.launched.routed
-			// pairs is what every role's Secret holds under GitHubPairsKey: the launch's own
-			// here, and after each tick the pairs that tick wrote.
 			pairs := tc.launched.pairs
 			for _, role := range roles {
 				secret := g.secret(roleSecretName(pod, role))
@@ -1814,9 +1744,6 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 				}
 			}
 
-			// refreshed moves the served names to next, ages every role's tokens past their
-			// hour, runs one tick, and holds every role's Secret to what a daemon serving next
-			// renders for a pod fixed at the recorded default.
 			refreshed := func(when string, next state) {
 				t.Helper()
 				held.Store(&next.repos)
@@ -1860,12 +1787,6 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 	}
 }
 
-// The trusted list is a key of every role's Secret beside the pairs (PrepushRepositoriesKey),
-// which a kept pod's projection rereads in place when the Secret changes, so the refresher keeps
-// it current as it keeps the pairs. A tick whose leases, pairs and list are all what the Secrets
-// hold writes nothing. A Secret whose list alone is stale, every lease in it current, is written
-// all the same: the no-change comparison reads the list. And a daemon restarted under another
-// list rewrites every role's key at its first tick, the rest of each Secret as it was.
 func TestACredentialRefreshRewritesThePrepushList(t *testing.T) {
 	t.Parallel()
 	launched := []string{"https://github.com/cybermonklabs/legion.git"}

@@ -30,20 +30,18 @@ go_library(
 
 go_test(
     name = "ghtool_test",
+    size = "medium",  # keep
     srcs = [
         "ghtool_test.go",
         "leakcheck_test.go",
         "standin_test.go",
     ],
+    args = ["-test.parallel=16"],  # keep
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":ghtool"],
-    # One model turn's calls run at once and share the gh help they have read, and the daemon
-    # installs the leak check while those calls read it.
     race = "on",  # keep
-    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/appauth",

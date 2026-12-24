@@ -8,6 +8,9 @@
     "attester": {
       "type": "string"
     },
+    "attester_block_id": {
+      "type": "string"
+    },
     "entry": {
       "format": "int64",
       "type": "integer"
@@ -38,6 +41,9 @@
       "type": "string"
     },
     "task": {
+      "type": "string"
+    },
+    "task_block_id": {
       "type": "string"
     },
     "verdict": {
