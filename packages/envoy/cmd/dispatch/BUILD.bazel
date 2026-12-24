@@ -124,6 +124,7 @@ go_library(
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/issuerecords",
+        "//packages/envoy/internal/dispatch/joblogrefusals",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",

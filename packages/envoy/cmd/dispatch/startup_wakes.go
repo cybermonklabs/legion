@@ -30,7 +30,7 @@ func (state *startupState) configureWakes() {
 	appCfg, mergeWindow := state.appCfg, state.mergeWindow
 	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake, jobLogsWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
@@ -57,6 +57,7 @@ func (state *startupState) configureWakes() {
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
+		jobLogsWake = listenerHub.Wake(cievents.JobLogOwedChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
 		eventStoreWake = listenerHub.Wake(api.EventsChannel)
@@ -97,6 +98,7 @@ func (state *startupState) configureWakes() {
 		legionSettings:         legionSettingsWake,
 		gitHubReads:            gitHubReadsWake,
 		gitHubAuthority:        gitHubAuthorityWake,
+		jobLogs:                jobLogsWake,
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
 		blockIndexTest:         blockIndexTestWake,
