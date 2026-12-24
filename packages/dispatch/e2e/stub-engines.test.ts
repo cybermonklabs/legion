@@ -22,9 +22,9 @@ const dispatch = fileURLToPath(new URL("..", import.meta.url));
 
 function listRows(projects: readonly string[], files: readonly string[]) {
   const result = spawnSync(
-    "bunx",
+    "node",
     [
-      "playwright",
+      "node_modules/@playwright/test/cli.js",
       "test",
       "--config=e2e/playwright.config.ts",
       ...projects.map((project) => `--project=${project}`),
@@ -63,26 +63,6 @@ function rowsIn(rows: readonly ListedRow[], project: string): string[] {
     .sort();
 }
 
-test("each twin lists its own engine's rows, and no Chromium project lists an @engine-only row", () => {
-  const rows = listRows(["stub", "stub-phone", ...engineProjects], specs);
-  const desktop = rowsIn(rows, "stub");
-  const rowsFor = (project: string) => rowsIn(rows, project);
-  expect(new Set(desktop.map((row) => row.split(" › ")[0])), desktop.join(" | ")).toEqual(
-    new Set(["nav.stub.e2e.ts"])
-  );
-  expect(desktop).toContain(navIssue);
-  expect(rowsFor("stub-webkit")).toEqual([safariOnly]);
-  expect(rowsFor("stub-firefox")).toEqual([firefoxOnly]);
-  expect(rowsFor("stub-webkit-iphone")).toEqual([navBadge, phoneOnly].sort());
-  expect(rowsFor("stub-phone")).toContain(navBadge);
-  for (const project of ["stub", "stub-phone"]) {
-    expect(
-      rowsFor(project).filter((row) => row.includes("@engine-only")),
-      project
-    ).toEqual([]);
-  }
-}, 35_000);
-
 function engineOnlyTitles(): { file: string; title: string }[] {
   const e2e = fileURLToPath(new URL(".", import.meta.url));
   return readdirSync(e2e)
@@ -96,10 +76,27 @@ function engineOnlyTitles(): { file: string; title: string }[] {
     );
 }
 
-test("every @engine-only row of a stubbed spec runs in a twin and in no Chromium project", () => {
+test("the stub projects list the expected rows and keep every engine-only row out of Chromium", () => {
   const tagged = engineOnlyTitles();
   expect(tagged.length).toBeGreaterThan(0);
-  const listed = listRows(stubProjectNames, [...new Set(tagged.map((row) => row.file))]);
+  const listed = listRows(stubProjectNames, [...new Set([...specs, ...tagged.map((row) => row.file)])]);
+  const selected = listed.filter(({ file }) => specs.includes(file));
+  const desktop = rowsIn(selected, "stub");
+  expect(new Set(desktop.map((row) => row.split(" › ")[0])), desktop.join(" | ")).toEqual(
+    new Set(["nav.stub.e2e.ts"])
+  );
+  expect(desktop).toContain(navIssue);
+  expect(rowsIn(selected, "stub-webkit")).toEqual([safariOnly]);
+  expect(rowsIn(selected, "stub-firefox")).toEqual([firefoxOnly]);
+  expect(rowsIn(selected, "stub-webkit-iphone")).toEqual([navBadge, phoneOnly].sort());
+  expect(rowsIn(selected, "stub-phone")).toContain(navBadge);
+  for (const project of chromiumStubProjectNames) {
+    expect(
+      rowsIn(selected, project).filter((row) => row.includes("@engine-only")),
+      project
+    ).toEqual([]);
+  }
+
   for (const { file, title } of tagged) {
     const projects = listed
       .filter((row) => row.file === file && row.title.includes(title))
