@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -184,7 +185,7 @@ type unheardDispatch struct {
 	attempts int
 }
 
-func (d *unheardDispatch) PostMessage(ctx context.Context, issue, body, key string) error {
+func (d *unheardDispatch) PostComment(ctx context.Context, issue, body, key string) error {
 	d.answers.Lock()
 	d.attempts++
 	refusal := d.refusal
@@ -192,13 +193,17 @@ func (d *unheardDispatch) PostMessage(ctx context.Context, issue, body, key stri
 	if refusal != nil {
 		return refusal
 	}
-	return d.postingDispatch.PostMessage(ctx, issue, body, key)
+	return d.postingDispatch.PostComment(ctx, issue, body, key)
 }
 
-func (d *unheardDispatch) MessageBodiesSince(_ context.Context, issue string, _ time.Time) ([]string, error) {
+func (d *unheardDispatch) NoticeBodiesSince(_ context.Context, issue string, _ time.Time) ([]dispatch.NoticeBody, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.Clone(d.posted[issue]), nil
+	var posts []dispatch.NoticeBody
+	for _, body := range d.posted[issue] {
+		posts = append(posts, dispatch.NoticeBody{Event: "comment.created", Body: body})
+	}
+	return posts, nil
 }
 
 func (d *unheardDispatch) refuse(err error) {

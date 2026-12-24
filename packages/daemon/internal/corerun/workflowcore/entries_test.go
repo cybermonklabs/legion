@@ -16,7 +16,7 @@ import (
 
 func TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 3, Task: "review", Given: "review"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update step_starts set generation = 6, run = 'ended' where issue = $1 and role = 'reviewer'`, issueKey)
@@ -41,7 +41,7 @@ func TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft(t *testing.T) {
 
 func TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestMerged, HeadSHA: "m1"})
 	s := r.load(workflow.Event{})
 	if s.CloseHeld {

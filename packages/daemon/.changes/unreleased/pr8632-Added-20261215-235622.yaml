@@ -8,7 +8,7 @@ body: |-
     end the hold for that kind of role, and once more for each waiting task that no earlier notice
     named, once it has waited past the limit. The hold goes on: nothing is relaunched, paced, charged or sent
     to the role. Where that architect cannot take the notice, the daemon writes the telling on the
-    held role's issue as a Dispatch message, and the alert route gets one `refresh-held-alert`,
+    held role's issue as a Dispatch comment, and the alert route gets one `refresh-held-alert`,
     keyed `outbox/<row id>/<created_at>`, whose detail is the time the hold began. Both carry the telling, why the
     architect did not take it and the operator's commands that end the hold. The project's controller gets
     no copy. A role held on an issue of another project gets the alert alone, under the daemon's

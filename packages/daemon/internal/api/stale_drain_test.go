@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -284,8 +283,8 @@ type staleCredentialRow struct {
 // Every route of the API's table refuses an idle stale claim's call, but for
 // the routes skipped by name here: the drain (claims/register, claims/ready and claims/activity),
 // claims/ready-for-update, which no stale refusal guards by design (api/update.go: the update
-// round serves a stale claim), children/park, which answers 410 to every caller
-// (removedChildRoute), the state reads, which admit a claim's credential with no stale rule
+// round serves a stale claim), children/park and phase/retry, which answer 410 to every caller
+// (removedChildRoute, removedRetryRoute), the state reads, which admit a claim's credential with no stale rule
 // (stateReader), and the routes no claim credential authenticates. A route that is neither
 // skipped nor refusing fails by name, and so does a route added to the table later that has no
 // row here. The secret form of claims/turn-outcome is the one walked; its boot-token form names a
@@ -364,8 +363,7 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 		"POST /legion/v1/tasks/stop":     refusedCoded(TaskStopRequest{GrantID: grantID, Issue: issue, Task: "the task"}),
 		"POST /legion/v1/waves/release":  refusedCoded(WaveReleaseRequest{GrantID: grantID}),
 		"POST /legion/v1/phase/backward": refusedCoded(PhaseBackwardRequest{GrantID: grantID, To: phase.Implementing, Reason: "the tests fail"}),
-		"POST /legion/v1/phase/retry": refusedCoded(PhaseRetryRequest{
-			GrantID: grantID, Issue: issue, Decision: intake.RetryDecision}),
+		"POST /legion/v1/phase/retry":    {skip: "a removed route: it answers 410 to every caller (removedRetryRoute)"},
 		"POST /legion/v1/escalations": refusedCoded(EscalateRequest{
 			GrantID: grantID, RequestID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", Reason: "a stuck worker"}),
 		"POST /legion/v1/stall/stopped": refusedCoded(StallStoppedRequest{

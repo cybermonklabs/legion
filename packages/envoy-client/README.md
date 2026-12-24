@@ -445,6 +445,10 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared
 NATS binary for the session authentication and reply grant tests.
 
+The local client tests run in separate small Bazel targets: `:bun_test_connections` covers broker,
+NATS and token-file tests, `:bun_test_settings` covers settings, and `:bun_test_transport` covers
+listener calls. Each retains the same tests and the small target's 60 s limit.
+
 Run `bazel test //packages/envoy-client:bun_test_delivery` for the delivery and
 card-rendering tests, including the deeply nested payload cases.
 
@@ -764,6 +768,81 @@ cannot tell which. So `inboundUnavailable` sorts it once into the kind `github_w
 (`InboundOutageKind`) and hands the host that kind beside the message (`InboundOutage`), and
 `inboundUnavailableNoticeText` words it as "Envoy GitHub topics withheld", which says both cases,
 not as a session that receives nothing. Each host looks up the words of its own lines by the kind.
+
+A call each attempt of which met a name that did not resolve or a connection nothing took throws
+`EnvoyUnreachedError`, with the message such a call has always had: the listener saw none of it.
+A call an attempt of which may have reached the listener throws `EnvoyUnansweredError` when it got
+no answer, or the listener's own error when it answered 5xx: the call decides the class as it ends,
+from whether any attempt went unanswered. A conditional `setRole` keeps that history independently
+of its route, including a fallback to the legacy route, and throws the error its last request
+built. It throws `EnvoyUnreachedError` only when no attempt of any round reached the listener.
+`mayHaveReachedListener` says whether a call's error may have reached the listener:
+`EnvoyUnansweredError`, a 5xx or a 408. `inboundUnavailable` sorts a registration that reached no
+listener into the kind `unreached`, told as a refused one is, that the session receives nothing.
+Its notice and each host's line use the lane's retry wording: the session registers again within
+15 s until a registration is accepted (`UNREACHED_RETRY_TEXT`), or the extra tick when one is owed.
+
+`registrationLane` (`@legion/envoy-client/registration-lane`) is the one path by which a session
+process registers. It sends one registration at a time, in the order they were asked for. A
+request that carries only the session's state (`register()`: a reconnect, a relay retry, the short
+retry, claude-envoy's heartbeat) rides on the next registration the lane sends, whatever its kind,
+and gets that registration's answer, the topics its edge refused included. When only such requests
+wait, the lane sends them as one registration through the host's own register function, which
+reads the session, its topics, its roles and its delivery modes as it is sent. A request with
+inputs of its own (`register({ send, fence })`: a pass's or subscribe tool's registration) is sent
+by itself and gets its own visit's answer. A tool's pending subscription collects project refusals
+from every registration that runs while it waits.
+The lane mints a visit token at each change of session and at a DELETE of the current session,
+even before the host changes its id. Queued own-input requests of the ended visit reject with
+`RegistrationSessionChangedError`; state-only riders move to the new visit. An ended visit's
+acceptance, short retry and backoff are cleared, while an extra tick owed stays owed. Its late
+answer counts for nothing and cannot establish a session through its caller. Just before it sends
+a request, inside the host's chain, the lane checks its visit and retry ownership again. An
+independent request still goes when a queued short retry is dropped. It checks an own-input
+request's fence and drops it unsent with the fence's error when the fence has ended. A host whose
+send waits, or sends again inside one registration, checks its fence again at each send. The
+registration in flight holds the lane until it ends, however long the host's send takes; the
+transport bounds each listener call in it (`LISTENER_CALL_ATTEMPTS` ×
+`LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s). Within one visit a state-only
+request waits for at most the registration in flight, and an own-input request for that one and
+each own-input request ahead of it; a host's chain adds its preceding steps. A state-only rider
+whose carrying visit ends waits again for a registration of the new visit. Each registration hands
+the host a `RegistrationSend`: `check` rechecks its visit, DELETE fence and remaining send demand,
+so a host calls it again after a wait before sending; a revoked retry-only send stops, while an
+own caller or state rider still needing the send continues. `counts` says whether its visit is
+still current, and one that is not tells the outage report nothing; `fenced` says whether the
+DELETE of its session has begun, and the host passes it to `subscribe` and to `registerWithRelay`'s
+`stopping`, so no attempt and no resend of that registration follows the DELETE. A host that orders
+every registry write in a chain of its own gives it as `serialize`, and the lane sends inside it.
+
+`deregister` fences the session's registration and, when that registration has started, sends the
+session's DELETE once it has ended, or at the settle bound (`REGISTRATION_SETTLE_MS` unless the
+host gives its own, through `settledWithin`) while it is still on the wire, whose answer to an
+attempt already sent can then come after the DELETE; a registration still waiting in the host's
+chain is not waited for, and is not sent for that visit. A later registration of that session waits
+until every earlier DELETE of it has ended, including one a later DELETE overtook. `stop`
+drops every request that still waits, with `RegistrationStoppingError`, and what is owed; the
+host's DELETE after it waits only for the registration in flight.
+
+The lane reads outcomes in the order it sent the registrations, so the last outcome is always the
+newest, and keeps what is owed. A registration that reached no listener (`EnvoyUnreachedError`)
+owes a short retry after half to all of 1 s, and each retry that fails so waits up to twice as
+long, to 15 s (`unreachedRetryDelayMs`). The retry is one registration and nothing else: it takes
+the registration in flight when it comes as its own, and otherwise the lane sends one; with no
+session current, nothing is owed. It is owed for one session: an accepted registration and a
+change of visit end it. The extra tick is owed by an interval tick's timeout, 5xx or later-step
+failure (`heartbeatFailed`), and by a short retry that ends in a timeout or a 5xx
+(`mayHaveReachedListener`); it comes 20 to 40 s later (`heartbeatRetryDelayMs`), once. A tick whose
+own registration reached nothing keeps that registration's short retry. A qualifying failure
+drops an owed or queued short retry when it owes the extra tick. Until that tick fires, a
+registration that reaches nothing owes no short retry. Every path's own registration still goes,
+and any other path's timeout or 5xx owes nothing. `heartbeatBegan()` returns the tick's settle
+function, which captures the identity of the extra-tick debt owed then and drops only that debt.
+A debt created after the tick began stays owed even when its send had already started.
+`retryingText` words when the session registers again, for a host's failure lines and notices, and
+`acceptedAfter(mark)` says whether a registration of the current visit sent after `mark` was
+accepted. Pi binds each pass and its inbound-open state to `visit()`, so returning to the same id
+opens its relay again before registering and an old pass cannot establish that new visit.
 
 ## envoy.json
 
@@ -1296,7 +1375,11 @@ one as a refusal Dispatch decided: its message is the last answer or failure, th
 attempts, why the write may have landed (Dispatch's own 5xx, which it answers when a write fails,
 which can be after it committed; an attempt or an earlier attempt that may have reached Dispatch;
 or one Dispatch was still running), and that the write may or may not have taken effect, so check
-before running it again - a new command is a new key. `key` is the key every attempt carried and
+before running it again - a new command is a new key. Where that last answer is one of the two
+503s of the bound of one server transaction, the message says what it means instead
+(`boundEnding`): after `TRANSACTION_TIMEOUT` that the attempt was stopped before its commit and
+wrote nothing, after `TRANSACTION_OUTCOME_UNKNOWN` that its outcome is unknown, and after either
+that sending the write again is safe, under its key where it carried one. `key` is the key every attempt carried and
 `last` what ended the write, so a caller still reads a 5xx's code and status there; its `answer`
 is the message's first clause, which a caller with its own account of the write, such as
 `dispatch issue-update`'s close path, joins that account to in place of the rest. A write that
@@ -1320,11 +1403,14 @@ can follow an earlier commit of the write. Each is unsettled the same way, with 
 its transport fails after it went out, its answer's body breaks off after the status came, the
 call's deadline ends it in flight or Dispatch answers its own 5xx (`#send`, which reads such a
 write's whole body inside the request), but for its `503 BROKER_UNAVAILABLE` and
-`503 PROOF_STORE_UNAVAILABLE`, which it answers before any handler runs (`tokenNotChecked`), and
-its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite refusal that recorded nothing and that
-the keyed layer stores as a key's answer (`isStoredKeyAnswer`), which is thrown as the
-`DispatchServiceError` it is. The unsettled write's message says to check whether it took effect
-before retrying it, with no words of a key. A body lost so names the request and the status
+`503 PROOF_STORE_UNAVAILABLE`, which it answers before any handler runs (`tokenNotChecked`),
+its `503 CHECK_STATES_UNSETTLED`, a test
+handoff's definite refusal that recorded nothing and that the keyed layer stores as a key's answer
+(`isStoredKeyAnswer`), and its `503 TRANSACTION_TIMEOUT`, a write the bound of one server
+transaction stopped before its commit, which wrote nothing (`storedNothing`), each thrown as the
+`DispatchServiceError` it is. The unsettled write's
+message says to check whether it took effect before retrying it, with no words of a key. A body
+lost so names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
 not have reached Dispatch, and its caller's cancellation in flight and a transport failure that

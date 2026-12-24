@@ -185,7 +185,7 @@ func TestAHeldRefreshTellsItsOwnerByAnAlertWhereDispatchRefusesTheMessageForGood
 		t.Errorf("message rows %v still queued, want the refused row ended", left)
 	}
 	var refused []map[string]any
-	for _, line := range loggedMessages(t, r.logged.String(), "outbox Dispatch message refused and dropped; its architect is told") {
+	for _, line := range loggedMessages(t, r.logged.String(), "outbox Dispatch comment refused and dropped; its architect is told") {
 		if line["row"] == float64(messages[0]) {
 			refused = append(refused, line)
 		}

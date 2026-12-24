@@ -1315,10 +1315,12 @@ What each part is for:
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
   key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
   name `moves`, the moves it counts, each written `<from>-<to>` of two workflow phases, which differ
-  but in `step-step` (`testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  `step-implementing`, `step-step`, or any other of the 41 moves back a task's line can make, such
-  as `testing-reviewing` on a task whose reviewer step comes before its tester step), or the word
-  `any`, which is also what a hook that leaves the key out takes.
+  but where a step runs again at its own place (`testing-implementing`, `reviewing-implementing`,
+  `merging-implementing`, `step-implementing`, `step-step`, or any other of the 44 moves a task's
+  line can make, such as `testing-reviewing` on a task whose reviewer step comes before its tester
+  step, or `testing-testing` and `reviewing-reviewing`, a tester's or a reviewer's fail with no
+  implementation step before it, which runs that step again, and `implementing-implementing`), or
+  the word `any`, which is also what a hook that leaves the key out takes.
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
@@ -2751,25 +2753,55 @@ in a tree that does not linger.
 A tree root's architect that its own exit suspended is such an owner too: the delivery can start it
 again, where a wake reaches its issue and no pause or queued start holds it, and it then takes its
 own copy as well, but that start can be refused or not come.
-At each such ending the daemon writes the telling on the held role's issue as a Dispatch message,
+At each such ending the daemon writes the telling on the held role's issue as a Dispatch comment,
 and queues one alert.
 The project's controller gets no copy.
 Where the architect's claim is suspended, the architect's own copy keeps waiting and reaches the
 architect when its claim resumes.
 The alert's `role` is the held role, its `issue` the held role's issue, and its detail the time
 the hold began, in RFC 3339.
-Its `text`, like the message, holds the telling, then why the owner architect did not take it,
+Its `text`, like the comment, holds the telling, then why the owner architect did not take it,
 then the operator's commands that end the hold: `legion claims suspend --claim <claim>` then
 `legion claims resume --claim <claim>`, and `legion claims stop --claim <claim>`.
 Neither names a stop for a tree's root architect, since the daemon refuses that stop.
-For a role held on an issue of another project, the daemon writes no message and queues the alert
+For a role held on an issue of another project, the daemon writes no comment and queues the alert
 alone, under its own project key: the alert's `issue` is that key, and its detail is the time the
 hold began, then the held issue (`<time>, issue <held issue>`).
-The message and the alert do not wait for each other.
+The comment and the alert do not wait for each other.
 A daemon without the workflow (no `dispatch_url`) queues no alert: it writes each telling once as
 a line of its log, with the operator's commands as the acts that end the hold.
-Read the message on the held role's issue, or the alert's `text` where no message is written, and
+Read the comment on the held role's issue, or the alert's `text` where no comment is written, and
 end the hold with the operator's commands it names.
+
+A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
+`launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
+replay of the facts no daemon applied, for a cause of the fact's own. The daemon goes on without
+the fact, so one bad fact does not stop the project at every start, and holds back every later
+fact of that claim for the rest of the boot (`legion daemon held back a claim's fact behind an
+earlier one it left unapplied`), so none overtakes it. The next boot applies the fact again only
+while the store still holds it: a launch row with no applied fact, in generation order, or the
+claim's stored ready or failure at that launch. A ready the claim has moved past by then is not
+applied again. A launch row whose fact fails at every boot holds its claim at every boot, until a
+release that fixes the defect, or a change of the state the fact reads, lets that row apply. The
+daemon logs each such failure at ERROR (`legion daemon left a claim's terminal
+fact unapplied`, or `... launch fact ...`, with `claim`, `launch` and `error`). It raises one
+alert of each fact for each boot, keyed by the fact's event id alone
+(`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`), so the sink posts it
+once a day, for the first ten facts of each kind; then one alert keyed `<kind>/more` says more
+were left, and the ERROR lines name each. A fact that fails at each boot is a defect of the daemon:
+file it with the alert's text and the daemon's log.
+
+A failure that is the store's and not the fact's is not one of these. One the store may clear (a
+failover, a deadlock or serialization failure, a server starting or stopping, a write pgx knows
+never reached the server) is tried again live until it lands, and each failed attempt is logged
+(`legion daemon's attempt to apply a claim's fact failed`, with `claim`, `event`, `attempt` and
+`error`; at WARN for the first three attempts and at ERROR after them). A lost connection (a
+refused dial or a rotated password, a `*pgconn.ConnectError`; a reset or a close after the
+statement was sent), a commit whose outcome the store could not say, a schema the binary is ahead
+of (`42703`, `42P01`), or a retry the daemon's stop ended, stops the daemon (`legion daemon could
+not apply a claim's fact: the store refused it, and the daemon stops`), and in a boot's replay
+ends the boot, as every failed fact did before. A fact past its budget, or the daemon's stop,
+also ends a replay.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
@@ -2800,7 +2832,7 @@ until the intake gives it up and tells the controller
 ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
 With the variable unset, alerts reach no one and never the controller, and a `refresh-held-alert`
 reaches only the operator who reads its alert line in the daemon's log: that line is then the
-deployment's telling of the held refresh, and the message on the held role's issue is still
+deployment's telling of the held refresh, and the comment on the held role's issue is still
 written.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
