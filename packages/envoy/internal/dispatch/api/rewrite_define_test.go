@@ -2533,9 +2533,10 @@ func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 // definition. The test loses the answer as a process that stops after its commit does: a trigger
 // refuses the statement that keeps the answer under the key, so the key holds its recovery point
 // and no answer, and the key's lease is then dated past its end. A repeat of a Define whose answer
-// the key kept is answered that answer. A model reply whose item is blank is saved and replayed the
-// same way, as the failed definition of the words selected: no definition, a failure, and the one
-// malformed call, after one model request whatever the model would answer again.
+// the key kept is answered the definition as it reads now, not the kept answer. A model reply whose
+// item is blank is saved and replayed the same way, as the failed definition of the words selected:
+// no definition, a failure, and the one malformed call, after one model request whatever the model
+// would answer again.
 // If this test fails because it is brittle, delete it.
 func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	t.Parallel()
