@@ -129,6 +129,6 @@ An explicit `external` tag supplied on that target still wins; a part's opt-out 
 
 ## Compiled types for source-walk tests
 
-A Go test that type-checks source under Bazel reads dependency types from `go_export_data` (`bazel/go/export_data.bzl`), not from a second Go build with an empty cache.
-The target supplies the manifest and archives as runfiles, and the test type-checks its own source with those imports.
-`workflow_source_walk_test` uses the same imports when it checks the live source and when it inserts a fault into an overlay.
+`workflow_source_walk_test` reads dependency types from `go_export_data` (`bazel/go/export_data.bzl`) instead of running a second Go build.
+Bazel supplies the manifest and archives as runfiles.
+The test uses those imports to type-check both the checked-in workflow source and the source with a planted fault.
