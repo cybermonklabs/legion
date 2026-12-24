@@ -124,6 +124,7 @@ _ARTIFACT_TESTS = [
 
 _CODEX_SHARED_TESTS = [
     "tests/codex-shared-faults.test.ts",
+    "tests/codex-shared-server.test.ts",
     "tests/codex-shared.test.ts",
 ]
 
@@ -228,6 +229,7 @@ bun_test(
     timeout = "long",
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
     data = _TEST_DATA,
     script = "test:alone",
     services = ["nats"],
@@ -246,9 +248,10 @@ bun_test(
     srcs = [_BUILD_INPUTS_TEST],
     before = _BUILD_READS,
     bun_args = [
-        "--timeout=150000",
+        "--timeout=60000",
         _BUILD_INPUTS_TEST,
     ],
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
     data = _BUILD_DATA + _PACKS + [
         ":built",
         "//packages/test-fixtures:srcs",
@@ -304,6 +307,12 @@ filegroup(
 filegroup(
     name = "reads_dispatch",
     srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "reads_dispatch_reasoning_open",
+    srcs = ["tests/fixtures/claude/thinking-summaries.frames.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

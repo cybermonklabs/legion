@@ -506,9 +506,6 @@ func TestARefusedLeakCheckStartsNothing(t *testing.T) {
 	}
 }
 
-// A read of the check whose token mint GitHub refused, or met GitHub's own trouble on, fails the
-// launch as that mint's answer (appauth.LaunchFailure), which the supervisor holds or waits out
-// rather than charges, and not as a refusal of the check: the error carries no leak-check cause.
 func TestALeakCheckReadWhoseMintFailsFailsAsTheMintsAnswer(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

@@ -122,8 +122,11 @@ type PullRequestVerdict struct {
 	Unread  []string
 	// Causes is, by an entry of Unread, the answer of the read that left that fact unread, where
 	// one is recorded: the line names it, the title does not.
-	Causes map[string]string
-	Wait   CapWait
+	Causes              map[string]string
+	PeerReadUntil       time.Time
+	peerReadOnly        bool
+	ConflictReadPending bool
+	Wait                CapWait
 	// LowerLayer is, for a pull request that waits for a layer below it in its stack
 	// (WaitsForLayer), the number of that layer, neither in the merge queue nor freed, which it
 	// cannot enter the queue before; 0 for every other verdict.
@@ -161,6 +164,7 @@ type CapWait struct {
 type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
+	keepForPeerRead                  bool
 	PullRequests                     []PullRequestVerdict
 	Rank                             DeliveryRank
 }
@@ -226,8 +230,8 @@ type window struct {
 	sources []rankSources
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
-	runSources [][]int
-	unreadLayer []Readiness
+	runSources        [][]int
+	unreadLayer       []Readiness
 	strictQueueUnread []bool
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
@@ -837,10 +841,11 @@ func (w *window) ranksAbove(sources, places []int, compare func(a, b DeliveryRan
 	})
 }
 
-func (w *window) addUnreadRanks(f *facts, places []int) {
+func (w *window) addUnreadRanks(f *facts, places []int, peer bool) {
 	for _, r := range places {
-		if !w.prs[r].Rank.Known {
-			f.add(w.prs[r].Rank.Unread, "")
+		rank := w.prs[r].Rank
+		if !rank.Known {
+			f.addRead(rank.Unread, "", peer && rank.LinkUnread)
 		}
 	}
 }
@@ -851,25 +856,156 @@ func Needed(s Snapshot) []conflicts.Question {
 }
 
 func (w *window) needed() []conflicts.Question {
-	return w.completionQuestions()
+	var needed []conflicts.Question
+	for _, g := range w.neededBySubject() {
+		needed = append(needed, g.questions...)
+	}
+	return needed
+}
+
+type subjectQuestions struct {
+	number    int
+	first     bool
+	questions []conflicts.Question
+}
+
+func (w *window) neededBySubject() []subjectQuestions {
+	return w.bySubject(map[conflicts.Question]bool{})
+}
+
+func (w *window) subjectSets() []subjectQuestions {
+	return w.bySubject(nil)
+}
+
+func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions {
+	if w.s.Unread != "" {
+		return nil
+	}
+	index := w.completionIndex()
+	staged := w.stagedDecisionSubjects()
+	var groups []subjectQuestions
+	for _, i := range w.askOrder(staged) {
+		g := subjectQuestions{number: w.prs[i].Number, first: staged[i] || w.readiness[i].Ready && w.botTakes(i)}
+		own := seen
+		if own == nil {
+			own = map[conflicts.Question]bool{}
+		}
+		for _, q := range index.questions[i] {
+			if q.noHead {
+				continue
+			}
+			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
+			if !own[c] {
+				own[c] = true
+				g.questions = append(g.questions, c)
+			}
+		}
+		if len(g.questions) > 0 {
+			groups = append(groups, g)
+		}
+	}
+	return groups
+}
+
+func (w *window) askOrder(staged map[int]bool) []int {
+	var order []int
+	for i := range w.prs {
+		if w.subject(i) {
+			order = append(order, i)
+		}
+	}
+	first := func(x, y bool) int {
+		switch {
+		case x == y:
+			return 0
+		case x:
+			return -1
+		}
+		return 1
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		if c := first(staged[a], staged[b]); c != 0 {
+			return c
+		}
+		if c := first(w.readiness[a].Ready, w.readiness[b].Ready); c != 0 {
+			return c
+		}
+		if c := postOrder(w.prs[a].Rank, w.prs[b].Rank); c != 0 {
+			return c
+		}
+		return CompareAdmissionReadiness(Admission{Since: w.readiness[a].Since, Number: w.prs[a].Number}, Admission{Since: w.readiness[b].Since, Number: w.prs[b].Number})
+	})
+	return order
+}
+
+func (w *window) stagedDecisionSubjects() map[int]bool {
+	if w.s.Bot == nil || len(w.s.Bot.InFlight) == 0 {
+		return nil
+	}
+	priority := make(map[int]bool, len(w.s.Bot.InFlight))
+	seen := map[string]bool{}
+	for i := range w.prs {
+		if !w.inFlight(i) {
+			continue
+		}
+		priority[i] = true
+		head := w.prs[i].Head
+		sharing := w.atHead[head]
+		if len(sharing) < 2 || seen[head] {
+			continue
+		}
+		seen[head] = true
+		members := make([]int, 0, len(sharing))
+		for _, j := range sharing {
+			if w.subject(j) {
+				members = append(members, j)
+			}
+		}
+		for _, k := range w.tops(members) {
+			priority[members[k]] = true
+		}
+	}
+	return priority
 }
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap
 // makes it wait, what it waits on: a place in the queue (wait, WaitsForCap) or a layer below it in
-// its stack (lowerLayer, WaitsForLayer).
 type judgement struct {
-	kind          VerdictKind
-	holders       []Holder
-	unread        facts
-	subjectUnread bool
-	unanswered    bool
-	wait          CapWait
-	lowerLayer    int
+	kind             VerdictKind
+	holders          []Holder
+	unread           facts
+	subjectUnread    bool
+	unanswered       bool
+	wait             CapWait
+	peerReadOnly     bool
+	conflictReadOnly bool
+	lowerLayer       int
+}
+
+type unreadFactKinds uint8
+
+const (
+	unreadOther unreadFactKinds = 1 << iota
+	unreadPeer
+	unreadConflict
+)
+
+func (j judgement) onlySameReads(f facts) bool {
+	if len(f.names) == 0 {
+		return false
+	}
+	for _, name := range f.names {
+		if !slices.Contains(j.unread.names, name) {
+			return false
+		}
+	}
+	return true
 }
 
 type facts struct {
 	names  []string
 	causes map[string]string
+	kinds  unreadFactKinds
 }
 
 func factOf(fact, cause string) facts {
@@ -879,10 +1015,21 @@ func factOf(fact, cause string) facts {
 }
 
 // Shared-head aggregation must not replace a fact's first recorded cause.
-func (f *facts) add(fact, cause string) {
+func (f *facts) add(fact, cause string) { f.addRead(fact, cause, false) }
+
+func (f *facts) addRead(fact, cause string, peer bool) {
+	kind := unreadOther
+	if peer {
+		kind = unreadPeer
+	}
+	f.addKind(fact, cause, kind)
+}
+
+func (f *facts) addKind(fact, cause string, kind unreadFactKinds) {
 	if fact == "" {
 		return
 	}
+	f.kinds |= kind
 	if !slices.Contains(f.names, fact) {
 		f.names = append(f.names, fact)
 	}
@@ -895,8 +1042,9 @@ func (f *facts) add(fact, cause string) {
 }
 
 func (f *facts) merge(g facts) {
+	f.kinds |= g.kinds
 	for _, fact := range g.names {
-		f.add(fact, g.causes[fact])
+		f.addKind(fact, g.causes[fact], 0)
 	}
 }
 
@@ -918,6 +1066,38 @@ func (w *window) unreadFact(q int) (string, string) {
 		}
 	}
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
+}
+
+func PendingMergeability(number int) string {
+	return fmt.Sprintf("GitHub's mergeable answer of #%d", number)
+}
+
+func (w *window) addPeerUnread(f *facts, q question) {
+	fact, cause := w.unreadFact(q.q)
+	p := w.prs[q.q]
+	peer := false
+	if !q.queueHead && !w.queueUnread(q.q) && w.priority[q.q] != rankCarryUnread {
+		switch w.readiness[q.q].Fact {
+		case UnreadState, UnreadChecks:
+			peer = true
+		default:
+			peer = p.Rank.LinkUnread && fact != "" && fact == w.botUnread(q.q) ||
+				p.Mergeable == MergeableUnknown && fact == PendingMergeability(p.Number)
+		}
+	}
+	f.addRead(fact, cause, peer)
+}
+
+func (w *window) canDeferPeerRead(i int) bool {
+	p := w.prs[i]
+	if !w.readiness[i].Ready || QueuePlaceUnread(p) {
+		return false
+	}
+	if w.s.Bot == nil {
+		return true
+	}
+	take, answered := w.s.Bot.Takes[p.Number]
+	return p.Mergeable == MergeableYes && (!answered || take.Take)
 }
 
 func compareFacts(a, b string) int {
@@ -1007,13 +1187,14 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		answer, ok := a[q.key]
 		switch {
 		case !ok || !answered(answer):
+			unanswered = unanswered || !staleStack(answer)
 			if staleStack(answer) {
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.holderUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
 				unanswered = true
 			} else {
-				unread.add(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "")
+				unread.addKind(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "", unreadConflict)
 				unanswered = true
 			}
 		case answer.Verdict == conflicts.VerdictConflict:
@@ -1031,8 +1212,8 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				continue
 			}
 			if q.byRank {
-				w.addUnreadRanks(&unread, ranks)
-				w.addUnreadRanks(&unread, w.sources[q.q].holds)
+				w.addUnreadRanks(&unread, ranks, false)
+				w.addUnreadRanks(&unread, w.sources[q.q].holds, true)
 				for _, lender := range w.sources[q.q].judged[1:] {
 					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
 						unread.add(w.carryFact(lender), "")
@@ -1040,7 +1221,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				}
 			}
 			if w.holderUnread(q.q) {
-				unread.add(w.unreadFact(q.q))
+				w.addPeerUnread(&unread, q)
 			}
 		}
 	}
@@ -1048,11 +1229,13 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case unanswered:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true}
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true,
+			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
 	case len(unread.names) > 0:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, unanswered: unanswered}
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread,
+			peerReadOnly: unread.kinds == unreadPeer && !baseConflict && w.canDeferPeerRead(i)}
 	case baseConflict:
 		return judgement{kind: ConflictsWithBase}
 	}
@@ -1171,6 +1354,7 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 		}
 		var holders []Holder
 		var unread facts
+		unanswered := false
 		for _, k := range tops {
 			if score(own[k].kind) != best {
 				continue
@@ -1183,15 +1367,24 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 				}
 			}
 			unread.merge(own[k].unread)
+			if best == 1 && !own[k].peerReadOnly && !own[k].conflictReadOnly {
+				unread.kinds |= unreadOther
+			}
+			unanswered = unanswered || own[k].unanswered
 		}
 		for k, i := range members {
 			switch {
 			// A shared passing check would let the unread member enter the queue, too.
-			case w.queued(i), own[k].subjectUnread:
+			case w.queued(i), own[k].subjectUnread, own[k].unanswered:
+				if best == 2 || best == 1 && unread.kinds != unreadConflict {
+					judged[k].conflictReadOnly = false
+				}
 			case best == 2:
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
-				judged[k] = judgement{kind: NotJudged, unread: unread}
+				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered,
+					peerReadOnly:     !unanswered && unread.kinds == unreadPeer && w.canDeferPeerRead(i) && (own[k].kind == Free || own[k].peerReadOnly),
+					conflictReadOnly: unread.kinds == unreadConflict && (own[k].kind == Free || own[k].conflictReadOnly)}
 			case score(own[k].kind) != 0:
 				judged[k] = judgement{kind: Free}
 			default:
@@ -1215,6 +1408,8 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	for k, i := range h.members {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
+		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
 		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
 			verdict.Conclusion = "failure"
 		}

@@ -47,7 +47,7 @@ const (
 	reasonRewrite = "ask_rewrites keeps only the newest Rewrite of each ask, and no record gives whether it was still running at the cut. " +
 		"So no record gives the rewrite of the ask at the cut."
 	reasonParts          = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
-	reasonProjectDefault = "The person comes from a project default from before the first event of that default."
+	reasonProjectDefault = "No event at the cut gives the project default, or a limited member cannot see the historical waiting person today."
 	reasonMigrationFill  = "A migration filled this value with no event. " +
 		"The records do not give it for an ask whose newest event at the cut is older than 2026-11-04T16:42Z."
 	reasonBody = "The records at the cut do not give the body. " +
@@ -193,6 +193,7 @@ func issueListingFields(prefix string) []AbsentField {
 		{prefix + "/route_status", reasonLiveness},
 		{prefix + "/route_holder", reasonLiveness},
 		{prefix + "/route_status_reason", reasonLiveness},
+		{prefix + "/claim_liveness", reasonLiveness},
 		{prefix + "/components/ids", reasonComponents},
 		{prefix + "/components/unknown", reasonComponents},
 	}

@@ -1,0 +1,17 @@
+["TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn"]	120
+["TestAVerifiedSignInAfterAnOldBuildSignInResurrectsNoOldPrincipal"]	120
+["TestCancelCredentialsRespectDevSignInFence"]	120
+["TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes"]	120
+["TestDeclareSettingGroupRefusesAnOrderAnotherGroupHas"]	120
+["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
+["TestHealthzAnswersWhatTheDecisionsStepOwes"]	120
+["TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction"]	120
+["TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting"]	120
+["TestResolveBootConfigHeaderIdentityReadsItsOwnHeaderAlone"]	120
+["TestResolveBootConfigRequiresBothOIDCVariables"]	120
+["TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline"]	120
+["TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm"]	120
+["TestTheCIReconcilePassRunsInTheDispatchProcess"]	120
+["TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce"]	120
+["TestTheServersRateReadingCountsEachCallerUnderItsKind"]	120
+["TestTheTrustedProxyRangesSettingRefusals"]	120

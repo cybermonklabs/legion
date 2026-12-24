@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -39,8 +41,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func encodeAnswer(issuer nkeys.KeyPair, req Request, decision Decision, refusal error) (string, error) {
-	user, refused := admit(config.GlobalNATSAccount, req, decision, asRefusal(refusal))
+func encodeAnswer(issuer nkeys.KeyPair, req Request, anchor time.Time, decision Decision, refusal error) (string, error) {
+	user, refused := admit(config.GlobalNATSAccount, req, anchor, decision, asRefusal(refusal))
 	return sign(issuer, req, user, refused)
 }
 
@@ -64,6 +66,7 @@ func newSession(t testing.TB, id string, life time.Duration) *session {
 			ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
 			Thumbprint: base64.RawURLEncoding.EncodeToString(sum),
 			ExpiresAt:  time.Now().Add(life).Unix(),
+			ValidFor:   new(int64(8)),
 		},
 	}
 }
@@ -583,7 +586,27 @@ func TestRefusals(t *testing.T) {
 	held := newSession(t, "ses_held", 15*time.Minute)
 	held.answer.Held = true
 	lapsed := newSession(t, "ses_lapsed", 15*time.Minute)
-	lapsed.answer.NotHeldUntil = now.Add(-time.Second).Unix()
+	lapsed.answer.NotHeldUntil, lapsed.answer.ValidFor = now.Add(-time.Second).Unix(), new(int64(0))
+	noValidity := newSession(t, "ses_no_validity", 15*time.Minute)
+	noValidity.answer.ValidFor = nil
+	negative := newSession(t, "ses_negative_validity", 15*time.Minute)
+	negative.answer.ValidFor = new(int64(-1))
+	excessive := newSession(t, "ses_excessive_validity", 15*time.Minute)
+	excessive.answer.ValidFor = new(int64(9))
+	expiring := newSession(t, "ses_expiring", time.Second)
+	expiring.answer.ValidFor = new(int64(0))
+	unboundedZero := newSession(t, "ses_unbounded_zero", 15*time.Minute)
+	unboundedZero.answer.ExpiresAt, unboundedZero.answer.ValidFor = 0, new(int64(0))
+	heldNoValidity := newSession(t, "ses_held_no_validity", 15*time.Minute)
+	heldNoValidity.answer.Held, heldNoValidity.answer.ValidFor = true, nil
+	slow := newSession(t, "ses_slow", 15*time.Minute)
+	slow.answer.ValidFor = new(int64(1))
+	slowClock := clocktest.New(now)
+	answerSlow := introspector(slow)
+	slowDeps := Deps{Clock: slowClock, Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+		slowClock.Advance(time.Second)
+		return answerSlow(ctx, token)
+	}}
 	publicForPerson := newJobSession(t, "ses_public_person", 15*time.Minute, ciphertoken.ProjectScopePublic, "PRIVA")
 	publicForPerson.answer.Person = "person@example.com"
 	kinds := slices.Sorted(maps.Keys(ciphertokentest.NarrowedAnswers(t, "", "", 0)))
@@ -598,7 +621,8 @@ func TestRefusals(t *testing.T) {
 		"two-hours-token": {account: daemonAccount, issued: now, expiry: now.Add(2 * time.Hour)},
 		"held-token":      {account: "system:serviceaccount:example-ns:held-daemon", issued: now, expiry: now.Add(time.Hour)},
 	}
-	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, publicForPerson, held, lapsed}, narrowed...)
+	introspected := append([]*session{a, expired, dotted, foreign, unbounded, readOnly, publicForPerson, held, lapsed,
+		noValidity, negative, excessive, expiring, unboundedZero, heldNoValidity}, narrowed...)
 	deps := Deps{Introspect: introspector(introspected...), ServiceToken: serviceTokens(tokens)}
 	unreachable := Deps{Introspect: func(context.Context, string) (oauthwire.Introspection, error) {
 		return oauthwire.Introspection{}, errors.New("dial tcp: connection refused")
@@ -644,6 +668,13 @@ func TestRefusals(t *testing.T) {
 		{"a token whose person's hold cannot be read", uncheckable, nil, a.request(t, "nonce"), labelHoldUncheckable, "hold unchecked: whether Dispatch holds the token's person cannot be read"},
 		{"a token whose person Dispatch holds", deps, nil, held.request(t, "nonce"), labelMembershipHeld, "membership held: Dispatch holds the token's person"},
 		{"a token whose person's not-held answer has passed its deadline", deps, nil, lapsed.request(t, "nonce"), labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline"},
+		{"a token whose answer names no validity", deps, nil, noValidity.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
+		{"a token whose answer names a validity below zero", deps, nil, negative.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
+		{"a token whose answer names a validity past eight seconds", deps, nil, excessive.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads"},
+		{"a token whose answer holds for no time before its expiry", deps, nil, expiring.request(t, "nonce"), labelTokenNotLive, "token not live"},
+		{"a token whose answer ran out in its introspection", slowDeps, nil, slow.request(t, "nonce"), labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended"},
+		{"a token naming no expiry whose answer holds for no time", deps, nil, unboundedZero.request(t, "nonce"), labelNoExpiry, "token names no expiry"},
+		{"a token whose person Dispatch holds and whose answer names no validity", deps, nil, heldNoValidity.request(t, "nonce"), labelMembershipHeld, "membership held: Dispatch holds the token's person"},
 		{"a budget spent in the token's introspection", cancelled, spent, a.request(t, "nonce"), labelBudget, "decision exceeded its budget at the token's introspection"},
 		{"a service token that does not verify", deps, nil, serviceRequest("forged"), labelServiceToken, "service token not verified"},
 		{"a budget spent in the service token's verification", cancelled, spent, serviceRequest("held-token"), labelBudget, "decision exceeded its budget at the service token's verification"},
@@ -676,6 +707,79 @@ func TestRefusals(t *testing.T) {
 	require.Equal(t, machine.MaxTokenLoginLifetime, time.Hour, "the refusal's text names the bound")
 }
 
+func TestASessionsAnswerIsHeldToItsDeadlineAfterTheProof(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		spent    time.Duration
+		admitted bool
+	}{
+		{"a proof ending a nanosecond before the deadline", time.Second - time.Nanosecond, true},
+		{"a proof ending at the deadline", time.Second, false},
+		{"a proof ending after the deadline", 1500 * time.Millisecond, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, "ses_proof", 15*time.Minute)
+			s.answer.ValidFor = new(int64(1))
+			now := time.Now()
+			clk := clocktest.New(now)
+			decision, err := Decide(t.Context(), Deps{
+				Introspect: introspector(s),
+				Clock:      clk,
+				Now: func() time.Time {
+					clk.Advance(row.spent)
+					return now
+				},
+			}, nil, s.request(t, "nonce"))
+			if row.admitted {
+				require.NoError(t, err)
+				require.Equal(t, "session/ses_proof", decision.Name)
+				return
+			}
+			var refused *Refusal
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, labelBrokerUnreachable, refused.Label)
+			require.Contains(t, refused.Reason, "introspection answer ran out")
+		})
+	}
+}
+
+func TestASessionsAnswerIsHeldToItsDeadlineAfterTheHoldRead(t *testing.T) {
+	t.Parallel()
+	signer := newHoldSigner(t)
+	released := signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")
+	for _, row := range []struct {
+		name  string
+		read  time.Duration
+		label string
+	}{
+		{name: "a read ending a nanosecond before the deadline", read: time.Second - time.Nanosecond},
+		{name: "a read ending at the deadline", read: time.Second, label: labelBrokerUnreachable},
+		{name: "a read ending after the deadline", read: 1500 * time.Millisecond, label: labelBrokerUnreachable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t, "ses_read", 15*time.Minute)
+			s.answer.ValidFor = new(int64(1))
+			clk := clocktest.New(time.Now())
+			view := NewHoldView(func(context.Context) (natshold.Reading, bool, error) {
+				clk.Advance(row.read)
+				return released, true, nil
+			}, signer.HoldKeys, nil, nil)
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Clock: clk, Hold: view}, nil, s.request(t, "nonce"))
+			if row.label == "" {
+				require.NoError(t, err)
+				require.Equal(t, "session/ses_read", decision.Name)
+				return
+			}
+			var refused *Refusal
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, row.label, refused.Label)
+			require.True(t, strings.HasPrefix(refused.Reason, "broker unreachable: the token's introspection answer ran out"), "%q", refused.Reason)
+		})
+	}
+}
 func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -729,20 +833,20 @@ func TestTheUserExpiresWithItsCredential(t *testing.T) {
 
 	now := time.Now()
 	a := newSession(t, "ses_a", 7*time.Minute)
-	tokens := map[string]platformToken{"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(40 * time.Minute)}}
+	tokens := map[string]platformToken{"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(12 * time.Minute)}}
 	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens)}
 	for name, row := range map[string]struct {
 		req    Request
 		expiry int64
 	}{
 		"session": {a.request(t, "nonce"), a.answer.ExpiresAt},
-		"service": {serviceRequest("daemon-token"), now.Add(40 * time.Minute).Unix()},
+		"service": {serviceRequest("daemon-token"), now.Add(12 * time.Minute).Unix()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			row.req.UserNkey, row.req.ServerID = userKey, serverID
 			decision, err := Decide(t.Context(), deps, exampleServices, row.req)
 			require.NoError(t, err)
-			encoded, err := encodeAnswer(issuer, row.req, decision, nil)
+			encoded, err := encodeAnswer(issuer, row.req, now, decision, nil)
 			require.NoError(t, err)
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
@@ -793,14 +897,15 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 		{"control: the same grant without one", []string{"_INBOX.>"}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			now := time.Now()
 			grant := natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: row.subscribe}
-			encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"},
-				Decision{Name: "session/ses_a", Grant: grant, Expires: time.Now().Add(time.Hour)}, nil)
+			encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"}, now,
+				Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			require.NoError(t, err)
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, Request{UserNkey: userKey}, Decision{Grant: grant}, nil)
+			_, refused := admit(config.GlobalNATSAccount, Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)

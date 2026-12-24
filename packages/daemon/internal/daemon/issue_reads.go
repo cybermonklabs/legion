@@ -30,68 +30,88 @@ func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, issue, task 
 	if err != nil || recorded == nil {
 		return false, err
 	}
-	read, err := w.readRecordedPullRequest(ctx, *recorded)
-	return read.computing, err
+	return w.readRecordedPullRequest(ctx, *recorded)
 }
 
-func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pullRead) (pullRequestRead, error) {
+func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pullRead) (bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
 	recorded, err := w.pullRequestRow(ctx, pull)
 	if err != nil || recorded == nil || recorded.State != record.PullRequestOpen {
-		return pullRequestRead{}, err
+		return false, err
 	}
 	return w.readRecordedPullRequest(ctx, *recorded)
 }
 
-func (w *workflowRuntime) readLeftPullRequest(ctx context.Context, pull pullRead) (pullRequestRead, error) {
+func (w *workflowRuntime) readLeftPullRequest(ctx context.Context, pull pullRead) error {
 	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
 	recorded, err := w.pullRequestRow(ctx, pull)
 	if err != nil || recorded == nil || recorded.State != record.PullRequestOpen {
-		return pullRequestRead{}, err
+		return err
 	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	_, got, err := w.readPullRequest(read, *recorded)
 	cancel()
 	if err != nil {
-		return pullRequestRead{}, fmt.Errorf("read pull request %s#%d, which its issue left on another repository: %w", recorded.Repo, recorded.Number, err)
+		return fmt.Errorf("read pull request %s#%d, which its issue left on another repository: %w", recorded.Repo, recorded.Number, err)
 	}
-	answer := pullRequestRead{held: *recorded, updatedAt: got.UpdatedAt,
-		recovered: slices.DeleteFunc(recoveredFacts(*recorded, got), func(fact recoveredFact) bool { return fact.field != "state" })}
 	_, err = w.recordReadEnd(ctx, *recorded, got, time.Now().UTC())
-	return answer, err
+	return err
 }
 
-func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record.PullRequest) (pullRequestRead, error) {
+func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record.PullRequest) (bool, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, err := w.readPullRequest(read, pr)
 	cancel()
 	if err != nil {
-		return pullRequestRead{}, fmt.Errorf("read pull request %s#%d and its mergeability: %w", pr.Repo, pr.Number, err)
+		return false, fmt.Errorf("read pull request %s#%d and its mergeability: %w", pr.Repo, pr.Number, err)
 	}
-	answer := pullRequestRead{held: pr, updatedAt: pull.UpdatedAt}
+
 	answeredAt := time.Now().UTC()
 	readAt := answeredAt
 	if !pull.Merged {
 		if pr, err = w.followHead(ctx, github, pr, pull); err != nil {
 			if ctx.Err() != nil {
-				return pullRequestRead{}, nil
+				return false, nil
 			}
+
 			w.log.Warn("follow the head GitHub shows for an issue's pull request; this read judges it at the recorded head",
 				"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", pull.Head.SHA, "error", err)
 		}
 		pull, readAt = w.readMergeabilityAnswer(ctx, pr, pull, readAt)
 	}
-	answer.recovered = recoveredFacts(answer.held, pull)
 	if ended, err := w.recordReadEnd(ctx, pr, pull, answeredAt); ended {
-		return answer, err
+		return false, err
 	}
-	fact, err := w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
+	fact, err := w.applyMergeabilityAnswer(ctx, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
 			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
 	}
-	answer.computing = pull.State == "open" && (pull.mergeability() == record.MergeabilityUnknown || answerIncomplete(fact))
-	return answer, nil
+	return pull.State == "open" && (pull.mergeability() == record.MergeabilityUnknown || answerIncomplete(fact)), nil
+}
+
+func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
+	if pr.MergeState == record.MergeStateUnread ||
+		pr.Mergeability != record.MergeabilityMergeable && pr.Mergeability != record.MergeabilityConflicting ||
+		classify.MergeAnswerIncomplete(pr) || pr.BaseMoved != "" {
+		return true, nil
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("open the savepoint the start's debt of pull request %s#%d is read under: %w", pr.Repo, pr.Number, err)
+	}
+	owed, err := w.engine.MergeStateReadOwed(ctx, savepoint, pr)
+	if err == nil {
+		return owed, savepoint.Commit(ctx)
+	}
+	if ended := savepoint.Rollback(ctx); ended != nil {
+		return false, errors.Join(err, fmt.Errorf("roll back the savepoint of the start's debt of pull request %s#%d: %w", pr.Repo, pr.Number, ended))
+	}
+	if ctx.Err() == nil {
+		w.log.Warn("cannot decide whether the start owes a pull request a read; reading it",
+			"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "error", err)
+	}
+	return true, nil
 }
 
 func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string) (*record.PullRequest, error) {
@@ -107,6 +127,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		return nil, nil
 	}
 	branch := recorded.branch
+
 	at, err := w.streamAt(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read the stream's position before the list of the open pull requests of %s on %s: %w", issue.GitHubRepo, branch, err)
@@ -122,10 +143,13 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		return nil, nil
 	}
 	repo := w.heardSpelling(issue.GitHubRepo)
+
 	slices.SortFunc(pulls, func(a, b githubrest.PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	for _, pull := range pulls {
+
 		w.log.Warn("workflow: GitHub holds an open pull request for an issue the daemon records none for; applying the opened its webhook would",
 			"repo", repo, "pullRequest", pull.Number, "issue", key, "branch", branch, "head", pull.Head.SHA, "updated_at", pull.UpdatedAt)
+
 		fact := intake.OpenedOn(repo, branch, pull)
 		fact.Reopened = recorded.numbered(repo, pull.Number) != nil
 		fact.StreamAt = at
@@ -322,51 +346,53 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	reads, err := w.issuesInWorkflow(ctx)
+	reads, skipped, err := w.issuesInWorkflow(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("list the issues to read the pull request of as the daemon starts", "error", err)
 		}
 		return
 	}
-	counted := startReads{caughtUp: caughtUp}
+	owed, failed := 0, 0
 	for _, read := range reads {
 		if read.pull.number > 0 {
-			counted.listed++
+			owed++
 		}
 	}
 	defer func() {
-		w.log.Info("boot_read_summary", "listed", counted.listed, "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered,
-			"backlog_caught_up", counted.caughtUp)
+		w.log.Info("boot_read_summary", "owed", owed, "skipped", skipped, "failed", failed, "backlog_caught_up", caughtUp)
 	}()
 	for i, read := range reads {
 		if ctx.Err() != nil {
 			return
 		}
-		answer, err := w.readStartRead(ctx, read)
+		computing, err := w.readStartRead(ctx, read)
 		if err == nil {
-			w.countStartRead(&counted, read, answer)
-			if answer.computing {
+			if computing {
 				if pull, ok := w.startReadPull(ctx, read); ok {
 					w.ladderAtStart(ctx, read.issue, pull)
 				}
 			}
 			continue
 		}
-		if read.pull.number > 0 && ctx.Err() == nil {
-			counted.failed++
-		}
-		var limit *githubrest.Answer
-		if errors.As(err, &limit) && limit.RateLimited {
+		var answer *githubrest.Answer
+		if errors.As(err, &answer) && answer.RateLimited {
+
 			w.log.Error("read an issue's pull request as the daemon starts: GitHub's rate limit; the start reads no more issues: each one left with an open pull request goes to the reads of its base, and one with none open is read at its next handoff",
 				"issue", read.issue, "task", read.task, "left", len(reads)-i, "error", err)
-			for at, left := range reads[i:] {
-				if at > 0 && left.pull.number > 0 {
-					counted.failed++
+			for _, left := range reads[i:] {
+				if left.pull.number > 0 {
+					failed++
 				}
 				w.startReadFailed(ctx, left)
 			}
 			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if read.pull.number > 0 {
+			failed++
 		}
 		if read.left {
 			w.log.Warn("read a pull request its issue left on another repository as the daemon starts; the next start reads it again",
@@ -379,15 +405,14 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	}
 }
 
-func (w *workflowRuntime) readStartRead(ctx context.Context, read startRead) (pullRequestRead, error) {
+func (w *workflowRuntime) readStartRead(ctx context.Context, read startRead) (bool, error) {
 	if read.left {
-		return w.readLeftPullRequest(ctx, read.pull)
+		return false, w.readLeftPullRequest(ctx, read.pull)
 	}
 	if read.pull.number > 0 {
 		return w.readNumberedPullRequest(ctx, read.pull)
 	}
-	computing, err := w.readIssuePullRequest(ctx, read.issue, read.task)
-	return pullRequestRead{computing: computing}, err
+	return w.readIssuePullRequest(ctx, read.issue, read.task)
 }
 
 func (w *workflowRuntime) startReadPull(ctx context.Context, read startRead) (pullRead, bool) {
@@ -459,13 +484,14 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull 
 	}
 }
 
-func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, error) {
-	var open []startRead
+func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, int, error) {
+	var reads []startRead
+	var skipped int
 	var waiting []record.HandedOff
 	var unrecorded []taskRead
 	var passedOver, unnamed int
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		passedOver, unnamed = 0, 0
+		passedOver, unnamed, skipped = 0, 0, 0
 		prs, err := w.records.OpenPullRequests(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
@@ -474,7 +500,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 		if err != nil {
 			return err
 		}
-		open = make([]startRead, 0, len(prs))
+		reads = reads[:0]
 		for at := range prs {
 			pr := &prs[at]
 			issue := issues[pr.Issue]
@@ -484,7 +510,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 			}
 			if w.engine.LeftBehind(issue, pr) {
 				if record.InWorkflow(*issue) {
-					open = append(open, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number), left: true})
+					reads = append(reads, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number), left: true})
 				} else {
 					passedOver++
 				}
@@ -494,7 +520,11 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 			if err != nil {
 				return err
 			}
-			open = append(open, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number), owed: owed})
+			if owed {
+				reads = append(reads, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number)})
+			} else {
+				skipped++
+			}
 		}
 		if waiting, err = w.records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, w.dispatchProject); err != nil {
 			return err
@@ -502,18 +532,16 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 		unrecorded, err = w.taskBranchesUnrecorded(ctx, tx)
 		return err
 	}); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if passedOver > 0 {
 		w.log.Info("the start reads no open pull request its issue left on another repository, since the issue is out of the workflow",
 			"pullRequests", passedOver)
 	}
 	if unnamed > 0 {
-		w.log.Info("the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them",
+		w.log.Info("the start reads no open pull request whose issue's record names no GitHub repository yet",
 			"pullRequests", unnamed)
 	}
-	reads := make([]startRead, 0, len(open)+len(waiting)+len(unrecorded))
-	reads = append(reads, open...)
 	for _, handedOff := range waiting {
 		reads = append(reads, startRead{issue: handedOff.Issue.Key, task: handedOff.Run.Task().String()})
 	}
@@ -521,7 +549,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, er
 		reads = append(reads, startRead{issue: read.issue, task: read.task})
 	}
 	slices.SortFunc(reads, compareStartReads)
-	return slices.Compact(reads), nil
+	return slices.Compact(reads), skipped, nil
 }
 
 func (w *workflowRuntime) unlinkedRowIssues(ctx context.Context, tx pgx.Tx, prs []record.PullRequest) (map[string]*record.Issue, error) {
@@ -609,7 +637,6 @@ type startRead struct {
 	issue string
 	task  string
 	pull  pullRead
-	owed  bool
 	left  bool
 }
 
