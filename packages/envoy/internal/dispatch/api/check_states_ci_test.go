@@ -3126,7 +3126,7 @@ func expiredAndRecovered(t *testing.T) (*ciSettlementRig, *reconcileStandIn, *gi
 	rig.ageHead(t, 70)
 	rig.startIntake(t, rig.issue)
 	rig.record(70, settledH6, checkStatesJob, 961, "in_progress", "")
-	rig.awaitDueMark(t, rig.issue)
+	rig.awaitDueMarks(t, rig.issue, 2)
 	wantEvents(t, "k3 at H6 while its run goes on", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6),
 		stateWant{"k3", settledH6, "no", "no_result"})
 	reconciler := rig.reconciler(t, client, nil)

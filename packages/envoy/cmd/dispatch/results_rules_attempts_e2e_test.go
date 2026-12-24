@@ -323,10 +323,6 @@ func (s *rulesServer) attemptsReadOnlyResults(t *testing.T, token, issue, id str
 	return rulesChecks(t, string(answer.body), "checks", id)
 }
 
-// attemptsStoredStates is each state of check at head that the settler stored for issue, in the
-// order it stored them, through the state the row holds now: the settler appends a
-// check.state_changed in the transaction of each state it stores, so a state stored and replaced
-// between two reads of the row is among them.
 func (s *rulesServer) attemptsStoredStates(t *testing.T, issue, head, check string) []rulesCheckState {
 	t.Helper()
 	rows, err := s.database.Pool.Query(t.Context(), `
@@ -1004,6 +1000,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	}
 
 	t.Run("a head whose record gains a run of a second suite, and that suite's workflow_run, from deliveries that name no pull request decides from its record, with no whole read and no read of GitHub", func(t *testing.T) {
+		before := len(server.github.served())
 		server.github.setRuns(rulesRepo, heldOntoHead, heldOntoRuns...)
 		server.github.setWorkflowRuns(rulesRepo, heldOntoHead, heldOntoSuites...)
 		issue := server.attemptsIssue(t, "A head whose second suite's deliveries name no pull request", attemptsCICheck("c-build", attemptsBuild))
@@ -1025,6 +1022,9 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 		if reads := attemptsReadsOf(server.github.served(), heldOntoHead); len(reads) > 0 {
 			t.Errorf("GitHub was asked for %q of #%d's head %s, want nothing: its record holds both suites' facts", reads, heldOnto, heldOntoHead)
+		}
+		if reads := attemptsCIReads(server.github.served()[before:]); len(reads) > 0 {
+			t.Errorf("GitHub was sent %q while #%d's head %s decided, want no CI read, GraphQL rollups included: its record holds both suites' facts", reads, heldOnto, heldOntoHead)
 		}
 	})
 

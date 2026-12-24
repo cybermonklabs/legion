@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -246,10 +247,6 @@ func (s *rulesServerEvent) attemptsReadOnlyResults(t *testing.T, token, issue, i
 	return rulesChecksEvent(t, string(answer.body), "checks", id)
 }
 
-// attemptsStoredStates is each state of check at head that the settler stored for issue, in the
-// order it stored them, through the state the row holds now: the settler appends a
-// check.state_changed in the transaction of each state it stores, so a state stored and replaced
-// between two reads of the row is among them.
 func (s *rulesServerEvent) attemptsStoredStates(t *testing.T, issue, head, check string) []rulesCheckStateEvent {
 	t.Helper()
 	rows, err := s.database.Pool.Query(t.Context(), `
@@ -560,7 +557,15 @@ func TestResultsRulesRecordEachWorkflowRunAttemptInEventMode(t *testing.T) {
 		issue := server.attemptsIssue(t, "A head of a dispatched run alone", attemptsCICheckEvent("c-build", attemptsBuildEvent))
 		server.openPullRequest(t, issue, rulesRepoEvent, dispatched, dispatchedHead)
 		server.postRunsAndSuites(t, dispatchedHead, dispatched, []map[string]any{dispatchedRun})
-		server.requireStoredStates(t, rulesStateWantEvent{Issue: issue, Repo: rulesRepoEvent, Head: dispatchedHead, Check: "c-build", Want: attemptsUnreadEvent})
+		testwait.Until(t, "the check states settler to take every mark of "+issue, func() (string, bool) {
+			var marks int
+			err := server.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)
+			return fmt.Sprintf("check_states_owed holds %d marks of %s (%v)", marks, issue, err), err == nil && marks == 0
+		})
+		if stored, found := server.storedState(t, issue, rulesRepoEvent, dispatchedHead, "c-build"); !found || !stored.equal(attemptsUnreadEvent) {
+			t.Errorf("once the settler took every mark of %s, the stored state of c-build at %s is %+v (found %t), want %+v: its run completed and its suite's event is not known",
+				issue, dispatchedHead, stored, found, attemptsUnreadEvent)
+		}
 		server.listener.postWorkflowRun(t, rulesRepoEvent, dispatchedHead, dispatched, "completed", dispatchedSuite)
 		server.requireStoredStates(t, rulesStateWantEvent{Issue: issue, Repo: rulesRepoEvent, Head: dispatchedHead, Check: "c-build", Want: attemptsAbsentEvent})
 		stored := server.attemptsStoredStates(t, issue, dispatchedHead, "c-build")
