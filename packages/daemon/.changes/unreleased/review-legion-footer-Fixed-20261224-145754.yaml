@@ -6,8 +6,7 @@ body: >-
   reviewer wrote before the daemon posted reviews. A reader outside Legion that counts the review
   App's approval only where its footer names a session and the head counts these reviews again.
   Legion still decides each round from its record of the submission and decides nothing from the
-  footer. A retry after a lost GitHub answer still finds a review that an earlier release posted
-  with no footer, and posts no second review.
+  footer.
 time: 2026-12-24T14:57:54Z
 custom:
     Issue: INFRA-9191
