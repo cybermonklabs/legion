@@ -149,15 +149,10 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	start := startRequest(s, role, worker, task, entry, marks, e.cfg.TaskPluginFloor)
-	if !givenPull.Known && record.OnNextChange(s.issue) && s.walk.Place.Kind == record.PlaceStep &&
-		(s.walk.Branch == "" || s.walk.Branch == claim.IssueBranch(s.issue.Key)) && s.taskID != (record.TaskID{}) {
-		current, err := e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
-		if err != nil {
-			return err
-		}
-		givenPull = givenPull.WithCurrent(current)
+	start.StartAt, err = e.startAtOf(ctx, tx, s, role, givenPull)
+	if err != nil {
+		return err
 	}
-	start.StartAt = startAtOf(s, role, givenPull)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
 
@@ -174,24 +169,28 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 	return nil
 }
 
-func startAtOf(s TaskScope, role claim.Role, givenPull record.PullRequestSnapshot) *record.StartAt {
+func (e *Engine) startAtOf(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, givenPull record.PullRequestSnapshot) (*record.StartAt, error) {
 	issue := s.issue
 	if !record.OnNextChange(issue) || (s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
-		return nil
-	}
-	var preparesBranch bool
-	if role != claim.RoleImplementer {
-		step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
-		preparesBranch = ok && step.Role == string(role) && s.walk.Place.Position == s.plan.PreparesAt(s.walk.Task, s.walk.Place, givenPull)
-		if !preparesBranch {
-			return nil
-		}
+		return nil, nil
 	}
 	at := nextChangeStartAt(issue)
-	if at != nil {
-		at.PreparesBranch = preparesBranch
+	if at == nil || role == claim.RoleImplementer {
+		return at, nil
 	}
-	return at
+	step, ok := record.StepAt(s.walk.Steps, s.walk.Place)
+	if !ok || step.Role != string(role) {
+		return nil, nil
+	}
+	givenPull, _, err := record.ResolvePreparation(ctx, tx, e.store, s.taskID, givenPull)
+	if err != nil {
+		return nil, err
+	}
+	if s.walk.Place.Position != s.plan.PreparesAt(s.walk.Task, s.walk.Place, givenPull) {
+		return nil, nil
+	}
+	at.PreparesBranch = true
+	return at, nil
 }
 
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {

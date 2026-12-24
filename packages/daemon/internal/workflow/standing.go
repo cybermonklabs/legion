@@ -428,14 +428,14 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	if given != nil {
 		snapshot = *given
 	}
-	current := pull.row
-	if !snapshot.Known && !pull.legacy && given != nil && s.taskID != (record.TaskID{}) {
-		current, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+	if given == nil || pull.legacy {
+		snapshot = snapshot.WithCurrent(pull.row)
+	} else {
+		snapshot, _, err = record.ResolvePreparation(ctx, tx, e.store, s.taskID, snapshot)
 		if err != nil {
 			return Standing{}, err
 		}
 	}
-	snapshot = snapshot.WithCurrent(current)
 	told, err := planToldOf(issue, s.plan, w.Task, place, snapshot)
 	if err != nil {
 		return Standing{}, err

@@ -122,12 +122,13 @@ func TestOnANextChangeOnlyTheFirstStepOfAMergingTaskWithNoImplementerIsMarkedToP
 	s := scopeOfTask(issue, stored, row, "b")
 	s.walk.Place = stepPlace(1)
 	want := record.StartAt{Bookmark: "legion/LEGION-208", Base: "main", MergedHead: "merged-head", PreparesBranch: true}
-	if at := startAtOf(s, claim.RoleTester, record.PullRequestSnapshot{Known: true}); at == nil || *at != want {
-		t.Errorf("the tester's start at step 1 of b = %+v, want %+v", at, want)
+	engine := &Engine{}
+	if at, err := engine.startAtOf(t.Context(), nil, s, claim.RoleTester, record.PullRequestSnapshot{Known: true}); err != nil || at == nil || *at != want {
+		t.Errorf("the tester's start at step 1 of b = %+v, %v; want %+v", at, err, want)
 	}
 	s.walk.Place = stepPlace(2)
-	if at := startAtOf(s, claim.RoleReviewer, record.PullRequestSnapshot{Known: true, Repo: "acme/widgets", Number: 8}); at != nil {
-		t.Errorf("the reviewer's start at step 2 of b = %+v, want none", at)
+	if at, err := engine.startAtOf(t.Context(), nil, s, claim.RoleReviewer, record.PullRequestSnapshot{Known: true, Repo: "acme/widgets", Number: 8}); err != nil || at != nil {
+		t.Errorf("the reviewer's start at step 2 of b = %+v, %v; want none", at, err)
 	}
 }
 

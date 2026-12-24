@@ -109,6 +109,18 @@ func (s PullRequestSnapshot) WithCurrent(current *PullRequest) PullRequestSnapsh
 	return s
 }
 
+// ResolvePreparation resolves an unknown saved selection for branch preparation and returns the task pull request if it read one.
+func ResolvePreparation(ctx context.Context, tx pgx.Tx, store Store, task TaskID, given PullRequestSnapshot) (PullRequestSnapshot, *PullRequest, error) {
+	if given.Known || task.zero() {
+		return given, nil, nil
+	}
+	current, err := store.PullRequestRowOfTask(ctx, tx, task)
+	if err != nil {
+		return given, nil, err
+	}
+	return given.WithCurrent(current), current, nil
+}
+
 func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
 }

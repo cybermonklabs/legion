@@ -138,12 +138,9 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 			branch := active.BranchOf(issue.Key)
 			given := run.Entry.GivenPull
 			if place.Kind == record.PlaceStep {
-				if !given.Known {
-					own, err = records.PullRequestRowOfTask(ctx, tx, active.ID)
-					if err != nil {
-						return "", err
-					}
-					given = given.WithCurrent(own)
+				given, own, err = record.ResolvePreparation(ctx, tx, records, active.ID, given)
+				if err != nil {
+					return "", err
 				}
 				if branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue) &&
 					stored.PreparesAt(taskID, place, given) == place.Position && (own == nil || own.Branch != branch) {
