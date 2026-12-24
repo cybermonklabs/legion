@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Both Dispatch OpenAPI documents gain `GET /agents/pods`, its items the schema `AgentPodRow`:
+  session_id, pod, state, restarts, cpu_cores and cpu_limit_cores, memory_bytes and
+  memory_limit_bytes, disk_bytes and disk_limit_bytes, measured_at, last_turn_at and
+  turns_read_at, spend_usd and spend_read_at, and logs_url. The /api/v2 document names the
+  refusal code `POD_VIEW_UNAVAILABLE`.
+time: 2026-12-22T17:59:16Z
+custom:
+  Issue: INFRA-9191
