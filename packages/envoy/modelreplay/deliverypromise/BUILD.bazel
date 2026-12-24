@@ -41,7 +41,7 @@ _REPLAY = model_go_case_cap(
             "run",
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             model,
-        ] + (["$(rlocationpath :deliverypromise_test_inner)"] if model == "delivery-promise" else []),
+        ],
         data = [
             "//tests/models:delivery_promise_model_reads",
             "//tools/models/cmd/models",
@@ -59,6 +59,7 @@ _REPLAY = model_go_case_cap(
             "MODELS_JOB_LIMIT": "16",
         } | (_REPLAY.env | {
             "MODELS_GO_TEST_BINARY": json.encode({
+                "binary": "$(rlocationpath :deliverypromise_test_inner)",
                 "import_path": "github.com/sjawhar/envoy/modelreplay/deliverypromise",
                 "model": model,
                 "module": "packages/envoy",

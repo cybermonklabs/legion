@@ -1,28 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] [<Go test runfile>] | matrix-leg.sh validate <models> <tool rows>'
+usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh validate <models> <tool rows>'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
 
 case $mode in
   run)
-    id=${1:?$usage}
-    shift
-    depth=ci
-    if [[ ${1:-} == ci || ${1:-} == deep ]]; then
-      depth=$1
-      shift
-    fi
-    [[ $# -le 1 ]] || {
+    [[ $# -ge 1 && $# -le 2 && ${2:-ci} =~ ^(ci|deep)$ ]] || {
       echo "matrix-leg.sh: $usage" >&2
       exit 2
     }
-    if [[ $# -eq 1 ]]; then
-      MODELS_GO_TEST_BINARY=$(jq -c --arg binary "$1" '. + {binary: $binary}' <<<"${MODELS_GO_TEST_BINARY:?the Go test runfile goes with MODELS_GO_TEST_BINARY}")
-      export MODELS_GO_TEST_BINARY
-    fi
+    id=$1
+    depth=${2:-ci}
     legs=$("$models" select --depth "$depth" "--model=${id%%/*}")
     leg=$(jq -c --arg id "$id" '[.[] | select(.id == $id)] | if length == 1 then .[0] else empty end' <<<"$legs")
     if [[ -z $leg ]]; then

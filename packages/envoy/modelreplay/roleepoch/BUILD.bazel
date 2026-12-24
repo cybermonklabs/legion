@@ -55,7 +55,6 @@ with_tools_test(
         "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "role-epoch",
-        "$(rlocationpath :roleepoch_test_inner)",
     ],
     data = _REPLAY.data + [
         ":roleepoch_test_inner",
@@ -73,6 +72,7 @@ with_tools_test(
     ],
     deadline = 1500,
     env = _REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
+        "binary": "$(rlocationpath :roleepoch_test_inner)",
         "import_path": "github.com/sjawhar/envoy/modelreplay/roleepoch",
         "model": "role-epoch",
         "module": "packages/envoy",
