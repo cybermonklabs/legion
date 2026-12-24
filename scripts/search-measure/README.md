@@ -551,7 +551,7 @@ If any earlier build uses a different embedder or embedded text version, set `ma
 After the rewrite build is healthy, the Job waits for `search_items_refresh` to report completion, then runs `VACUUM (FULL, ANALYZE) search_items` to rebuild the indexes before any search or named script.
 The vacuum disables parallel index maintenance in its PostgreSQL session because pg_textsearch 1.5.1 can build partial indexes incorrectly in parallel.
 The estimate reserves the configured wait and vacuum budgets; these are limits, not measured durations.
-The Job cuts the vacuum short if it needs the remaining time to stop its processes and write the run's final log frames.
+Both steps leave the final 60 seconds of the Job for cleanup and final log frames.
 If the table is missing, the wait expires, or the vacuum fails or times out, the command saves the earlier builds' answers but refuses the run without scoring a comparison.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, an object `files`, and a boolean `snippet_safe` (default `false`), which lets an export run record the script's output.
@@ -636,6 +636,20 @@ The estimate refuses next-embedder rows, missing or invalid tokens-per-minute se
 It also refuses a sum above 39,600 seconds.
 A whole embedding with nonzero estimated time selects the on-demand class.
 All other runs use the regular long class.
+
+### Verifying the BM25 repair
+
+Use a disposable PostgreSQL 18 database with pg_textsearch 1.5.1 preloaded and a login allowed to read its index diagnostics.
+From the repository root, run:
+
+```bash
+psql -X --no-password --file=scripts/search-measure/bm25_vacuum_check.sql "$DISPATCH_TEST_DATABASE_URL"
+```
+
+The control rewrites every row of a synthetic search table with Dispatch's partial comment index.
+It compares the index's document count and the ranked scores for a two-term query after ordinary vacuum, after serial full vacuum, and on a fresh index over the final rows.
+`PASS` requires the repaired index to match the fresh index and the pre-repair reading to differ.
+`INCONCLUSIVE` means the fixture did not reproduce a difference; a repaired index that differs from the fresh one fails.
 
 ### Scoring and records
 

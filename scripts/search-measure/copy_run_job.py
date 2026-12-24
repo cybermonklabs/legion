@@ -1273,10 +1273,17 @@ class CopyJob:
                           "id": identifier, "owner": owner, "text": text})
         self.emit("items", items=items)
 
+    # Both steps must leave time to stop psql, Dispatch and PostgreSQL and frame a refusal.
+    SEARCH_ITEMS_CLEANUP_RESERVE_SECONDS = 60
+
     def refresh_search_items(self, build, *, interval=30):
         name = build["name"]
-        deadline = min(self.deadline, time.monotonic() + self.plan["search_items_refresh_timeout_seconds"])
+        now = time.monotonic()
+        deadline = min(now + self.plan["search_items_refresh_timeout_seconds"],
+                       self.deadline - self.SEARCH_ITEMS_CLEANUP_RESERVE_SECONDS)
         with self.stage("search-items-refresh", build=name):
+            if deadline <= now:
+                raise SearchItemsRefreshError(name, "search-items-refresh-timeout")
             try:
                 exists = self.psql("SELECT to_regclass('public.search_items_refresh') IS NOT NULL;",
                                    deadline=deadline)
@@ -1307,8 +1314,7 @@ class CopyJob:
         with self.stage("search-items-vacuum", build=name):
             budget = self.plan.get("search_items_vacuum_timeout_seconds", DEFAULT_SEARCH_ITEMS_VACUUM_TIMEOUT_SECONDS)
             now = time.monotonic()
-            # Leave time to stop psql, Dispatch and PostgreSQL and finish framing the refusal.
-            deadline = min(now + budget, self.deadline - 60)
+            deadline = min(now + budget, self.deadline - self.SEARCH_ITEMS_CLEANUP_RESERVE_SECONDS)
             if deadline <= now:
                 raise SearchItemsRefreshError(name, "search-items-vacuum-timeout")
             timeout_ms = int((deadline - now) * 1000) + 1
