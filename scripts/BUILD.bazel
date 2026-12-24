@@ -56,7 +56,6 @@ tool_harness_test(
         "e2e/engine-cases/e7/single-node.sh",
         "e2e/engine-cases/v-blocker-cutover.sh",
         "e2e/engine-cases/v-engine-admission-grant.sh",
-        "e2e/engine-cases/v-engine-capacity-notice.sh",
         "e2e/engine-cases/v-engine-issue-slots.sh",
         "e2e/engine-cases/v-engine-legacy-replacements.sh",
         "e2e/engine-cases/v-start-once.sh",

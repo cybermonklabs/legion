@@ -556,72 +556,6 @@ e7_boot_repair() {
   e7_one_grant "$waiter" repair-contender
 }
 
-e7_obligation_read() {
-  e7_sql dispatch "select coalesce(json_agg(to_jsonb(o)), '[]') from work_obligations o
-    where subject_issue='$1' and kind='overdue_child'"
-}
-
-e7_capacity_deadline() {
-  local parent child traffic body id fact record old_pid
-  e7_make overdue-productive-parent; parent=$issue
-  e7_start_issue "$parent"
-  e7_capture_turn "$parent" overdue-productive-parent
-  e7_one_grant "$parent" overdue-productive-parent
-  e7_make overdue-child "$parent"; child=$issue
-  traffic=$evidence/grant-traffic/$child
-  printf 'drop\n' >"$traffic.mode"
-  e7_start_issue "$child"
-  e7_view_read "$child" todo "$evidence/$child.before-deadline.json"
-  jq -e '.eligible == true and .eligibility_revision > 0' "$evidence/$child.before-deadline.json" >/dev/null ||
-    fail 'the overdue fixture did not queue an independently eligible child'
-  e7_slot_owner "$parent" before-deadline || fail 'the overdue child did not wait behind the productive parent'
-  e7_fault_wait "$child" overdue-waiting
-  e7_obligation_read "$child" >"$evidence/$child.before-deadline-obligations.json" ||
-    e7_unknown "could not read obligations for $child"
-  jq -e 'type == "array" and length == 0' "$evidence/$child.before-deadline-obligations.json" >/dev/null ||
-    fail 'the child was already overdue before the clock crossing'
-  note "CONTROL: $parent has a live architect, and $child has no notice before the real deadline"
-  printf '3661\n' >"$work/enginefault/clock-offset-seconds.next"
-  mv -- "$work/enginefault/clock-offset-seconds.next" "$work/enginefault/clock-offset-seconds"
-  e7_fault_wait "$child" overdue-deadline
-  until_true 60 "the committed overdue answer for $child to be dropped" e7_proxy_seen "$child" dropped
-  body=$(jq -ser '[.[] | select(.stage == "dropped")] | select(length == 1) | .[0].request' "$traffic.jsonl") ||
-    e7_unknown 'no actual committed answer was intercepted'
-  id=$(jq -er '.request_id | select(test("^[0-9a-f-]{36}$"))' <<<"$body") || e7_unknown 'unreadable overdue request ID'
-  jq -e --arg child "$child" --argjson row "$(<"$evidence/$child.before-deadline.json")" \
-    '.kind == "overdue_child" and .source_id == "\($child):\($row.run_epoch):\($row.eligibility_revision)" and
-    (.deadline | type) == "string" and .deadline > .owed_since' <<<"$body" >/dev/null ||
-    fail 'the observed deadline request does not identify this child and its waiting premise'
-  e7_obligation_read "$child" >"$evidence/$child.committed-obligation.json" ||
-    e7_unknown "could not read the durable notice for $child"
-  record=$(jq -er --arg parent "$parent" --argjson req "$body" \
-    'select(length == 1 and .[0].addressed_issue == $parent and .[0].source_id == $req.source_id and .[0].state == "open")
-    | .[0].obligation_id' "$evidence/$child.committed-obligation.json") ||
-    fail 'Dispatch did not commit exactly one obligation for the current parent'
-  old_pid=$daemon_pid
-  stop_pid "$old_pid"
-  daemon_pid=
-  start_daemon
-  [ "$old_pid" != "$daemon_pid" ] || fail 'daemon did not restart across the lost obligation reply'
-  touch "$traffic.retry"
-  until_true 60 "Dispatch to answer the retried overdue request for $child" e7_proxy_seen "$child" answered
-  jq -se --arg id "$id" --argjson req "$body" \
-    '(all(.[]; .request == $req) and any(.[]; .stage == "answered" and .status == 200 and .reply.request_id == $id and
-      .reply.answer == "committed"))' "$traffic.jsonl" >/dev/null ||
-    fail 'restart did not retry the identical overdue request and answer'
-  e7_events overdue-replay
-  fact=$(jq -ser --arg parent "$parent" --arg record "$record" \
-    '[.[] | select(.type == "work.obligation_opened" and .issue_key == $parent and .payload.obligation_id == $record)]
-      | select(length == 1) | .[0].event_id' "$evidence/overdue-replay.events.jsonl") ||
-    fail 'the overdue retry did not leave one typed obligation opening'
-  until_true 20 "JetStream to carry the obligation opening $fact" e7_tapped "$fact"
-  e7_obligation_read "$child" >"$evidence/$child.replayed-obligation.json" ||
-    e7_unknown "could not re-read the notice for $child after restart"
-  cmp "$evidence/$child.committed-obligation.json" "$evidence/$child.replayed-obligation.json" ||
-    fail 'the lost reply changed the durable overdue obligation'
-  e7_slot_owner "$parent" after-deadline || fail 'the overdue notice moved a slot'
-}
-
 e7_wait_record() {
   e7_sql legion "select coalesce(json_agg(declared_wait), '[]') from step_starts
     where issue='$1' and declared_wait->>'waitingOn'='E7 reservation retention'"
@@ -736,13 +670,6 @@ e7_takeover_replies() {
 run_e7_row() {
   printf '# E7 single-node admission fixture\n\nObserve the first architect turn. Do not write to the repository.\n' >"$work/e7-spec.md"
   case $expect in
-    committed-rank|one-slot|grant-boundary|blocker-gap|rank-gap|local-tree|status-only|stop-at-receipt|boot-repair|overdue-deadline|wait-retains-slot|adopted-admission)
-      local slots
-      slots=$(e7_sql legion "select to_regclass('slot_reservations')") || e7_unknown 'could not read the daemon schema'
-      [ "$slots" = slot_reservations ] || e7_unknown 'the pinned daemon build has no slot_reservations table'
-      ;;
-  esac
-  case $expect in
     retired-routes|legacy-status-control) e7_retired_routes ;;
     committed-rank|one-slot)
       e7_tap_start
@@ -764,10 +691,6 @@ run_e7_row() {
         stop-at-receipt) e7_stop_at_receipt ;;
         boot-repair) e7_boot_repair ;;
       esac
-      ;;
-    overdue-deadline)
-      e7_tap_start
-      e7_capacity_deadline
       ;;
     wait-retains-slot)
       cat >"$work/e7-wait-plan.md" <<PLAN

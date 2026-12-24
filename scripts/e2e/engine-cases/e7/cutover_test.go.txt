@@ -365,14 +365,6 @@ func (d e7Delivery) bootCutoverRuntime() *e7CutoverRuntime {
 	}
 	t.Cleanup(db.Close)
 	rt.db = db.Pool()
-	var schema bool
-	if err := rt.db.QueryRow(t.Context(), `select to_regclass('slot_reservations') is not null
-		and to_regclass('engine_issues') is not null and to_regclass('engine_watermarks') is not null`).Scan(&schema); err != nil {
-		t.Fatal(err)
-	}
-	if !schema {
-		t.Skip("UNKNOWN: full cutover needs the integrated daemon's slot_reservations, engine_issues and engine_watermarks")
-	}
 	o := fakeRuntime(rt, &built{})
 	o.clock, o.controllerTicks = rt.clock, make(chan time.Time)
 	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, d.github.url

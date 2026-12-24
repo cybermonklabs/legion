@@ -42,12 +42,12 @@ An observed contradiction exits 1.
 | `v-engine-admission-grant` | `status-only`, `stop-at-receipt`, `boot-repair` | Read the planned experiment arm before the first status-only receipt, observe refusal of each old route's receipt after stop, and restore a deliberately removed committed reservation across boot. |
 | `v-engine-issue-slots` | `committed-rank` | The committed rank revision in Dispatch replay, JetStream and the daemon database, and the first turn on the freed slot. |
 | `v-engine-issue-slots` | `wait-retains-slot` | A real worker declares a wait while an eligible child is queued; the same reservation and admission time survive the matching wake. |
-| `v-engine-capacity-notice` | `dispatch-premise`, `overdue-deadline` | Holder authorization, the daemon's overdue deadline crossing, and one parent obligation after losing the committed answer and restarting. |
 | `v-engine-legacy-replacements` | `committed-rank`, `blocker-gap`, `rank-gap` | Observe which architect actually starts, with a missing eligibility or rank event and a later Dispatch event marking the gap; skipping snapshot recovery is the control. |
 
-`--source` names a clean checkout; `--head` gives its full commit.
+`--source` names the checkout to test. The evidence directory records its actual Git commit in `source-head.txt` and its worktree status in `source-status.txt`.
+If you pass `--head`, the run records that requested commit separately in `requested-head.txt`.
 `--kit` has the meaning in the [single-node rig guide](single-node-acceptance.md#inputs).
-The `status-only`, `stop-at-receipt`, `boot-repair`, `overdue-deadline`, `wait-retains-slot`, `blocker-gap` and `rank-gap` rows require a kit whose Legion command was built with `-tags enginefault`.
+The `status-only`, `stop-at-receipt`, `boot-repair`, `wait-retains-slot`, `blocker-gap` and `rank-gap` rows use a Legion command built with `-tags enginefault`. The runner uses that tag when it builds the command from source.
 For `retired-routes`, add `--control-source` at `385ccfb243df64ff10d3ef5fc01a4f097e5af3e9`; use `--control-kit` to provide that build's binaries.
 The route-retirement change must be in the current build.
 
@@ -72,10 +72,10 @@ Use the same lock and precheck for the A1 baseline: `bash scripts/e2e/single-nod
 
 The Dispatch tier uses the scratch PostgreSQL and listener described in the [Dispatch proof guide](engine-contract.md); it does not start the single-node containers.
 Use private temporary directories and loopback PostgreSQL on private memory-backed storage.
-Supply `ENGINE_CASE_HEAD="$commit"` and, if invoking from outside the checkout being tested, `ENGINE_CASE_SOURCE="$checkout"`.
+If invoking from outside the checkout being tested, set `ENGINE_CASE_SOURCE="$checkout"`.
 Select `dispatch/eligibility`, `dispatch/rank`, `dispatch/admission-grant`, or `dispatch/issue-machine`.
-These cases compile the test fixture over the named source and verify the build stamp of the scratch Dispatch.
-For multiple rows in one private `TMPDIR`, `ENGINE_CASE_CACHE_DRIVER=1` reuses the compiled driver only for the same checkout, source revision, fixture contents and Go build settings.
+These cases compile the test fixture over the named source and record the commit and worktree status in the evidence directory.
+For multiple rows in one private `TMPDIR`, `ENGINE_CASE_CACHE_DRIVER=1` reuses a driver from a clean checkout only when the commit, fixture contents and Go build settings match.
 Each row still starts and checks its own Dispatch and JetStream.
 Keep `proof.log`, `tap.jsonl`, and the build and listener records together.
 

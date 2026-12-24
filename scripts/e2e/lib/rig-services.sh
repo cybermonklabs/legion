@@ -82,9 +82,6 @@ admission_cap: ${rig_admission_cap:-1}
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
 EOF
-  if [ -n "${rig_child_wait_limit:-}" ]; then
-    printf 'admission:\n  child_wait_limit: %s\n' "$rig_child_wait_limit"
-  fi
 }
 
 scratch_pane_env() {

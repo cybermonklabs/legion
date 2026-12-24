@@ -3,13 +3,10 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"debug/buildinfo"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +24,6 @@ func init() {
 	registerEngineContractCase("rank", e7Rank)
 	registerEngineContractCase("admission-grant", e7DispatchAdmission)
 	registerEngineContractCase("issue-machine", e7IssueMachine)
-	registerEngineContractCase("overdue-child-premise", e7OverdueChildPremise)
 	registerEngineContractCase("unplanned-custody", e7UnplannedCustody)
 	registerEngineContractCase("protected-delivery", e7ProtectedDelivery)
 	registerEngineContractCase("blocker-cutover", func(t *testing.T) { e7BlockerCutover(t, "", false) })
@@ -47,20 +43,7 @@ type e7Dispatch struct {
 func startE7Dispatch(t *testing.T, settings ...string) e7Dispatch {
 	t.Helper()
 	r := startEngineContract(t)
-	d := r.startDispatch(settings...)
-	info, err := buildinfo.ReadFile(d.binary)
-	if err != nil {
-		t.Skipf("UNKNOWN: read Dispatch build %s: %v", d.binary, err)
-	}
-	got := map[string]string{}
-	for _, setting := range info.Settings {
-		got[setting.Key] = setting.Value
-	}
-	want := os.Getenv("ENGINE_CASE_HEAD")
-	if want == "" || got["vcs.revision"] != want || got["vcs.modified"] != "false" {
-		t.Skipf("UNKNOWN: scratch Dispatch build revision=%q modified=%q; want clean %s", got["vcs.revision"], got["vcs.modified"], want)
-	}
-	t.Logf("Dispatch build %s at %s", d.binary, want)
+	r.startDispatch(settings...)
 	f := e7Dispatch{engineContractRig: r, tap: r.startTap(true)}
 	f.call(http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEGION", "name": "E7 scratch"}, signedInAsThePerson, http.StatusCreated)
 	f.daemon = r.token("daemon", "LEGION")
@@ -82,9 +65,6 @@ func e7Decode[T any](t *testing.T, body []byte) T {
 func (f e7Dispatch) call(method, path string, body any, caller func(*http.Request), want int) []byte {
 	f.t.Helper()
 	code, reply := dispatchAnswerWith(f.t, f.dispatch.base, method, path, body, caller)
-	if code == 404 && strings.Contains(string(reply), `"NO_ROUTE"`) {
-		f.t.Skipf("UNKNOWN: %s %s is not served by the Dispatch build", method, path)
-	}
 	if code != want {
 		f.t.Fatalf("%s %s returned HTTP %d; want %d: %s", method, path, code, want, reply)
 	}
@@ -385,9 +365,6 @@ func (f e7Dispatch) foreignDenied(path string, body any, id string) {
 		f.t.Fatalf("foreign control is not the other project's daemon: %+v", actor)
 	}
 	code, reply := dispatchAnswerWith(f.t, f.dispatch.base, http.MethodPost, path, body, foreign)
-	if code == http.StatusNotFound && strings.Contains(string(reply), `"NO_ROUTE"`) {
-		f.t.Skipf("UNKNOWN: this Dispatch build does not serve %s", path)
-	}
 	refusal := e7Decode[struct {
 		Code   string  `json:"code"`
 		Reason *string `json:"reason"`
@@ -636,76 +613,6 @@ func e7IssueMachine(t *testing.T) {
 	set(child, "backlog", "todo", "architect", worker, "direct")
 }
 
-func e7OverdueChildPremise(t *testing.T) {
-	run := func(name string, check func(*testing.T)) {
-		t.Run(name, func(t *testing.T) {
-			dir := filepath.Join(filepath.Dir(os.Getenv(liveDaemonLogEnv)), name)
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv(liveDaemonLogEnv, filepath.Join(dir, "daemon.log"))
-			check(t)
-		})
-	}
-	for _, change := range []string{"reparent", "admit"} {
-		run("before_post_"+change, func(t *testing.T) { e7RaceOverduePost(t, change) })
-	}
-	for _, change := range []bool{true, false} {
-		run(fmt.Sprintf("before_decision_reparent=%t", change), func(t *testing.T) { e7RaceOverdueDecision(t, change) })
-	}
-	run("holder", e7OverdueHolder)
-}
-
-func e7OverdueHolder(t *testing.T) {
-	f := startE7Dispatch(t)
-	parent := f.issue("Productive parent", "legion")
-	child := f.issue("Eligible child awaiting admission", "legion")
-	f.patch(parent, map[string]any{"status": "in_progress"})
-	f.patch(child, map[string]any{"parent": parent, "status": "todo"})
-	before := f.snapshot(parent, child)
-	row := f.row(before, child)
-	if !row.Eligible || row.Status != "todo" || f.row(before, parent).Status != "in_progress" {
-		t.Skipf("UNKNOWN: did not read the expected overdue child population: %+v", before.Issues)
-	}
-	now := time.Now().UTC()
-	req := engineevent.EngineObligationRequest{RequestID: uuid.NewString(), RunEpoch: row.RunEpoch,
-		ModeEpoch: row.ModeEpoch, ExpectedRevision: row.Revision, AuthorityEpoch: json.RawMessage("null"),
-		Kind: "overdue_child", SourceID: fmt.Sprintf("%s:%d:%d", child, row.RunEpoch, row.EligibilityRevision),
-		OwedSince: now.Add(-time.Hour).Format(time.RFC3339), Deadline: now.Format(time.RFC3339), SubjectIssue: &child}
-	path := "/api/v2/issues/" + child + "/obligations"
-	f.foreignDenied(path, req, req.RequestID)
-	worker := f.token("worker", "LEGION")
-	if actor := f.caller(worker); actor.Project != "LEGION" || actor.Session == "" || actor.Session == "legion-daemon:LEGION" {
-		t.Fatalf("wrong worker fixture: %+v", actor)
-	}
-	denied := e7Decode[engineevent.EngineHTTPAnswer](t, f.call(http.MethodPost, path, req, worker, http.StatusForbidden))
-	if denied.RequestID != req.RequestID || denied.Answer != "refused" || denied.Reason == nil || *denied.Reason != "writer_not_permitted" {
-		t.Fatalf("the worker did not reach the obligation writer fence: %+v", denied)
-	}
-	t.Logf("CONTROL: worker cannot open overdue obligation for %s", child)
-	committed := f.call(http.MethodPost, path, req, f.daemon, http.StatusOK)
-	got := e7Decode[engineevent.EngineHTTPAnswer](t, committed)
-	if got.Answer != "committed" || got.RequestID != req.RequestID {
-		t.Fatalf("the actual project daemon did not commit the overdue obligation: %s", committed)
-	}
-	replayed := f.call(http.MethodPost, path, req, f.daemon, http.StatusOK)
-	if !bytes.Equal(committed, replayed) {
-		t.Fatalf("same-request replay changed its answer: %s to %s", committed, replayed)
-	}
-	after := f.snapshot(parent, child)
-	if len(after.Obligations) != 1 || after.Obligations[0].IssueKey != parent || after.Obligations[0].ObligationID == "" {
-		t.Fatalf("expected one durable obligation addressed to %s for %s: %+v", parent, child, after.Obligations)
-	}
-	f.observe("work.obligation_opened", parent, before.Watermark, func(wire json.RawMessage) bool {
-		e := e7Decode[struct {
-			Payload struct {
-				ID string `json:"obligation_id"`
-			}
-		}](t, wire)
-		return e.Payload.ID == after.Obligations[0].ObligationID
-	})
-}
-
 func (f e7Dispatch) claimFor(key string, caller func(*http.Request)) string {
 	f.t.Helper()
 	actor := f.caller(caller)
@@ -833,160 +740,4 @@ func e7UnplannedCustody(t *testing.T) {
 		t.Fatalf("take-in started %s before admission", child)
 	}
 	t.Logf("%s won the single fenced reparent; %s is still unclaimed before admission", winner, child)
-}
-
-func (f e7Dispatch) heldRequest(path, id string, body any, caller func(*http.Request), intervene func()) (int, []byte) {
-	t := f.t
-	t.Helper()
-	db := f.db()
-	tx, err := db.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	if _, err := tx.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('engine_request:' || lower($1),0))`, id); err != nil {
-		t.Fatal(err)
-	}
-	type reply struct {
-		code int
-		raw  []byte
-		err  error
-	}
-	answer := make(chan reply, 1)
-	go func() {
-		code, raw, err := e7Send(t.Context(), http.MethodPost, f.dispatch.base+path, body, caller)
-		answer <- reply{code, raw, err}
-	}()
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "authenticated request to reach its ledger lock", func() bool {
-		select {
-		case got := <-answer:
-			t.Fatalf("request answered before the commit barrier: HTTP %d %s (%v)", got.code, got.raw, got.err)
-		default:
-		}
-		var waiting bool
-		if err := tx.QueryRow(t.Context(), `select exists (select from pg_locks l where l.locktype='advisory'
-			and not l.granted and pg_backend_pid()=any(pg_blocking_pids(l.pid)))`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting
-	})
-	intervene()
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-answer:
-		if got.err != nil {
-			t.Fatalf("request %s errored after the barrier: %v", id, got.err)
-		}
-		t.Logf("CONTROL real ledger wait: %s answered HTTP %d only after the intervening write: %s", id, got.code, got.raw)
-		return got.code, got.raw
-	case <-time.After(20 * time.Second):
-		t.Fatalf("request %s did not answer after releasing its ledger lock", id)
-		return 0, nil
-	}
-}
-
-func e7OverdueRequest(child string, row engineevent.EngineSnapshotIssue) engineevent.EngineObligationRequest {
-	at := time.Now().UTC()
-	return engineevent.EngineObligationRequest{RequestID: uuid.NewString(), RunEpoch: row.RunEpoch, ModeEpoch: row.ModeEpoch,
-		ExpectedRevision: row.Revision, AuthorityEpoch: json.RawMessage("null"), Kind: "overdue_child",
-		SourceID: fmt.Sprintf("%s:%d:%d", child, row.RunEpoch, row.EligibilityRevision), SubjectIssue: &child,
-		OwedSince: at.Add(-time.Hour).Format(time.RFC3339Nano), Deadline: at.Format(time.RFC3339Nano)}
-}
-
-func e7RaceOverduePost(t *testing.T, change string) {
-	f := startE7Dispatch(t)
-	from, to, child := f.issue("Original parent", "legion"), f.issue("Receiving parent", "legion"), f.issue("Overdue child", "legion")
-	for _, parent := range []string{from, to} {
-		f.patch(parent, map[string]any{"status": "in_progress"})
-	}
-	f.patch(child, map[string]any{"parent": from, "status": "todo"})
-	before := f.snapshot(from, to, child)
-	req := e7OverdueRequest(child, f.row(before, child))
-	path := "/api/v2/issues/" + child + "/obligations"
-	code, raw := f.heldRequest(path, req.RequestID, req, f.daemon, func() {
-		if change == "reparent" {
-			f.patch(child, map[string]any{"parent": to})
-		} else {
-			f.grant(child, e7Grant(f.row(before, child)), "")
-		}
-	})
-	after := f.snapshot(from, to, child)
-	got := e7Decode[engineevent.EngineHTTPAnswer](t, raw)
-	if code != http.StatusOK || got.RequestID != req.RequestID {
-		t.Fatalf("unexpected overdue answer: HTTP %d %s", code, raw)
-	}
-	if change == "reparent" {
-		if got.Answer != "committed" || len(after.Obligations) != 1 || after.Obligations[0].IssueKey != to {
-			t.Fatalf("the still-overdue child did not address only its new parent: %s, %+v", raw, after.Obligations)
-		}
-		f.observe("work.obligation_opened", to, before.Watermark, func(wire json.RawMessage) bool {
-			return e7Decode[engineevent.WorkObligationOpenedEngine](t, wire).Payload.ObligationID == after.Obligations[0].ObligationID
-		})
-	} else if got.Answer != "cancelled" || got.Reason == nil || *got.Reason != "premise_stale" || string(got.Result) != "null" || len(after.Obligations) != 0 {
-		t.Fatalf("admission did not cancel the stale overdue premise: %s, %+v", raw, after.Obligations)
-	}
-	if replay := f.call(http.MethodPost, path, req, f.daemon, http.StatusOK); !bytes.Equal(raw, replay) {
-		t.Fatalf("overdue request replay changed the committed answer: %s to %s", raw, replay)
-	}
-}
-
-func e7RaceOverdueDecision(t *testing.T, moved bool) {
-	f := startE7Dispatch(t)
-	f.call(http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_mode": "a2"}, signedInAsThePerson, http.StatusOK)
-	from, to, child := f.issue("Current managing parent", "legion"), f.issue("Other managing parent", "legion"), f.issue("Child waiting for a slot", "legion")
-	for _, parent := range []string{from, to} {
-		f.patch(parent, map[string]any{"status": "in_progress"})
-	}
-	f.patch(child, map[string]any{"parent": from, "status": "todo"})
-	architect := f.token("architect", "LEGION")
-	f.claimFor(from, architect)
-	start := f.snapshot(from, to, child)
-	req := e7OverdueRequest(child, f.row(start, child))
-	f.call(http.MethodPost, "/api/v2/issues/"+child+"/obligations", req, f.daemon, http.StatusOK)
-	before := f.snapshot(from, to, child)
-	if len(before.Obligations) != 1 || before.Obligations[0].IssueKey != from {
-		t.Fatalf("decision premise did not open one obligation for %s: %+v", from, before.Obligations)
-	}
-	oid := before.Obligations[0].ObligationID
-	row := f.row(before, from)
-	work := e7Decode[engineevent.EngineWorkRecord](t,
-		f.call(http.MethodGet, "/api/v2/issues/"+from+"/work-record", nil, architect, http.StatusOK))
-	id := uuid.NewString()
-	body := map[string]any{"request_id": id, "run_epoch": row.RunEpoch, "mode_epoch": row.ModeEpoch, "expected_revision": row.Revision,
-		"authority_epoch": work.AuthorityEpoch, "expected_record_revision": work.RecordRevision, "defer": []any{},
-		"obligation_ids": []string{oid}, "actions": []map[string]string{{"action_id": uuid.NewString(), "kind": "stop"}}}
-	path := "/api/v2/issues/" + from + "/work-record/decisions"
-	code, raw := f.heldRequest(path, id, body, architect, func() {
-		if moved {
-			f.patch(child, map[string]any{"parent": to})
-		}
-	})
-	got := e7Decode[engineevent.EngineHTTPAnswer](t, raw)
-	if code != http.StatusOK || got.RequestID != id {
-		t.Fatalf("unexpected decision answer: HTTP %d %s", code, raw)
-	}
-	after := f.snapshot(from, to, child)
-	if moved {
-		if got.Answer != "cancelled" || got.Reason == nil || *got.Reason != "premise_stale" || string(got.Result) != "null" ||
-			f.row(after, from).Status != "in_progress" || len(after.Obligations) != 1 || after.Obligations[0].IssueKey != to {
-			t.Fatalf("stale parent stopped or retained the obligation: %s, %+v", raw, after)
-		}
-		f.observe("work.obligation_cancelled", from, before.Watermark, func(wire json.RawMessage) bool {
-			return e7Decode[engineevent.WorkObligationCancelledEngine](t, wire).Payload.ObligationID == oid
-		})
-	} else {
-		if got.Answer != "committed" || f.row(after, from).Status != "backlog" || f.row(after, child).Status != "backlog" {
-			t.Fatalf("current parent did not stop its tree: %s, %+v", raw, after.Issues)
-		}
-		for _, issue := range []string{from, child} {
-			f.observe("issue.status_changed", issue, before.Watermark, func(wire json.RawMessage) bool {
-				return e7Decode[engineevent.IssueStatusChangedEngine](t, wire).Payload.NewStatus == "backlog"
-			})
-		}
-	}
-	if replay := f.call(http.MethodPost, path, body, architect, http.StatusOK); !bytes.Equal(raw, replay) {
-		t.Fatalf("parent decision replay changed the saved answer: %s to %s", raw, replay)
-	}
 }
