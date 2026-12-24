@@ -375,9 +375,6 @@ func TestADeliveryHistoryReadWritesItsCalls(t *testing.T) {
 		pool, ctx := deliveryTestPool(t)
 		seedDeliverySettings(t, ctx, pool)
 		fake := newFakeGitHub(t)
-		fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-			mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-		})
 		noRuns(t, fake)
 		h := longHistory("acme/widgets", 6152, "")
 		h.merged = true

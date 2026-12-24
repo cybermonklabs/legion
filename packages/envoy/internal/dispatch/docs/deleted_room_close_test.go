@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,7 +161,7 @@ func TestALateCloseForADeleteLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 				}
 				var after *gws.Conn
 				if !held {
-					after = admitSocket(t, server.URL, artifactID, "the browser that opens the restored document")
+					after = admitSocketAt(t, currentPageURL(t, database, server.URL, artifactID), "the browser that opens the restored document")
 				}
 				live := service.srv.GetDoc(artifactID)
 				if live == nil {
@@ -253,7 +252,7 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 		}
 		return waiting, waiting > 0
 	})
-	refused, response, err := documentDialer(t).Dial(socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"alice"}})
+	refused, response, err := documentDialer(t).Dial(countedSocketURL(server.URL, artifactID, "1"), http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err == nil {
 		_ = refused.Close()
 		t.Fatalf("a browser was admitted to %s while the close for its delete ran: the mark no longer stood", artifactID)
@@ -273,14 +272,14 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 		t.Fatalf("the room of %s is resident after the close for its delete returned", artifactID)
 	}
 	awaitServerClose(t, connection, "the browser of the deleted document's room")
-	requireRoomServes(t, admitSocket(t, server.URL, artifactID, "the browser that opens the restored document"), artifactID,
+	requireRoomServes(t, admitSocketAt(t, currentPageURL(t, database, server.URL, artifactID), "the browser that opens the restored document"), artifactID,
 		"the browser that opened the restored document")
 }
 
 type stateRefusal struct {
 	name         string
 	refuse, lift func(t *testing.T, database *store.Store, artifactID string)
-	started      func(*roomInstance) *atomic.Bool
+	closeKind    uint32
 }
 
 var (
@@ -295,7 +294,7 @@ var (
 				t.Fatal(err)
 			}
 		},
-		started: func(instance *roomInstance) *atomic.Bool { return &instance.deleteCloseStarted },
+		closeKind: appendCloseDelete,
 	}
 	closedIssueRefusal = stateRefusal{
 		name: "a closed issue, reopened",
@@ -305,7 +304,7 @@ var (
 		lift: func(t *testing.T, database *store.Store, _ string) {
 			writeIssueClosed(t, database, "DOC-1", false)
 		},
-		started: func(instance *roomInstance) *atomic.Bool { return &instance.issueCloseStarted },
+		closeKind: appendCloseIssue,
 	}
 )
 
@@ -343,7 +342,7 @@ func parkRefusal(t *testing.T, refusal stateRefusal) parkedRefusal {
 	refusal.refuse(t, database, artifactID)
 	typeOver(t, alice, "before", refusedKeystrokeText)
 	awaitRefusedAppendCloseParked(t, parked)
-	if !refusal.started(refused).Load() {
+	if refused.refusedAppendClose.Load() != refusal.closeKind {
 		t.Fatalf("the close that parked is not the refusal's of %s: the instance alice typed into took no mark of it", refusal.name)
 	}
 	return parkedRefusal{refusal: refusal, database: database, service: service, serverURL: server.URL,
@@ -373,7 +372,7 @@ func TestTheCloseOfARefusedAppendTakesItsRoomWhenTheRestoreCommitsFirst(t *testi
 		t.Fatalf("the room of %s still holds the instance whose append was refused for the delete, after the restore committed: it serves an edit its stored history does not hold", artifactID)
 	}
 	requireEnds(t, refusal.alice, "the close of the refused append left alice's browser on the room that took the edit the store refused")
-	connectWithScope(t, refusal.serverURL, artifactID, "bob", "read-write", "before\n")
+	connectCurrentPage(t, refusal.database, refusal.serverURL, artifactID, "bob", "read-write", "before\n")
 	if service.instanceOf(service.srv.GetDoc(artifactID)) == refusal.refused {
 		t.Fatalf("bob's browser joined the room of %s whose append was refused, rather than a room loaded from the store", artifactID)
 	}
@@ -386,7 +385,7 @@ func TestTheCloseOfARefusedAppendLeavesTheRoomLoadedAfterTheRestoreOpen(t *testi
 	service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	requireEnds(t, refusal.alice, "the delete's announcement left alice's browser on the deleted document's room")
 	refusal.lift(t)
-	bob := connectWithScope(t, refusal.serverURL, artifactID, "bob", "read-write", "before\n")
+	bob := connectCurrentPage(t, refusal.database, refusal.serverURL, artifactID, "bob", "read-write", "before\n")
 	reloaded := service.instanceOf(service.srv.GetDoc(artifactID))
 	if reloaded == nil || reloaded == refusal.refused {
 		t.Fatalf("the room of %s bob loaded holds the instance whose append was refused, so nothing here is tested", artifactID)
@@ -466,14 +465,14 @@ func (r outlivedRoom) requireNothingStored(t *testing.T) {
 	if strings.Contains(stored, refusedKeystrokeText) {
 		t.Fatalf("the store renders %q, which holds the keystroke alice typed into a room that was open when the document was deleted", stored)
 	}
-	if !r.instance.deleteCloseStarted.Load() {
+	if r.instance.refusedAppendClose.Load() != appendCloseDelete {
 		t.Fatalf("the room instance that outlived the delete took no mark of the delete's refusal, so it started no close")
 	}
 	if r.service.instanceOf(r.service.srv.GetDoc(r.artifactID)) == r.instance {
 		t.Fatalf("the room of %s still holds the instance that was open when the document was deleted: it serves an edit its stored history does not hold", r.artifactID)
 	}
 	requireEnds(t, r.alice, "the close of the room that outlived the delete left alice's browser on the room that took her keystroke")
-	connectWithScope(t, r.serverURL, r.artifactID, "bob", "read-write", stored)
+	connectCurrentPage(t, r.database, r.serverURL, r.artifactID, "bob", "read-write", stored)
 }
 
 func TestARoomOpenAcrossADeleteStoresNothingAfterTheRestoreCommits(t *testing.T) {

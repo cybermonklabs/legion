@@ -598,8 +598,8 @@ func TestACompletionOfTextOlderThanTheHeadRowDoesNotMoveItBack(t *testing.T) {
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
 	m.refresh(number)
 	before := m.moves()
-	if err := NewAttributor().completePullRequest(m.ctx, clock.Real(), silentLog, m.pool, client, "acme", "gadgets", "acme/gadgets", number,
-		fetched, pull.commits); err != nil {
+	if _, err := NewAttributor().completePullRequest(m.ctx, clock.Real(), silentLog, m.pool, client, "acme", "gadgets", "acme/gadgets", number,
+		fetched, pull.commits, nil); err != nil {
 		t.Fatalf("complete #%d with the text fetched before the edit: %v", number, err)
 	}
 	m.credited(number, "the completion", m.issues.own)

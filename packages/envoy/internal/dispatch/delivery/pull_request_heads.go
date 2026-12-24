@@ -493,7 +493,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
-	if applied && head.AttributionComplete {
+	if head.Reopened && head.EventAt != nil {
+		if _, err := tx.Exec(ctx, `
+			delete from delivery_pull_requests
+			where lower(repo) = lower($1) and number = $2
+				and coalesce(merge_event_at, merged_at) < $3
+		`, head.Repo, head.Number, head.EventAt); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	} else if applied && head.AttributionComplete {
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -553,7 +561,10 @@ const endHeadLifetime = `
 				else h.closed_at end,
 			opened_at = case when $4::boolean
 				then greatest(coalesce(h.opened_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
-				else h.opened_at end
+				else h.opened_at end,
+			reopen_event_at = case when $4::boolean
+				then greatest(h.reopen_event_at, $5::timestamptz)
+				else h.reopen_event_at end
 		where h.repo = $1 and h.number = $2
 		returning greatest(h.closed_at, h.opened_at) as cutoff
 	)
@@ -3436,15 +3447,16 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 	return false
 }
 
-// recordPullRequestHead's history read runs under a deadline of its own inside the handler's
-// (intakeTuning.historyTimeout), so the head write keeps its time.
-func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+// recordPullRequestHead's history read runs under the writer's historyBound, where it sets one:
+// the intake's is a deadline of its own inside the handler's (intakeTuning.historyTimeout), so the
+// head write keeps its time.
+func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return nil, err
 	}
-	if written, err := effectClaimed(ctx, in.pool, effectPullRequestHead); err != nil {
+	if written, err := effectClaimed(ctx, w.pool, effectPullRequestHead); err != nil {
 		return nil, markHeadNotStored(fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err))
 	} else if written {
 		return nil, nil
@@ -3459,14 +3471,16 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		attributed.complete = headRepo != "" && !headInOwnRepository(repoFull, headRepo)
 		attributed.incompleteErr = errEnvelopeBodyCut
 	} else {
-		attributed, err = in.attributor.attributeHead(ctx, in.clock, in.tuning.log, in.pool, in.github,
-			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
-			in.headCommits.commitReads(repoFull, number, payload), facts, headRepo, facts.Repo, number,
-			historyOptions{head: payload["head_sha"], fills: true, logger: in.tuning.log, bound: func(ctx context.Context) (context.Context, context.CancelFunc) {
-				return in.clock.WithTimeout(ctx, in.tuning.historyTimeout())
-			}})
+		var commitReads *CommitMessageReads
+		if w.headCommits != nil {
+			commitReads = w.headCommits.commitReads(repoFull, number, payload)
+		}
+		history := historyOptions{head: payload["head_sha"], fills: true, logger: w.log, bound: w.historyBound}
+		attributed, err = w.attributor.attributeHead(ctx, w.clock, w.log, w.pool, w.github,
+			func() (string, error) { return w.github.RepositoryToken(ctx, owner, repo) },
+			commitReads, facts, headRepo, facts.Repo, number, history)
 		if limited, ok := githubapp.AsRateLimit(err); ok {
-			in.tuning.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
+			w.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
 				"repo", repoFull, "number", number, "error", limited)
 			attributed, err = headAttributionResult{source: string(sourceNone), commitReadRefused: true, incompleteErr: err}, nil
 		}
@@ -3474,16 +3488,16 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 			return nil, markHeadNotStored(err)
 		}
 		if attributed.commitReadRefused {
-			stand := &headStandIn{attributor: in.attributor, facts: facts, headRepo: headRepo, repo: repoFull}
-			if err := stand.judge(ctx, in.pool, HeadAnswers{}, number, payload["base_ref"], payload["head_sha"]); err != nil {
+			stand := &headStandIn{attributor: w.attributor, facts: facts, headRepo: headRepo, repo: repoFull}
+			if err := stand.judge(ctx, w.pool, HeadAnswers{}, number, payload["base_ref"], payload["head_sha"]); err != nil {
 				return nil, markHeadNotStored(err)
 			}
 			if stand.keys != nil {
 				attributed, facts.historyKeys = stand.judged, stand.keys
 			}
 		}
-		if attributed.messages != nil && payload["head_sha"] != "" {
-			in.headCommits.keep(repoFull, number, payload["head_sha"], payload["base_ref"], attributed.messages)
+		if w.headCommits != nil && attributed.messages != nil && payload["head_sha"] != "" {
+			w.headCommits.keep(repoFull, number, payload["head_sha"], payload["base_ref"], attributed.messages)
 		}
 	}
 	state, stated := envelopeHeadState(payload)
@@ -3495,11 +3509,11 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	var check *headAttributionCheck
 	if attributed.complete {
 		facts.CommitMessages = attributed.messages
-		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
+		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo}
 	}
 	before, reopened := envelopeHeadMove(payload)
 	var claim string
-	claimRead := state == "open" && payload["body_truncated"] != "true" && headRepo != "" && in.attributor.readsMergeBotClaims(repoFull)
+	claimRead := state == "open" && payload["body_truncated"] != "true" && headRepo != "" && w.attributor.readsMergeBotClaims(repoFull)
 	if claimRead {
 		claim = dispatchClaimKey(facts.Body)
 	}
@@ -3508,14 +3522,14 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
-		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
+		EventAt: envelopeEventTime(payload["updated_at"], receivedAt(ctx)), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		incomplete: attributed.incompleteRead(ReadIDOf(ctx), time.Now()),
 	}
 	head.historyKeys, head.historyDecided = attributed.history()
-	written, err := upsertPullRequestHead(ctx, in.pool, in.events, head)
+	written, err := upsertPullRequestHead(ctx, w.pool, w.events, head)
 	if err != nil {
 		return attributed.messages, err
 	}
@@ -3524,7 +3538,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// The stamp names the read only where the write applied and ctx named the delivery.
 	cutOrHeadless := errors.Is(attributed.incompleteErr, errEnvelopeBodyCut) || errors.Is(attributed.incompleteErr, errNoHeadRepository)
 	if written.applied && head.incomplete.By != "" && cutOrHeadless {
-		logHeadStamp(ctx, in.tuning.log, repoFull, number, attributed.incompleteErr)
+		logHeadStamp(ctx, w.log, repoFull, number, attributed.incompleteErr)
 	}
 	return attributed.messages, nil
 }
@@ -3538,4 +3552,30 @@ func envelopeTime(value string) *time.Time {
 		return nil
 	}
 	return &at
+}
+
+const envelopeClockLead = 5 * time.Minute
+
+func envelopeEventTime(value string, received time.Time) *time.Time {
+	at := envelopeTime(value)
+	if at != nil && at.After(received.Add(envelopeClockLead)) {
+		return &received
+	}
+	return at
+}
+
+type receivedAtKey struct{}
+
+func withReceivedAt(ctx context.Context, at time.Time) context.Context {
+	if at.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, receivedAtKey{}, at)
+}
+
+func receivedAt(ctx context.Context) time.Time {
+	if at, ok := ctx.Value(receivedAtKey{}).(time.Time); ok {
+		return at
+	}
+	return time.Now()
 }

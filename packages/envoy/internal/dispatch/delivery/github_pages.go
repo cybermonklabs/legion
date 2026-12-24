@@ -29,19 +29,12 @@ func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Clie
 	})
 }
 
-func queryGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, query string, variables map[string]any) ([]byte, int, http.Header, error) {
-	return askGitHubGraphQLPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
-		return client.GraphQLTimed(asked, token, query, variables, githubapp.GraphQLBulk)
-	})
-}
-
 func askGitHubGraphQLPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error)) ([]byte, int, http.Header, error) {
 	return askRetryableGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, bool, error) {
 		body, status, header, times, err := ask(asked)
 		return body, status, header, times.Sent, err
 	})
 }
-
 func pageRetry(waits pageClock) githubapp.PageRetry {
 	return func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 		return askGitHubPage(ctx, waits, ask)

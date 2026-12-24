@@ -422,8 +422,6 @@ export const ConversationTab = memo(function ConversationTab({
     resetKey: `${issueKey} ${newestId ?? ""} ${headSeq}`,
     shouldDwell: () => headSeq > Math.max(lastReadSeq, read?.seq ?? 0),
   });
-  // The mark's answer goes over any read of the state still out, which was asked before it and
-  // would put back the conversation's unread mark (`replaceQueryData`).
   useSendMarkOnce({
     mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
     onSuccess: (next, mark) =>

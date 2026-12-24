@@ -339,9 +339,6 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 
 	var fetches160, commits160, firstCommit160, fetches162 atomic.Int32
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	fake.handle("GET /repos/acme/widgets/pulls/160", func(w http.ResponseWriter, r *http.Request) {
 		fetches160.Add(1)
 		mustEncode(t, w, map[string]any{
@@ -417,9 +414,6 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 			var commitsFailing atomic.Bool
 			commitsFailing.Store(true)
 			fake := newFakeGitHub(t)
-			fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-				mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-			})
 			if row.long {
 				// The issue is named in a commit older than the newest 250, which only the whole
 				// history holds.
@@ -511,9 +505,6 @@ func TestCompletingALongPullRequestStoresEverySession(t *testing.T) {
 		return "step " + strconv.Itoa(i) + "\n\nOmp-Session: " + session(i)
 	})
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	calls := serveHistory(t, fake, &servedHistory{repo: "acme/widgets", number: 190, merged: true, base: strings.Repeat("0", 40),
 		title: "feat: a long one", branch: "feature", history: history})
 	noRuns(t, fake)
@@ -605,9 +596,6 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 
 	var pullFetches atomic.Int32
 	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
 	fake.handle("GET /repos/acme/widgets/pulls/", func(w http.ResponseWriter, r *http.Request) {
 		pullFetches.Add(1)
 		w.WriteHeader(http.StatusNotFound)
