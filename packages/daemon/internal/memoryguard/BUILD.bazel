@@ -43,6 +43,7 @@ go_test(
         "wake_linux_test.go",
         "warmup_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":memoryguard"],
     tags = ["x86_64"],

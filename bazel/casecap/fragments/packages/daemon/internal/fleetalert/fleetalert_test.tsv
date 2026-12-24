@@ -1,0 +1,15 @@
+["TestAClosedLineTheStoreKeptIsDeletedAtTheNextClose"]	300
+["TestALineIsOneErrorEntryOfTheDaemonsJSONLog"]	300
+["TestALineIsWrittenOnceUntilItsCaseEnds"]	300
+["TestALineOpenBeforeABootIsNotWrittenAgainAfterIt"]	300
+["TestALoadWhoseReadFailsIsAnErrorAndKeepsNoStore"]	300
+["TestASentenceThatNamesABoundSaysItFromTheBoundsConstant"]	300
+["TestAStoreThatDoesNotAnswerStallsNoOtherLine"]	300
+["TestAnOpenTheStoreRefusedIsKeptAtTheCasesNextOpen"]	300
+["TestCloseEndedDeletesAgainALineWhoseDeleteTheStoreRefused"]	300
+["TestCloseEndedEndsTheLinesWhoseCaseNoLongerHolds"]	300
+["TestClosingACaseThatIsNotOpenChangesNothing"]	300
+["TestEachClaimOfOneCaseHasItsOwnLine"]	300
+["TestTheFixedTextIsTheContractWithTheAlertPolicy"]	300
+["TestTheWriterKnowsEachCaseOfR6"]	300
+["TestWaitReturnsOnlyOnceEveryRecordTheWriterAskedForIsWritten"]	300

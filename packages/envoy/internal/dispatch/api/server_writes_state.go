@@ -27,7 +27,6 @@ type serverWriteState struct {
 	deleteLeavesSettlement                                 bool
 	slowWrites                                             sync.Map
 	slowWritesArming                                       sync.Mutex
-	slowWriteRuns                                          sync.Map
 	conflictHook                                           *writeConflictHook
 	writeAttemptsRetried                                   *metrics.Counter
 	writeConflicts                                         *metrics.Counter
