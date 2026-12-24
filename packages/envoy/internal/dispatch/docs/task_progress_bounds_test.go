@@ -360,7 +360,7 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 		})
 		if parked.ended == nil {
 			var one int
-			parked.ended = tx.QueryRow(ctx, `select 1`).Scan(&one)
+			parked.ended = tx.QueryRow(t.Context(), `select 1`).Scan(&one)
 		}
 		r.mu.Lock()
 		r.parked = parked
