@@ -129,15 +129,48 @@ def only_keys_differ(current, revised, keys):
     return rest[0] == rest[1] and a != b
 
 
-def with_instruction(body, api, text):
-    """Add `text` as a final paragraph of the request's last instruction field."""
+def with_instruction(body, api, text, at='end'):
+    """Add `text` as the last paragraph of the last instruction field, or the first of the first (`at='start'`)."""
     obj = _wire_object(body.decode())
     paths = _text_fields(obj, api, 'instructions')
-    if not paths or not text.strip():
-        raise EditAnchor('a control needs instruction text in the request and a nonempty sentence')
-    parent, key = _get(obj, paths[-1][:-1]), paths[-1][-1]
-    parent[key] = parent[key].rstrip('\n') + '\n\n' + text.strip() + '\n'
+    if not paths or not text.strip() or at not in ('start', 'end'):
+        raise EditAnchor('a control needs instruction text in the request, a nonempty sentence and start or end')
+    path = paths[0] if at == 'start' else paths[-1]
+    parent, key = _get(obj, path[:-1]), path[-1]
+    if at == 'start':
+        parent[key] = text.strip() + '\n\n' + parent[key].lstrip('\n')
+    else:
+        parent[key] = parent[key].rstrip('\n') + '\n\n' + text.strip() + '\n'
     return json.dumps(obj, ensure_ascii=False).encode()
+
+
+def with_reminder(body, text):
+    """Append `text` as a system reminder to the request's last message, which must be the user's turn.
+
+    The reminder is a text block after the message's own content (after any tool results), as Oh My Pi
+    adds its own reminders. Anthropic Messages only.
+    """
+    obj = _wire_object(body.decode())
+    messages = obj.get('messages') or []
+    if not messages or messages[-1].get('role') != 'user' or not text.strip():
+        raise EditAnchor('a reminder needs a last user message and a nonempty sentence')
+    content = messages[-1]['content']
+    blocks = [{'type': 'text', 'text': content}] if isinstance(content, str) else list(content)
+    blocks.append({'type': 'text', 'text': f'<system-reminder>\n{text.strip()}\n</system-reminder>'})
+    messages[-1]['content'] = blocks
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
+def only_last_message_grew(current, revised):
+    """Whether `revised` equals `current` except for blocks appended to the last message."""
+    a, b = _wire_object(current.decode()), _wire_object(revised.decode())
+    if {k: v for k, v in a.items() if k != 'messages'} != {k: v for k, v in b.items() if k != 'messages'}:
+        return False
+    head_a, head_b = a['messages'][:-1], b['messages'][:-1]
+    last_a, last_b = a['messages'][-1], b['messages'][-1]
+    own = [{'type': 'text', 'text': last_a['content']}] if isinstance(last_a['content'], str) else last_a['content']
+    grown = last_b['content'] if isinstance(last_b['content'], list) else []
+    return head_a == head_b and last_a['role'] == last_b['role'] and grown[:len(own)] == own and len(grown) > len(own)
 
 
 def without_spans(body, api, pattern):
@@ -244,8 +277,12 @@ def plan_run(run_dir, cases, edit, samples):
                 raise ValueError(f'{ident}: a given revised body takes no case substitutions')
             arms = {'current': body, 'revised': revised}
             keys = case.get('setting_keys')
-            same = (only_keys_differ(body, revised, keys) if keys
-                    else only_instructions_differ(arms['current'], arms['revised'], api))
+            if case.get('change') == 'last_message':
+                same = only_last_message_grew(body, revised)
+            elif keys:
+                same = only_keys_differ(body, revised, keys)
+            else:
+                same = only_instructions_differ(arms['current'], arms['revised'], api)
             if not same:
                 raise ValueError(f'{ident}: the arms differ outside the declared change')
         else:

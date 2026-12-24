@@ -62,6 +62,19 @@ class ArmsTest(unittest.TestCase):
         self.assertTrue(out['system'][1]['text'].endswith('Line four.\n\nCommit your changes.\n'))
         self.assertTrue(T.only_instructions_differ(body(), json.dumps(out).encode(), 'anthropic-messages'))
 
+    def test_control_can_open_the_first_instruction_block(self):
+        out = json.loads(T.with_instruction(body(), 'anthropic-messages', 'Commit your changes.', at='start'))
+        self.assertEqual(out['system'][0]['text'], 'Commit your changes.\n\nBase.')
+        self.assertEqual(out['system'][1]['text'], RULE)
+
+    def test_reminder_is_appended_to_the_last_user_message_only(self):
+        out = T.with_reminder(body(), 'Commit your changes.')
+        last = json.loads(out)['messages'][-1]['content']
+        self.assertEqual(last[-1], {'type': 'text', 'text': '<system-reminder>\nCommit your changes.\n</system-reminder>'})
+        self.assertEqual(json.loads(out)['system'], json.loads(body())['system'])
+        self.assertTrue(T.only_last_message_grew(body(), out))
+        self.assertFalse(T.only_last_message_grew(body(), T.with_instruction(body(), 'anthropic-messages', 'x')))
+
     def test_removal_takes_every_match_and_refuses_none(self):
         new, count = T.without_spans(body(), 'anthropic-messages', re.compile(r'- Old rule [AB]\.\n'))
         self.assertEqual(count, 2)
