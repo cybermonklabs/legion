@@ -282,6 +282,7 @@ func TestVisibilityRevisionRule(t *testing.T) {
 	t.Run("a nil ServedRevisions reads 0 and is ready", func(t *testing.T) {
 		var served *ServedRevisions
 		served.MarkReady()
+		served.End()
 		served.Served("PUB", 20)
 		if floor := served.Floor("PUB"); floor != 0 {
 			t.Errorf("Floor(PUB) of a nil ServedRevisions = %d, want 0", floor)
@@ -290,6 +291,21 @@ func TestVisibilityRevisionRule(t *testing.T) {
 		cancel()
 		if err := served.Await(ended); err != nil {
 			t.Errorf("Await of a nil ServedRevisions = %v, want nil: it is ready", err)
+		}
+	})
+
+	t.Run("Await answers the first of End and MarkReady", func(t *testing.T) {
+		ended := NewServedRevisions()
+		ended.End()
+		ended.MarkReady()
+		if err := ended.Await(ctx); !errors.Is(err, ErrStartRaiseEnded) {
+			t.Errorf("Await after End and then MarkReady = %v, want ErrStartRaiseEnded: the start raise ended before it was done", err)
+		}
+		ready := NewServedRevisions()
+		ready.MarkReady()
+		ready.End()
+		if err := ready.Await(ctx); err != nil {
+			t.Errorf("Await after MarkReady and then End = %v, want nil: the start raise was done before it ended", err)
 		}
 	})
 

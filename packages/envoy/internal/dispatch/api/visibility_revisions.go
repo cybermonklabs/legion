@@ -25,7 +25,8 @@ type serverVisibilityState struct {
 
 // A new process remembers no served revisions, so it raises every project before answering one.
 // A failed pass must not release the floor: a database restore may have left later keys below
-// revisions an earlier process served.
+// revisions an earlier process served. A raise that ends unfinished, at the server's stop, ends
+// every wait on it, so no answer waiting on it holds up the stop.
 func (s *server) startServedRevisions() {
 	s.revisions = access.NewServedRevisions()
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
@@ -34,6 +35,7 @@ func (s *server) startServedRevisions() {
 	}
 	pool := s.deps.Store.Pool
 	s.detached.Go(func() {
+		defer s.revisions.End()
 		polls := s.pollClock()
 		for {
 			err := access.RaiseEveryVisibilityRevision(s.lifetime, pool, startRaiseLockBound)

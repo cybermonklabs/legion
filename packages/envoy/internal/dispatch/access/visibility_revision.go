@@ -105,36 +105,49 @@ func raiseOne(ctx context.Context, pool *store.Pool, key string, lockBound time.
 	return err
 }
 
+// ErrStartRaiseEnded is ServedRevisions.Await's answer once the start raise ended before it raised
+// every project, as at a process's stop: no answer it held waits for a raise that will not come.
+var ErrStartRaiseEnded = errors.New("the start raise of every project's visibility revision ended before it raised every project")
+
 // ServedRevisions is one process's memory of the highest visibility revision it answered for each
-// project it answered, and whether its start raise is done (MarkReady). An answer below what the
-// process answered before would read as a visibility older than one a reader already holds, which
-// a restore of the database can make the rows hold. A nil *ServedRevisions is ready and reads 0
-// for every project.
+// project it answered, and the outcome of its start raise: done (MarkReady) or ended unfinished
+// (End), whichever comes first. An answer below what the process answered before would read as a
+// visibility older than one a reader already holds, which a restore of the database can make the
+// rows hold. A nil *ServedRevisions is ready and reads 0 for every project.
 type ServedRevisions struct {
-	ready     chan struct{}
-	readyOnce sync.Once
-	mu        sync.Mutex
-	highest   map[string]int64
+	settled    chan struct{}
+	settleOnce sync.Once
+	outcome    error
+	mu         sync.Mutex
+	highest    map[string]int64
 }
 
 func NewServedRevisions() *ServedRevisions {
-	return &ServedRevisions{ready: make(chan struct{}), highest: map[string]int64{}}
+	return &ServedRevisions{settled: make(chan struct{}), highest: map[string]int64{}}
 }
 
-func (s *ServedRevisions) MarkReady() {
+func (s *ServedRevisions) MarkReady() { s.settle(nil) }
+
+func (s *ServedRevisions) End() { s.settle(ErrStartRaiseEnded) }
+
+func (s *ServedRevisions) settle(outcome error) {
 	if s == nil {
 		return
 	}
-	s.readyOnce.Do(func() { close(s.ready) })
+	s.settleOnce.Do(func() {
+		s.outcome = outcome
+		close(s.settled)
+	})
 }
 
+// Await answers once the start raise settled, with its outcome, or ctx's error first.
 func (s *ServedRevisions) Await(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
 	select {
-	case <-s.ready:
-		return nil
+	case <-s.settled:
+		return s.outcome
 	case <-ctx.Done():
 		return ctx.Err()
 	}
