@@ -1,0 +1,5 @@
+kind: Added
+body: 'The broker can use a configured Google service account to mint the access token for one profile. Profiles without an override still use the broker’s default Google credentials.'
+time: 2026-12-24T11:09:29Z
+custom:
+    Issue: google-mint-sources
