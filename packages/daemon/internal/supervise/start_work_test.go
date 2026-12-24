@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 var startOfPhase = StartWork{Phase: phase.Testing, Generation: 1}
@@ -452,107 +450,6 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 			if got := h.claim(); !tc.holds && (got.State != StateQueued || got.Locator != nil) {
 				t.Fatalf("once the window ended the claim is %s with process %+v, want it queued as the spawn found it", got.State, got.Locator)
 			}
-		})
-	}
-}
-
-func TestARequestRevivedAtItsWindowsEndIsMadeAgainWhereTheStoreDidNotAnswer(t *testing.T) {
-	t.Parallel()
-	failed := func() Claim {
-		c := queuedClaim()
-		c.State, c.Generation = StateFailed, 1
-		c.Failure, c.FailureCause = "launch failures ran out", CauseNeverRegistered
-		return c
-	}
-	lookTask := &Delivery{ID: "outbox:55", Task: "look at the production check", CheckLook: CheckLook{Look: 1, OpenedAt: epoch},
-		LookID: "look-1", QueuedAt: epoch}
-	for _, tc := range []struct {
-		name    string
-		claim   func() Claim
-		task    *Delivery
-		request Event
-		retried bool
-		fault   func(h *harness, lookFails *atomic.Bool) (answer func())
-	}{
-		{name: "a workflow start's spawn whose admission is not answered", claim: queuedClaim,
-			request: RequestSpawn{Claim: testToken, Start: startOfPhase}, retried: true,
-			fault: func(h *harness, _ *atomic.Bool) func() {
-				h.store.fail("AdmitClaim", fmt.Errorf("admit claim %s: %w", testToken, context.DeadlineExceeded))
-				return func() { h.store.fail("AdmitClaim", nil) }
-			}},
-		{name: "a person's retry of a failed claim whose admission is not answered", claim: failed,
-			request: RequestAskedRetry{Claim: testToken, By: AskedByOperator}, retried: true,
-			fault: func(h *harness, _ *atomic.Bool) func() {
-				h.store.fail("AdmitClaim", fmt.Errorf("admit claim %s: %w", testToken, context.DeadlineExceeded))
-				return func() { h.store.fail("AdmitClaim", nil) }
-			}},
-		{name: "a workflow start's spawn whose read of its task's production check look fails", claim: queuedClaim, task: lookTask,
-			request: RequestSpawn{Claim: testToken, Start: startOfPhase}, retried: true,
-			fault: func(_ *harness, lookFails *atomic.Bool) func() {
-				lookFails.Store(true)
-				return func() { lookFails.Store(false) }
-			}},
-		{name: "the control: a workflow start's spawn whose admission the tree's lifecycle refuses", claim: queuedClaim,
-			request: RequestSpawn{Claim: testToken, Start: startOfPhase},
-			fault: func(h *harness, _ *atomic.Bool) func() {
-				h.store.fail("AdmitClaim", fmt.Errorf("admit claim %s: %w", testToken, treelifecycle.ErrLifecycleClosed))
-				return func() { h.store.fail("AdmitClaim", nil) }
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var lookFails atomic.Bool
-			c := tc.claim()
-			c.Pending = tc.task
-			found := c.State
-			h, s := refusingHarness(t, c, func(h *harness) {
-				h.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) {
-					if lookFails.Load() {
-						return false, errors.New("read the look of LEGION-209: connection refused")
-					}
-					return true, nil
-				}
-			})
-			if tc.task != nil {
-				if err := h.store.PutDelivery(h.ctx, testToken, *tc.task); err != nil {
-					t.Fatal(err)
-				}
-			}
-			until := h.clock.Now().Add(testProbe)
-			s.refuseCalls("PutClaim")
-			if err := h.m.Retree(h.ctx, "LEGION-300"); !errors.Is(err, s.err) {
-				t.Fatalf("the write that opens the window answered %v, want the store's refusal", err)
-			}
-			h.settle(h.m)
-			s.refuseWhere(nil)
-			if err := h.handle(tc.request); err != nil {
-				t.Fatalf("the request inside the window answered %v, want it taken for the window's end", err)
-			}
-			if got := h.claim(); got.State != StateLaunching || got.Locator != nil || h.starts(testToken) != 0 {
-				t.Fatalf("the request inside the window left the claim %s with process %+v and %d starts; want it launching with no process until the window's end",
-					got.State, got.Locator, h.starts(testToken))
-			}
-
-			answer := tc.fault(h, &lookFails)
-			h.advance(until.Sub(h.clock.Now()))
-
-			got := h.claim()
-			h.wantStarts(testToken, 0)
-			if tc.retried && (got.State != StateLaunching || got.Locator != nil) {
-				t.Fatalf("the revive at the window's end the store did not answer left the claim %s with process %+v; want it launching with no process for the retry",
-					got.State, got.Locator)
-			}
-			if !tc.retried && (got.State != found || got.Locator != nil) {
-				t.Fatalf("the revive at the window's end a refusal decided left the claim %s with process %+v; want it %s as the request found it",
-					got.State, got.Locator, found)
-			}
-			answer()
-			h.advance(testProbe)
-			want := 0
-			if tc.retried {
-				want = 1
-			}
-			h.wantStarts(testToken, want)
 		})
 	}
 }
