@@ -1,0 +1,472 @@
+package rolelease_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/rolelease/leasetest"
+)
+
+func (w *s2World) deadLetterCount(project string) int {
+	return len(w.deadLetters(context.Background(), project))
+}
+
+func s2Refused(w *s2World, m s2Msg) error {
+	state := w.state(m.project)
+	return errors.Join(
+		s2Expect(state.Handled == m.seq && state.Pending == nil, "the refusal left handled %d slot %+v, want %d and no slot", state.Handled, state.Pending, m.seq),
+		s2Expect(w.deadLetterCount(m.project) == 1, "%d dead-letter records are stored, want one", w.deadLetterCount(m.project)),
+		s2Notice(w, m, ""),
+		s2Expect(w.recordState(m) == rolelease.SendSettled, "the refused send's record is %s, not settled", w.recordState(m)),
+		s2Expect(w.credits == 0, "the refusal earned %d delivery credits", w.credits),
+	)
+}
+
+func s2Installed(w *s2World, d rolelease.ReceiptDecision, err error, m s2Msg) error {
+	if err != nil {
+		return err
+	}
+	if d.Outcome != rolelease.ReceiptRefusalInstalled {
+		return fmt.Errorf("the refusal of %d answers %q (help %q), want its install", m.seq, d.Outcome, d.Help)
+	}
+	if p := w.state(m.project).Pending; p == nil || p.Refusal == nil || p.Refusal.Sequence != m.seq || len(p.Refusal.Nonce) != 32 {
+		return fmt.Errorf("the install left the slot %+v", p)
+	}
+	return nil
+}
+
+func s2LandedAt(landed []leasetest.Landed, kind rolelease.WriteKind) int {
+	return slices.IndexFunc(landed, func(l leasetest.Landed) bool { return slices.Contains(l.Kinds, kind) })
+}
+
+var (
+	s2MoveBeforeRecord = s2Real().with(func(i *s2Impl) {
+		i.refusalStep = func(state rolelease.ProjectState, p rolelease.RefusalProgress) rolelease.RefusalStep {
+			if p.DeadLetter == nil && state.Pending != nil && state.Pending.Refusal != nil && state.Handled < state.Pending.Refusal.Sequence {
+				return rolelease.RefusalMovePosition
+			}
+			return rolelease.NextRefusalStep(state, p)
+		}
+		i.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, _ *rolelease.MailboxCopy) (*rolelease.Batch, error) {
+			lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
+			if err != nil {
+				return nil, err
+			}
+			state := lease.Active.Projects[project]
+			state.Handled = r.Sequence
+			lease.Active.Projects[project] = state
+			return leaseBatch(read, rolelease.WriteRefusalMove, lease)
+		}
+	})
+	s2RefusalCredit = s2Real().with(func(i *s2Impl) {
+		i.refusal = func(_ *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			d, err := rolelease.DecideRefusal(read, req, e, scan)
+			d.Credit = d.Outcome == rolelease.ReceiptRefusalInstalled
+			return d, err
+		}
+	})
+)
+
+func withoutPending(read rolelease.LeaseRead, project string) rolelease.LeaseRead {
+	return rewriteRead(read, func(l *rolelease.Lease) {
+		state := l.Active.Projects[project]
+		state.Pending = nil
+		l.Active.Projects[project] = state
+	})
+}
+
+func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
+	rows := []recRow[s2Impl]{
+		{"four-steps-in-order", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				d, err := w.refuse(ctx, w.req(m), true)
+				if err := errors.Join(err, s2Outcome("the refusal's install", d, rolelease.ReceiptRefusalInstalled)); err != nil {
+					return err
+				}
+				landed := w.journal.Landed()
+				order := []int{
+					s2LandedAt(landed, rolelease.WriteRefusalInstall), s2LandedAt(landed, rolelease.WriteDeadLetter),
+					s2LandedAt(landed, rolelease.WriteRefusalMove), slices.IndexFunc(landed, func(l leasetest.Landed) bool { return l.Subject == s2NoticeTopic }),
+					s2LandedAt(landed, rolelease.WriteRefusalClear),
+				}
+				if !slices.IsSorted(order) || order[0] < 0 {
+					return fmt.Errorf("the install, dead letter, position move, notice and slot clear landed at %v, want that order", order)
+				}
+				if err := s2Refused(w, m); err != nil {
+					return err
+				}
+				before := w.leases.LastSequence()
+				again, err := w.refuse(ctx, w.req(m), true)
+				return errors.Join(err, s2Outcome("the refusal's retry after it completed", again, rolelease.ReceiptSettled), s2NoWrite("the completed refusal's retry", w, before))
+			})
+		}},
+		{"at-or-below-position", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				read, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				expired, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				if _, err := w.receipt(ctx, w.req(read), false); err != nil {
+					return err
+				}
+				time.Sleep(rolelease.ExpiryWindow)
+				if _, err := w.expire(ctx, recProject); err != nil {
+					return err
+				}
+				before := w.leases.LastSequence()
+				below, err := w.refuse(ctx, w.req(read), true)
+				if err != nil {
+					return err
+				}
+				floor, err := w.refuse(ctx, w.req(expired), true)
+				return errors.Join(err,
+					s2Outcome("a refusal at the position", below, rolelease.ReceiptSettled),
+					s2Outcome("a refusal at the floor", floor, rolelease.ReceiptSettled),
+					s2NoWrite("the refusals at or below the bounds", w, before),
+				)
+			})
+		}},
+		{"foreign-pair", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				req := w.req(m)
+				req.Pair.Count++
+				before := w.leases.LastSequence()
+				d, err := w.refuse(ctx, req, true)
+				return errors.Join(err, s2Outcome("a refusal at a foreign pair", d, rolelease.ReceiptOtherPair), s2NoWrite("the foreign-pair refusal", w, before))
+			})
+		}},
+		{"input-claimed", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				claim, err := w.claimInput(ctx, w.inputReq(m, "attempt-1"))
+				if err != nil {
+					return err
+				}
+				before := w.leases.LastSequence()
+				d, err := w.refuse(ctx, w.req(m), true)
+				if err := errors.Join(err, s2Outcome("a refusal of a copy the input owner binds", d, rolelease.ReceiptInputClaimed), s2NoWrite("the input_claimed refusal", w, before)); err != nil {
+					return err
+				}
+				if _, ok := d.Answer(m.seq); ok {
+					return errors.New("the input_claimed refusal maps to a shared receipt answer")
+				}
+				if _, err := w.clearOwner(ctx, *claim.Owner, rolelease.AttemptsJoined); err != nil {
+					return err
+				}
+				d, err = w.refuse(ctx, w.req(m), true)
+				return errors.Join(err, s2Outcome("the refusal once the claim cleared", d, rolelease.ReceiptRefusalInstalled), s2Refused(w, m))
+			})
+		}},
+		{"non-empty-slot", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				first, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				second, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				time.Sleep(rolelease.ExpiryWindow)
+				w.notes.SetMaxBytes(w.notes.StoredBytes())
+				if _, err := w.expire(ctx, recProject); err != nil {
+					return err
+				}
+				pending := w.state(recProject).Pending
+				before := w.leases.LastSequence()
+				d, err := w.refuse(ctx, w.req(second), false)
+				return errors.Join(err,
+					s2Outcome("a refusal while the project's slot holds a notice", d, rolelease.ReceiptRetry),
+					s2NoWrite("the refusal at a non-empty slot", w, before),
+					s2Expect(samePendingSlot(w.state(recProject).Pending, pending) && pending.Notice.Sequence == first.seq, "the refusal changed the pending notice of %d", first.seq),
+				)
+			})
+		}},
+		{"expiry-waits", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				d, err := w.refuse(ctx, w.req(m), false)
+				if err := s2Installed(w, d, err, m); err != nil {
+					return err
+				}
+				time.Sleep(rolelease.ExpiryWindow)
+				expiry, err := impl.expire(w, w.read(), m.copy, w.recordOf(m.copy), time.Now())
+				if err != nil {
+					return err
+				}
+				if expiry.Write != nil {
+					if err := w.apply(ctx, expiry.Write); err != nil {
+						return err
+					}
+				}
+				return errors.Join(
+					s2Expect(expiry.Outcome == rolelease.ExpirySlotBusy, "the expiry of the refused copy answers %q, want it to wait", expiry.Outcome),
+					s2Expect(w.state(recProject).Floor == 0 && w.state(recProject).Pending.Refusal != nil, "the expiry decided the refused copy: %+v", w.state(recProject)),
+				)
+			})
+		}},
+		{"later-receipt-waits", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				refused, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				later, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				d, err := w.refuse(ctx, w.req(refused), false)
+				if err := s2Installed(w, d, err, refused); err != nil {
+					return err
+				}
+				before := w.leases.LastSequence()
+				waiting, err := w.receipt(ctx, w.req(later), false)
+				if err := errors.Join(err, s2Outcome("a later receipt past the pending refusal", waiting, rolelease.ReceiptRetry), s2NoWrite("the waiting receipt", w, before)); err != nil {
+					return err
+				}
+				passed, err := w.receipt(ctx, w.req(later), true)
+				return errors.Join(err, s2Outcome("the later receipt once the refusal completed", passed, rolelease.ReceiptCommitted))
+			})
+		}},
+		{"no-delivery-credit", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				if _, err := w.refuse(ctx, w.req(m), true); err != nil {
+					return err
+				}
+				d, err := w.receipt(ctx, w.req(m), false)
+				return errors.Join(err, s2Refused(w, m), s2Outcome("the refused copy's receipt", d, rolelease.ReceiptSettled), s2Expect(!d.Credit, "the refused copy's receipt earned credit"))
+			})
+		}},
+		{"paused-holder-change", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				d, err := w.refuse(ctx, w.req(m), false)
+				if err := s2Installed(w, d, err, m); err != nil {
+					return err
+				}
+				w.budget = 1
+				if _, err := w.helpRefusal(ctx, recProject); !errors.Is(err, errS3Crash) {
+					return fmt.Errorf("the helper paused after the dead letter ended with %v", err)
+				}
+				w.budget = -1
+				if err := w.takeOver(ctx, "ses-b", "proc-b", 2); err != nil {
+					return err
+				}
+				claim, err := w.claimInput(ctx, w.inputReq(m, "attempt-b"))
+				if err := s2Input("B's input claim of the refused copy", claim, err, rolelease.InputRefused); err != nil {
+					return err
+				}
+				bReq := w.req(m)
+				bReq.Session, bReq.ClientInstanceID = "ses-b", "proc-b"
+				waiting, err := w.receipt(ctx, bReq, false)
+				if err := errors.Join(err, s2Outcome("B's receipt of the refused copy while it is pending", waiting, rolelease.ReceiptRetry)); err != nil {
+					return err
+				}
+				delivery, err := impl.deliver(w.lease(), m.copy)
+				if err != nil || delivery.Data {
+					return fmt.Errorf("the catch-up of the pending refused copy delivers it as data: %+v %v", delivery, err)
+				}
+				if _, err := w.helpRefusal(ctx, recProject); err != nil {
+					return err
+				}
+				before := w.leases.LastSequence()
+				settled, err := w.receipt(ctx, bReq, false)
+				delivery, derr := impl.deliver(w.lease(), m.copy)
+				return errors.Join(err, derr, s2Refused(w, m),
+					s2Outcome("B's receipt once the refusal completed", settled, rolelease.ReceiptSettled),
+					s2NoWrite("B's receipt of the refused copy", w, before),
+					s2Expect(!delivery.Data, "the catch-up after the refusal delivers the copy as data"),
+				)
+			})
+		}},
+	}
+	passRefusal := s2Real().with(func(i *s2Impl) {
+		i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
+			return rolelease.DecideInputClaim(withoutPending(read, req.Binding.Project), req, stored)
+		}
+		i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			return rolelease.DecideReceipt(withoutPending(read, req.Project), req, e, scan)
+		}
+	})
+	overwriteSlot := s2Real().with(func(i *s2Impl) {
+		i.refusal = func(_ *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			return rolelease.DecideRefusal(withoutPending(read, req.Receipt.Project), req, e, scan)
+		}
+	})
+	expiryDecidesRefusal := s2Real().with(func(i *s2Impl) {
+		i.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+			project, _ := rolelease.CopyProject(c)
+			return rolelease.DecideExpiry(withoutPending(read, project), c, record, now)
+		}
+	})
+	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
+		{"refusal-moves-position-before-record", "four-steps-in-order", s2MoveBeforeRecord},
+		{"refusal-overwrites-pending-slot", "non-empty-slot", overwriteSlot},
+		{"expiry-decides-pending-refusal", "expiry-waits", expiryDecidesRefusal},
+		{"count the refusal as delivery", "no-delivery-credit", s2RefusalCredit},
+		{"let an input claim or a handled receipt for the copy pass the pending refusal", "paused-holder-change", passRefusal},
+	})
+}
+
+func samePendingSlot(a, b *rolelease.PendingSlot) bool {
+	return reflect.DeepEqual(a, b)
+}
+
+func TestRecipientRefusalCompletesAfterCrash(t *testing.T) {
+	rows := []recRow[s2Impl]{
+		{"crash-after-each-step", func(impl s2Impl) error {
+			for budget := range 4 {
+				if err := s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+					m, err := w.send(ctx, recProject, "")
+					if err != nil {
+						return err
+					}
+					d, err := w.refuse(ctx, w.req(m), false)
+					if err := s2Installed(w, d, err, m); err != nil {
+						return err
+					}
+					refuser := *w.lease().Active
+					w.budget = budget
+					if _, err := w.helpRefusal(ctx, recProject); !errors.Is(err, errS3Crash) {
+						return fmt.Errorf("the helper with %d writes ended with %v", budget, err)
+					}
+					w.budget = -1
+					if state := w.state(recProject); state.Handled >= m.seq && w.deadLetterCount(recProject) == 0 {
+						return fmt.Errorf("after a crash at write %d the position moved past %d with no dead-letter record", budget, m.seq)
+					}
+					if err := w.takeOver(ctx, "ses-b", "proc-b", 2); err != nil {
+						return err
+					}
+					if _, err := w.helpRefusal(ctx, recProject); err != nil {
+						return err
+					}
+					if err := s2Refused(w, m); err != nil {
+						return err
+					}
+					return s2DeadLetterNames(w, recProject, refuser.Holder.Session, refuser.Pair)
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"two-helpers", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				d, err := w.refuse(ctx, w.req(m), false)
+				if err := s2Installed(w, d, err, m); err != nil {
+					return err
+				}
+				refusal := *w.state(recProject).Pending.Refusal
+				last := w.lastOn(ctx, w.notes, s2DeadLetterSubject(recProject))
+				var helpers []rolelease.Publish
+				for range 2 {
+					p, err := impl.deadLetter(w, w.deadLetterInput(recProject, refusal), last)
+					if err != nil {
+						return err
+					}
+					helpers = append(helpers, p)
+				}
+				for _, p := range helpers {
+					if _, err := w.notes.Publish(ctx, p); err != nil && !errors.Is(err, rolelease.ErrConditionFailed) {
+						return err
+					}
+				}
+				if _, err := w.helpRefusal(ctx, recProject); err != nil {
+					return err
+				}
+				return s2Refused(w, m)
+			})
+		}},
+		{"in-flight-dead-letter", func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				d, err := w.refuse(ctx, w.req(m), false)
+				if err := s2Installed(w, d, err, m); err != nil {
+					return err
+				}
+				w.notes.LoseNextAnswer()
+				w.budget = 1
+				if _, err := w.helpRefusal(ctx, recProject); !errors.Is(err, errS3Crash) {
+					return fmt.Errorf("the helper whose publication was in flight ended with %v", err)
+				}
+				w.budget = -1
+				if _, err := w.helpRefusal(ctx, recProject); err != nil {
+					return err
+				}
+				return s2Refused(w, m)
+			})
+		}},
+	}
+	noCondition := s2Real().with(func(i *s2Impl) {
+		i.deadLetter = func(_ *s2World, in rolelease.DeadLetterInput, last uint64) (rolelease.Publish, error) {
+			p, err := rolelease.RefusalDeadLetter(in, last)
+			p.ExpectLastSubjectSequence = nil
+			return p, err
+		}
+	})
+	currentHolder := s2Real().with(func(i *s2Impl) {
+		i.deadLetter = func(w *s2World, in rolelease.DeadLetterInput, last uint64) (rolelease.Publish, error) {
+			a := w.lease().Active
+			in.Refusal.Holder, in.Refusal.Pair = a.Holder.Session, a.Pair
+			return rolelease.RefusalDeadLetter(in, last)
+		}
+	})
+	recRunRows(t, s2Real(), rows, []recFault[s2Impl]{
+		{"publish the dead-letter record without the subject-sequence condition", "two-helpers", noCondition},
+		{"refusal-moves-position-before-record", "crash-after-each-step", s2MoveBeforeRecord},
+		{"name the holder at the dead letter's store, not the refusing holder", "crash-after-each-step", currentHolder},
+	})
+}
+
+func s2DeadLetterNames(w *s2World, project, holder string, pair rolelease.Pair) error {
+	for _, c := range w.deadLetters(context.Background(), project) {
+		d, err := native.DecodeDeadLetter(c.Body)
+		if err != nil {
+			return err
+		}
+		want := native.DeadLetterHolder{Holder: holder, HolderGeneration: pair.Generation, HolderEpoch: pair.Count}
+		if d.DeadLetterHolder == nil || *d.DeadLetterHolder != want {
+			return fmt.Errorf("the dead-letter record names %+v, want the refusing holder %+v", d.DeadLetterHolder, want)
+		}
+	}
+	return nil
+}

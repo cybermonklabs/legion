@@ -2,6 +2,7 @@ package rolelease_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -153,6 +154,87 @@ func TestRoleServiceFiltersEveryReadByCurrentProjects(t *testing.T) {
 		}},
 	}
 	recRunRows(t, filterReal, rows, faults)
+	recRunRows(t, s2Real(), []recRow[s2Impl]{{"receipt-and-deadline-notice", filtReceiptAndDeadlineNotice}},
+		[]recFault[s2Impl]{{"receipt private mail without its project's authority", "receipt-and-deadline-notice", filtAnyProject}})
+}
+
+var filtAnyProject = s2Real().with(func(i *s2Impl) {
+	i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		req.Scope = succScope(recProject, s2Bravo)
+		return rolelease.DecideReceipt(read, req, e, scan)
+	}
+	i.refusal = func(_ *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+		req.Receipt.Scope = succScope(recProject, s2Bravo)
+		return rolelease.DecideRefusal(read, req, e, scan)
+	}
+	i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
+		req.Scope = succScope(recProject, s2Bravo)
+		return rolelease.DecideInputClaim(read, req, stored)
+	}
+})
+
+func filtSees(w *s2World, m s2Msg, projects ...string) rolelease.ReceiptRequest {
+	req := w.req(m)
+	req.Scope = succScope(projects...)
+	return req
+}
+
+func filtReceiptAndDeadlineNotice(impl s2Impl) error {
+	var errs []error
+	for _, then := range []string{"later-authorized-holder", "deadline-notice", "grant-reduction"} {
+		errs = append(errs, s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+			private, err := w.send(ctx, s2Bravo, "")
+			if err != nil {
+				return err
+			}
+			public, err := w.send(ctx, recProject, "")
+			if err != nil {
+				return err
+			}
+			scope := []string{recProject}
+			if then == "grant-reduction" {
+				read, err := rolelease.FilterRead(rolelease.ReadPathRole, succScope(recProject, s2Bravo), rolelease.Read{Copies: w.mailbox.Stored()})
+				if err != nil || len(read.Copies) != 2 {
+					return fmt.Errorf("before the grant lost BRAVO the read shows %d copies: %v", len(read.Copies), err)
+				}
+			}
+			read, err := rolelease.FilterRead(rolelease.ReadPathRole, succScope(scope...), rolelease.Read{Copies: w.mailbox.Stored()})
+			if err != nil {
+				return err
+			}
+			if err := filtWant("the holder's read", read, []uint64{public.seq}, []uint64{private.seq}); err != nil {
+				return err
+			}
+			if d, err := w.receipt(ctx, filtSees(w, public, scope...), false); err != nil || d.Outcome != rolelease.ReceiptCommitted {
+				return fmt.Errorf("the receipt of the public copy answers %q %v", d.Outcome, err)
+			}
+			before := w.leases.LastSequence()
+			unseen, err := w.receipt(ctx, filtSees(w, private, scope...), false)
+			if err := errors.Join(err, s2Outcome("the receipt of the private copy without its project", unseen, rolelease.ReceiptUnseen), s2NoWrite("the unseen receipt", w, before)); err != nil {
+				return err
+			}
+			if state := w.state(s2Bravo); state.Handled != 0 {
+				return fmt.Errorf("the public receipt moved BRAVO to %d", state.Handled)
+			}
+			if then == "later-authorized-holder" {
+				later, err := rolelease.FilterRead(rolelease.ReadPathCatchup, succScope(recProject, s2Bravo), rolelease.Read{Copies: w.mailbox.Stored()})
+				if err != nil {
+					return err
+				}
+				if err := filtWant("the later holder's catch-up", later, []uint64{private.seq, public.seq}, nil); err != nil {
+					return err
+				}
+				d, err := w.receipt(ctx, filtSees(w, private, recProject, s2Bravo), false)
+				return errors.Join(err, s2Outcome("the later authorized holder's receipt", d, rolelease.ReceiptCommitted))
+			}
+			time.Sleep(rolelease.ExpiryWindow)
+			if _, err := w.expire(ctx, s2Bravo); err != nil {
+				return err
+			}
+			return s2Expired(w, private, 0, rolelease.ReadUnread)
+		}))
+	}
+	return errors.Join(errs...)
 }
 
 type readPathFilter func(rolelease.ReadPath, rolelease.ReadScope, rolelease.Read) (rolelease.FilteredRead, error)
@@ -269,6 +351,208 @@ func TestLaterAuthorizedHolderReceivesEarlierPrivateMessage(t *testing.T) {
 		}},
 	}
 	recRunRows(t, filterReal, rows, nil)
+	recRunRows(t, s2Real(), []recRow[s2Impl]{{"unseen-project", filtUnseenProject}}, []recFault[s2Impl]{
+		{"check only the holder and the pair", "unseen-project", filtAnyProject},
+		{"answer an unseen project's receipt or refusal with another answer", "unseen-project", s2Real().with(func(i *s2Impl) {
+			unseenAs := func(d rolelease.ReceiptDecision, err error) (rolelease.ReceiptDecision, error) {
+				if d.Outcome == rolelease.ReceiptUnseen {
+					d.Outcome = rolelease.ReceiptOtherPair
+				}
+				return d, err
+			}
+			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				return unseenAs(rolelease.DecideReceipt(read, req, e, scan))
+			}
+			i.refusal = func(_ *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				return unseenAs(rolelease.DecideRefusal(read, req, e, scan))
+			}
+		})},
+		{"check the token against the request's named project", "unseen-project", s2Real().with(func(i *s2Impl) {
+			named := func(req rolelease.ReceiptRequest, e rolelease.CopyEvidence) rolelease.CopyEvidence {
+				if e.Stored != nil {
+					c := *e.Stored
+					c.Subject = s2Subject(req.Project)
+					e.Stored = &c
+				}
+				return e
+			}
+			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				return rolelease.DecideReceipt(read, req, named(req, e), scan)
+			}
+			i.refusal = func(_ *s2World, read rolelease.LeaseRead, req rolelease.RefusalRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				return rolelease.DecideRefusal(read, req, named(req.Receipt, e), scan)
+			}
+		})},
+		{"answer the no-op success for a gone copy whose project progress does not pass it", "unseen-project", s2Real().with(func(i *s2Impl) {
+			i.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+				if e.Stored == nil && e.Record == nil {
+					return rolelease.ReceiptDecision{Outcome: rolelease.ReceiptSettled, Position: req.Sequence}, nil
+				}
+				return rolelease.DecideReceipt(read, req, e, scan)
+			}
+		})},
+		{"validate the input claim's binding without the current project grant", "unseen-project", s2Real().with(func(i *s2Impl) { i.inputClaim = filtAnyProject.inputClaim })},
+		{"move all projects at one receipt", "unseen-project", s2Real().with(func(i *s2Impl) { i.receipt = filtAllProjects })},
+	})
+}
+
+func filtAllProjects(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+	d, err := rolelease.DecideReceipt(read, req, e, scan)
+	if d.Write != nil {
+		d.Write = rewriteLease(d.Write, func(l *rolelease.Lease) {
+			for project, state := range l.Active.Projects {
+				state.Handled = max(state.Handled, req.Sequence)
+				l.Active.Projects[project] = state
+			}
+		})
+	}
+	return d, err
+}
+
+func filtRefuses(w *s2World, what string, req rolelease.ReceiptRequest, want rolelease.ReceiptOutcome) error {
+	ctx := context.Background()
+	before := w.leases.LastSequence()
+	receipt, err := w.receipt(ctx, req, false)
+	if err != nil {
+		return err
+	}
+	refusal, err := w.refuse(ctx, req, false)
+	if err != nil {
+		return err
+	}
+	return errors.Join(
+		s2Outcome(what+": the receipt", receipt, want), s2Outcome(what+": the refusal", refusal, want),
+		s2Expect(receipt.Position == 0 && receipt.Lease == nil && refusal.Position == 0 && refusal.Lease == nil, "%s names a position or a lease state", what),
+		s2NoWrite(what, w, before),
+	)
+}
+
+func filtUnseenProject(impl s2Impl) error {
+	setup := func(ctx context.Context, w *s2World) ([]s2Msg, s2Msg, error) {
+		bravo, err := s2Sends(ctx, w, s2Bravo, 2)
+		if err != nil {
+			return nil, s2Msg{}, err
+		}
+		alpha, err := w.send(ctx, recProject, "")
+		if err != nil {
+			return nil, s2Msg{}, err
+		}
+		if d, err := w.receipt(ctx, w.req(bravo[0]), false); err != nil || d.Outcome != rolelease.ReceiptCommitted {
+			return nil, s2Msg{}, fmt.Errorf("the receipt of BRAVO's first copy while the token saw BRAVO answers %q %v", d.Outcome, err)
+		}
+		return bravo, alpha, nil
+	}
+	unseen := s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		bravo, alpha, err := setup(ctx, w)
+		if err != nil {
+			return err
+		}
+		before := w.state(s2Bravo)
+		for i, m := range bravo {
+			if err := filtRefuses(w, fmt.Sprintf("BRAVO's copy %d %s its position, from a token that lost BRAVO", m.seq, []string{"at", "above"}[i]), filtSees(w, m, recProject), rolelease.ReceiptUnseen); err != nil {
+				return err
+			}
+		}
+		named := filtSees(w, bravo[1], recProject)
+		named.Project = recProject
+		if err := filtRefuses(w, "BRAVO's copy named as ALPHA's", named, rolelease.ReceiptUnseen); err != nil {
+			return err
+		}
+		d, err := w.receipt(ctx, filtSees(w, alpha, recProject), false)
+		return errors.Join(err, s2Outcome("the receipt of ALPHA's copy", d, rolelease.ReceiptCommitted),
+			s2Expect(w.state(s2Bravo) == before, "BRAVO moved from %+v to %+v", before, w.state(s2Bravo)))
+	})
+	claim := s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		bravo, _, err := setup(ctx, w)
+		if err != nil {
+			return err
+		}
+		before := w.state(s2Bravo)
+		for _, m := range bravo {
+			req := w.inputReq(m, "attempt-held")
+			req.Scope = succScope(recProject)
+			revision := w.leases.LastSequence()
+			d, err := w.claimInput(ctx, req)
+			if err := errors.Join(s2Input("the input claim of BRAVO's copy after the token lost BRAVO", d, err, rolelease.InputForbidden), s2NoWrite("the refused input claim", w, revision)); err != nil {
+				return err
+			}
+		}
+		read, err := rolelease.FilterRead(rolelease.ReadPathCatchup, succScope(recProject, s2Bravo), rolelease.Read{Copies: w.mailbox.Stored()})
+		if err != nil {
+			return err
+		}
+		delivery, err := impl.deliver(w.lease(), bravo[1].copy)
+		return errors.Join(err,
+			s2Expect(w.state(s2Bravo) == before, "BRAVO's state moved from %+v to %+v", before, w.state(s2Bravo)),
+			s2Expect(slices.ContainsFunc(read.Copies, func(c rolelease.MailboxCopy) bool { return c.Sequence == bravo[1].seq }) && delivery.Data, "a later holder that sees BRAVO does not receive its copy"),
+		)
+	})
+	gone := s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+		bravo, _, err := setup(ctx, w)
+		if err != nil {
+			return err
+		}
+		m := bravo[1]
+		if err := w.mailbox.Delete(m.seq); err != nil {
+			return err
+		}
+		if err := s2Purge(ctx, w, m); err != nil {
+			return err
+		}
+		return errors.Join(
+			filtRefuses(w, "the gone copy from a token that lost BRAVO", filtSees(w, m, recProject), rolelease.ReceiptUnseen),
+			filtRefuses(w, "the gone copy above BRAVO's progress", filtSees(w, m, recProject, s2Bravo), rolelease.ReceiptUnknownCopy),
+		)
+	})
+	return errors.Join(unseen, claim, gone)
+}
+
+func filtPrivateRecordKept(impl s2Impl) error {
+	var errs []error
+	for _, then := range []string{"deadline-notice", "later-authorized-holder"} {
+		errs = append(errs, s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+			private, err := w.send(ctx, s2Bravo, "")
+			if err != nil {
+				return err
+			}
+			public, err := w.send(ctx, recProject, "")
+			if err != nil {
+				return err
+			}
+			if d, err := w.receipt(ctx, filtSees(w, public, recProject), false); err != nil || d.Outcome != rolelease.ReceiptCommitted {
+				return fmt.Errorf("the receipt of the later public copy answers %q %v", d.Outcome, err)
+			}
+			index, ok := w.leases.Peek(rolelease.IndexKey(s3Gen, recRole, s2Bravo, private.seq))
+			if err := errors.Join(
+				s2Expect(w.state(s2Bravo).Handled == 0, "the public receipt moved the private copy's position to %d", w.state(s2Bravo).Handled),
+				s2Expect(ok && !index.Deleted, "the private copy's index key is gone"),
+				s2Expect(w.recordState(private) == rolelease.SendStored, "the private copy's record is %s", w.recordState(private)),
+			); err != nil {
+				return err
+			}
+			if then == "later-authorized-holder" {
+				read, err := rolelease.FilterRead(rolelease.ReadPathCatchup, succScope(recProject, s2Bravo), rolelease.Read{Copies: w.mailbox.Stored()})
+				if err != nil {
+					return err
+				}
+				if n := len(slices.DeleteFunc(read.Copies, func(c rolelease.MailboxCopy) bool { return c.Sequence != private.seq })); n != 1 {
+					return fmt.Errorf("the later authorized holder's catch-up shows the private copy %d times", n)
+				}
+				if d, err := w.receipt(ctx, filtSees(w, private, recProject, s2Bravo), false); err != nil || d.Outcome != rolelease.ReceiptCommitted {
+					return fmt.Errorf("the later authorized holder's receipt answers %q %v", d.Outcome, err)
+				}
+			}
+			time.Sleep(rolelease.ExpiryWindow)
+			if _, err := w.expire(ctx, s2Bravo); err != nil {
+				return err
+			}
+			if then == "later-authorized-holder" {
+				return s2NoNotice(w, private)
+			}
+			return s2Expired(w, private, 0, rolelease.ReadUnread)
+		}))
+	}
+	return errors.Join(errs...)
 }
 
 func TestFilteredPrivateRoleMessageKeepsPendingExpiryRecord(t *testing.T) {
@@ -296,6 +580,8 @@ func TestFilteredPrivateRoleMessageKeepsPendingExpiryRecord(t *testing.T) {
 		}},
 	}
 	recRunRows(t, filterReal, rows, nil)
+	recRunRows(t, s2Real(), []recRow[s2Impl]{{"public-receipt-keeps-private-record", filtPrivateRecordKept}},
+		[]recFault[s2Impl]{{"move all projects at one receipt", "public-receipt-keeps-private-record", s2Real().with(func(i *s2Impl) { i.receipt = filtAllProjects })}})
 }
 
 var succPredecessorProjects = map[string][]string{"ses_b": {filtAlpha, filtBravo}, "ses_a": {filtBravo}}

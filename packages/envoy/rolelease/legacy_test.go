@@ -335,6 +335,10 @@ func TestMoveDecidesEachOpenLegacyAction(t *testing.T) {
 	}
 	faults := s3MoveFaults(real)
 	recRunRows(t, real, rows, faults)
+	recRunRows(t, s2Real(), []recRow[s2Impl]{{"deadline-boundary-lost-notice", s2DeadlineLostNotice}}, []recFault[s2Impl]{
+		{"apply the old-record end before its lost decision", "deadline-boundary-lost-notice", s2EndFirst},
+		{"apply the old-record end with no lost notice", "deadline-boundary-lost-notice", s2NoLoss},
+	})
 }
 
 func s3BoundToCommit(impl s3Impl) error {

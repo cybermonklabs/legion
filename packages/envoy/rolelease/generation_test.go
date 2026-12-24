@@ -264,7 +264,9 @@ func fullActive(generation uint64) *rolelease.Active {
 				Pending:   &rolelease.PendingSlot{Notice: &rolelease.PendingNotice{PublicationID: "pub-0", Sequence: 505, Reason: rolelease.NoticeExpired, ReadState: rolelease.ReadUnknown, Nonce: leaseNonce, EvidenceStreamID: leaseStream}},
 				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: keyHash64},
 			},
-			"OTHER": {Handled: 3, StreamID: leaseStream, Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{PublicationID: "pub-9", Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce}}},
+			"OTHER": {Handled: 3, StreamID: leaseStream, Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
+				PublicationID: "pub-9", Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},
+			}}},
 		},
 	}
 }
