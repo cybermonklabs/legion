@@ -1,0 +1,36 @@
+diff --git a/packages/envoy/internal/cistore/cistore.go b/packages/envoy/internal/cistore/cistore.go
+index 24a80891d6..454ce3b7dd 100644
+--- a/packages/envoy/internal/cistore/cistore.go
++++ b/packages/envoy/internal/cistore/cistore.go
+@@ -951,7 +951,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error)
+ 	if len(scanned) > 1 {
+ 		states = make([]State, 0, len(scanned))
+ 	}
+-	listenerReads, askedScanned, askedWaits := false, false, false
++	listenerReads, askedWaits := false, false
+ 	now := w.store.clock.Now().UnixMilli()
+ 	for _, found := range scanned {
+ 		isAsked := found.Key() == asked
+@@ -967,7 +967,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error)
+ 		}
+ 		stopped := held && stoppedAt(st, now)
+ 		if isAsked {
+-			askedScanned, askedWaits = true, askedRecordWaits(st, stopped)
++			askedWaits = askedRecordWaits(st, stopped)
+ 			if stopped {
+ 				carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
+ 				carriage.Overflowed = carriage.Overflowed || st.Overflowed
+@@ -991,13 +991,6 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error)
+ 		}
+ 		listenerReads = listenerReads || (waitsOnAnEnd(st) && st.Webhook)
+ 	}
+-	if carriage.Carried && !askedScanned {
+-		st, _, _, held, err := leaderRecord(ctx, kv, asked)
+-		if err != nil {
+-			return Carriage{}, err
+-		}
+-		askedWaits = askedRecordWaits(st, held && stoppedAt(st, now))
+-	}
+ 	carriage.AskedWaits = askedWaits && carriage.Carried
+ 	if !carriage.Carried || carriage.Overflowed || listenerReads {
+ 		return carriage, nil

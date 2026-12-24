@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/cistore/cistore.go b/packages/envoy/internal/cistore/cistore.go
+index af1b1fce6d..ed55d85c6d 100644
+--- a/packages/envoy/internal/cistore/cistore.go
++++ b/packages/envoy/internal/cistore/cistore.go
+@@ -1841,7 +1841,7 @@ func (st *State) reconcileCIAppRuns(name string, before Check, ownApp string) bo
+ 	runs := st.ChecksByApp[name]
+ 	changed := false
+ 	for app, run := range runs {
+-		if app == ownApp || app == primary.AppID || run.CheckRunID == primary.CheckRunID {
++		if app == primary.AppID || run.CheckRunID == primary.CheckRunID {
+ 			delete(runs, app)
+ 			changed = true
+ 		}
