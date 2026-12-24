@@ -792,3 +792,72 @@ class SizeRatchetTest(unittest.TestCase):
                     {LABEL: before[LABEL].budget},
                 )
                 self.assertEqual(problems, [f"{LABEL}: deadline rose from 180 to 181"])
+
+
+class EffectiveTimeoutsTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = Path(__file__).resolve().parents[1]
+        self.checker = repo / ".github/scripts/ci-effective-test-timeouts.py"
+        self.env = {**os.environ, "PYTHONPATH": str(repo / "bazel")}
+        self.enterContext(contextlib.chdir(self.root))
+        git("init", "-q")
+        WORKFLOW.parent.mkdir(parents=True)
+        WORKFLOW.write_text(workflow("60,300,600,4200"))
+        size_ratchet.RC.write_text(RC)
+        git("add", str(WORKFLOW), str(size_ratchet.RC))
+        git("commit", "-qm", "fixture base")
+        self.base = git("rev-parse", "HEAD")
+        WORKFLOW.write_text(workflow("60,300,1200,4200"))
+        Path("bazel").mkdir()
+        (Path("bazel") / "change-base.sh").write_bytes((repo / "bazel/change-base.sh").read_bytes())
+        self.bep = self.root / "bep.json"
+
+    def write_event(self, *options, label="canonical", verb="test"):
+        event = {"structuredCommandLine": {
+            "commandLineLabel": label,
+            "sections": [
+                {"sectionLabel": "command", "chunkList": {"chunk": [verb]}},
+                {"sectionLabel": "command options", "optionList": {"option": [
+                    {"optionName": name, "optionValue": value} for name, value in options
+                ]}},
+            ],
+        }}
+        with self.bep.open("a", encoding="utf-8") as stream:
+            print(json.dumps(event), file=stream)
+
+    def check(self, want, *diagnostics):
+        result = subprocess.run(
+            ["python3", "-B", "-P", self.checker, self.base, self.bep],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, want, result.stderr)
+        for diagnostic in diagnostics:
+            self.assertIn(diagnostic, result.stdout + result.stderr)
+
+    def test_checks_every_effective_category_against_the_committed_base(self):
+        self.write_event(("test_timeout", "60,300,600,4200"), label="original")
+        self.write_event(
+            ("test_timeout", "60,300,600,4200"),
+            ("test_timeout", "61,300,601,4200"),
+            ("test_timeout_filters", "short,moderate"),
+        )
+        self.check(1, "short timeout rose from 60 s to 61 s", "long timeout rose from 600 s to 601 s")
+
+    def test_equal_or_lower_effective_timeouts_pass(self):
+        self.write_event(("test_timeout", "60,300,1200,4200"), label="original")
+        self.write_event(("test_timeout", "60,300,599,4200"))
+        self.check(0)
+
+    def test_missing_or_invalid_test_command_line_is_unknown(self):
+        self.check(1, "UNKNOWN")
+        for options, label, verb in (
+            ((("test_timeout", "60,300,600,4200"),), "original", "test"),
+            ((("test_timeout", "60,300,600,4200"),), "canonical", "build"),
+            ((), "canonical", "test"),
+            ((("test_timeout", "60,300,unknown,4200"),), "canonical", "test"),
+        ):
+            with self.subTest(options=options, label=label, verb=verb):
+                self.bep.unlink(missing_ok=True)
+                self.write_event(*options, label=label, verb=verb)
+                self.check(1, "UNKNOWN")

@@ -28,6 +28,8 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 45
+    env: &bazel-env
+      BAZELISK_SKIP_WRAPPER: 'true'
     steps: &affected-checks
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: Find the comparison base
+        id: comparison-base
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_HEAD: ${{ github.event.after }}
@@ -113,6 +116,7 @@ jobs:
             registry_mode=merged-range
           fi
           printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+          printf 'sha=%s\n' "$base" >> "$GITHUB_OUTPUT"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
@@ -239,6 +243,7 @@ jobs:
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
 
       - name: Build and test
+        id: build-test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
         timeout-minutes: 20
         run: |
@@ -275,6 +280,14 @@ jobs:
           # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
           # the complete selection above.
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+
+      - name: Check effective Bazel test timeouts
+        if: ${{ !cancelled() && steps.build-test.outcome != 'skipped' }}
+        env:
+          COMPARISON_BASE: ${{ steps.comparison-base.outputs.sha }}
+        run: |
+          PYTHONPATH=bazel python3 -B -P .github/scripts/ci-effective-test-timeouts.py \
+            "$COMPARISON_BASE" "$RUNNER_TEMP/bazel-bep/bep.json"
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
@@ -422,4 +435,5 @@ jobs:
       contents: read
       actions: read
     timeout-minutes: 45
+    env: *bazel-env
     steps: *affected-checks
