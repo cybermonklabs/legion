@@ -308,10 +308,11 @@ func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) 
 			sweepPassEnded(ctx, rig.cfg, sweep)
 		}()
 		testwait.Receive(t, "the proxy to hold back the sweep's read of the default lane's head", head.Held())
-		if release, free := rig.cfg.roleKeepDrains.tryHold(rig.role); free {
-			release()
-			t.Fatal("control: the role's guard was free while the sweep read the default lane's head under it")
+		release, free := rig.cfg.roleKeepDrains.tryHold(rig.role)
+		if !free {
+			t.Fatal("the sweep held the guard while reading the default lane's head")
 		}
+		release()
 		cutMainConnection(t, rig.hold, rig.client)
 		head.Release()
 		rig.takeGuardWhileDown(t, "the sweep")()

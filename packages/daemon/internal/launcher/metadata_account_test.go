@@ -85,7 +85,9 @@ func TestMetadataImpersonatesOnlyItsConfiguredAccount(t *testing.T) {
 				}
 				return
 			}
-			var body struct{ AccessToken string `json:"access_token"` }
+			var body struct {
+				AccessToken string `json:"access_token"`
+			}
 			if w.Code != http.StatusOK || json.NewDecoder(w.Body).Decode(&body) != nil || body.AccessToken != minted {
 				t.Error("metadata did not return the impersonated access token")
 			}

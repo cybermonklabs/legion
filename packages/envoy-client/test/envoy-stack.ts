@@ -431,7 +431,9 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     options.signal?.throwIfAborted();
     // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
     const seedFile = options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
-    const provision = Bun.spawn([path.join(bin, "fixturebuckets"), "-url", natsUrl], {
+    // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+    const ciEvidence = options.listenerEnv?.["ENVOY_GITHUB_CI_COPIES"] === "on" ? ["-ci-evidence"] : [];
+    const provision = Bun.spawn([path.join(bin, "fixturebuckets"), "-url", natsUrl, ...ciEvidence], {
       env: {
         PATH,
         ...(seedFile === undefined ? {} : { FIXTUREBUCKETS_NKEY_SEED_FILE: seedFile }),

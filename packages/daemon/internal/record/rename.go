@@ -34,7 +34,7 @@ var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, Ren
 	RenameTableCloseComments, RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos}
 
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
-	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
+	string(OutboxKindConflictConfirm),
 	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
 
 type RenameCandidate struct {

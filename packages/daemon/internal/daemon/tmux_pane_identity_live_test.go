@@ -253,10 +253,9 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 		DispatchTokenBroker: true, WorkerStopTimeout: 5 * time.Second, ProbeInterval: time.Minute,
 	}
 	launchers := map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, omp)}
-	opts := tmuxOptions(cfg, tmuxPaneProject, launchers, "", shared, tmuxReads{environ: environ, tmuxPath: tmuxPath}, quietLogger())
+	opts := tmuxOptions(cfg, tmuxPaneProject, launchers, "", shared, tmuxReads{environ: environ, tmuxPath: tmuxPath}, quietLogger(), shim)
 	opts.StreamAddress = "unix://" + filepath.Join(r.dir, "no-stream.sock")
 	opts.Conns = tmuxPaneNoConns{}
-	opts.Executable = func() (string, error) { return shim, nil }
 	rt, err := tmux.New(opts)
 	if err != nil {
 		t.Fatalf("build the tmux runtime as boot builds it: %v", err)

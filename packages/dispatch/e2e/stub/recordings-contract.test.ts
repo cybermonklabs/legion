@@ -471,7 +471,7 @@ describe("every committed recording answers what the generated contract declares
     expect(githubValidators.checkRuns({ check_runs: [{ id: 1, name: "ci" }] })).toBe(false);
     expect(githubValidators.checkRuns({ check_runs: [{ ...checkRun, html_url: "" }] })).toBe(false);
     expect(githubValidators.checkRuns({ check_runs: [], total_count: 0 })).toBe(false);
-    const run = { check_suite_id: 6, event: "push", name: "CI" };
+    const run = { check_suite_id: 6, event: "push", path: ".github/workflows/ci.yml" };
     expect(githubValidators.workflowRuns({ total_count: 1, workflow_runs: [run] })).toBe(true);
     expect(
       githubValidators.workflowRuns({ total_count: 1, workflow_runs: [{ ...run, actor: {} }] })

@@ -8,6 +8,7 @@ go_library(
         "listenertest.go",
         "standin.go",
     ],
+    data = ["//:bazel_pins"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/listenertest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

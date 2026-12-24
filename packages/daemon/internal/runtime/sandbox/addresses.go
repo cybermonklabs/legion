@@ -505,6 +505,9 @@ type ghProjection struct {
 }
 
 func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
+	if poolGuestSpec(pod.Spec) {
+		return ghProjection{}, false
+	}
 	name := roleVolume(claim.SlotVolumeGH, role)
 	at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
 	if at < 0 {

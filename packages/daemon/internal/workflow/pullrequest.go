@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -245,12 +246,24 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			pr.Base = recorded.Base
 		}
 		pr.HeadUpdatedAt = classify.LatestClock(recorded.HeadUpdatedAt, fact.UpdatedAt)
-		pr.MergeForward = recorded.MergeForward
 		pr.ForwardRead = recorded.ForwardRead
 		reopened = true
 	}
 	if s.plan != nil {
 		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+	}
+	renewedRead := false
+	if reopened && recorded.State == record.PullRequestClosed && pr.ForwardRead != nil && pr.ForwardRead.Generation == issue.Generation {
+		clean, pending := pr.ReviewForward()
+		if d := recorded.ReviewDecision; pr.Linked && d != nil && d.State == "approved" && d.Head != "" && (d.Head == clean || d.Head == pending) {
+			pr.ReviewDecision = d
+		}
+		if pending != "" {
+			read := pr.ForwardRead.ForwardMergeRead
+			read.ID = uuid.NewString()
+			pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
+			renewedRead = true
+		}
 	}
 	if recorded != nil {
 		e.holdPrior(ctx, *recorded)
@@ -278,16 +291,14 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 	}
 	if reopened {
-		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
-			return intake.Result{}, err
-		}
-		if recorded.HeadSHA != pr.HeadSHA {
+		if renewedRead {
+			if err := e.enqueue(ctx, tx, issue.Key, pr.ForwardRead.ForwardMergeRead); err != nil {
+				return intake.Result{}, err
+			}
+		} else if recorded.HeadSHA != pr.HeadSHA {
 			if err := e.readForwardMerge(ctx, tx, s, &pr); err != nil {
 				return intake.Result{}, err
 			}
-		}
-		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
-			return intake.Result{}, err
 		}
 		if keptReviewAt(pr) {
 			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
@@ -379,7 +390,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	moved := classify.MovesBy(*pr, fact.HeadSHA)
 	if moved {
 		*pr = classify.AdvancePullRequestHead(*pr, arrival, fact.HeadSHA)
-		takeBackPushedDecision(pr)
+		pr.ConflictingHead, pr.ConflictRead = "", nil
 	} else {
 		*pr = classify.NameMove(*pr, named)
 	}
@@ -402,11 +413,13 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		return intake.Result{}, err
 	}
 	if moved {
-		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
-			return intake.Result{}, err
-		}
 		if err := e.readForwardMerge(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
+		}
+		if takeBackPushedDecision(pr) {
+			if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	switch {

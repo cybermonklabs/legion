@@ -17,12 +17,16 @@ tool_harness_test(
     src = "e2e/stage1-skeleton.sh",
     data = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//scripts/e2e/lib:reads_stage1_skeleton",
     ],
-    env = {"LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)"},
+    env = {
+        "LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_STAGE1_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+    },
     services = ["postgres"],
     tags = ["x86_64"],
     tools = [

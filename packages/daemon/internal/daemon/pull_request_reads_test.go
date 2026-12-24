@@ -47,10 +47,6 @@ func pullRequestStandIn(t *testing.T, head string, updated time.Time, listed *at
 			w.Write([]byte(pull))
 		case "/repos/acme/widgets/pulls/86/reviews":
 			w.Write([]byte(`[]`))
-		case "/repos/acme/widgets/rules/branches/main":
-			w.Write([]byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"pr-checks-result"}]}}]`))
-		case "/repos/acme/widgets/branches/main":
-			w.Write([]byte(`{"name":"main","protected":false}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -488,10 +484,6 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 			w.Write([]byte(g.reviews))
 		case "/repos/acme/widgets/collaborators/a-writer/permission":
 			w.Write([]byte(`{"permission":"write","user":{"login":"a-writer"}}`))
-		case "/repos/acme/widgets/rules/branches/main":
-			w.Write([]byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"pr-checks-result"}]}}]`))
-		case "/repos/acme/widgets/branches/main":
-			w.Write([]byte(`{"name":"main","protected":false}`))
 		default:
 			http.NotFound(w, r)
 		}

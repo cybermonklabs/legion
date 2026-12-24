@@ -2,8 +2,8 @@ import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock } from "../../api/types";
+import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
+import type { Artifact, ArtifactBlock, ReferenceTarget } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -11,9 +11,10 @@ import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { withBlock } from "../refs/block-reference";
+import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
+import { EVENT_FRESH, useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
 
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
@@ -21,19 +22,45 @@ function pointers(block: ArtifactBlock, name: string): readonly string[] {
   return typeof value === "string" ? (parseBlockPointerValue(value) ?? []) : [];
 }
 
-function BlockLink({ reference }: { reference: string }): ReactNode {
+function BlockLink({
+  reference,
+  target,
+}: {
+  reference: string;
+  target: ReferenceTarget | undefined;
+}): ReactNode {
   const route = parseNodeReference(reference);
-  const { text } = useReferenceLabel(route, useReferenceTarget(route, { text: false }), true);
+  const pinned = route !== undefined && "block" in route && route.block?.pin !== undefined;
+  const present = target?.gone ? undefined : target;
+  const headline = useReferenceHeadline(
+    route,
+    pinned ? target?.pin?.text_tree : present?.text_tree,
+    pinned ? target?.pin?.text : present?.name
+  );
+  const { text } = useReferenceLabel(
+    route,
+    {
+      cited: undefined,
+      deleted: postDeletion(target),
+      edited: target?.edited_at ?? null,
+      missing: target?.gone ?? false,
+      refused: false,
+      title: headline?.text,
+    },
+    true
+  );
   return <ReferenceLink label={text} reference={reference} />;
 }
 
 function Pointers({
   label,
   references,
+  targets,
   testId,
 }: {
   label: string;
   references: readonly string[];
+  targets: ReadonlyMap<string, ReferenceTarget>;
   testId: string;
 }): ReactNode {
   return (
@@ -42,18 +69,31 @@ function Pointers({
       {references.length === 0 ? (
         <span className={`text-sm ${textMutedOnSurface}`}>none</span>
       ) : (
-        references.map((reference) => <BlockLink key={reference} reference={reference} />)
+        references.map((reference) => (
+          <BlockLink key={reference} reference={reference} target={targets.get(reference)} />
+        ))
       )}
     </div>
   );
 }
 
-function Task({ task }: { task: PlanTask }): ReactNode {
+function Task({
+  task,
+  targets,
+}: {
+  task: PlanTask;
+  targets: ReadonlyMap<string, ReferenceTarget>;
+}): ReactNode {
   return (
     <li className={`space-y-2 rounded-lg p-3 ${card}`} data-testid="plan-task">
-      <BlockLink reference={task.reference} />
-      <Pointers label="Serves" references={task.serves} testId="plan-task-serves" />
-      <Pointers label="Needs" references={task.needs} testId="plan-task-needs" />
+      <BlockLink reference={task.reference} target={targets.get(task.reference)} />
+      <Pointers
+        label="Serves"
+        references={task.serves}
+        targets={targets}
+        testId="plan-task-serves"
+      />
+      <Pointers label="Needs" references={task.needs} targets={targets} testId="plan-task-needs" />
       <BlockReferences reference={task.reference} />
     </li>
   );
@@ -90,6 +130,16 @@ function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean
             ];
       });
   }, [artifact, data]);
+  const names = useMemo(() => {
+    const refs: string[] = [];
+    for (const task of tasks) refs.push(task.reference, ...task.serves, ...task.needs);
+    return referenceTargetsQuery(refs);
+  }, [tasks]);
+  const named = useQuery({ ...names, ...EVENT_FRESH }).data;
+  const targets = useMemo(
+    () => new Map(named?.targets.map((target) => [target.ref, target])),
+    [named]
+  );
 
   if (blocks.isPending) {
     return (
@@ -121,7 +171,7 @@ function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean
   return (
     <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
       {tasks.map((task) => (
-        <Task key={task.id} task={task} />
+        <Task key={task.id} task={task} targets={targets} />
       ))}
     </ul>
   );

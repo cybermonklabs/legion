@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Listener grants can inspect, create and update the new `envoy_refusals` bucket.
+  The direct-get and write subjects accept only `refusal.<machine durable>.*.*` for
+  the listener's machine. A shared host user can inspect the bucket and use those
+  record subjects, but cannot create or update the bucket. An edge listener has no
+  bucket access; its grant can publish `notifications.envoy.refused_message_end.*`,
+  with exactly one session token after the prefix. This release grants the subjects
+  without opening the bucket or changing which notifications the stream stores.
+
+  Update the static hub grants and the broker's grant build before rolling out a
+  listener that uses them. That includes the deployment's separate copies for its
+  hub listener and edge users. A single-VM hub with an affected user replaces its
+  VM and is unavailable until NATS restarts. A clustered hub reloads its users
+  without replacing VMs.
+time: 2026-12-17T08:03:34Z
+custom:
+  Issue: INFRA-9217

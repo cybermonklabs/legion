@@ -16,6 +16,7 @@ import { LegionCapabilityReport } from "@legion/contracts/legion-api";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   CAPABILITY_CHECK_TIMEOUT_MS,
   type CapabilityHost,
@@ -618,16 +619,16 @@ describe("mcp", () => {
         tornDown.resolve();
       },
     };
-    const settled = Promise.withResolvers<void>();
+    const reportSettled = Promise.withResolvers<void>();
     const report = await measureCapabilities(
       fakeHost({
         loadMCPConfigs: configured,
         discoverMCPServers: async () => {
-          await settled.promise;
+          await reportSettled.promise;
           return { manager: stuck, errors: [] };
         },
         run: async (_command, _args, options) => {
-          options.signal.addEventListener("abort", () => settled.resolve(), { once: true });
+          options.signal.addEventListener("abort", () => reportSettled.resolve(), { once: true });
           return { code: 0, stdout: "legion-implementer[bot]\n", stderr: "" };
         },
       }),
@@ -636,7 +637,7 @@ describe("mcp", () => {
     );
     const mcp = report.rows.find((row) => row.name === "mcp");
     expect(mcp).toEqual({ name: "mcp", ok: false, detail: "did not finish within 20 ms" });
-    await tornDown.promise;
+    await settled("the check to disconnect the late-made MCP manager", tornDown.promise);
     expect(fake.calls).toEqual(["disconnectAll", "wait"]);
   });
 });

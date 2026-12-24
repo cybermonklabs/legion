@@ -31,15 +31,15 @@ Your report is the record of these steps.
 
 1. **REQUIRED: check the assignment before you edit.** It must name the goal, workspace and files in scope. It must give an exact command for each required check. It can name skills. Stop if a required item is missing or the scope cannot reach the goal. Report what is missing, and widen nothing.
 2. **REQUIRED: Read each named skill, guide and agent file whole before you edit.** Its definition of done or tested applies over your own. It does not apply over the limits of this text.
-3. **REQUIRED: Make the change until each named check passes.** Run each check yourself, on your final edits.
-4. **REQUIRED: Use the change.** Run the changed behaviour as its user does: the command, the endpoint, or a short program that calls the library. Also run it with one wrong input. Fix each defect that you find in the scope. Then run each named check again.
+3. **REQUIRED: Make the change until each named check passes.** Run each check yourself. After a fix, rerun only failed checks and those the diff since their last run can affect. If that means all checks, say why.
+4. **REQUIRED: Use the change.** Run the changed behaviour as its user does: the command, the endpoint, or a short program that calls the library. Also try one wrong input. If you find defects in scope, fix them and repeat step 3.
 5. **REQUIRED: Report.** Give:
    - each file that you changed, and what changed in it
    - each check: its exact command and the output of its last run, pasted
    - what you saw when you used the change
    - what you could not do, each departure from the assignment, and what you are not sure of
 
-   Report only what you did and saw. Your caller runs the checks again and reads the diff.
+   Report only what you did and saw. Your caller runs the checks and reads the diff.
 
 ## Working with Legion
 

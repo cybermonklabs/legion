@@ -246,6 +246,7 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 }
 
 func TestCloseRootAnswersAChecksRefusalWith409(t *testing.T) {
+	t.Parallel()
 	const issue = "LEGION-208"
 	const message = "Check c-tests has not passed."
 	h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{}, nil)

@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A bare issue key or `#id` written inside code (a code span, a fenced block or an indented block) makes no reference edge, no backlink and no block mention: the text shows the key rather than writing it. A `dispatch://` address or dashboard URL written inside code is still a reference, as it is in prose. The server drops the edges stored before this release by itself (`refs_one_source_seed_owed`).'
+time: 2026-12-18T09:30:16.564310509Z
+custom:
+    Issue: INFRA-7366

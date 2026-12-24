@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A Dispatch server process opens at most 132 PostgreSQL connections, including
+  the two lease connections that coordinate the push sender across processes.
+time: 2026-12-21T09:19:11Z
+custom:
+  Issue: INFRA-1159

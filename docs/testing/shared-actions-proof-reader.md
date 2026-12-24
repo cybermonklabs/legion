@@ -12,7 +12,7 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | Profile | Fixed source | Status |
 | --- | --- | --- |
 | `kept-go-v9` | Unchanged `kept.py` version 9, embedded here | Implemented for executed base/head Go reports. |
-| `race-api-976` | The unchanged leg helper and group dealer of `.github/scripts/` at `976cd88e15921d426577d38402f347fe4b63d36b`, embedded here from `tools/bazelci/cmd/ci-test-results/pinned/` | Implemented for the exact-head API model, three groups and parallelism eight. |
+| `race-api-976` | The leg helper and group dealer of `.github/scripts/` at `976cd88e15921d426577d38402f347fe4b63d36b`, their citations of files this repository no longer holds left out, embedded here from `tools/bazelci/cmd/ci-test-results/pinned/` | Implemented for the exact-head API model, three groups and parallelism eight. |
 | `same-suite-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: each moved test passes at the head in the suite that ran it at the base, for Bazel units with the same race setting and tags, and for native reports as a `DECLARED` row naming each side's producing step. |
 | `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: the pull request's current head and merge base, and each bound run's claimed commit, event, route, selection, inputs, counted jobs' checked-out trees and executed reports. |
 | `ci-reading-v18` | `ci-reading.py` version 18, its Dispatch citations written as markers and its issue keys as `ACME-<n>`, embedded here | Implemented for one merge-relative window, as below. |
@@ -35,8 +35,8 @@ No profile serves version 10: the `kept-go-v9` profile embeds version 9, and a m
 | Asset | SHA256 |
 | --- | --- |
 | `kept.py` v9 | `8288496517dc353422c6d76309cd7c72ffb098e0c096dc76192c402c8dc1ed1c` |
-| Leg helper, `tools/bazelci/cmd/ci-test-results/pinned/go_legs.py` | `c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25` |
-| Group dealer, `tools/bazelci/cmd/ci-test-results/pinned/go_legs_groups.py` | `c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3` |
+| Leg helper, `tools/bazelci/cmd/ci-test-results/pinned/go_legs.py` | `3184428c8d43c18a002a678fbbe56df8cb2868de4faa2367a83d51fef03db5bd`, from the file at `976cd88e` with `c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25` |
+| Group dealer, `tools/bazelci/cmd/ci-test-results/pinned/go_legs_groups.py` | `1bd9c97afe9ef9447360f3af815eee7eae621009a2dc6ed6a4a286a1f6a5453d`, from the file at `976cd88e` with `c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3` |
 | `ci-reading.py` v18 copy | `61d01c60ac2436ebbc1ffe73a3465ceb5fc60ea32522b563529a8929d054ae3b`, from version 18 at `d44a0e8e17d4aa443c112013744253fd5d1236f73be04951705db959010262d5` |
 | `ci-reading.py` v23 copy | `296131373b7e83ca2ef18e95bf4635049b99bc2ad26b09f253f778e42ea4c2d6`, from version 23 at `172515a541f9d06235275bf624fd7989c357b8fcdd21f716e781f01e1fb0577d` |
 | `kept.py` v10, `tools/bazelci/cmd/ci-test-results/pinned/kept-v10.py` | `c6cc2bf6da2f3719898c275a6d7cb58ff2e57f72d0de56fabc6ff164434b199c` |

@@ -743,12 +743,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
   names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
   person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer
-  submits decides the round instead. An approval counts for the head it names and no
-  other, since any push may change code, and a push on its way from that head leaves the approval
-  undecided until the new head arrives; anything else sets it aside, and only an approval of the
-  head itself or a request for changes ends the round. An approval does not end it on its own:
-  the round ends once the record reaches the approved head and GitHub reports that head one the
-  issue may advance on. A head GitHub holds blocked leaves the issue in `reviewing` while a check of
+  submits decides the round instead. An approval counts for the head it names. If the head moves,
+  it also counts when Dispatch confirms that only a clean base merge changed the head. A pending
+  push or read does not count as approval. Other head changes set the approval aside.
+  An approved head can advance when GitHub reports that it is behind. The merger updates it only
+  if the repository requires it. A head GitHub holds blocked leaves the issue in `reviewing` while a check of
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
   open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
   asked for, the approval ends the round and the merger's merge answers the blocked state.
@@ -764,60 +763,15 @@ Legion uses GitHub's own review mechanisms rather than labels:
   GitHub for each open head where its GitHub App holds Commit statuses, since GitHub's status event
   names no pull request. A red is for those roles to decide on — re-run a check that failed on
   itself, fix code that is at fault, or wait — and for GitHub to hold the merge over, under the base
-  branch's own required checks, which Legion reads only to decide whether a conflicting head needs
-  its merge forward now (below), and never re-implements. The reviewer reads the
-  head's checks on GitHub itself before it approves, and the architect before it accepts; those
-  reads are the ones that decide anything. Two settlements of the same head that name the same
+  branch's own required checks. The reviewer reads the checks on GitHub before approving,
+  and the architect reads them before accepting. Two settlements of the same head that name the same
   checks tell nobody twice, and a lingering tree is told nothing at all.
-- **A head that conflicts with its base** moves no phase. GitHub computes no merge ref for such a
-  head and starts no `pull_request` run on it, but a run that started before the conflict goes on.
-  The daemon reads the pull request's mergeability twice, at least a minute apart, since a read
-  made while GitHub is still computing can be stale. It acts only on a conflict both reads report,
-  and only when the next step needs a mergeable head. That is so in four cases. The issue stands
-  in `merging`. A check the base requires has no green result on the head once the head's checks
-  end: while a check of the head still runs, the daemon waits, since a merge pushed then would
-  cancel that run, and the head's CI settlement has it read the head and decide again; its ask
-  names each required check with no pass. The base requires a pull request to be current with
-  it. The daemon could not read the base's rules, which it reads (rulesets and branch protection)
-  only on a conflicting read.
-  None of the last three stops a testing or review round in progress: the daemon records the
-  conflict, and the move into `testing` or `reviewing` withdraws a merge-forward request the
-  implementer was sent before it. A reviewer that completes at the conflicting head with no
-  review that decides the round has handed off its technical review, which approves neither head.
-  After GitHub confirms that no check is running, the daemon requests the merge if it cannot read
-  the base rules or a required check has no result at the head. It does not advance the issue.
-  If a decisive read needs no merge, the daemon tells the architect that the round is undecided.
-  If no read decides, the first entry sweep at or after 30 minutes tells the architect once.
-  When no merge is needed, the task goes on at that head. Approval ends the review round.
-  If no merge request is open, the daemon tells the phase's worker or owning architect about
-  the conflict once per credited launch. It can retry a first delivery with no named holder.
-  Where every step of the task has run, in `accepting` with no step of its task after the
-  acceptance, or in `retro` on a run from before the retro moved beside the merge, the merge comes
-  next, so the conflict waits there whatever the base requires, and the daemon acts once the issue
-  enters `merging`.
-  When it acts, the issue keeps its phase and takes no admission slot for the merge. Before
-  `merging` the agent of the task's implementation step (the implementer on the default steps) is
-  asked on its role topic to merge the base forward in the issue workspace and push, with no
-  handoff and no completion for it, and the reviewer or the role of the issue's plan holding the
-  phase (at `step`) is told to stop writing the workspace and not to
-  complete its phase at the old head, and keeps its turn, its background jobs, its process and its
-  session. In `merging` the merger is asked: the merge is its own, and it resolves the conflict
-  itself. Each launch of the merger is told the merge forward it owes one time, a launch that comes
-  up in `merging` and the launch that is up when the issue moves back into `merging` after its
-  message ended outside `merging` alike. The architect is told once with a `checks-red` notice
-  naming the phase the issue stays in and the role asked. At the task's implementation step only
-  its agent is told. A parent that waits in `awaiting_children` is asked nothing, and once it is
-  back in a phase this rule reads it as any other issue.
-  A version of the plan that removes a task closes that task's pull request, so nobody owes its
-  merge forward: a claim whose last run is of that task is asked, held and told nothing at its
-  next launch or failure, and the daemon logs a warning naming the issue, the task and the claim.
-  When the merge lands, the phase's worker is told both heads and goes on at the new one, and a
-  completion of the phase the issue stands in that names the replaced head, or that names no head,
-  is refused (`HANDOFF_HEAD_MERGED_FORWARD`) and is made again at the new head; a completion of a
-  phase the issue has already left is recorded or refused as the next item says. A merge forward after the reviewer's
-  approval asks no new review: in `accepting` the architect reads the head the merge left and signs
-  it off, and in `merging` the merger merges that head once the checks the repository requires
-  pass. A reviewer step still to come reviews the new head when it runs.
+- **A head that conflicts with its base** does not stop testing or review. The daemon reports the
+  conflict after two GitHub reads, at least one minute apart. It does not ask another role to
+  merge the base or hold the current role's report. A review still needs a verdict.
+  The merger resolves a confirmed conflict, or updates the branch if the repository requires it.
+  An approval stands after an update that adds only a clean base merge. It does not stand after
+  a change to the author's code. GitHub enforces the repository's checks and review requirements.
 - **A completion behind its phase entry.** A move the role's completion did not make — a
   reviewer's own request for changes, which ends the round before the reviewer completes — keeps that role's
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
@@ -883,19 +837,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   return as the pair of its phase with itself: `testing-testing`, `reviewing-reviewing`, `step-step`,
   and `implementing-implementing` for an implementation step a failed attestation sends back to
   itself. The `work_back` hook counts these returns as it counts every other.
-  A move made while the daemon's request to merge the base forward onto
-  the current head is open and not withdrawn raises no pair; a move at a head that only conflicts
-  with its base raises its pair as any other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
   issue that has had no move back.
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an
   entry of `hooks:` in [legion.yaml](/legion/legion/running-legion/#legionyaml): the moves it
   selects, how many of them fire it, the roles it writes to, and the words. A move back the hook
   selects fires it when the counts of the moves it selects, added up, are then a whole multiple
-  of that number; a move back made while the daemon's request to merge the base forward onto the
-  current head is open and not withdrawn fires none, and a move at a head that only conflicts with
-  its base fires as any other. The daemon
-  writes the words to each role the hook names, between its own
+  of that number. The daemon writes the words to each role the hook names, between its own
   header — the hook and the move — and its own counts of the moves back, and posts
   `Legion hook <name> fired at <N> moves back: <from> to <to>. Prompted: <role>, <role>.` on the
   issue, which ends `Task: <id>.` for an issue with a plan, whose counts are the task's. It gates

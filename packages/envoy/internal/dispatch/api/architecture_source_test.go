@@ -251,7 +251,7 @@ func architectureAppOptions(t *testing.T, fake *fakeGitHubApp) testServerOptions
 
 func archFiles() map[string]string {
 	return map[string]string{
-		"api.md":   "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API.\n",
+		"api.md":   "---\ntitle: HTTP API\ndepends_on: {store: build}\n---\nThe API.\n",
 		"store.md": "---\ntitle: Store\n---\nThe store.\n",
 	}
 }

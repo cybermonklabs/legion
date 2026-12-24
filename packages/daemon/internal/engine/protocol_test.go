@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,7 +110,7 @@ func TestASubmitInATaskBodyJoinsIt(t *testing.T) {
 }
 
 // A hook a task registers to run before the next task runs before the next task on the task's key
-// starts.
+// starts: when it runs, the engine has started only the first task.
 func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -123,10 +124,11 @@ func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 		order = append(order, what)
 	}
 	first := make(chan error, 1)
+	var startedAtHook uint64
 	go func() {
 		_, err := e.Submit(context.Background(), engine.Task{Name: "first", Keys: []engine.Key{key}, Root: engine.RootOf(key),
 			Open: engine.Write(st.PG(), func(ctx context.Context, _ pg.Tx, _ engine.Turn) (engine.Outcome, error) {
-				engine.OnCommitBeforeNext(ctx, func() { time.Sleep(50 * time.Millisecond); record("before next") })
+				engine.OnCommitBeforeNext(ctx, func() { startedAtHook = e.Series().Tasks; record("before next") })
 				testwait.Eventually(t, "the second task waits behind the first", func() bool { return e.Series().QueuedTasks == 2 })
 				return engine.Outcome{}, nil
 			})})
@@ -143,6 +145,9 @@ func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the first task's Submit", first); err != nil {
 		t.Fatalf("the first task: %v", err)
+	}
+	if startedAtHook != 1 {
+		t.Fatalf("the hook ran when the engine had started %d tasks, want 1: the second task started before it", startedAtHook)
 	}
 	if !slices.Equal(order, []string{"before next", "second"}) {
 		t.Fatalf("order %v, want the hook before the second task", order)
@@ -377,7 +382,10 @@ func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 
 // The engine exports the peak of tree commits in flight: two tasks of distinct roots that wait for
 // each other after their handlers read 2; two tasks of one root read 1; two tasks of distinct roots
-// whose handlers take one shared lock read 1, because the lock holds until the first commits.
+// whose handlers take one shared lock read 1, because the lock holds until the first commits. The
+// first to take the lock holds it until the other's handler waits on it; the other's handler, which
+// takes it once the first commits, ends once the engine counts the first's commit ended, which is
+// after the database released the lock.
 func TestTheEngineExportsThePeakOfTreeCommitsInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -397,6 +405,7 @@ func TestTheEngineExportsThePeakOfTreeCommitsInFlight(t *testing.T) {
 			e := newEngine(t, engine.Config{Pool: st.PG()})
 			var barrier sync.WaitGroup
 			barrier.Add(2)
+			var tookFirst atomic.Bool
 			var wg sync.WaitGroup
 			for i, root := range row.roots {
 				wg.Add(1)
@@ -408,9 +417,19 @@ func TestTheEngineExportsThePeakOfTreeCommitsInFlight(t *testing.T) {
 							return st.PG().Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 								err := engine.Body(ctx, tx, func(ctx context.Context, _ engine.Turn) (engine.Outcome, error) {
 									if row.shared {
-										_, err := tx.Exec(ctx, pg.Write(`select pg_advisory_xact_lock(7)`))
-										time.Sleep(50 * time.Millisecond)
-										return engine.Outcome{}, err
+										if _, err := tx.Exec(ctx, pg.Write(`select pg_advisory_xact_lock(7)`)); err != nil {
+											return engine.Outcome{}, err
+										}
+										if tookFirst.CompareAndSwap(false, true) {
+											testwait.Eventually(t, "the other task's handler waits on the shared lock", func() bool {
+												return count(t, st, `select count(*) from pg_stat_activity
+													where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`) == 1
+											})
+										} else {
+											testwait.Eventually(t, "the engine counts the first task's commit ended", func() bool {
+												return e.Series().TreeCommitsInFlight == 0
+											})
+										}
 									}
 									return engine.Outcome{}, nil
 								})

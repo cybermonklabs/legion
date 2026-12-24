@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -114,8 +115,12 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
 		readings: readings, statusesOnly: *statusesOnly, calls: calls.Load, out: out, err: errOut,
 		lane: backfillLane{
-			durable: bus.DispatchCIDurable,
-			boundary: func(ctx context.Context) (uint64, int64, error) {
+			durable: bus.DispatchCINotificationsDurable,
+			copyBoundary: func(ctx context.Context) (uint64, int64, error) {
+				stream, err := natsClient.CIStreamInfo(ctx, cievidence.CopiesStream)
+				return stream.LastSeq, stream.Epoch, err
+			},
+			answerBoundary: func(ctx context.Context) (uint64, int64, error) {
 				stream, err := natsClient.NotificationStreamInfo(ctx)
 				return stream.LastSeq, stream.Epoch, err
 			},

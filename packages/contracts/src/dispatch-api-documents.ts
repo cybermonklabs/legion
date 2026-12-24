@@ -22,7 +22,7 @@ export const DocumentRoleSchema = z.enum(["verification", "plan", "decisions"]);
 
 export type DocumentRole = z.output<typeof DocumentRoleSchema>;
 
-export const ArtifactReviewKindSchema = z.enum(["person", "plan_review"]);
+export const ArtifactReviewKindSchema = z.enum(["person", "plan_review", "parent_owner"]);
 
 export type ArtifactReviewKind = z.output<typeof ArtifactReviewKindSchema>;
 
@@ -182,6 +182,7 @@ export const artifactReviewEventPayloadFields = {
   reason: z.string().nullable(),
   ask_id: z.string().nullable(),
   kind: ArtifactReviewKindSchema.optional(),
+  parent_issue_key: z.string().optional(),
   carries_version: z.number().int().nullable().optional(),
   content_sha256: z.string().optional(),
   content_sha256_source: z.enum(["insert", "backfill"]).optional(),
@@ -202,6 +203,7 @@ export const ArtifactReviewEventPayloadSchema = z.object({
   ask_id: artifactReviewEventPayloadFields.ask_id.optional(),
   content_sha256: artifactReviewEventPayloadFields.content_sha256,
   content_sha256_source: artifactReviewEventPayloadFields.content_sha256_source,
+  parent_issue_key: artifactReviewEventPayloadFields.parent_issue_key,
   carries_version: artifactReviewEventPayloadFields.carries_version,
 });
 

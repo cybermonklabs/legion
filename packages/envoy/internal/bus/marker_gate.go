@@ -145,9 +145,12 @@ func (c *Client) markerUnreadWithin(ctx context.Context, conn *nats.Conn) error 
 	if gate == nil {
 		return nil
 	}
-	err, answered := readWithin(ctx, func() error { return gate.admits(conn) })
+	err, answered := readHeldWithin(ctx, c.lockHeld(ctx), conn, func() error { return gate.admits(conn) })
 	if !answered {
-		return fmt.Errorf("%w: %w", ErrMarkerUnread, ctx.Err())
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: %w", ErrMarkerUnread, err)
+		}
+		return c.lostOrClosed(nil, true)
 	}
 	return err
 }

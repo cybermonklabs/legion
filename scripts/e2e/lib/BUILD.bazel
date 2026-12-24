@@ -63,6 +63,7 @@ tool_harness_test(
     size = "small",
     src = "daemon-go-job-bucket.test.sh",
     data = [
+        "daemon-go-job-bazel.py",
         "daemon-go-job-run.sh",
         "daemon-go-job-shared.sh",
         "//scripts:e2e/daemon-go-job.sh",

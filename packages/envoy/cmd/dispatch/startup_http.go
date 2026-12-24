@@ -177,6 +177,7 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
+	waitPush := state.startPush()
 	sharesStopped := make(chan struct{})
 	go func() {
 		defer close(sharesStopped)
@@ -190,6 +191,7 @@ func (state *startupState) prepareServer() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		waitPush()
 		state.stopGitHubRate()
 		state.exitBoot()
 	}
@@ -198,6 +200,7 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
+	state.waitPush = waitPush
 	state.waitShares = waitShares
 	state.exitAfterIntakes = exitAfterIntakes
 }
@@ -250,6 +253,7 @@ func (state *startupState) serve() {
 				waitCounts()
 				waitShares()
 				waitCancel()
+				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
 			}
@@ -314,6 +318,7 @@ func (state *startupState) serve() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		state.waitPush()
 		<-deferredIndexesDone
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)

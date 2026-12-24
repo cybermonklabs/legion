@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| Any change | `skill://legion-fast-feedback` for each task's loop, then `skill://writing-plans`, and `skill://legion-plan-review` for each version |
+| Any change | `skill://legion-fast-feedback` for each task's loop, then `skill://writing-plans` and `skill://legion-plan-review` |
 | A change to a role prompt, a skill or a task agent | name `skill://writing-skills` on each task that writes the text |
 
 - **The component map** is the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the plan touches, and their `.dispatch/architecture/<id>.md` notes.
@@ -12,6 +12,7 @@
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
   When a task alters one of those, the same task updates its package's `ARCHITECTURE.md`; a task that only adds a file or function updates none.
   When it changes the component's code layout or dependencies, the same task updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
+  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **A change to the daemon API** has a task that adds a contract entry: `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`.
   It edits no contract number.

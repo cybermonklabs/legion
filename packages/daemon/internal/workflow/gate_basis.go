@@ -213,7 +213,7 @@ func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue) e
 	if err != nil || len(gates) == 0 {
 		return err
 	}
-	for _, step := range record.DesignSteps {
+	for _, step := range record.DesignSteps() {
 		gate, ok := gates[step]
 		if !ok || !e.gatesStep(step) || !gate.PendingOnBasis() {
 			continue

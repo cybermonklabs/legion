@@ -578,6 +578,12 @@ func (s *supervisor) supervised() []*supervise.Machine {
 	return nil
 }
 
+func (s *supervisor) writeOwedWorkerEvents(ctx context.Context) {
+	for _, m := range s.supervised() {
+		m.WriteOwedWorkerEvents(ctx)
+	}
+}
+
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
 	m, ok := s.supervisedMember(token)
 	if !ok {

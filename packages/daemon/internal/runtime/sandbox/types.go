@@ -62,6 +62,7 @@ type Virtual struct {
 	DiskSize             resource.Quantity
 	LazyListing          bool
 	GitCache             string
+	WarmPool             map[string]int
 }
 
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {

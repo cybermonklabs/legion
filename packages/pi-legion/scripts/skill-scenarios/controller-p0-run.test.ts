@@ -19,6 +19,7 @@ import { hasJetStream } from "../../test/nats-jetstream";
 import { controllerP0Services } from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
+import { bunBinLine } from "./rig-test-fixtures";
 import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
@@ -622,6 +623,7 @@ test.skipIf(skip)(
   case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
 done`,
         "here=$1",
+        bunBinLine(),
         assignment("root"),
         '. "$root/scripts/e2e/lib/subreaper.sh"',
         assignment("work"),

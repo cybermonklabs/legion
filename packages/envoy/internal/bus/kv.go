@@ -695,10 +695,18 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 }
 
 func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
-	if LockHeld(ctx) {
+	if LockHeld(ctx) && conn != nil {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
+		reconnecting, answered := readHeldWithin(ctx, true, conn, func() bool { return connecting(conn) })
+		if !answered {
+			return (*Client)(nil).unreadBeforeSend(ctx, conn)
+		}
+		if reconnecting {
+			return (*Client)(nil).lostOrClosed(nil, true)
+		}
+		return nil
 	}
 	return awaitConnected(ctx, conn)
 }
@@ -912,30 +920,18 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	}
 }
 
-// RequestOnConnectionWithoutWait makes one request under the same pre-send connection watch as
-// RequestOnConnection, without its admission wait or retry of a send nats.go refused while
-// reconnecting. A caller holding a consumer lease uses it to release that lease at the refusal or
-// loss, before waiting for a reconnect outside the lease. The request's native reconnect refusal
-// is returned unchanged; a request lost in flight keeps RequestOnConnection's loss error, which
-// names the client a retry waits for (Reconnected). A connection already down when the send is
-// due, nats.go connecting or reconnecting it (connecting), has no request of this call's in flight
-// to lose, so the request follows nothing then and answers what nats.go answers it, its refusal of
-// a send while it reconnects among them: RequestOnConnection's loop sends that one again once the
-// connection is back (sentNothingWhileDown). A watch whose life ended with that drop would
-// otherwise race nats.go's refusal and could answer a request nothing sent as lost in flight, as a
-// bus JetStream context's request made while the connection is down can (watchedRequest). A
-// request whose connection is up when the send is due follows the watch taken before the send
-// hook, so a reconnect or a close since then is the loss. Watch acquisition and the read of the
-// connection's status still read nats.go's connection lock within ctx, so this is not a guarantee
-// of immediate return while a reconnect handshake holds that lock.
+// RequestOnConnectionWithoutWait makes one watched request without waiting for admission.
+// A caller holding a lock sends nothing when the connection is down. A slow read keeps
+// waiting within ctx while the connection's status record still reports it up.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
 		client.jetStreamWatchTaken()
 	}
-	watch, read := client.watchConnectionWithin(ctx)
-	if !read {
-		return zero, reconnectWaitEnded(ctx)
+	held := client.lockHeld(ctx)
+	watch, err := client.watchConnectionWithin(ctx)
+	if err != nil {
+		return zero, namedJetStreamCall(err)
 	}
 	if watch.conn == nil {
 		return request(ctx)
@@ -943,11 +939,14 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if client.beforeRequestSend != nil {
 		client.beforeRequestSend()
 	}
-	down, read := readWithin(ctx, func() bool { return connecting(watch.conn) })
+	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
-		return zero, reconnectWaitEnded(ctx)
+		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx, watch.conn))
 	}
 	if down {
+		if held {
+			return zero, namedJetStreamCall(client.lostOrClosed(nil, true))
+		}
 		watch = connWatch{}
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
@@ -992,11 +991,14 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 }
 
 func jetStreamCallLost(c *Client, cause error) error {
-	named := c.lostOrClosed(cause, false)
-	if !errors.Is(named, ErrRequestLostWithConnection) {
-		return named
+	return namedJetStreamCall(c.lostOrClosed(cause, false))
+}
+
+func namedJetStreamCall(err error) error {
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		return err
 	}
-	return fmt.Errorf("bus: a JetStream call: %w", named)
+	return fmt.Errorf("bus: a JetStream call: %w", err)
 }
 
 func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
@@ -1620,8 +1622,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // handle is on (KeyValue.Conn), and nil waits for none.
 //
 // call starts only once conn can take it. While nats.go reconnects conn, which with the reconnect
-// buffer off refuses every send at once, call waits for the connection within ctx
-// (awaitConnected). A ctx that ends in that wait starts no call: answered is false, and err is
+// buffer off refuses every send at once, a caller holding a lock returns an unsent loss.
+// Others wait within ctx (awaitConnectedFor). If ctx ends there, answered is false and err is
 // ErrReconnecting with ctx's error, `bus: NATS is reconnecting: context deadline exceeded`, so the
 // caller's answer says why the bus did not answer. ctx is read again once the wait ends, before
 // the call starts, so a call never starts after its caller's ctx has ended. A ctx found ended
@@ -1678,7 +1680,7 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 		value, err = call()
 		return value, true, err
 	}
-	if err := awaitConnected(ctx, conn); err != nil {
+	if err := awaitConnectedFor(ctx, conn); err != nil {
 		return value, false, err
 	}
 	if ctx.Err() != nil {

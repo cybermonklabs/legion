@@ -888,8 +888,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                                  f"path into the entry's version or unpacks it where the job "
                                                  f"does not read it, and the restore never brings back what the "
                                                  f"fill saved; name one fixed absolute path outside the work "
-                                                 f"directory and the home, as setup-bazel's /tmp/legion-bazel "
-                                                 f"(.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel)"))
+                                                 f"directory and the home, as setup-bazel's /tmp/legion-bazel"))
     read = restores.keys() | read_by_actions.keys()
     check_action_restores(saves, {family: calls for family, calls in action_calls.items() if family in read}, problems)
     for where, caches in fills.items():
@@ -916,9 +915,6 @@ def serves(key: str, restored: dict) -> bool:
     return key in (restored_key, restored_key + COMMIT_SUFFIX)
 
 
-# The Bazel disk cache's family and directory, which no actions/cache step may name: setup-bazel
-# sets no --disk_cache, and the remote cache holds the builds and test results a job reuses
-# (.github/ci-notes/ci-caches.md#the-remote-cache).
 BAZEL_DISK_FAMILY = "bazel-disk"
 BAZEL_DISK_PATH = "/tmp/legion-bazel/disk-cache"
 
@@ -958,7 +954,7 @@ def check_no_bazel_disk_cache(problems: list) -> None:
                               f"Bazel disk cache ({', '.join(found)}), which no workflow or local "
                               f"action may save, restore or look up: setup-bazel sets no "
                               f"--disk_cache, and the remote cache holds the builds and test "
-                              f"results a job reuses (.github/ci-notes/ci-caches.md#the-remote-cache)")
+                              f"results a job reuses")
         if found and refusal not in reported:
             reported.add(refusal)
             problems.append(refusal)

@@ -586,6 +586,29 @@ func TestMergeBotLandsDirectSayingASquashGoesWithNoTrailersWithoutARun(t *testin
 	}
 }
 
+func TestMergeBotLandsDirectAfterPeerReadRecovers(t *testing.T) {
+	r, g := newLandingRig(t)
+	original := r.readiness.Evaluation
+	r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(original.Admissions), func(a mergewindow.Admission) bool {
+		return a.Number == 2
+	})
+	r.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{
+		Head: "head-2",
+		PullRequests: []mergewindow.PullRequestVerdict{{
+			Number: 2, Kind: mergewindow.NotJudged, PeerReadUntil: time.Now().Add(mergewindow.GitHubReadBound),
+		}},
+	}}
+	r.step(t)
+	if st := r.first(t); len(g.calls) != 0 || !st.EndedAt.IsZero() || landingFailure(t, r) != "" {
+		t.Fatalf("pending read wrote to GitHub or ended the staging: calls=%v staging=%+v", g.calls, st)
+	}
+	r.readiness.Evaluation = original
+	r.step(t)
+	if len(g.merges()) != len(r.group.Members) || !landed(t, r) {
+		t.Fatalf("the recovered verdict did not release the tested group: calls=%v staging=%+v", g.calls, r.first(t))
+	}
+}
+
 func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	r := newStagingRig(t)
 	g := wireLandingGitHub(r)
