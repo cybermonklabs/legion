@@ -1,15 +1,10 @@
 """go_module_proxy: the Go modules of this repository's workspace, as a GOPROXY=file:// tree.
 
-The one Go module mechanism of the tests that run a go command (bazel/tools/defs.bzl's go tool):
-every module a go command of such a test downloads comes from this tree, which Bazel keys on the
-workspace and module files that name the modules and on the SDK (the host programs it also runs
-are named below).
+The workspace Go tool (bazel/tools/defs.bzl) reads this tree. Bazel keys it on the
+workspace and module files that name the modules, and on the Go SDK.
 
-The tree is a build action's output, not a repository rule's. A repository is fetched while its
-BUILD file is loaded, so every CI leg that analyzes a test holding it would run `go mod download`
-again, some hundreds of MB, even for a test the remote cache serves. An action's output is keyed by
-its inputs, so a leg whose go.sum files match an earlier run's reads the tree from the remote
-cache, and only where a test that holds it runs.
+The workspace and graph proxies are build actions. A worker can reuse their output from
+the remote action cache instead of downloading the workspace during target analysis.
 
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
 their workspace paths and runs module-proxy.sh over it, this repository's one Go
@@ -56,6 +51,10 @@ packages end). //bazel/go:check_go_work_sum reads it in place of the sources too
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside
 the main repository's, which bazel/sh/harness.sh copies whole into each harness's own tree.
+
+pinned_go_module_proxy is for a single module. Its repository rule acquires and verifies
+the module files; a sandboxed build action unpacks the archive. Bazel's repository
+contents cache lets a new worker restore that archive without contacting the Go origin.
 """
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
