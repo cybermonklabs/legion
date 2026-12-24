@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Envoy's clustered-hub websocket tests and the Slack-login fixture no longer fail on a
+  slow machine when a connect, flush, delivery or record read outlasts a fixed span: each
+  waits for its fact until the test gives up. The idle-handshake test still holds the hub
+  to its handshake timeout, less the time the machine stalled the test. The Slack fixture
+  bounds each attempt through the retry's one attempt bound, and a slow stand-in Slack no
+  longer crowds out a retry. The NATS expiry test reads ses_a's close time from the hub's
+  own record. Production timeouts are unchanged.
+time: 2026-12-24T04:00:00Z
+custom:
+  Issue: INFRA-8088

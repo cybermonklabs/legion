@@ -28,6 +28,11 @@ const (
 	SlackLoginUnsavedMessage   = "broker: slack login refreshed pair unsaved"
 )
 
+const (
+	slackInFlightWait = 15 * time.Second
+	slackRefreshBound = 25 * time.Second
+)
+
 type Sealer interface {
 	Seal(ctx context.Context, plaintext, aad []byte) ([]byte, error)
 	Open(ctx context.Context, ciphertext, aad []byte) ([]byte, error)
@@ -45,6 +50,15 @@ type SlackLogin struct {
 	mu      sync.Mutex
 	storing map[string]struct{}
 	onWait  func()
+}
+
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+
+func (arm WaitArm) within(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	if arm == nil {
+		return context.WithTimeout(ctx, bound)
+	}
+	return arm(ctx, bound)
 }
 
 type slackChainKey struct{ source, seed string }
@@ -355,7 +369,7 @@ func (m *SlackLogin) wait(ctx context.Context, key slackChainKey) error {
 	if m.onWait != nil {
 		m.onWait()
 	}
-	ctx, cancel := m.WaitArm.within(ctx, 15*time.Second)
+	ctx, cancel := m.WaitArm.within(ctx, slackInFlightWait)
 	defer cancel()
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
@@ -469,7 +483,7 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 }
 
 func (m *SlackLogin) refreshAttempt(client *http.Client, request *http.Request, attempt int) ([]byte, http.Header, error) {
-	return mintAttempt(client, request, attempt, m.Retry, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit, m.WaitArm)
+	return mintAttempt(client, request, attempt, m.Retry, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
 }
 
 func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, request *http.Request, key slackChainKey, claimID string, attempt int) (body []byte, headers http.Header, err error, sent bool) {
@@ -496,7 +510,7 @@ func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, requ
 }
 
 func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name string, key slackChainKey, seed SlackLoginValue, claimID, token string, asked time.Time) (Minted, error) {
-	ctx, cancel := m.WaitArm.within(context.WithoutCancel(ctx), 25*time.Second)
+	ctx, cancel := m.WaitArm.within(context.WithoutCancel(ctx), slackRefreshBound)
 	defer cancel()
 	answer, code, attempts := m.exchange(ctx, client, key, seed, claimID, token)
 	if code != "" {
@@ -651,9 +665,7 @@ func (m *SlackLogin) authTest(ctx context.Context, client *http.Client, access s
 		return slackAnswer{}
 	}
 	request.Header.Set("Authorization", "Bearer "+access)
-	body, _, err := mintAttempt(client, request, 1, m.Retry, "check Slack login", "Slack", http.StatusOK, mintResponseLimit, m.WaitArm)
-	outcome, _ := classify(ctx, err)
-	m.Retry.startOnce(typeSlackLogin).count(outcome, 1)
+	body, err := mintCall(m.Retry.startOnce(typeSlackLogin), client, request, "check Slack login", "Slack", http.StatusOK, mintResponseLimit, false, nil)
 	var answer slackAnswer
 	if err != nil || json.Unmarshal(body, &answer) != nil {
 		return slackAnswer{}

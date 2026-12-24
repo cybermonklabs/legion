@@ -177,19 +177,40 @@ func newSlackFixture(t *testing.T) *slackFixture {
 	f.minter = &SlackLogin{Chains: f.db, Sealer: f.sealer, Now: func() time.Time { return f.now }, HTTP: httpClient,
 		AuthTestURL: server.URL + "/api/auth.test", Retry: NewRetry(metrics.New()), WaitArm: slackFixtureArm(t)}
 	f.minter.Retry.Draw = func(time.Duration) time.Duration { return 0 }
+	f.minter.Retry.Bound = slackFixtureBound(t)
+	// retryFits weighs a named wait against the refresh's deadline on this clock. Fixed at the
+	// fixture's start, it keeps a slow stand-in Slack from using up that time in a test that does
+	// not measure the retry budget.
+	made := time.Now()
+	f.minter.Retry.Now = func() time.Time { return made }
 	return f
+}
+
+func slackFixtureEnd(t *testing.T, bound time.Duration) (time.Time, bool) {
+	end, bounded := testwait.GiveUpAt(t)
+	if own := time.Now().Add(bound); bounded && own.After(end) {
+		end = own
+	}
+	return end, bounded
 }
 
 func slackFixtureArm(t *testing.T) WaitArm {
 	return func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-		end, bounded := testwait.GiveUpAt(t)
+		end, bounded := slackFixtureEnd(t, bound)
 		if !bounded {
 			return context.WithCancel(ctx)
 		}
-		if own := time.Now().Add(bound); own.After(end) {
-			end = own
-		}
 		return context.WithDeadline(ctx, end)
+	}
+}
+
+func slackFixtureBound(t *testing.T) func(time.Duration, func()) func() bool {
+	return func(bound time.Duration, end func()) func() bool {
+		at, bounded := slackFixtureEnd(t, bound)
+		if !bounded {
+			return func() bool { return false }
+		}
+		return time.AfterFunc(time.Until(at), end).Stop
 	}
 }
 
@@ -484,7 +505,7 @@ func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
 	var waitRead atomic.Bool
 	fixtureArm := f.minter.WaitArm
 	f.minter.WaitArm = func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-		if bound != 15*time.Second {
+		if bound != slackInFlightWait {
 			return fixtureArm(ctx, bound)
 		}
 		ended, cancel := context.WithCancel(ctx)
@@ -1255,7 +1276,7 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 	start := fake.Now()
 	fixtureArm := f.minter.WaitArm
 	f.minter.WaitArm = func(ctx context.Context, span time.Duration) (context.Context, context.CancelFunc) {
-		if span != 25*time.Second {
+		if span != slackRefreshBound {
 			return fixtureArm(ctx, span)
 		}
 		armed, cancel := fake.WithTimeout(ctx, span)
@@ -1319,7 +1340,7 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 		t.Fatal(err)
 	}
 
-	if want := start.Add(25 * time.Second); len(armed) != 1 || !armed[0].Equal(want) {
+	if want := start.Add(slackRefreshBound); len(armed) != 1 || !armed[0].Equal(want) {
 		t.Fatalf("the fake held %v while the retry waited for the source lock; want the refresh's bound alone, 25 s after it began, at %v", armed, want)
 	}
 	result := testwait.Receive(t, "the rate-limited mint to answer", mint)
