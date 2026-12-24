@@ -14,10 +14,11 @@ func (b connectionBudget) connections() int { return b.Processes * store.Connect
 
 func collectConnectionBudget(env settingValues, problems *settingProblems) connectionBudget {
 	const budgetSetting, processesSetting = "DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"
-	budget, err := positiveSetting(env, budgetSetting)
+	budgetValue, _, err := integerSetting(env, budgetSetting)
 	problems.invalid(budgetSetting, err)
-	processes, err := positiveSetting(env, processesSetting)
+	processesValue, _, err := integerSetting(env, processesSetting)
 	problems.invalid(processesSetting, err)
+	budget, processes := int(budgetValue), int(processesValue)
 	if problems.has(budgetSetting, processesSetting) {
 		return connectionBudget{}
 	}

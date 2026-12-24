@@ -124,8 +124,8 @@ func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
 		require.False(t, filterMatches(t, poolJSONPattern, line), "the JSON filter counts no text line: %s", line)
 	}
 
-	// Dispatch no longer owns the stream. Its registered filters still recognize lines from
-	// older Dispatch binaries that reconciled the stream and wrote the warning, in either form.
+	// Dispatch no longer owns the stream. Its registered filter still recognizes lines from
+	// older Dispatch binaries that reconciled the stream and wrote the warning.
 	const legacyMessage = "envoy nats stream subject replaced by an overlapping one"
 	legacyLine := `time=fixture level=WARN msg="` + legacyMessage + `" dropped=notifications.legion.example.> kept=[notifications.legion.>]`
 	legacyPattern := dispatchFilter(t, children, "stream-subject-dropped-filter")

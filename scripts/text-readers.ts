@@ -134,7 +134,7 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
       reads: 1,
     },
   },
-  "packages/envoy/infra/aws/dispatch_service.go": {
+  "packages/envoy/infra/aws/rendering/metricfilters.go": {
     "m=%^msg=.dispatch:$%": {
       class: CLASSES.olderBuilds,
       evidence:

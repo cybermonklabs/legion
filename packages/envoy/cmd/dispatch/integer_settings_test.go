@@ -57,6 +57,12 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_TEST_COVERAGE_FILL_FAILURES": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1"}), "DISPATCH_TEST_COVERAGE_FILL_FAILURES", "1")
 		},
+		"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_CONNECTION_PROCESSES": "1"}), "DISPATCH_CONNECTION_BUDGET", strconv.Itoa(store.ConnectionsPerProcess))
+		},
+		"DISPATCH_CONNECTION_PROCESSES": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_CONNECTION_BUDGET": strconv.Itoa(store.ConnectionsPerProcess)}), "DISPATCH_CONNECTION_PROCESSES", "1")
+		},
 		cursorFillBatchSetting: func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1"}), cursorFillBatchSetting, "16")
 		},
