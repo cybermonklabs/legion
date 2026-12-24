@@ -52,7 +52,7 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 | | `executor-ignores-lost-records` | `//packages/daemon/internal/agentsession/e2e:control_e2e_executor_ignores_lost_records` |
 | | `authenticate-first-caller`, `log-permits-every-actor` | `//packages/daemon/internal/agentsession/e2e:control_e2e_authenticate_first_caller`, `//packages/daemon/internal/agentsession/e2e:control_e2e_log_permits_every_actor` |
 | | `accept-oversized-prompt`, `ignore-route-image-limits`, `ignore-anthropic-many-image-limit` | `//packages/daemon/internal/agentsession/e2e:control_e2e_accept_oversized_prompt`, `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_route_image_limits`, `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_anthropic_many_image_limit` |
-| | `accept-ineffective-shake` | `//packages/daemon/internal/agentsession/e2e:control_e2e_accept_ineffective_shake` |
+| | `accept-ineffective-shake`, `stop-at-ineffective-shake` | `//packages/daemon/internal/agentsession/e2e:control_e2e_accept_ineffective_shake` (run by the driver's own test, since the end-to-end binary's shake protects the mock models' whole windows), `//packages/daemon/internal/agentsession/e2e:control_e2e_stop_at_ineffective_shake` |
 | | `ignore-summary-size` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_summary_size` |
 | | `unbound-summary-transcript` | `//packages/daemon/internal/agentsession/e2e:control_e2e_unbound_summary_transcript` |
 | | `ignore-provider-image-budgets` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_provider_image_budgets` |

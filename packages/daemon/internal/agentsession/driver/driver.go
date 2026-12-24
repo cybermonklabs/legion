@@ -62,13 +62,15 @@ const (
 	// context window.
 	CompactAtWindow = -1
 	windowShare     = 0.85
-	// DefaultContextWindow is the context window, in tokens, CompactAtWindow assumes for a first
-	// route whose window the model table does not give: Oh My Pi's fallback for an unknown window.
-	DefaultContextWindow = 128000
-	// DefaultShakeMinBytes is the smallest tool output a shake clears when Config.ShakeMinBytes is
-	// 0. Its placeholder takes about 110 bytes, so a cleared output saves at least about nine times
-	// what its placeholder costs, as Oh My Pi's 50-token floor does for its 8-token placeholder.
-	DefaultShakeMinBytes = 1024
+	// DefaultShakeProtectTokens, DefaultShakeMinSavings and DefaultKeepRecentTokens are what the
+	// legion-harness binary sets Config.ShakeProtectTokens, Config.ShakeMinSavings and
+	// Config.KeepRecentTokens to: Oh My Pi's automatic shake (DEFAULT_SHAKE_CONFIG in
+	// packages/agent/src/compaction/shake.ts) keeps the newest 16,000 tokens intact and clears
+	// nothing unless it frees 4,000 tokens, and its soft compaction keeps the newest 20,000 tokens
+	// word for word (keepRecentTokens in DEFAULT_COMPACTION_SETTINGS, compaction.ts).
+	DefaultShakeProtectTokens = 16000
+	DefaultShakeMinSavings    = 4000
+	DefaultKeepRecentTokens   = 20000
 )
 
 // NewExecutorDirectory bounds each request without changing the client's connection pool.
@@ -118,12 +120,16 @@ type Config struct {
 	ModelTime    time.Duration
 	OutputTokens int
 	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
-	// before the model call. CompactAtWindow is 85% of the serving model's context window, or of
-	// DefaultContextWindow where the deployment does not give it; 0 compacts only on a client's
-	// request, or when a reply is cut by the context window.
+	// before the model call. CompactAtWindow is 85% of the serving model's context window, and no
+	// automatic compaction where the deployment does not give it, as Oh My Pi's shouldCompact; 0
+	// compacts only on a client's request, or when a reply is cut by the context window.
 	CompactAt int
-	// ShakeMinBytes is the smallest tool output a shake clears; DefaultShakeMinBytes when 0.
-	ShakeMinBytes int
+	// ShakeProtectTokens keeps intact the tool outputs within the newest this many tokens of the
+	// window, and ShakeMinSavings is the fewest tokens a shake frees, else it falls through; 0
+	// protects none and takes any saving. KeepRecentTokens is how much of the newest part a soft
+	// compaction keeps word for word, less where the compaction size leaves no room, as Oh My Pi's
+	// prepareCompaction caps it; 0 keeps none of what it covers.
+	ShakeProtectTokens, ShakeMinSavings, KeepRecentTokens int
 	// CostLimit is the most a turn's model calls may cost, in US dollars, before the driver ends
 	// it with cost_limit; 0 sets none.
 	CostLimit float64
@@ -234,9 +240,6 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	}
 	if cfg.OutputTokens <= 0 {
 		cfg.OutputTokens = DefaultOutputTokens
-	}
-	if cfg.ShakeMinBytes <= 0 {
-		cfg.ShakeMinBytes = DefaultShakeMinBytes
 	}
 	if cfg.Depth <= 0 {
 		cfg.Depth = DefaultDepth

@@ -68,35 +68,92 @@ func TestNotesSavedBeforeAShakeSurviveTheNextSoftCompaction(t *testing.T) {
 	}
 }
 
-// A shake that clears a may_have_run warning keeps its outcome in the placeholder: the model still
-// reads that the call may have run.
-func TestShakeKeepsAClearedResultsOutcome(t *testing.T) {
-	t.Parallel()
+// shakeScript is a window of three reads, the second a history read, the last image-bearing, each
+// output about 900 tokens, then a reply after coversTo, the seq it returns.
+func shakeScript(t *testing.T) (*script, int64) {
 	s := &script{t: t}
-	s.input("Deploy.")
-	c := call("c1", "bash", map[string]string{"command": "deploy"})
-	s.reply(model, "Deploying.", c)
-	s.planned(c)
-	s.add(event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: "c1", Status: event.StatusMayHaveRun,
-		Result: event.TextResult("This call may have run: check its effects before you run it again.", true)})
-	s.reply(model, "It may have run.")
-	items, err := Shake(Window{Events: s.events}, int64(len(s.events)), ShakeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range items {
-		if item.Type == event.ItemFunctionCallOutput {
-			if out := text(item.Output); !strings.Contains(out, "cleared") || !strings.Contains(out, string(event.StatusMayHaveRun)) {
-				t.Fatalf("the cleared output reads %q; want a placeholder naming %s", out, event.StatusMayHaveRun)
-			}
-			return
-		}
-	}
-	t.Fatal("the shake's items hold no call output")
+	s.input("Read the old file.")
+	c1 := call("c1", "read", map[string]string{"path": "old.go"})
+	s.reply(model, "Reading.", c1)
+	s.planned(c1)
+	s.result("c1", strings.Repeat("old line\n", 400))
+	h1 := call("h1", "history", map[string]string{"from": "1"})
+	s.reply(model, "Reading the log.", h1)
+	s.planned(h1)
+	s.result("h1", strings.Repeat("log line\n", 400))
+	s.input("Read the new file.")
+	c2 := call("c2", "read", map[string]string{"path": "new.png"})
+	s.reply(model, "Reading.", c2)
+	s.planned(c2)
+	s.add(event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: "c2", Status: event.StatusOK,
+		Result: event.CallToolResult{Content: []event.Content{{Type: "text", Text: strings.Repeat("new line\n", 400)},
+			{Type: "image", Data: "iVBORw0KGgo=", MimeType: "image/png"}}}})
+	coversTo := int64(len(s.events))
+	s.reply(model, "Both read.")
+	return s, coversTo
 }
 
-// A soft compaction keeps the newest exchanges word for word after its summary, up to its tail
-// size, and asks the summary only of the conversation before them.
+func outputs(items []event.Item) map[string]event.Item {
+	out := map[string]event.Item{}
+	for _, item := range items {
+		if item.Type == event.ItemFunctionCallOutput {
+			out[item.CallID] = item
+		}
+	}
+	return out
+}
+
+// A shake keeps intact each output with fewer than ProtectTokens tokens after it, up to the window's
+// end (the reply after coversTo included), and each output of a protected tool, as Oh My Pi's shake
+// does; it clears the rest, keeping an output's images. The newest output has about 3 tokens after
+// it (the reply after coversTo): outside a 1-token protected part it is cleared but for its image;
+// inside a 1000-token one it stays, while the old read, about 1800 tokens back, is cleared. The
+// history read stays either way.
+func TestShakeClearsOnlyOutsideItsProtectedNewestPart(t *testing.T) {
+	t.Parallel()
+	s, coversTo := shakeScript(t)
+	w := Window{Events: s.events}
+	for _, c := range []struct {
+		protect    int
+		newCleared bool
+	}{{1, true}, {1000, false}} {
+		items, err := Shake(w, coversTo, ShakeOptions{ProtectTokens: c.protect, Protected: []string{"history"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := outputs(items)
+		cleared := func(id string) bool { return strings.Contains(text(out[id].Output), "was cleared at a compaction") }
+		if !cleared("c1") || cleared("h1") || cleared("c2") != c.newCleared {
+			t.Errorf("protect %d: cleared c1 %v, h1 %v, c2 %v; want c1 cleared, the history read kept, c2 cleared %v",
+				c.protect, cleared("c1"), cleared("h1"), cleared("c2"), c.newCleared)
+		}
+		if n := len(out["c2"].Output); n != 2 || out["c2"].Output[1].ImageURL == "" {
+			t.Errorf("protect %d: the newest output holds %+v; want its text part and its image", c.protect, out["c2"].Output)
+		}
+	}
+}
+
+// A shake that would free fewer than MinSavings tokens clears nothing and fails, so the next method
+// runs, as Oh My Pi's shake drops nothing below its savings threshold. Clearing the old read frees
+// about 884 tokens.
+func TestShakeBelowItsSavingsThresholdFails(t *testing.T) {
+	t.Parallel()
+	s, coversTo := shakeScript(t)
+	opts := ShakeOptions{ProtectTokens: 1000, Protected: []string{"history"}}
+	opts.MinSavings = 800
+	if _, err := Shake(Window{Events: s.events}, coversTo, opts); err != nil {
+		t.Fatalf("a shake freeing about 884 tokens against a threshold of 800 failed: %v", err)
+	}
+	opts.MinSavings = 1000
+	if _, err := Shake(Window{Events: s.events}, coversTo, opts); err == nil || !strings.Contains(err.Error(), "nothing eligible") {
+		t.Fatalf("a shake freeing about 884 tokens against a threshold of 1000 answered %v; want it to fail", err)
+	}
+}
+
+// A soft compaction keeps the newest exchanges word for word after its summary, as long as they and
+// the events after coversTo fit its KeepRecentTokens, and asks the summary only of the conversation
+// before them. Events after coversTo that fill the budget alone leave no covered tail, as Oh My
+// Pi's findCutPoint counts the newest group first.
 func TestSoftKeepsTheRecentTailWordForWord(t *testing.T) {
 	t.Parallel()
 	s := &script{t: t}
@@ -117,7 +174,7 @@ func TestSoftKeepsTheRecentTailWordForWord(t *testing.T) {
 		asked = append(asked, render(req.Input))
 		return "a.go was read.", nil
 	}
-	items, err := Soft(context.Background(), Window{Events: s.events}, int64(len(s.events)), SoftOptions{TailTokens: 100}, summarise)
+	items, err := Soft(context.Background(), Window{Events: s.events}, int64(len(s.events)), SoftOptions{KeepRecentTokens: 100}, summarise)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +193,46 @@ func TestSoftKeepsTheRecentTailWordForWord(t *testing.T) {
 	}
 	if strings.Contains(opened, "old line") {
 		t.Errorf("the next window opens with\n%s\nwant the a.go exchange summarized, not kept", opened)
+	}
+	coversTo := int64(len(s.events))
+	s.reply(model, strings.Repeat("A long answer. ", 40))
+	asked = nil
+	if _, err := Soft(context.Background(), Window{Events: s.events}, coversTo, SoftOptions{KeepRecentTokens: 100}, summarise); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || !strings.Contains(asked[0], "package b") {
+		t.Fatalf("with 150 tokens after the checkpoint, the summary requests were %q; want one holding the b.go exchange too", asked)
+	}
+}
+
+// A call output the compaction model reads is cut to its first 2,000 characters, and an entry too
+// large for a summary request of its own to its share of the budget, each with Oh My Pi's mark of
+// how many characters were cut.
+func TestSoftCutsLongEntriesAsOhMyPiDoes(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	s.input("Read the log.")
+	c := call("c1", "read", map[string]string{"path": "log.txt"})
+	s.reply(model, "Reading.", c)
+	s.planned(c)
+	s.result("c1", strings.Repeat("x", 5000))
+	s.input(strings.Repeat("y", 40000))
+	s.reply(model, "Read.")
+	var asked []string
+	summarise := func(_ context.Context, req modelcall.Request) (string, error) {
+		asked = append(asked, render(req.Input))
+		return "summary", nil
+	}
+	if _, err := Soft(context.Background(), Window{Events: s.events}, int64(len(s.events)), SoftOptions{MaxInputTokens: 4000}, summarise); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(asked, "\n")
+	if !strings.Contains(all, strings.Repeat("x", 2000)+"\n\n[... 3000 more characters truncated]") || strings.Contains(all, strings.Repeat("x", 2001)) {
+		t.Errorf("the summary requests do not hold the output's first 2,000 characters and the mark of 3,000 cut")
+	}
+	if strings.Contains(all, strings.Repeat("y", 40000)) || !strings.Contains(all, "more characters truncated]") ||
+		!strings.Contains(all, strings.Repeat("y", 1024)) {
+		t.Errorf("the summary requests hold the 40,000-character input whole, or none of it; want its head and the mark")
 	}
 }
 

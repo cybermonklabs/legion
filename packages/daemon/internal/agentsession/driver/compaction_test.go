@@ -3,8 +3,10 @@ package driver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,83 +14,145 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A driver whose deployment sets no shake size clears no output smaller than DefaultShakeMinBytes:
-// a shake replaces a small output with a placeholder that costs as much as it saves.
-func TestADriverClearsNoSmallOutputByDefault(t *testing.T) {
-	d, err := New(Config{Log: &sessionlog.PG{}, Owner: "driver", Agents: func(string) ([]byte, string, error) { return nil, "", nil },
-		Executor: func(context.Context, string) (executor.Commander, error) { return nil, nil }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.cfg.ShakeMinBytes != DefaultShakeMinBytes || DefaultShakeMinBytes <= 0 {
-		t.Fatalf("a driver with no shake size clears outputs of %d bytes or more; want %d", d.cfg.ShakeMinBytes, DefaultShakeMinBytes)
-	}
-}
-
-// A first route whose context window the model table does not give still compacts by itself, at
-// windowShare of DefaultContextWindow, rather than never.
-func TestAnUnknownContextWindowStillCompactsByItself(t *testing.T) {
-	s := &session{d: &Driver{cfg: Config{CompactAt: CompactAtWindow}}, routes: []modelcall.Route{{}}}
-	if got, want := s.compactAt(), int(float64(DefaultContextWindow)*windowShare); got != want {
-		t.Fatalf("a route of unknown window compacts at %d tokens; want %d", got, want)
+// A soft compaction keeps as much of the newest part as Oh My Pi's prepareCompaction does: the keep
+// the deployment sets, or what the recovery band (80% of the compaction size) leaves after the
+// reserve floor, or half the band where the floor fills it, never less than 1; an unknown window
+// leaves the keep, and a keep of 0 keeps none.
+func TestASoftCompactionKeepsTheTailOhMyPiKeeps(t *testing.T) {
+	for _, c := range []struct{ keep, at, window, want int }{
+		{20000, 170000, 200000, 20000}, // the band, 136,000, less 16,384 is above 20,000
+		{20000, 6800, 8000, 4240},      // the band, 5,440, less 15% of the window, 1,200
+		{20000, 1000, 8000, 400},       // the floor, 1,200, fills the band, 800: half of it
+		{20000, 1, 8000, 1},
+		{20000, 1, 0, 20000},
+		{0, 170000, 200000, 0},
+	} {
+		if got := keepRecentTokens(c.keep, c.at, c.window); got != c.want {
+			t.Errorf("keepRecentTokens(%d, %d, %d) = %d; want %d", c.keep, c.at, c.window, got, c.want)
+		}
 	}
 }
 
 // A compaction asked for before a model call leaves the result the call is about to show out of
-// the checkpoint, so the request shows it as the executor recorded it for the model: a shake that
-// covered it would have shown a placeholder the model never saw the output behind. The output is
-// larger than the executor keeps for the model of one output, so only that cap clips it, never a
-// compaction boundary; a small output is shown whole.
+// the checkpoint, so each request shows the newest result as the executor recorded it for the
+// model, whichever method ran, as Oh My Pi keeps the newest assistant message and its results: a
+// checkpoint that covered it would have shown a placeholder or a summary of an output the model
+// never read. Compaction runs before every call, shake first, with nothing protected beyond the
+// core's bound. A large output is clipped only by the executor's cap on what one output keeps for
+// the model, never by a compaction; a small one is shown whole.
 func TestACompactionLeavesAnUnreadResultForTheModel(t *testing.T) {
 	t.Parallel()
 	for _, size := range []int{3000, 64 << 10} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, rigOptions{lease: 2 * time.Second})
-			r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+			const prompt = "You code."
+			r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\n" + prompt + "\n")
 			var mu sync.Mutex
 			var shown []string
+			step := 0
 			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
-				results := req.results()
-				if len(results) == 0 {
-					return calls(toolCall{"c", "bash", fmt.Sprintf(`{"command":"head -c %d /dev/zero | tr '\\0' x"}`, size)}), nil
+				if req.system != prompt {
+					return say("The coder made output."), nil
 				}
+				// A soft checkpoint summarizes the outputs it covers, so steps are counted, not
+				// the results a request holds.
 				mu.Lock()
-				shown = append(shown, results[len(results)-1].text)
-				mu.Unlock()
+				defer mu.Unlock()
+				n := step
+				step++
+				if results := req.results(); n > 0 && len(results) > 0 {
+					shown = append(shown, results[len(results)-1].text)
+				}
+				if n < 2 {
+					return calls(toolCall{fmt.Sprintf("c%d", n), "bash",
+						fmt.Sprintf(`{"command":"head -c %d /dev/zero | tr '\\0' %c"}`, size, 'x'+n)}), nil
+				}
 				return say("done"), nil
 			}
-			r.start("driver", func(c *Config) { c.CompactAt = 1 })
+			r.start("driver", func(c *Config) { c.CompactAt, c.ShakeProtectTokens, c.ShakeMinSavings = 1, 1, 1 })
 			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 			r.send(sid, "d1", "make output")
-			r.await(sid, "turn 1 to end", turnEnded(1))
-			var compacted bool
-			var recorded string
+			if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone {
+				t.Fatalf("turn 1 ended %s; want done", b.Code)
+			}
+			var checkpoints int
+			var recorded []string
 			for _, ev := range r.events(sid) {
 				switch ev.Kind {
 				case event.KindCheckpoint:
-					compacted = compacted || decode[event.Checkpoint](t, ev).Method == event.MethodShake
-				case event.KindToolResult:
-					for _, c := range decode[event.ToolResult](t, ev).Result.Content {
-						recorded += c.Text
+					if decode[event.Checkpoint](t, ev).Method != event.MethodOpen {
+						checkpoints++
 					}
+				case event.KindToolResult:
+					var text string
+					for _, c := range decode[event.ToolResult](t, ev).Result.Content {
+						text += c.Text
+					}
+					recorded = append(recorded, text)
 				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			whole := strings.Repeat("x", size)
-			if !compacted || len(shown) != 1 || shown[0] != recorded || strings.Contains(shown[0], "cleared at a compaction") ||
-				(size < 16<<10) != (shown[0] == whole) {
-				t.Fatalf("shaken %v; the step after the call was shown %d bytes %.120q; want a shake before it and the result as recorded for the model (%d bytes), whole when small",
-					compacted, len(strings.Join(shown, "")), shown, len(recorded))
+			if checkpoints < 2 || !slices.Equal(shown, recorded) {
+				t.Fatalf("%d compactions; the steps after the calls were shown %d results; want a compaction before each step and each newest result as recorded", checkpoints, len(shown))
+			}
+			for i, out := range shown {
+				whole := strings.Repeat(string(rune('x'+i)), size)
+				if strings.Contains(out, "cleared at a compaction") || (size < 16<<10) != (out == whole) {
+					t.Errorf("step %d was shown %d bytes %.80q; want the result as recorded for the model, whole when small", i+2, len(out), out)
+				}
 			}
 		})
+	}
+}
+
+// A shake that clears an output but leaves the request above the compaction size falls through to
+// the next method, as Oh My Pi's auto-shake does when the context stays above its threshold: the
+// third step's compaction can clear the first call's output, which the second step read, but the
+// compaction size of 1 token stays out of reach, so soft writes the checkpoint and the shake's
+// attempt says what it left. The model's window is small, so soft keeps no tail and its checkpoint
+// is the smaller. Control: a driver that takes any shake writes the shake's checkpoint.
+func TestAShakeThatLeavesTheRequestTooLargeFallsThrough(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	const prompt = "You code."
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\n" + prompt + "\n")
+	var step atomic.Int32
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != prompt {
+			return say("The coder read two outputs."), nil
+		}
+		if n := step.Add(1) - 1; n < 2 {
+			return calls(toolCall{fmt.Sprintf("c%d", n), "bash", `{"command":"head -c 3000 /dev/zero | tr '\\0' x"}`}), nil
+		}
+		return say("done"), nil
+	}
+	r.start("driver", func(c *Config) {
+		withContextWindow(8000, "m1")(c)
+		c.CompactAt, c.ShakeProtectTokens, c.ShakeMinSavings = 1, 1, 1
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "make output")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeDone {
+		t.Fatalf("turn 1 ended %s; want done", b.Code)
+	}
+	var last event.Checkpoint
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindCheckpoint {
+			last = decode[event.Checkpoint](t, ev)
+		}
+	}
+	var shakeLeft bool
+	for _, a := range last.Attempts {
+		shakeLeft = shakeLeft || (a.Method == event.MethodShake && strings.Contains(a.Reason, "left the request"))
+	}
+	if last.Method != event.MethodSoft || !shakeLeft {
+		t.Fatalf("the last checkpoint is %s with attempts %+v; want soft, after a shake that left the request too large", last.Method, last.Attempts)
 	}
 }
 
@@ -158,9 +222,10 @@ func TestACancelStopsASoftSummaryAtOnce(t *testing.T) {
 	}
 }
 
-// A soft compaction whose summary never comes ends at its time bound, the bound of one model
-// attempt, with compaction_failed naming it: the loop is not held past it.
-func TestASoftCompactionEndsAtItsTimeBound(t *testing.T) {
+// A soft compaction whose summary never comes fails when its summary call reaches the bound of one
+// model attempt (ModelTime), with the soft attempt in its compaction_failed: the loop is not held
+// past it.
+func TestASoftSummaryCallEndsAtItsModelTime(t *testing.T) {
 	t.Parallel()
 	const bound = 500 * time.Millisecond
 	started := make(chan time.Time, 1)
@@ -184,8 +249,8 @@ func TestASoftCompactionEndsAtItsTimeBound(t *testing.T) {
 		return false
 	})
 	took := time.Since(began)
-	if !strings.Contains(failed.Reason, bound.String()) || took > bound+3*time.Second {
-		t.Fatalf("the compaction failed after %s with %q; want it ended at its %s bound, naming it", took, failed.Reason, bound)
+	if len(failed.Attempts) != 1 || failed.Attempts[0].Method != event.MethodSoft || took < bound || took > bound+3*time.Second {
+		t.Fatalf("the compaction failed after %s with attempts %+v; want the soft attempt ended at its %s bound", took, failed.Attempts, bound)
 	}
 	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeContextOverflow {
 		t.Fatalf("turn 1 ended %s; want context_overflow after its compaction failed", b.Code)

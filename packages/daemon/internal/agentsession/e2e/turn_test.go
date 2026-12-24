@@ -730,9 +730,12 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			if last.Method != event.MethodSoft {
 				t.Fatalf("kept %s checkpoint, want the shorter soft checkpoint", last.Method)
 			}
+			// The prompts are text, so shake finds no output to clear (Oh My Pi's "found nothing
+			// eligible to drop"), or clears too little to fit.
 			var ineffectiveShake bool
 			for _, attempt := range last.Attempts {
-				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake && strings.Contains(attempt.Reason, "left the request"))
+				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake &&
+					(strings.Contains(attempt.Reason, "left the request") || strings.Contains(attempt.Reason, "nothing eligible")))
 				if attempt.Method == event.MethodSoft {
 					t.Error("the chosen soft method also appears as a rejected attempt")
 				}

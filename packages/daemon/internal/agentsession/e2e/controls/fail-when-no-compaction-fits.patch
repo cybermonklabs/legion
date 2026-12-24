@@ -1,11 +1,11 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -281,7 +281,7 @@
- 		attempts = append(attempts, event.Attempt{Method: method, Usage: usage,
- 			Reason: fmt.Sprintf("left the request at about %d tokens, above the compaction size %d", size, at)})
+@@ -369,7 +369,7 @@
+ 		c.have = false
+ 		reason = "a cancel or close request stopped the compaction"
  	}
--	if haveCheckpoint {
-+	if haveCheckpoint && best.attempt == len(attempts) {
- 		if best.attempt < len(attempts) {
- 			attempts = slices.Delete(attempts, best.attempt, best.attempt+1)
- 		}
+-	if c.have {
++	if c.have && c.best.attempt == len(c.attempts) {
+ 		attempts := c.attempts
+ 		if c.best.attempt < len(attempts) {
+ 			attempts = slices.Delete(attempts, c.best.attempt, c.best.attempt+1)

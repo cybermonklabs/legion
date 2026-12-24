@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
@@ -233,7 +234,8 @@ func (s *session) compactIfFull() error {
 
 // compactAt is the request size, in estimated tokens, above which the session compacts: the
 // configured one, or by default windowShare of the context window of the model the first route
-// calls, DefaultContextWindow when the model table does not give it; 0 with no route.
+// calls; 0 with no route, or where the model table does not give the window, as Oh My Pi's
+// shouldCompact compacts nothing automatically for an unknown window.
 func (s *session) compactAt() int {
 	if s.d.cfg.CompactAt != CompactAtWindow {
 		return s.d.cfg.CompactAt
@@ -241,16 +243,41 @@ func (s *session) compactAt() int {
 	if len(s.routes) == 0 {
 		return 0
 	}
-	window := s.routes[0].Entry.ContextWindow
-	if window <= 0 {
-		window = DefaultContextWindow
-	}
-	return int(float64(window) * windowShare)
+	return int(float64(s.routes[0].Entry.ContextWindow) * windowShare)
 }
 
-// softTailTokens is the most a soft compaction keeps word for word of the newest conversation it
-// covers: Oh My Pi's keepRecentTokens, which the dev box runs.
-const softTailTokens = 20000
+// defaultReserveTokens is the reserve Oh My Pi holds back for a defaulted setting
+// (DEFAULT_RESERVE_TOKENS, packages/agent/src/compaction/compaction.ts).
+const defaultReserveTokens = 16384
+
+// keepRecentTokens is how much of the window's newest part a soft compaction at compaction size at
+// keeps word for word, of the keep the deployment sets, on a model of context window window, as Oh
+// My Pi's prepareCompaction caps keepRecentTokens: the compacted request must land in the recovery
+// band, 80% of the compaction size, so the tail gets what the band leaves after the reserve floor,
+// or half the band when the floor fills it. An unknown window leaves keep as it is; a keep of 0
+// keeps none.
+func keepRecentTokens(keep, at, window int) int {
+	if keep <= 0 || window <= 0 || at <= 0 {
+		return max(0, keep)
+	}
+	band := at * 4 / 5
+	floor := min(reserveTokens(window), defaultReserveTokens)
+	tail := band / 2
+	if band > floor {
+		tail = band - floor
+	}
+	return min(keep, max(1, tail))
+}
+
+// reserveTokens is Oh My Pi's resolveBudgetReserveTokens for a defaulted reserve: 15% of the window
+// or 16,384, whichever is larger, or 15% where the larger leaves the window no prompt.
+func reserveTokens(window int) int {
+	proportional := max(1, window*15/100)
+	if reserve := max(window*15/100, defaultReserveTokens); reserve < window-proportional {
+		return reserve
+	}
+	return proportional
+}
 
 // compaction is a compaction running beside the session's loop, and what its methods made, which
 // compactFinished writes as a checkpoint or a compaction_failed.
@@ -262,8 +289,6 @@ type compaction struct {
 	have     bool
 	attempts []event.Attempt
 	spent    event.Usage
-	// timedOut is set when the compaction reached its time bound.
-	timedOut bool
 }
 
 // candidate is the window items one method made, the size they leave the next request at, what
@@ -278,8 +303,9 @@ type candidate struct {
 
 // compact starts the compaction e asks for beside the session's loop, as a model call runs: it
 // tries each method in order until the next request fits the compaction size, and keeps the
-// smallest usable checkpoint when none does. It is bounded as one model attempt is (ModelTime), and
-// a cancel or close request the loop reads meanwhile stops it; compactFinished writes what it made.
+// smallest usable checkpoint when none does. A cancel or close request the loop reads meanwhile
+// stops it, as Oh My Pi aborts a compaction; each summary call is bounded as a model attempt is
+// (ModelTime). compactFinished writes what it made.
 func (s *session) compact(e core.Compact) error {
 	c := &compaction{e: e, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(), attempts: []event.Attempt{}}
 	at := s.compactAt()
@@ -295,7 +321,7 @@ func (s *session) compact(e core.Compact) error {
 		}
 	}
 	run := s.methods(at, sizing)
-	ctx, cancel := context.WithTimeout(s.ctx(), s.d.cfg.ModelTime)
+	ctx, cancel := context.WithCancel(s.ctx())
 	model := &modelRun{cancel: cancel}
 	s.model = model
 	done, logger, sid := s.modelDone, s.d.cfg.Logger, s.id
@@ -324,7 +350,6 @@ func (s *session) compact(e core.Compact) error {
 			c.attempts = append(c.attempts, event.Attempt{Method: method, Usage: usage,
 				Reason: fmt.Sprintf("left the request at about %d tokens, above the compaction size %d", size, at)})
 		}
-		c.timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 		done <- modelResult{run: model, compaction: c}
 	}()
 	return nil
@@ -332,7 +357,7 @@ func (s *session) compact(e core.Compact) error {
 
 // compactFinished takes a compaction's end and writes what it made: the checkpoint of the method
 // that fit, or of the smallest usable one, else a compaction_failed, which names the cancel or close
-// request that stopped the compaction, or its time bound.
+// request that stopped the compaction.
 func (s *session) compactFinished(r modelResult) error {
 	s.model = nil
 	if err := s.ctx().Err(); err != nil {
@@ -340,12 +365,9 @@ func (s *session) compactFinished(r modelResult) error {
 	}
 	c, e := r.compaction, r.compaction.e
 	reason := "no method of the order produced a checkpoint"
-	switch {
-	case r.run.cancelled.Load():
+	if r.run.cancelled.Load() {
 		c.have = false
 		reason = "a cancel or close request stopped the compaction"
-	case c.timedOut && !c.have:
-		reason = fmt.Sprintf("the compaction ran past its bound of %s", s.d.cfg.ModelTime)
 	}
 	if c.have {
 		attempts := c.attempts
@@ -393,19 +415,20 @@ func (s *session) largestRouteWindow() int {
 // session's loop, and answers what its model calls spent: it reads nothing the loop changes. at is
 // the compaction size, which bounds the tail a soft compaction keeps word for word.
 func (s *session) methods(at int, sizing imageEstimate) func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error) {
-	window, minBytes := s.window, s.d.cfg.ShakeMinBytes
+	window, protect, savings := s.window, s.d.cfg.ShakeProtectTokens, s.d.cfg.ShakeMinSavings
 	largest, output := s.largestRouteWindow(), s.d.cfg.OutputTokens
-	tail := softTailTokens
-	if at > 0 {
-		// As Oh My Pi caps keepRecentTokens: the compacted request stays at 80% of the compaction
-		// size at most, less a reply's allowance.
-		tail = min(tail, max(0, at*4/5-output))
+	active := 0
+	if len(s.routes) > 0 {
+		active = s.routes[0].Entry.ContextWindow
 	}
+	keep := keepRecentTokens(s.d.cfg.KeepRecentTokens, at, active)
+	tokens := func(item event.Item) int { return sizing.itemTokens([]event.Item{item}) }
 	summarize := s.summarizer()
 	return func(ctx context.Context, method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
 		switch method {
 		case event.MethodShake:
-			items, err := reqctx.Shake(window, coversTo, reqctx.ShakeOptions{MinBytes: minBytes})
+			items, err := reqctx.Shake(window, coversTo, reqctx.ShakeOptions{ProtectTokens: protect, MinSavings: savings,
+				Protected: []string{tools.History}, Tokens: tokens})
 			return items, event.Usage{}, err
 		case event.MethodSoft:
 			var spent event.Usage
@@ -417,8 +440,7 @@ func (s *session) methods(at int, sizing imageEstimate) func(context.Context, ev
 					return nil, spent, errors.New("no model window can fit a soft compaction request")
 				}
 			}
-			opts := reqctx.SoftOptions{MaxInputTokens: max(0, largest-output), TailTokens: tail,
-				Tokens: func(item event.Item) int { return sizing.itemTokens([]event.Item{item}) }}
+			opts := reqctx.SoftOptions{MaxInputTokens: max(0, largest-output), KeepRecentTokens: keep, Tokens: tokens}
 			items, err := reqctx.Soft(ctx, window, coversTo, opts, func(ctx context.Context, req modelcall.Request) (string, error) {
 				req.OutputTokens = output
 				summary, usage, err := summarize(ctx, req)

@@ -110,6 +110,9 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
+		// Oh My Pi's compaction defaults.
+		ShakeProtectTokens: driver.DefaultShakeProtectTokens, ShakeMinSavings: driver.DefaultShakeMinSavings,
+		KeepRecentTokens: driver.DefaultKeepRecentTokens,
 	}, nil
 }
 

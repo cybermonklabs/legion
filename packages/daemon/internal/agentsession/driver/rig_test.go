@@ -341,6 +341,9 @@ func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.
 	m.requests = append(m.requests, r)
 	script := m.script
 	m.mu.Unlock()
+	// agentloop.Call bounds the whole call, its retry included, by req.Time.
+	ctx, cancel := context.WithTimeout(ctx, req.Time)
+	defer cancel()
 	res, err := script(ctx, r)
 	if err == nil && res.Step.Model == "" {
 		res.Step.Model = req.Model.ID

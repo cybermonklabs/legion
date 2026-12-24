@@ -2932,7 +2932,7 @@ func testRefusedLoopTakeover(t *testing.T, checkpoint bool) {
 			return say("unexpected request after the third refusal"), nil
 		}
 	}
-	_, stopFirst := r.start("first", func(c *Config) { c.ShakeMinBytes = 1 })
+	_, stopFirst := r.start("first", nil)
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"task"}, Depth: 1})
 	r.send(sid, "refusals", "request a child with an unavailable tool")
 	testwait.Receive(t, "the first driver's interruptible model request", beforeThird)

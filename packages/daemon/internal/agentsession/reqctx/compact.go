@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -50,17 +51,30 @@ func covered(w Window, coversTo int64) Window {
 	return out
 }
 
-// ShakeOptions bound what a shake clears.
+// ShakeOptions bound what a shake clears, as Oh My Pi's shake config does (packages/agent/src/
+// compaction/shake.ts, ShakeConfig).
 type ShakeOptions struct {
-	// MinBytes is the smallest output a shake clears; a smaller one costs less than its
-	// placeholder saves. Zero clears every output.
-	MinBytes int
+	// ProtectTokens keeps intact each output with fewer than this many tokens of the window after
+	// it, up to the window's end: the outputs the model works from now. Zero protects none.
+	ProtectTokens int
+	// MinSavings is the fewest tokens a shake frees: a shake that would free fewer clears nothing
+	// and fails, so a later method runs. Zero takes any saving.
+	MinSavings int
+	// Protected names the tools whose outputs a shake keeps intact: a history read, cleared, would
+	// only be read again.
+	Protected []string
+	// Tokens estimates what a request carries of an item; nil counts its text.
+	Tokens func(event.Item) int
 }
 
+// placeholderTokens is the rough token cost of a placeholder, which the savings check takes off
+// each output a shake clears (Oh My Pi's PLACEHOLDER_TOKEN_ESTIMATE).
+const placeholderTokens = 16
+
 // Shake is the window items a shake at coversTo opens the next window with, calling no model: the
-// covered items as they stand, less the replies' reasoning, with each call output of MinBytes or
-// more replaced by a placeholder that names the event holding it, and the call's outcome when it
-// was not a plain success. When the covered events revise the notes document, the latest revision
+// covered items as they stand, less the replies' reasoning, with the text of each call output
+// outside the protected newest part replaced by a placeholder that names the event holding it; an
+// output's images stay. When the covered events revise the notes document, the latest revision
 // replaces the notes message an earlier soft compaction left and closes the items, so no later
 // compaction reads an older revision than the one the model last saved.
 func Shake(w Window, coversTo int64, opts ShakeOptions) ([]event.Item, error) {
@@ -73,14 +87,42 @@ func Shake(w Window, coversTo int64, opts ShakeOptions) ([]event.Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	outcomes := resultOutcomes(part)
-	out := make([]event.Item, 0, len(items)+1)
+	tokens := opts.Tokens
+	if tokens == nil {
+		tokens = textTokens
+	}
+	after, err := tokensAfter(w, coversTo, tokens)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
 	for _, item := range items {
+		if item.Type == event.ItemFunctionCall {
+			names[item.CallID] = item.Name
+		}
+	}
+	clear := make([]bool, len(items))
+	savings := 0
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Type == event.ItemFunctionCallOutput && after >= opts.ProtectTokens && !slices.Contains(opts.Protected, names[item.CallID]) {
+			if n := outputTextBytes(item); n > 0 {
+				clear[i] = true
+				savings += max(0, modelcall.TextTokens(text(item.Output))-placeholderTokens)
+			}
+		}
+		after += tokens(item)
+	}
+	if savings < opts.MinSavings {
+		return nil, fmt.Errorf("found nothing eligible to drop: clearing would free about %d tokens, fewer than %d", savings, opts.MinSavings)
+	}
+	out := make([]event.Item, 0, len(items)+1)
+	for i, item := range items {
 		if revised && item.ID == notesID {
 			continue
 		}
-		if item.Type == event.ItemFunctionCallOutput && outputSize(item) >= opts.MinBytes {
-			item.Output = event.Parts{{Type: "input_text", Text: placeholder(item, outcomes)}}
+		if clear[i] {
+			item.Output = shaken(item)
 		}
 		out = append(out, item)
 	}
@@ -90,44 +132,58 @@ func Shake(w Window, coversTo int64, opts ShakeOptions) ([]event.Item, error) {
 	return out, nil
 }
 
-func outputSize(item event.Item) int {
+// tokensAfter is the size of the window's items after coversTo, which follow a compaction at
+// coversTo word for word.
+func tokensAfter(w Window, coversTo int64, tokens func(event.Item) int) (int, error) {
+	var rest Window
+	for i, ev := range w.Events {
+		if ev.Seq > coversTo {
+			rest.Events = append(rest.Events, ev)
+			rest.bodies = append(rest.bodies, w.body(i))
+		}
+	}
+	items, err := Items(rest, Target{})
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, item := range items {
+		n += tokens(item)
+	}
+	return n, nil
+}
+
+func outputTextBytes(item event.Item) int {
 	n := 0
 	for _, part := range item.Output {
-		n += len(part.Text) + len(part.ImageURL)
+		n += len(part.Text)
 	}
 	return n
 }
 
-// resultOutcomes is the outcome of each tool_result of w that was not a plain success, by seq: its
-// status, or error for a tool that reported one.
-func resultOutcomes(w Window) map[int64]string {
-	outcomes := map[int64]string{}
-	for i, ev := range w.Events {
-		if ev.Kind != event.KindToolResult {
-			continue
-		}
-		switch r := w.body(i).result; {
-		case r == nil:
-		case r.Status != event.StatusOK:
-			outcomes[ev.Seq] = string(r.Status)
-		case r.Result.IsError:
-			outcomes[ev.Seq] = string(event.StatusError)
+// shaken is item's output with its text replaced by one placeholder, where its first text part was,
+// and its other parts, images, kept.
+func shaken(item event.Item) event.Parts {
+	out := make(event.Parts, 0, len(item.Output))
+	placed := false
+	for _, part := range item.Output {
+		switch {
+		case part.Text == "":
+			out = append(out, part)
+		case !placed:
+			out = append(out, event.Part{Type: "input_text", Text: placeholder(item)})
+			placed = true
 		}
 	}
-	return outcomes
+	return out
 }
 
-func placeholder(item event.Item, outcomes map[int64]string) string {
-	size := outputSize(item)
-	seq, ok := resultSeq(item)
-	switch {
-	case !ok:
-		return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads the log it came from.]", size)
-	case outcomes[seq] != "":
-		return fmt.Sprintf("[This output of a call that ended %s, %d bytes, was cleared at a compaction. The history tool reads it: seq %d.]",
-			outcomes[seq], size, seq)
+func placeholder(item event.Item) string {
+	size := outputTextBytes(item)
+	if seq, ok := resultSeq(item); ok {
+		return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads it: seq %d.]", size, seq)
 	}
-	return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads it: seq %d.]", size, seq)
+	return fmt.Sprintf("[This output, %d bytes, was cleared at a compaction. The history tool reads the log it came from.]", size)
 }
 
 // notesRevision is the text of the newest notes revision among w's events, and whether w holds one.
@@ -187,27 +243,29 @@ const summaryInstructions = `You write the summary that replaces the earlier par
 	`Keep the task, the person's instructions and decisions, what was done and found, the files and commands that matter, ` +
 	`and what is left to do. Drop what no longer matters. Write the summary only.`
 
-// toolOutputLimit is how much of one call's output the compaction model reads: its head and tail.
-const toolOutputLimit = 2048
+// toolOutputLimit is how many characters of one call's output the compaction model reads: its
+// head, as Oh My Pi's TOOL_RESULT_MAX_CHARS.
+const toolOutputLimit = 2000
 
 // SoftOptions bound a soft compaction.
 type SoftOptions struct {
 	// MaxInputTokens bounds each summary request, its instructions included; zero leaves it
 	// unbounded.
 	MaxInputTokens int
-	// TailTokens is how much of the newest covered conversation the next window keeps word for
-	// word after the summary; zero keeps none of it.
-	TailTokens int
+	// KeepRecentTokens is how much of the window's newest part the next window keeps word for
+	// word, as Oh My Pi's keepRecentTokens: the items after coversTo count first, and the newest
+	// covered conversation fills what they leave. Zero keeps none of the covered conversation.
+	KeepRecentTokens int
 	// Tokens estimates what a request carries of an item; nil counts its text.
 	Tokens func(event.Item) int
 }
 
 // Soft is the window items a soft compaction at coversTo opens the next window with: a summary
 // that sum writes of the covered conversation, updating the previous summary, then the latest
-// notes revision, then the newest covered conversation, up to opts.TailTokens, word for word. The
-// events after coversTo follow the checkpoint word for word too. A covered conversation too large
-// for one summary request is summarized in requests that each fit opts.MaxInputTokens, each
-// updating the summary the one before wrote, so none of it is left out.
+// notes revision, then the newest covered conversation that fits opts.KeepRecentTokens, word for
+// word. The events after coversTo follow the checkpoint word for word too. A covered conversation
+// too large for one summary request is summarized in requests that each fit opts.MaxInputTokens,
+// each updating the summary the one before wrote, as Oh My Pi folds an oversized summary input.
 func Soft(ctx context.Context, w Window, coversTo int64, opts SoftOptions, sum Summarizer) ([]event.Item, error) {
 	part := covered(w, coversTo)
 	items, err := Items(part, Target{})
@@ -233,7 +291,15 @@ func Soft(ctx context.Context, w Window, coversTo int64, opts SoftOptions, sum S
 	if revised {
 		notes = revision
 	}
-	cut := tailStart(conversation, opts)
+	tokens := opts.Tokens
+	if tokens == nil {
+		tokens = textTokens
+	}
+	after, err := tokensAfter(w, coversTo, tokens)
+	if err != nil {
+		return nil, err
+	}
+	cut := tailStart(conversation, after, opts.KeepRecentTokens, tokens)
 	summary, err := summarize(ctx, previous, conversation[:cut], opts.MaxInputTokens, sum)
 	if err != nil {
 		return nil, fmt.Errorf("soft compaction: %w", err)
@@ -248,36 +314,41 @@ func Soft(ctx context.Context, w Window, coversTo int64, opts SoftOptions, sum S
 	return append(out, conversation[cut:]...), nil
 }
 
-// tailStart is where the tail a soft compaction keeps word for word starts in items: the longest
-// end of items within opts.TailTokens that starts at an exchange boundary, where no call before it
-// waits for its output and the item is no call's output. len(items) keeps none.
-func tailStart(items []event.Item, opts SoftOptions) int {
-	if opts.TailTokens <= 0 {
+// tailStart is where the tail a soft compaction keeps word for word starts in items, as Oh My Pi's
+// findCutPoint finds it: walking back from the newest item, with after, the size of what follows
+// items, counted first, the oldest cut point at which everything from it on still fits keep. A cut
+// point is where a message starts, never a call's output nor inside a reply's calls, with no call
+// before it waiting for its output. len(items) keeps none.
+func tailStart(items []event.Item, after, keep int, tokens func(event.Item) int) int {
+	if keep <= 0 {
 		return len(items)
 	}
-	tokens := opts.Tokens
-	if tokens == nil {
-		tokens = textTokens
-	}
-	boundary := make([]bool, len(items))
+	cut := make([]bool, len(items))
 	open := map[string]bool{}
 	for i, item := range items {
-		boundary[i] = len(open) == 0 && item.Type != event.ItemFunctionCallOutput
 		switch item.Type {
+		case event.ItemMessage:
+			cut[i] = len(open) == 0
 		case event.ItemFunctionCall:
+			// A reply's calls follow its text, if any: only the first item of a reply starts it.
+			startsReply := i == 0 || !(items[i-1].Type == event.ItemFunctionCall ||
+				(items[i-1].Type == event.ItemMessage && items[i-1].Role == event.RoleAssistant))
+			cut[i] = len(open) == 0 && startsReply
 			open[item.CallID] = true
 		case event.ItemFunctionCallOutput:
 			delete(open, item.CallID)
 		}
 	}
-	start, size := len(items), 0
+	start, size := len(items), after
 	for i := len(items) - 1; i >= 0; i-- {
-		if size += tokens(items[i]); size > opts.TailTokens {
+		size += tokens(items[i])
+		if !cut[i] {
+			continue
+		}
+		if size > keep {
 			break
 		}
-		if boundary[i] {
-			start = i
-		}
+		start = i
 	}
 	return start
 }
@@ -290,10 +361,10 @@ func textTokens(item event.Item) int {
 // summarize is the summary of conversation, updating previous, that sum writes: in one request, or,
 // when the conversation does not fit maxInputTokens (zero for no bound), in requests that each take
 // as much of it as fits, in order, and update the summary the one before wrote. An entry too large
-// for a request of its own is sent with its middle left out. With no conversation it is previous.
+// for a request of its own is cut as Oh My Pi's clampConversationToBudget cuts it. With no
+// conversation it is previous.
 func summarize(ctx context.Context, previous string, conversation []event.Item, maxInputTokens int, sum Summarizer) (string, error) {
 	const prefix = "The conversation to summarize:\n\n"
-	const omitted = "\n[… shortened to fit; the original remains in the session log …]\n"
 	entries := make([]string, len(conversation))
 	for i, item := range conversation {
 		var b strings.Builder
@@ -315,12 +386,13 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 			n++
 		}
 		if n == 0 {
-			// The route estimate for ASCII: four bytes a token.
-			budget := 4*(maxInputTokens-used) - len(omitted)
+			budget := maxInputTokens - used
 			if budget <= 0 {
 				return "", errors.New("no route can fit the summary instructions and the previous summary")
 			}
-			input.WriteString(shorten(entries[0], budget, omitted))
+			// Oh My Pi keeps max(1024, chars × budget × 0.95 / tokens) characters of the entry.
+			chars, tokens := utf8.RuneCountInString(entries[0]), modelcall.TextTokens(entries[0])
+			input.WriteString(truncate(entries[0], max(1024, chars*budget*95/(100*tokens))))
 			n = 1
 		}
 		entries = entries[n:]
@@ -339,19 +411,17 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 	return summary, nil
 }
 
-// shorten is s within budget bytes: its head and its tail, with omitted between them.
-func shorten(s string, budget int, omitted string) string {
-	if len(s) <= budget {
+// truncate is s cut to its first keep characters, with Oh My Pi's mark of how many it cut.
+func truncate(s string, keep int) string {
+	i := 0
+	for n := 0; i < len(s) && n < keep; n++ {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	if i >= len(s) {
 		return s
 	}
-	left, right := budget/2, len(s)-(budget-budget/2)
-	for left > 0 && !utf8.RuneStart(s[left]) {
-		left--
-	}
-	for right < len(s) && !utf8.RuneStart(s[right]) {
-		right++
-	}
-	return s[:left] + omitted + s[right:]
+	return s[:i] + fmt.Sprintf("\n\n[... %d more characters truncated]", utf8.RuneCountInString(s[i:]))
 }
 
 func text(parts event.Parts) string {
@@ -369,10 +439,6 @@ func writeItem(b *strings.Builder, item event.Item) {
 	case event.ItemFunctionCall:
 		fmt.Fprintf(b, "assistant called %s(%s)\n\n", item.Name, item.Arguments)
 	case event.ItemFunctionCallOutput:
-		out := text(item.Output)
-		if len(out) > toolOutputLimit {
-			out = out[:toolOutputLimit/2] + "\n[…]\n" + out[len(out)-toolOutputLimit/2:]
-		}
-		fmt.Fprintf(b, "output of %s: %s\n\n", item.CallID, event.ValidText(out))
+		fmt.Fprintf(b, "output of %s: %s\n\n", item.CallID, event.ValidText(truncate(text(item.Output), toolOutputLimit)))
 	}
 }

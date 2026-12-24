@@ -125,7 +125,7 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := Shake(w, firstEnd, ShakeOptions{MinBytes: 64})
+	items, err := Shake(w, firstEnd, ShakeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
