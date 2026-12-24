@@ -48,9 +48,9 @@ type DispatchArgs struct {
 	SecretAdministrators   []string                `pulumi:"secretAdministrators,optional"`
 	SecretPolicies         pulumi.StringArrayInput `pulumi:"secretPolicies,optional"`
 
-	VpcId     pulumi.StringInput      `pulumi:"vpcId,optional"`
-	SubnetIds pulumi.StringArrayInput `pulumi:"subnetIds,optional"`
-	Peers     []DispatchPeerArgs      `pulumi:"peers,optional"`
+	VpcId     pulumi.StringInput   `pulumi:"vpcId,optional"`
+	SubnetIds []pulumi.StringInput `pulumi:"subnetIds,optional"`
+	Peers     []DispatchPeerArgs   `pulumi:"peers,optional"`
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
@@ -286,16 +286,16 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			return dispatchSettings{}, core.InputErrorf("tailnet.dnsName", "tailnet.dnsName %q is not tailnet.hostname %q's MagicDNS name, <hostname>.<tailnet>.ts.net", t.DnsName, t.Hostname)
 		}
 	}
+	if args.SubnetIds != nil && len(args.SubnetIds) == 0 {
+		return dispatchSettings{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: give one entry per subnet with vpcId, or leave both unset for the component's own network")
+	}
 	if args.SubnetIds == nil && args.VpcId != nil {
 		return dispatchSettings{}, core.InputErrorf("subnetIds", "vpcId is given without subnetIds: give both, or neither for the component's own network")
 	}
-	if args.SubnetIds != nil && args.VpcId == nil {
+	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return dispatchSettings{}, core.InputErrorf("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")
 	}
-	if args.Tailnet != nil && args.SubnetIds != nil {
-		return dispatchSettings{}, core.InputErrorf("tailnet", "tailnet keeps its node's state on EFS, with a mount target in each subnet, and subnetIds is a list the component cannot count before it resolves: serve on the tailnet from the component's own network (leave vpcId and subnetIds unset), or use listener")
-	}
-	if args.SubnetIds == nil {
+	if len(args.SubnetIds) == 0 {
 		for _, in := range []struct {
 			input string
 			set   bool
@@ -494,10 +494,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		comp.BackupAlarmName = b.backupAlarm.Name
 	}
 	comp.ClusterArn = b.cluster
-	comp.VpcId, comp.SubnetIds = b.vpcId, b.subnetIds
-	if b.network.made != nil {
-		comp.VpcId, comp.SubnetIds = b.network.exported()
-	}
+	comp.VpcId, comp.SubnetIds = b.network.exported()
 	comp.TaskSecurityGroupId = b.taskGroup
 	comp.Region = b.region
 	comp.ExecutionRoleArn = b.roles.execution.Arn

@@ -141,8 +141,8 @@ func denyCondition(patterns []string) core.Object {
 
 func everyone() core.Object { return core.Object{{Key: "AWS", Value: "*"}} }
 
-func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string) string {
-	return keyPolicy(id, policyID, grants, grantees, b.args.MetadataReaders, b.s.metadataSid)
+func (b *brokerBuild) keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees []string, denyExcept ...core.Field) string {
+	return keyPolicy(id, policyID, grants, grantees, b.args.MetadataReaders, b.s.metadataSid, denyExcept...)
 }
 
 func keyPolicy(id brokerIDs, policyID string, grants []core.Object, grantees, metadataReaders []string, metadataSid string,
@@ -221,6 +221,14 @@ func (b *brokerBuild) agentSecretsKeyPolicy(id brokerIDs) string {
 		)
 	}
 	grantees := append(append(slices.Clone(readers), rds...), users...)
+	if b.args.ExistingDatabase == nil && !b.s.storageAwsManagedKey {
+		return b.keyPolicy(id, b.s.base+"-key-policy", grants, grantees, core.Field{
+			Key: "StringNotEqualsIfExists",
+			Value: core.Object{{Key: "aws:PrincipalServiceName", Value: []string{
+				"rds.amazonaws.com", "storage.rds.amazonaws.com", "ebs.amazonaws.com",
+			}}},
+		})
+	}
 	return b.keyPolicy(id, b.s.base+"-key-policy", grants, grantees)
 }
 

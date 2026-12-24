@@ -609,6 +609,11 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["extract-envoy-image.sh"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
 harness_test(
     name = "squawk_migrations_test",
     size = "small",

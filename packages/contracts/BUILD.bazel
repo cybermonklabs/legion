@@ -653,6 +653,12 @@ exports_files(
 )
 
 # keep
+exports_files(
+    ["src/dispatch-api-constants.ts"],
+    visibility = ["//packages/daemon/internal/answerloop:__pkg__"],
+)
+
+# keep
 filegroup(
     name = "files_all",
     srcs = glob(
