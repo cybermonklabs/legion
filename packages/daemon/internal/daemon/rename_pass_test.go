@@ -408,7 +408,7 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	default:
 		t.Errorf("the pod end woke no read of the live records, want one: its pass wrote %s's rows", key)
 	}
-	if _, err := rig.pool.Exec(ctx, "update issues set status = 'in_progress' where key = $1", key); err != nil {
+	if _, err := rig.pool.Exec(ctx, "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", key); err != nil {
 		t.Fatalf("bring %s back to work for its next pod: %v", key, err)
 	}
 	rig.w.records = rig.issues
