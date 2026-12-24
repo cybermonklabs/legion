@@ -529,7 +529,9 @@ test("Margin surfaces and retries a failed fetch for the issue's asks", async ()
     expect(alert).toHaveTextContent("Could not load this document's asks.");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByTestId("ask-ask-1");
-    expect(listIssueAsks).toHaveBeenCalledTimes(2);
+    expect(
+      listIssueAsks.mock.calls.filter(([, , document]) => document !== undefined)
+    ).toHaveLength(2);
   } finally {
     view.unmount();
     listIssueAsks.mockRestore();

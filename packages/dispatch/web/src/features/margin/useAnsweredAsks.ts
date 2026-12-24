@@ -8,18 +8,27 @@ import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
 export interface MarginAsksRead {
+  readonly everyAskAtOnce: boolean;
   readonly issueRead: boolean;
-  readonly outline: boolean;
   readonly reached: boolean;
+}
+
+interface AsksRead {
+  readonly queryKey: readonly unknown[];
+  readonly queryFn: () => Promise<AskWithTrees[]>;
 }
 
 const NO_ASKS: AskWithTrees[] = [];
 
+function everyAskRead(key: string): AsksRead {
+  return { queryKey: issueAsksQuery(key).queryKey, queryFn: () => api.listIssueAsks(key, "all") };
+}
+
 function scopedRead(
   owner: MarginOwner | undefined,
   artifactID: string | undefined,
-  outline: boolean
-) {
+  everyAskAtOnce: boolean
+): AsksRead | undefined {
   if (owner === undefined) return undefined;
   if (owner.kind === "document") {
     return {
@@ -27,7 +36,7 @@ function scopedRead(
       queryKey: ["artifact", owner.artifactId, "asks"],
     };
   }
-  if (outline) return issueAsksQuery(owner.key);
+  if (everyAskAtOnce) return everyAskRead(owner.key);
   return artifactID === undefined
     ? issueOpenAsksQuery(owner.key)
     : issueDocumentAsksQuery(owner.key, artifactID);
@@ -39,23 +48,28 @@ export function useAnsweredAsks(
   read: MarginAsksRead
 ) {
   const freshness = useNewIssuePageFreshness();
-  const scoped = scopedRead(owner, artifactID, read.outline);
+  const scoped = scopedRead(owner, artifactID, read.everyAskAtOnce);
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
+  const reachedEvery =
+    issueKey === undefined || read.everyAskAtOnce || !read.reached
+      ? undefined
+      : everyAskRead(issueKey);
   const query = useQuery<AskWithTrees[]>({
     enabled: scoped !== undefined && (owner?.kind === "document" || read.issueRead),
-    queryFn: scoped?.queryFn ?? (() => Promise.reject(new Error("Asks need a margin owner."))),
+    queryFn: scoped?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
     queryKey: scoped?.queryKey ?? ["asks", undefined],
     ...freshness,
   });
   const every = useQuery<AskWithTrees[]>({
-    ...issueAsksQuery(issueKey ?? ""),
-    enabled: issueKey !== undefined && read.reached && !read.outline,
+    enabled: reachedEvery !== undefined,
+    queryFn: reachedEvery?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
+    queryKey: reachedEvery?.queryKey ?? ["asks", undefined],
     ...freshness,
   });
   const scopedAsks = query.data ?? NO_ASKS;
-  const everyAsk = every.data;
+  const everyAsk = reachedEvery === undefined ? undefined : every.data;
   const all = useMemo(() => {
-    if (everyAsk === undefined || everyAsk === scopedAsks) return scopedAsks;
+    if (everyAsk === undefined) return scopedAsks;
     const listed = new Set(scopedAsks.map((ask) => ask.id));
     const beyond = everyAsk.filter((ask) => !listed.has(ask.id));
     return beyond.length === 0 ? scopedAsks : [...scopedAsks, ...beyond];

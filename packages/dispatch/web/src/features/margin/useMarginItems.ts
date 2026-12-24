@@ -308,7 +308,6 @@ function inInboxOrder(asks: readonly OwnerAsk[], comments?: readonly Comment[]):
 
 const NO_THREADS: ReadonlySet<string> = new Set();
 const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
-const SCOPED_ASKS: MarginAsksRead = { issueRead: true, outline: false, reached: false };
 
 export const issueMarginCommentsKey = (key: string, artifact: string | null | undefined) =>
   ["comments", key, "margin", { artifact }] as const;
@@ -351,7 +350,7 @@ export function useMarginItems(
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,
   {
-    asksRead = SCOPED_ASKS,
+    asksRead,
     documentShown = false,
     held = NO_THREADS,
     issue,
@@ -406,9 +405,9 @@ export function useMarginItems(
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
-    issueRead: asksRead.issueRead,
-    outline: asksRead.outline,
-    reached: asksRead.reached || tab === "pinned",
+    everyAskAtOnce: asksRead?.everyAskAtOnce ?? !(showsDecisions && tab === "comments"),
+    issueRead: asksRead?.issueRead ?? true,
+    reached: (asksRead?.reached ?? false) || tab === "pinned",
   });
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);

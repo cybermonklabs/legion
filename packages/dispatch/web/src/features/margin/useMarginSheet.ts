@@ -190,8 +190,8 @@ export function useMarginSheet(
       : documentArtifact.data;
   const asksRead = useMemo(
     () => ({
+      everyAskAtOnce: newPage,
       issueRead: !issue.isPending,
-      outline: newPage,
       reached: issueKey !== undefined && reachedIssue === issueKey,
     }),
     [issue.isPending, issueKey, newPage, reachedIssue]
