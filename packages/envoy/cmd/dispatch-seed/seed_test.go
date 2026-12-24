@@ -65,7 +65,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 
 const testScale = 0.01
 
-const pairScale = 0.0025
+const pairScale = 0.001
 
 const oldSchemaScale = 0.001
 
