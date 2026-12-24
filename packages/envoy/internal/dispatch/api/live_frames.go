@@ -42,7 +42,6 @@ type (
 	DeliveryLiveItemChanges = live.DeliveryLiveItemChanges
 	DeliveryLiveDelta       = live.DeliveryLiveDelta
 	LiveEventsStart         = live.LiveEventsStart
-	LiveEventFrame          = live.LiveEventFrame
 	LiveEnded               = live.LiveEnded
 	LiveError               = live.LiveError
 	LiveHeartbeat           = live.LiveHeartbeat
@@ -56,6 +55,20 @@ type DeliveryLiveFreshness struct {
 	Type      string                         `json:"type"`
 	Freshness delivery.DeliveryFreshnessView `json:"freshness"`
 	Stale     []string                       `json:"stale"`
+}
+
+// LiveEventFrame is one event of the feed: its decimal id and the event's own JSON encoding, byte
+// for byte, which is what a page reads every event as. It encodes as live.LiveEventFrame, and is
+// no alias of it because the socket's queue reads the frame's epoch and position in it.
+type LiveEventFrame struct {
+	Type  string          `json:"type"`
+	Sub   string          `json:"sub"`
+	ID    string          `json:"id"`
+	Event json.RawMessage `json:"event"`
+
+	epoch     <-chan struct{}
+	position  int64
+	createdAt time.Time
 }
 
 // LiveAgentFrame is one message of a session's agent stream: Event names it ("responder",

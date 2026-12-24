@@ -16,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -56,9 +58,12 @@ type checkStatesSettler struct {
 	pool              *store.Pool
 	events            *events.Broker
 	docs              docs.API
-	ciRecords         delivery.CIRecords
-	heads             *delivery.Attributor
+	evidence          cievents.Reader
+	stagedCI          bool
+	legacyCI          delivery.CIRecords
 	currentHeadExpiry bool
+	dispatch          cievents.DispatchChecks
+	heads             *delivery.Attributor
 	leases            duty.Leases
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
@@ -105,9 +110,10 @@ func (r *refusedIssues) list() []string {
 
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
-		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
-		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
-		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
+		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
+		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
+		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
 		settler.pool = deps.Store.Pool
@@ -392,9 +398,6 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
 		}
-		if err := c.recordCIExpiry(ctx, &computed); err != nil {
-			return false, err
-		}
 		published, err = c.publish(ctx, issue, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
 			return c.dropRefused(ctx, issue, marks, refusal)
@@ -476,13 +479,7 @@ type checkStatesComputed struct {
 	artifact  *string
 	heads     []headStates
 	retry     bool
-	expiries  []checkStateExpiry
 	expiresAt time.Time
-}
-
-type checkStateExpiry struct {
-	repo, head string
-	byPR       map[checkStatePRRow]prExpiry
 }
 
 type checkStateSubject struct {
@@ -519,11 +516,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 
 	type subjectCI struct {
-		checks []displaymodel.CheckBlock
-		cis    map[string]checkStateCI
+		checks, ciChecks []displaymodel.CheckBlock
+		cis              map[string]checkStateCI
 	}
 	reads := make([]subjectCI, len(subjects))
-	derived := map[string]map[string][]displaymodel.CheckResult{}
+	var mapRepos []string
 	for index, subject := range subjects {
 		applicable := make(map[string]bool, len(checks))
 		for _, pr := range subject.pullRequests {
@@ -531,27 +528,52 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				applicable[id] = true
 			}
 		}
-		var scoped, ciChecks []displaymodel.CheckBlock
 		for _, check := range checks {
 			if !applicable[check.BlockID] {
 				continue
 			}
-			scoped = append(scoped, check)
+			reads[index].checks = append(reads[index].checks, check)
 			if _, valid := checkapply.RepoScope(check.CIRepo); valid {
-				ciChecks = append(ciChecks, check)
+				reads[index].ciChecks = append(reads[index].ciChecks, check)
 			}
 		}
-		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: ciChecks, pullRequests: subject.pullRequests})
-		if err != nil && !ciReadSettles(err) {
+		if key := refs.RepoKey(subject.repo); !slices.Contains(mapRepos, key) && slices.ContainsFunc(reads[index].ciChecks, func(check displaymodel.CheckBlock) bool {
+			return validCICheck(check, len(check.Results) > 0)
+		}) {
+			mapRepos = append(mapRepos, key)
+		}
+	}
+	event := true
+	var modeErr error
+	if c.stagedCI && len(mapRepos) > 0 {
+		event, modeErr = cievents.Serving(ctx, c.pool)
+	}
+	var ciMaps map[string]cichecks.Map
+	mapFailed := modeErr
+	if event && modeErr == nil {
+		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
+	}
+	derived := map[string]map[string][]displaymodel.CheckResult{}
+	for index, subject := range subjects {
+		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
+			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed}
+		var cis map[string]checkStateCI
+		var err error
+		if event || modeErr != nil {
+			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
+		} else {
+			var expires map[int]legacyHeadExpiry
+			cis, expires, err = legacyCheckStatesCI(ctx, c.legacyCI, head)
+			if expiryErr := c.recordLegacyCIExpiry(ctx, &computed, head, expires); err == nil {
+				err = expiryErr
+			}
+		}
+		if err != nil {
 			slog.Warn("dispatch: read the CI record of a head whose check states are owed; the issue is settled again later",
 				"issue", issue, "repo", subject.repo, "head", subject.head, "error", err)
 			computed.retry = true
 		}
 		reads[index].cis = cis
-		if len(expiry.byPR) > 0 {
-			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
-		}
 		for block, read := range cis {
 			if read.result == nil {
 				continue
@@ -850,36 +872,6 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 	return placed
 }
 
-func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
-	for _, subject := range computed.expiries {
-		for row, pr := range subject.byPR {
-			givenUp := false
-			if !pr.isFormer && !pr.latest.IsZero() {
-				rows, err := c.pool.Query(ctx, `
-					update pull_request_heads
-					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
-					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
-				}
-				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
-				}
-				givenUp = slices.Contains(answers, true)
-			}
-			if pr.earliest.IsZero() || !(pr.isFormer || pr.multiKey || givenUp || c.currentHeadExpiry) {
-				continue
-			}
-			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
-				computed.expiresAt = pr.earliest
-			}
-		}
-	}
-	return nil
-}
-
 type checkStateKey struct {
 	repo, head, check string
 }
@@ -907,7 +899,9 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 }
 
 func noResultYet(state checkStateAt) bool {
-	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult && !cicase.Ended(state.ciCase)
+	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult &&
+		!cicase.Ended(state.ciCase) &&
+		state.ciCase != cichecks.CaseAmbiguous
 }
 
 func readyByRemoval(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
@@ -1053,8 +1047,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			select $1, due.at from due
 			where not exists (
 				select 1 from check_states_owed owed
-				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`,
-			issue, computed.expiresAt); err != nil {
+				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`, issue, computed.expiresAt); err != nil {
 			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}

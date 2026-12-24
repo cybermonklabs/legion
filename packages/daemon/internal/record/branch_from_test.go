@@ -7,6 +7,7 @@ import (
 )
 
 func TestABranchRowOfASnapshotThatNamesOnlyItsPullRequestKeepsItsStartUnknown(t *testing.T) {
+	t.Parallel()
 	issue := Issue{Key: "ACME-1", Generation: 4, NextChange: 4, Merge: Merge{Number: 17}, NextChangeStart: Merge{Number: 17}}
 	built := IssueBranchOf(issue)
 	if want := (IssueBranch{Generation: 4, From: &BranchFrom{}}); !reflect.DeepEqual(built, want) {

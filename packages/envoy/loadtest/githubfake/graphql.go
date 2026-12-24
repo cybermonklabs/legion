@@ -365,6 +365,13 @@ func (f *Fake) commitObject(full, sha string) *graphQLObject {
 	file := func() *graphQLObject {
 		return objectOf("TreeEntry", fields{"object": object(f.blobObject)})
 	}
+	statusContext := func() *graphQLObject {
+		return objectOf("StatusContext", fields{"context": scalar(""), "state": scalar("SUCCESS"), "description": scalar(""),
+			"targetUrl": scalar(""), "createdAt": scalar(recorded)})
+	}
+	status := func() *graphQLObject {
+		return objectOf("Status", fields{"context": func(map[string]any) any { return graphQLNull{of: statusContext} }})
+	}
 	return objectOf("Commit", fields{
 		"oid": scalar(sha),
 		"statusCheckRollup": func(map[string]any) any {
@@ -380,6 +387,7 @@ func (f *Fake) commitObject(full, sha string) *graphQLObject {
 			return file()
 		},
 		"checkSuites": connection("CheckSuiteConnection", none, func() *graphQLObject { return f.checkSuiteObject(full, sha) }, nil),
+		"status":      func(map[string]any) any { return graphQLNull{of: status} },
 	})
 }
 

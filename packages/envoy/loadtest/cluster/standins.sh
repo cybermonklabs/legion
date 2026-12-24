@@ -27,8 +27,8 @@ GITHUB_FAKE_LATENCY="" GITHUB_FAKE_IMAGE=""
 github_fake_opts() {
   GITHUB_FAKE_LATENCY=${OPT[github-fake]:-} GITHUB_FAKE_IMAGE=${OPT[github-fake-image]:-}
   if [ -z "$GITHUB_FAKE_LATENCY" ]; then
-    [ -z "$GITHUB_FAKE_IMAGE${OPT[ci-revisions-seed]:-}" ] ||
-      die "up: --github-fake-image and --ci-revisions-seed are only for a run that names the GitHub fake (--github-fake sample|0)"
+    [ -z "$GITHUB_FAKE_IMAGE" ] ||
+      die "up: --github-fake-image is only for a run that names the GitHub fake (--github-fake sample|0)"
     return 0
   fi
   valid latency "$GITHUB_FAKE_LATENCY" || die "up: --github-fake '$GITHUB_FAKE_LATENCY' is not sample or 0: the fake's delay"
@@ -326,15 +326,6 @@ github_fake_start() {
     die "the merge window's stand-in worker (deployment stub-merge-window) was not ready within 9 min"
   apply_dispatch
   note "merge window: the copy's Dispatch runs production's merge window for $window (bot ${modes:-off}, sizes ${sizes:-none}, no queue cap), asking loadgen stub-merge-window, which answers each question clean, its answer time $(stand_in_says "$(state '.stub_merge_window | tojson')")"
-}
-
-ci_revisions_seed_run() {
-  [ "$(state '.github_fake.ci_revisions_seed // false')" = true ] || return 0
-  local script
-  note "intake's record: seeding the copy of intake's CI record for every head (loadgen ci-revisions-seed)"
-  script=$(printf '# ci-revisions-seed\n/work/loadgen ci-revisions-seed -nats nats://nats.%s.svc:4222 -heads %s -dispatch http://dispatch.%s.svc:8766 -replicas 3 -out %s\n' \
-    "$NS" "$COPY_DIR/seeded-heads.json" "$NS" "$COPY_DIR/ci-revisions-seed.json")
-  copy_detached ci-revisions-seed 7200 "loadgen ci-revisions-seed" "$script"
 }
 
 replay_stand_ins() {

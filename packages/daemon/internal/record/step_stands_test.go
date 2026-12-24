@@ -13,6 +13,7 @@ import (
 )
 
 func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -67,6 +68,7 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 }
 
 func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

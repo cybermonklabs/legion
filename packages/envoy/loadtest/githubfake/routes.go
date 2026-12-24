@@ -119,6 +119,9 @@ var routes = compile([]route{
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/status", answer: func(c *call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{"state": "success", "sha": c.params["sha"], "total_count": 0, "statuses": []any{}})
 	}},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/statuses", answer: emptyListAnswer},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/check-suites/{suite}", answer: func(*call) answer { return notFound() }},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/check-suites/{suite}/check-runs", answer: emptyListOf("check_runs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/pulls", sample: commitPullsClass, answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/compare/{basehead}", sample: compareClass, answer: func(c *call) answer {
 		base, head, _ := strings.Cut(c.params["basehead"], "...")
@@ -272,6 +275,7 @@ var routes = compile([]route{
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}/jobs", answer: emptyListOf("jobs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/artifacts", answer: emptyListOf("artifacts")},
+	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/jobs/{job}", answer: (*call).workflowJob},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", answer: func(*call) answer { return notFound() }},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/force-cancel", answer: acceptedAnswer},
 })
@@ -634,6 +638,17 @@ func (c *call) workflowRun(attempt string) answer {
 		"html_url":   "https://github.com/" + full + "/actions/runs/" + c.params["run"],
 		"repository": map[string]string{"full_name": full}, "head_repository": map[string]string{"full_name": full},
 		"head_commit": map[string]any{"timestamp": recorded}, "pull_requests": []any{}, "referenced_workflows": []any{},
+	})
+}
+
+func (c *call) workflowJob() answer {
+	id, err := strconv.ParseInt(c.params["job"], 10, 64)
+	if err != nil {
+		return notFound()
+	}
+	return jsonAnswer(http.StatusOK, map[string]any{
+		"id": id, "run_id": id, "run_attempt": 1, "name": "ci", "head_sha": shaOf(c.repository() + "/runs/" + c.params["job"]),
+		"status": "completed", "conclusion": "success", "started_at": recorded, "completed_at": recorded.Add(10 * time.Minute),
 	})
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -249,7 +250,7 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 			t.Fatalf("store #7's approval: %v", err)
 		}
 		before := countsOf(t, base)
-		reconcile := delivery.NewWindowReconcile(database.Pool, client, noCIRecords{}, []string{repository}, slog.New(slog.DiscardHandler)).
+		reconcile := delivery.NewWindowReconcile(database.Pool, client, cievents.StoreReader{Queryer: database.Pool}, []string{repository}, slog.New(slog.DiscardHandler)).
 			WithHeads(delivery.NewAttributor(), nil).WithMergeableReadSince(time.Now(), time.Minute).
 			WithApprovalCheck(mergewindow.ApprovalCheck{Name: "approval", AppID: 1})
 		if err := reconcile.Pass(ctx); err != nil {
@@ -381,12 +382,6 @@ func variablesOf(text string) map[string]any {
 		}
 	}
 	return variables
-}
-
-type noCIRecords struct{}
-
-func (noCIRecords) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
-	return cistore.State{}, false, nil
 }
 
 type noRecords struct{}

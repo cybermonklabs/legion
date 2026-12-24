@@ -326,6 +326,13 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 		{name: "a head's commit statuses", class: "GET /repos/{owner}/{repo}/commits/{sha}/status", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/status?per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("statuses")},
+		{name: "a head's commit status list", class: "GET /repos/{owner}/{repo}/commits/{sha}/statuses", method: "GET",
+			path: "/repos/acme/widgets/commits/" + headSHA + "/statuses?per_page=100&page=1", token: "installation", status: 200, check: emptyList},
+		{name: "a check suite, of a suite the fake holds none of", class: "GET /repos/{owner}/{repo}/check-suites/{suite}", method: "GET",
+			path: "/repos/acme/widgets/check-suites/5", token: "installation", status: 404},
+		{name: "a page of a check suite's runs", class: "GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs", method: "GET",
+			path: "/repos/acme/widgets/check-suites/5/check-runs?filter=latest&per_page=100&page=1", token: "installation", status: 200,
+			check: hasList("check_runs")},
 		{name: "a commit's pull requests", class: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/pulls", token: "installation", status: 200, check: emptyList},
 		{name: "a comparison page", class: "GET /repos/{owner}/{repo}/compare/{basehead}", method: "GET",
@@ -534,6 +541,19 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			check: hasList("jobs")},
 		{name: "a run's artifacts", class: "GET /repos/{owner}/{repo}/actions/runs/{run}/artifacts", method: "GET", path: "/repos/acme/widgets/actions/runs/77/artifacts?per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("artifacts")},
+		{name: "a workflow job", class: "GET /repos/{owner}/{repo}/actions/jobs/{job}", method: "GET", path: "/repos/acme/widgets/actions/jobs/88", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				job := decode[struct {
+					ID         int64  `json:"id"`
+					RunID      int64  `json:"run_id"`
+					RunAttempt int    `json:"run_attempt"`
+					HeadSHA    string `json:"head_sha"`
+					Status     string `json:"status"`
+				}](t, body)
+				if job.ID != 88 || job.RunID <= 0 || job.RunAttempt != 1 || !wholeSHA.MatchString(job.HeadSHA) || job.Status != "completed" {
+					t.Errorf("job 88 answered %+v; want job 88 of a run, attempt 1, completed, at a whole sha", job)
+				}
+			}},
 		{name: "an artifact's download, of an artifact the fake holds none of", class: "GET /repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", method: "GET", path: "/repos/acme/widgets/actions/artifacts/5/zip", token: "installation", status: 404},
 		{name: "a run's force-cancel", class: "POST /repos/{owner}/{repo}/actions/runs/{run}/force-cancel", method: "POST", path: "/repos/acme/widgets/actions/runs/77/force-cancel", token: "installation", status: 202},
 	}
@@ -589,7 +609,18 @@ var notTheAPIBase = map[string]string{
 var unreadSites = map[string]string{
 	"internal/dispatch/githubapp.Client.ArtifactZip": "the artifact's download from the storage URL GitHub's redirect " +
 		"names, off the API base; the fake lists no artifact and answers each download 404, so it names no storage",
+	"cmd/dispatch.ciBackfillRun.readHead": "a head's check runs, check suites and workflow runs (GET " +
+		"/repos/{owner}/{repo}/commits/{sha}/check-runs, .../commits/{sha}/check-suites and .../actions/runs?head_sha=), " +
+		"each path made by the func of its backfillLists row, a value the reading does not follow; the fake answers all three",
+	"internal/dispatch/api.checkStatesCIAt":               ciRecordRead,
+	"internal/dispatch/api.server.readCIRecordAt":         ciRecordRead,
+	"internal/dispatch/delivery.CIIntake.recordWindow":    ciRecordRead,
+	"internal/dispatch/delivery.WindowReconcile.readPull": ciRecordRead,
 }
+
+const ciRecordRead = "no GitHub route: it reads Dispatch's CI record from Postgres through cievents.Reader's " +
+	"Read(ctx, repo, sha), an interface method the reading matches by name to githubapp.Client.Read(ctx, token, path), " +
+	"so it takes the head's sha for a path"
 
 var wholeRepositoryHoles = map[string]string{
 	"cmd/dispatch.openMergeBotWriter": "each repository the merge bot writes to (DISPATCH_MERGE_BOT_MODES), whose " +
@@ -978,58 +1009,6 @@ func TestAHeadAnswersTheSameRunsOnEachRead(t *testing.T) {
 	}
 	if len(counts) < 2 {
 		t.Errorf("40 heads all answered %v runs; want the counts drawn from the sample by each head", counts)
-	}
-}
-
-// HeadCheckRuns is the runs the fake answers for a head, field for field, so the seed of the copy
-// of intake's record holds the runs a read of GitHub would have found.
-func TestTheHeadsCheckRunsAreTheRunsTheFakeAnswers(t *testing.T) {
-	t.Parallel()
-	sample := sampleOf(nil, 3, 4)
-	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sample})
-	installation := mint(t, base, "acme/widgets")
-	type answered struct {
-		ID          int64     `json:"id"`
-		Name        string    `json:"name"`
-		Status      string    `json:"status"`
-		Conclusion  string    `json:"conclusion"`
-		StartedAt   time.Time `json:"started_at"`
-		CompletedAt time.Time `json:"completed_at"`
-		DetailsURL  string    `json:"details_url"`
-		CheckSuite  struct {
-			ID int64 `json:"id"`
-		} `json:"check_suite"`
-		App struct {
-			ID   int64  `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"app"`
-		Output struct {
-			Title   string `json:"title"`
-			Summary string `json:"summary"`
-		} `json:"output"`
-	}
-	for number := range 6 {
-		sha := githubfake.HeadSHA("acme/widgets", number)
-		response, body := call(t, http.MethodGet, base+"/repos/acme/widgets/commits/"+sha+"/check-runs?per_page=100", installation, nil, nil)
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("the check runs of %s answered %d %s", sha, response.StatusCode, body)
-		}
-		runs := decode[struct {
-			CheckRuns []answered `json:"check_runs"`
-		}](t, body).CheckRuns
-		built := sample.HeadCheckRuns("acme/widgets", sha)
-		if len(built) != len(runs) || len(runs) == 0 {
-			t.Fatalf("head %s: HeadCheckRuns gives %d runs where the fake answers %d", sha, len(built), len(runs))
-		}
-		for i, run := range runs {
-			b := built[i]
-			if b.ID != run.ID || b.Name != run.Name || b.Status != run.Status || b.Conclusion != run.Conclusion ||
-				!b.StartedAt.Equal(run.StartedAt) || !b.CompletedAt.Equal(run.CompletedAt) || b.URL != run.DetailsURL ||
-				b.CheckSuiteID != run.CheckSuite.ID || b.AppID != run.App.ID || b.AppSlug != run.App.Slug ||
-				b.Title != run.Output.Title || b.Summary != run.Output.Summary {
-				t.Errorf("head %s run %d: HeadCheckRuns gives %+v where the fake answers %+v", sha, i, b, run)
-			}
-		}
 	}
 }
 

@@ -16,6 +16,7 @@ func openGate(root string, opened time.Time) TreeGate {
 }
 
 func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	opened, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
 	treeRoot := withPriority(linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"), P1)
@@ -70,6 +71,7 @@ func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 }
 
 func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
 	treeRoot := withPriority(linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.Admitted, "M"), P0)
 	child := linePartIssue("LEGION-41", "LEGION-40", "todo", phase.Admitted, "N")

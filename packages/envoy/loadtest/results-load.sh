@@ -7,7 +7,6 @@ rules read from a hand-written copy.json.
 
   results-load.sh --pg ADMIN_URL --bin DIR --dispatch BINARY --label NAME --out DIR
                   [--multiple M] [--duration D] [--rate-multiple R] [--latency sample|0]
-                  [--seed-intake]
   results-load.sh -h | --help
 
 ADMIN_URL is a Postgres URL with createdb rights (the stack's, `stack.sh start`); DIR holds
@@ -25,8 +24,7 @@ DISPATCH_GITHUB_API_BASE names the fake, writes project E2E of 10 x M issues, ea
 Verification document holding a check CI proves, and pull request heads on clone issues 1 to 9
 (1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again, which reads
 those heads from the database (-pg-file) to list their open pull requests and find their merged
-ones, with --seed-intake loadgen ci-revisions-seed (for a build that reads intake's revisions;
-without it the copy of intake's record stays empty), a replay of the results route for D
+ones, a replay of the results route for D
 (default 10m) at R (default 2) times 432,000 requests a day with half moved to the checks route,
 the sampler, the statements, judge-input and judge (loadgen judge -h gives the results.* and
 github.* measures). It prints each results and GitHub line of OUT/step/report.json and the fake's
@@ -39,16 +37,16 @@ From the repository root:
   LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh start
   packages/envoy/loadtest/results-load.sh \
     --pg "postgres://postgres@127.0.0.1:$(jq .ports.postgres <root>/stack.json)/postgres?sslmode=disable" \
-    --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir> --seed-intake
+    --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir>
 
-On the cluster copy, cluster.sh's --github-fake, --github-fake-image and --ci-revisions-seed run
+On the cluster copy, cluster.sh's --github-fake and --github-fake-image run
 the same parts beside a run at ten times, with loadgen run's
 -mix-change 'move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
 (cluster.sh --help).
 EOF
 }
 here=$(cd "$(dirname "$0")" && pwd)
-pg_admin="" bin="" dispatch="" label="" out="" multiple=1 duration=10m rate=2 latency=sample seed_intake=false
+pg_admin="" bin="" dispatch="" label="" out="" multiple=1 duration=10m rate=2 latency=sample
 while [ $# -gt 0 ]; do
   case $1 in
     --pg) pg_admin=$2; shift 2 ;;
@@ -60,7 +58,6 @@ while [ $# -gt 0 ]; do
     --duration) duration=$2; shift 2 ;;
     --rate-multiple) rate=$2; shift 2 ;;
     --latency) latency=$2; shift 2 ;;
-    --seed-intake) seed_intake=true; shift ;;
     -h | --help)
       results_load_help
       exit 0
@@ -203,11 +200,6 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" || die "the GitHub fake did not serve again on the database's heads (see $run/fake.log)"
-if [ "$seed_intake" = true ]; then
-  "$loadgen" ci-revisions-seed -nats "nats://127.0.0.1:$nats_port" -heads "$run/seeded-heads.json" \
-    -dispatch "http://127.0.0.1:$dispatch_port" -replicas 1 -max-bytes 1073741824 -wait 5m -read-back 30 \
-    -out "$run/ci-revisions-seed.json" || die "loadgen ci-revisions-seed failed"
-fi
 
 "$loadgen" scrape-processes -targets "127.0.0.1:$dispatch_port" -interval 5s -meta "$step/meta.json" -out "$step/envoy-processes.jsonl" >"$run/scrape.log" 2>&1 &
 scrape=$!

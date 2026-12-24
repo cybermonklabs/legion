@@ -92,13 +92,6 @@ type CheckRun struct {
 	Title, Summary         string
 }
 
-// HeadCheckRuns are the check runs a fake of this sample answers for the head at sha of
-// repository (owner/name), so a seed of the copy of intake's record holds the runs a read of the
-// fake finds.
-func (s *Sample) HeadCheckRuns(repository, sha string) []CheckRun {
-	return headCheckRuns(s.checkRunCounts(), repository, sha)
-}
-
 func drawCount(counts []int, sha string) int {
 	if len(counts) == 0 {
 		return 0

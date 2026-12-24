@@ -20,11 +20,9 @@ func runDispatch(startup *startupState) {
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()
-	closeWatch, ok := startup.buildAppContext()
-	if !ok {
+	if !startup.buildAppContext() {
 		return
 	}
-	defer closeWatch()
 	if !startup.registerBeforeLoops() {
 		return
 	}
@@ -34,9 +32,10 @@ func runDispatch(startup *startupState) {
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
 	defer closePrivateProjects()
-	startup.startGitHubLoops()
+	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()
+		stopGitHubLoops()
 		startup.stopGitHubRate()
 	}()
 	waitIntakes := startup.startDelivery()

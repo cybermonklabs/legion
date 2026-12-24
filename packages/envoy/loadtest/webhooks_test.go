@@ -166,6 +166,18 @@ func (s *routeSpy) RecordHeld(ctx context.Context, o contracts.CIObservation) ([
 	return nil, s.Record(ctx, o)
 }
 
+func (s *routeSpy) RecordSuiteEvent(ctx context.Context, _ contracts.SuiteEventObservation) error {
+	return s.Record(ctx, contracts.CIObservation{})
+}
+
+func (s *routeSpy) RecordSuiteEventHeld(ctx context.Context, o contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, s.RecordSuiteEvent(ctx, o)
+}
+
+func (s *routeSpy) RecordStatusHeld(ctx context.Context, _ contracts.StatusObservation) (int, error) {
+	return 1, s.Record(ctx, contracts.CIObservation{})
+}
+
 func (s *routeSpy) PublishCI(_ context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 	s.mu.Lock()
 	s.lane = append(s.lane, item.Topic)

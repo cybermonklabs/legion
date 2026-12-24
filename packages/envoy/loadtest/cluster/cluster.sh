@@ -124,7 +124,7 @@
 #       --db-login-secret, --prod-address and --instance-prefix are required with --database
 #       cloudsql and no private name is a default; --database incluster (the default) is the
 #       Postgres pod path above. No value of the Secret ever reaches a command line of cluster.sh.
-#   cluster.sh up ... --github-fake sample|0 --github-fake-image REF@sha256 [--ci-revisions-seed]
+#   cluster.sh up ... --github-fake sample|0 --github-fake-image REF@sha256
 #       The copy's GitHub is the fake (loadgen github-fake of the loadtest image REF, a Deployment
 #       and Service github-fake), answering at the latency sample's delay or at once. up makes the
 #       run's throwaway App key (openssl genpkey) and client id into state.json and the run's
@@ -133,9 +133,7 @@
 #       --reuse-copy) write the copy's pull request heads at its multiple (loadgen pr-heads, into
 #       /work/copy/seeded-heads.json) and start the fake on their repositories, which reads the
 #       copy's open and merged heads from the copy's database (the fake's -pg-file), lists the open
-#       ones and finds the merged ones; with
-#       --ci-revisions-seed, once Dispatch serves, loadgen ci-revisions-seed fills the copy of
-#       intake's CI record for every head through Dispatch's own reader. replay-mix then reads the
+#       ones and finds the merged ones. replay-mix then reads the
 #       fake's counts at the window's start and end (loadgen run -github-fake), and with
 #       --merges-per-day merges those heads, telling the fake of each merge first; before it, a
 #       replay-mix with --merges-per-day has loadgen delivery-settings give a copy that holds no
@@ -559,7 +557,7 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --ci-revisions-seed, --bus-allow-batched, --merge-window-sample,
+#                  --github-fake-image, --bus-allow-batched, --merge-window-sample,
 #                  --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
@@ -1152,7 +1150,7 @@ RUNNER_POD=""
 SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
-PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
@@ -3276,7 +3274,6 @@ copy_run() {
 
   github_fake_start
   dispatch_start
-  ci_revisions_seed_run
   note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
   script=$(copy_script copy-probe dispatch -probe-projects "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-probe 5400 "loadgen copy -probe-projects" "$script"
@@ -5386,7 +5383,7 @@ resolve_runner_pod() {
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
-UP_BOOLEAN_FLAGS="ci-revisions-seed no-migrate-job bus-allow-batched"
+UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record"
 
 layout_opts() {
@@ -5686,9 +5683,9 @@ up_run() {
       die "up: copying --$sample-sample into $RUN_DIR/tmp failed"
   done
   if [ -n "$GITHUB_FAKE_LATENCY" ]; then
-    # shellcheck disable=SC2016 # $l, $i, $c, $s, $k and $w are jq's variables
-    state_set '.github_fake = {latency: $l, image: $i, client_id: $c, cancel_client_id: $cc, ci_revisions_seed: ($s == "1"), repos: null} | .secrets.github_app_pem_b64 = $k | .secrets.cancel_app_pem_b64 = $ck | .secrets.github_webhook_secret = $w' \
-      --arg l "$GITHUB_FAKE_LATENCY" --arg i "$GITHUB_FAKE_IMAGE" --arg c "Iv1.$(random_hex 8)" --arg cc "Iv1.$(random_hex 8)" --arg s "${OPT[ci-revisions-seed]:-}" \
+    # shellcheck disable=SC2016 # $l, $i, $c, $k and $w are jq's variables
+    state_set '.github_fake = {latency: $l, image: $i, client_id: $c, cancel_client_id: $cc, repos: null} | .secrets.github_app_pem_b64 = $k | .secrets.cancel_app_pem_b64 = $ck | .secrets.github_webhook_secret = $w' \
+      --arg l "$GITHUB_FAKE_LATENCY" --arg i "$GITHUB_FAKE_IMAGE" --arg c "Iv1.$(random_hex 8)" --arg cc "Iv1.$(random_hex 8)" \
       --rawfile k <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) \
       --rawfile ck <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0) --rawfile w <(random_hex 32)
     [ "$(state '.secrets.github_app_pem_b64 | length')" -gt 100 ] && [ "$(state '.secrets.cancel_app_pem_b64 | length')" -gt 100 ] ||
@@ -7244,7 +7241,6 @@ reuse_copy_run() {
   note "start --reuse-copy: copy $file_copy_id is complete on the run's database; starting the copy's Dispatch"
   github_fake_start
   dispatch_start
-  ci_revisions_seed_run
   note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
   copy_detached reuse-seed-finish 2400 "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
   note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"

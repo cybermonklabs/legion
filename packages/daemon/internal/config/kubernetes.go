@@ -762,7 +762,7 @@ const (
 var (
 	workloadPool      = regexp.MustCompile(`^[^/\s?#]+\.svc\.id\.goog$`)
 	identityProvider  = regexp.MustCompile(`^https://container\.googleapis\.com/v1/projects/[^/\s?#]+/locations/[^/\s?#]+/clusters/[^/\s?#]+$`)
-	metadataVariables = []string{"GCE_METADATA_HOST", "GCE_METADATA_IP"}
+	metadataVariables = []string{"GCE_METADATA_HOST", "GCE_METADATA_IP", "GCE_METADATA_ROOT"}
 )
 
 func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
