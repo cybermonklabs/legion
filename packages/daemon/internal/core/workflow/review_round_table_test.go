@@ -115,8 +115,8 @@ func TestRoundHeadGap(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			_, effects := Step(gap(c.d), NewReport(200, report))
-			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectJoin}) {
-				t.Fatalf("the step emitted %v, want [round read_attestations join]", kinds)
+			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectRound, EffectReadInputs, EffectStartCarriedTask}) {
+				t.Fatalf("the step emitted %v, want [round read_attestations start_carried_task]", kinds)
 			}
 			if o := effects[0].Owe; !reflect.DeepEqual(o, Owe{Claim: "v", Role: Reviewer, Task: "d", Place: 1, Phase: Reviewing, Entry: 1}) {
 				t.Errorf("the round owes %+v; want the reviewer v's run d/1 entry 1", o)
