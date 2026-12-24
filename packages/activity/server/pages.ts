@@ -1,14 +1,13 @@
 import { z } from "zod";
-import { type Page, pageSize, type Window, windowSchema } from "../shared/contract";
+import { type Page, pageSize } from "../shared/contract";
 import { HttpError, type RouteContext } from "./http";
 import type { ReadModel } from "./model";
-import { readSelection, type SelectionRead, staleGeneration } from "./selection";
+import { type SelectionRead, staleGeneration, withSelection } from "./selection";
 
 export const identifier = z.string().min(1);
 export const cursorParameter = {
   name: "cursor",
-  description:
-    "The next cursor from the previous page. Repeat the same selection. Explicit bounds stay fixed; a rolling window keeps the bounds resolved on the first page.",
+  description: "The next cursor from the previous page. Repeat the same scope and window selector.",
 };
 
 export function param(url: URL, name: string, schema: z.ZodType<string>, required: true): string;
@@ -37,7 +36,7 @@ function parseCursor<T>(url: URL, position: z.ZodType<T>) {
   if (opaque === undefined) return undefined;
   try {
     if (/^[A-Za-z0-9_-]+$/.test(opaque)) {
-      const shape = z.tuple([identifier, identifier, position, windowSchema.optional()]);
+      const shape = z.tuple([identifier, identifier, position]);
       const parsed = shape.safeParse(JSON.parse(Buffer.from(opaque, "base64url").toString("utf8")));
       if (parsed.success) return parsed.data;
     }
@@ -53,7 +52,7 @@ type PageRead<T> = {
   page<Row, Output>(rows: Row[], key: (row: Row) => T, map: (row: Row) => Output): Page<Output>;
 };
 
-export function readPage<T, Output>(
+export function withPage<T, Output>(
   model: ReadModel,
   { url, selection }: Pick<RouteContext, "url" | "selection">,
   position: z.ZodType<T>,
@@ -62,26 +61,16 @@ export function readPage<T, Output>(
   expectedGeneration?: string
 ) {
   const cursor = parseCursor(url, position);
-  const rolling = !url.searchParams.has("from");
-  const pinnedWindow = rolling ? cursor?.[3] : undefined;
-  // Keep the original request, not only the clipped bounds, so coverage is stable on every page.
-  const requested = pinnedWindow === undefined ? selection : { ...selection, window: pinnedWindow };
-  return readSelection(
+  return withSelection(
     model,
-    requested,
+    selection,
     (read) => {
-      const { generation, scope, window } = read.receipt;
-      const pageSelection = JSON.stringify([url.pathname, scope, window, identifiers]);
+      const { generation, scope } = read.receipt;
+      // Two different selectors can clip to the same available window.
+      const pageSelection = JSON.stringify([url.pathname, scope, selection.window, identifiers]);
       if (cursor) {
         if (cursor[0] !== generation) throw staleGeneration();
-        const { from, to } = selection.window;
-        const duration = Date.parse(to) - Date.parse(from);
-        if (
-          cursor[1] !== pageSelection ||
-          (rolling &&
-            (pinnedWindow === undefined ||
-              Date.parse(pinnedWindow.to) - Date.parse(pinnedWindow.from) !== duration))
-        ) {
+        if (cursor[1] !== pageSelection) {
           throw new HttpError(
             400,
             "invalid_cursor",
@@ -96,9 +85,9 @@ export function readPage<T, Output>(
           const end = rows[pageSize - 1];
           let next: string | null = null;
           if (rows.length > pageSize && end !== undefined) {
-            const fields: [string, string, T, Window?] = [generation, pageSelection, key(end)];
-            if (rolling) fields[3] = requested.window;
-            next = Buffer.from(JSON.stringify(fields)).toString("base64url");
+            next = Buffer.from(JSON.stringify([generation, pageSelection, key(end)])).toString(
+              "base64url"
+            );
           }
           return { rows: rows.slice(0, pageSize).map(map), next };
         },

@@ -4,7 +4,16 @@ import { Button } from "@legion/design/ui";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
-import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { Selection, Window } from "../../../../shared/contract";
 import {
   activityResolutionMs,
@@ -393,7 +402,7 @@ function TimelineRows({
   );
 }
 
-function TimelineView({ selection, setSelection }: SurfaceProps) {
+function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
   const query = useActivityPages(
     timelinePath,
     timelineSchema,
@@ -402,14 +411,23 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
     (page) => page.issues
   );
   const first = query.data?.pages[0];
+  const availableWindow = first?.receipt.window;
+  useEffect(() => {
+    if (availableWindow) onWindowRead({ selection, window: availableWindow });
+  }, [availableWindow, onWindowRead, selection]);
   const issues = useMemo(
     () => query.data?.pages.flatMap((page) => page.issues.rows) ?? [],
     [query.data]
   );
   const zoomScope = JSON.stringify(selection.scope);
-  const [zoomState, setZoomState] = useState<{ scope: string; full: Window; zoomed: Window }>();
+  const [zoomState, setZoomState] = useState<{
+    scope: string;
+    full: Selection["window"];
+    zoomed: Window;
+  }>();
   const fitted =
     zoomState?.scope === zoomScope &&
+    "from" in selection.window &&
     zoomState.zoomed.from === selection.window.from &&
     zoomState.zoomed.to === selection.window.to
       ? zoomState.full
@@ -517,7 +535,7 @@ function TimelineView({ selection, setSelection }: SurfaceProps) {
                         zoom={(window) => {
                           setZoomState({
                             scope: zoomScope,
-                            full: fitted ?? first.receipt.window,
+                            full: fitted ?? selection.window,
                             zoomed: window,
                           });
                           setSelection({ ...selection, window });

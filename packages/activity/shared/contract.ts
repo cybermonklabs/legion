@@ -11,7 +11,11 @@ export const scopeSchema = z.discriminatedUnion("kind", [
 export const windowSchema = z
   .strictObject({ from: timestampSchema, to: timestampSchema })
   .refine(({ from, to }) => Date.parse(from) < Date.parse(to));
-export const selectionSchema = z.strictObject({ scope: scopeSchema, window: windowSchema });
+const rollingWindowSchema = z.strictObject({ hours: z.literal([24, 168]) });
+export const selectionSchema = z.strictObject({
+  scope: scopeSchema,
+  window: z.union([windowSchema, rollingWindowSchema]),
+});
 export const coverageSchema = z.strictObject({
   source: z.string().min(1),
   host: z.string().min(1).nullable(),
@@ -21,6 +25,7 @@ export const coverageSchema = z.strictObject({
   classifierVersions: z.array(z.string().min(1)).optional(),
 });
 export const receiptSchema = selectionSchema.safeExtend({
+  window: windowSchema,
   label: z.string().min(1),
   generation: z.string().min(1),
   publishedAt: timestampSchema,
@@ -67,7 +72,10 @@ export const selectionParameters = [
     name: "scope",
     description: "Set to all to select all projects. This is the default if no scope is set.",
   },
-  { name: "hours", description: "A rolling window of 24 or 168 hours. The default is 24." },
+  {
+    name: "hours",
+    description: "24 or 168 hours ending at the current generation's data cut. The default is 24.",
+  },
   { name: "from", description: "The inclusive start time in UTC. Supply to as well." },
   { name: "to", description: "The exclusive end time in UTC. Supply from as well." },
 ] as const;
@@ -81,7 +89,6 @@ function single(search: URLSearchParams, field: string) {
 
 export function selectionFrom(
   search: URLSearchParams,
-  now: number = Date.now(),
   additionalParameters?: readonly { name: string }[]
 ): Selection {
   for (const field of search.keys()) {
@@ -123,14 +130,9 @@ export function selectionFrom(
   ) {
     throw new SelectionError("Use a 24-hour or 7-day window, or supply both UTC bounds.");
   }
-  const result = windowSchema.safeParse(
-    from === undefined
-      ? {
-          from: new Date(now - (hours === "168" ? 168 : 24) * 3_600_000).toISOString(),
-          to: new Date(now).toISOString(),
-        }
-      : { from, to }
-  );
+  if (from === undefined)
+    return { scope: scope.data, window: { hours: hours === "168" ? 168 : 24 } };
+  const result = windowSchema.safeParse({ from, to });
   if (!result.success)
     throw new SelectionError("Use a start time before the end time. Set both times in UTC.");
   return {
@@ -143,7 +145,7 @@ export function selectionFrom(
 }
 
 export function selectionParams({ scope, window }: Selection): URLSearchParams {
-  const params = new URLSearchParams(window);
+  const params = new URLSearchParams("hours" in window ? { hours: String(window.hours) } : window);
   if (scope.kind === "roots") {
     const [root, ...related] = scope.roots;
     if (!root) throw new SelectionError("Supply at least one root issue.");

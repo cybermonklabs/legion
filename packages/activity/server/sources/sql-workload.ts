@@ -8,8 +8,8 @@ import {
   transcriptSchema,
 } from "../../shared/timeline";
 import { createHandler } from "../http";
-import { loadSurfaceModules } from "../surface-modules";
 import { registerSurfaces } from "../surface-registry";
+import * as timeline from "../surfaces/timeline";
 import { createSources, TranscriptObservationError } from "./index";
 import { createReader } from "./store";
 
@@ -108,7 +108,7 @@ export async function runSqlWorkload(read: ReadSql) {
   const env = { ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href };
   const reader = createReader(env);
   const sources = createSources(env, reader);
-  const registry = registerSurfaces(await loadSurfaceModules(), reader);
+  const registry = registerSurfaces([timeline], reader);
   const model = registry.openWriter(":memory:");
   const headers = { "Tailscale-User-Login": "fixture@example.com" };
   try {

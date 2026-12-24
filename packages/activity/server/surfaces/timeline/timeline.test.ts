@@ -892,7 +892,10 @@ test("reports partial live work past the proven frontier even with an observed s
     };
     const root = "root=DEMO-1";
     const rolling = timelineSchema.parse(await get("timeline", root));
-    expect(rolling.receipt.window.to).toBe("2025-01-01T00:04:00.000Z");
+    expect(rolling.receipt.window).toEqual({
+      from: "2025-01-01T00:00:00.000Z",
+      to: "2025-01-01T00:04:00.000Z",
+    });
     const mixed = {
       sessions: 2,
       timeByState: { model: 210_000, outside_classifier: 25_000, tool: 200_000 },
@@ -924,6 +927,10 @@ test("reports partial live work past the proven frontier even with an observed s
     });
     const detail = `${root}&issue=DEMO-2&generation=${id}`;
     const roles = rolesSchema.parse(await get("timeline/roles", detail));
+    expect(roles.receipt.window).toEqual(rolling.receipt.window);
+    expect(roles.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "read model", state: "partial" })
+    );
     expect(roles.roles).toMatchObject([{ role: "worker", ...mixed }]);
     const sessions = sessionsSchema.parse(await get("timeline/sessions", `${detail}&role=worker`));
     expect(sessions.sessions.rows).toMatchObject([
@@ -1097,7 +1104,7 @@ test.each([
   ["timeline/markers", "&issue=DEMO-2", "markers", "id", "z-48"],
   ["timeline/transcript", "&issue=DEMO-2&host=good&session=same", "entries", "id", "line-50"],
 ] as const)(
-  "keeps the original rolling window on %s",
+  "binds each page of %s to its window selector, and refuses a cursor with another one",
   async (path, detail, list, key, firstKey) => {
     const model = openModel(":memory:", migrations);
     const sources = fixture();
@@ -1105,7 +1112,7 @@ test.each([
     try {
       const { id } = await model.refresh(
         sources,
-        { ...span, from: t + minute },
+        { ...span, from: t + minute, to: t + 3 * minute },
         new AbortController().signal,
         refresh()
       );
@@ -1147,6 +1154,36 @@ test.each([
     }
   }
 );
+
+test("a rolling window ends at the published cut, not at the caller's clock", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  try {
+    await model.refresh(sources, span, new AbortController().signal, refresh());
+    const handle = createHandler(routes({ model, sources }));
+    const now = spyOn(Date, "now").mockReturnValue(span.to + 25 * 60 * minute);
+    try {
+      const response = await handle(
+        new Request("http://localhost/api/timeline/summary?root=DEMO-1&hours=24", {
+          headers: header,
+        })
+      );
+      expect(response.status).toBe(200);
+      const { receipt } = summarySchema.parse(await response.json());
+      expect(receipt.window).toEqual({
+        from: new Date(span.from).toISOString(),
+        to: new Date(span.to).toISOString(),
+      });
+      expect(receipt.coverage).toContainEqual(
+        expect.objectContaining({ source: "read model", state: "partial" })
+      );
+    } finally {
+      now.mockRestore();
+    }
+  } finally {
+    model.close();
+  }
+});
 
 test("finds a recorded descendant even when the selected ancestor has no issue row", async () => {
   const model = openModel(":memory:", migrations);

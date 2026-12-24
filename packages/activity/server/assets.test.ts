@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { serveAssets } from "./assets";
 
-const directory = temporaryDirectories("activity-assets");
+// A busy shared disk must not set the time of a row that creates files.
+const directory = temporaryDirectories("activity-assets", {
+  root: memoryRoot({ need: 1024 * 1024 }),
+});
 
 test("serves the app and built asset but never substitutes HTML for a missing asset", async () => {
   const root = await directory();

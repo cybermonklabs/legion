@@ -5,19 +5,24 @@ import { createHandler, defineRoute } from "./http";
 
 const caller = new Headers({ "Tailscale-User-Login": "operator@example.com" });
 const path = "http://localhost/api/probe";
-const cut = Date.parse("2025-02-14T11:41:00.000Z");
 
-test("round-trips both roots and the exact window without widening the scope", () => {
-  const selected = selectionFrom(new URLSearchParams("root=DEMO-1&related=OTHER-7&hours=168"), cut);
+test("round-trips both roots and the rolling selector without narrowing or widening either", () => {
+  const selected = selectionFrom(new URLSearchParams("root=DEMO-1&related=OTHER-7&hours=168"));
   expect(selected).toEqual({
     scope: { kind: "roots", roots: ["DEMO-1", "OTHER-7"] },
-    window: { from: "2025-02-07T11:41:00.000Z", to: "2025-02-14T11:41:00.000Z" },
+    window: { hours: 168 },
   });
-  expect(selectionFrom(selectionParams(selected), cut + 2_400)).toEqual(selected);
-  expect(() => selectionFrom(new URLSearchParams("root=DEMO-1&scope=all"), cut)).toThrow();
-  expect(() => selectionFrom(new URLSearchParams("project=DEMO&project=OTHER"), cut)).toThrow();
+  const params = selectionParams(selected);
+  expect([...params]).toEqual([
+    ["hours", "168"],
+    ["root", "DEMO-1"],
+    ["related", "OTHER-7"],
+  ]);
+  expect(selectionFrom(params)).toEqual(selected);
+  expect(() => selectionFrom(new URLSearchParams("root=DEMO-1&scope=all"))).toThrow();
+  expect(() => selectionFrom(new URLSearchParams("project=DEMO&project=OTHER"))).toThrow();
   expect(() =>
-    selectionFrom(new URLSearchParams("from=2025-04-31T00:00:00Z&to=2025-05-02T00:00:00Z"), cut)
+    selectionFrom(new URLSearchParams("from=2025-04-31T00:00:00Z&to=2025-05-02T00:00:00Z"))
   ).toThrow();
 });
 
@@ -66,7 +71,7 @@ test.each([
 
 test("the browser selection parser rejects fields outside the shared selection and window", () => {
   for (const query of ["experiment=test-trial", "root=DEMO-1&cursor=next"]) {
-    expect(() => selectionFrom(new URLSearchParams(query), cut)).toThrow(
+    expect(() => selectionFrom(new URLSearchParams(query))).toThrow(
       "Remove the unsupported query parameter."
     );
   }
@@ -112,15 +117,6 @@ test("passes declared query parameters and the selected scope and window to the 
     generation: "current",
     issue: "DEMO-1",
   });
-});
-
-test("preserves the bare and explicit all-project selections", () => {
-  for (const query of ["", "scope=all"]) {
-    expect(selectionFrom(new URLSearchParams(query), cut)).toEqual({
-      scope: { kind: "all" },
-      window: { from: "2025-02-13T11:41:00.000Z", to: "2025-02-14T11:41:00.000Z" },
-    });
-  }
 });
 
 test("denies an unauthenticated request before invoking the route", async () => {
@@ -177,6 +173,39 @@ test("refuses malformed route data and documents the success shape", async () =>
         },
       },
     },
+  });
+});
+
+test("documents a route's request schema without consuming its body", async () => {
+  const requestSchema = z.strictObject({ changeAt: z.iso.datetime() });
+  const handle = createHandler([
+    defineRoute({
+      path: "/api/probe",
+      method: "POST",
+      requestSchema,
+      schema: requestSchema,
+      handle: async ({ request }) => requestSchema.parse(await request.json()),
+    }),
+  ]);
+  const payload = { changeAt: "2026-01-01T00:00:00.000Z" };
+  const response = await handle(
+    new Request(path, {
+      method: "POST",
+      headers: {
+        "Tailscale-User-Login": "operator@example.com",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(payload);
+  const document = await (
+    await handle(new Request("http://localhost/api/openapi.json", { headers: caller }))
+  ).json();
+  expect(document.paths["/api/probe"].post.requestBody).toMatchObject({
+    required: true,
+    content: { "application/json": { schema: { type: "object", required: ["changeAt"] } } },
   });
 });
 

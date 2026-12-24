@@ -3,6 +3,7 @@ const role = "architect";
 const host = "fixture-host";
 const sessionId = "fixture-session-00a1b2";
 const generation = "fixture-generation";
+const generationEnd = "2026-01-02T03:04:00.000Z";
 const buckets = [0, 1, 2, 1, 0, 1, 1, 0];
 const timeByState = { model: 3_600_000, tool_work: 1_800_000, stalled: 720_000 };
 const timeByPart = {
@@ -20,9 +21,18 @@ const server = Bun.serve({
   port: Number(process.argv[2]),
   fetch(request) {
     const { pathname, searchParams: params } = new URL(request.url);
-    const from = params.get("from");
-    const to = params.get("to");
-    if (!from || !to) return invalid("Supply the selected window.");
+    const hours = params.get("hours");
+    const requestedFrom = params.get("from");
+    const requestedTo = params.get("to");
+    if (
+      (requestedFrom === null) !== (requestedTo === null) ||
+      (hours !== null && (requestedFrom !== null || (hours !== "24" && hours !== "168")))
+    )
+      return invalid("Supply one valid window selector.");
+    const to = requestedTo ?? generationEnd;
+    const from =
+      requestedFrom ??
+      new Date(Date.parse(to) - (hours === "168" ? 168 : 24) * 3_600_000).toISOString();
     const start = Date.parse(from);
     const end = Date.parse(to);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
@@ -30,15 +40,19 @@ const server = Bun.serve({
     const bucketMs = Math.ceil((end - start) / buckets.length);
     const root = params.get("root");
     const large = root === "TEST-500";
-    if (root !== issue && root !== "TEST-999" && !large) return invalid("Supply a fixture root.");
-    if (root === issue && params.getAll("related").join() !== "TEST-2")
+    // A pair with production-length keys gives a labelled, empty result for layout checks.
+    const pairs: Record<string, string> = { [issue]: "TEST-2", "TEST-50030": "TEST-50110" };
+    const related = root === null ? undefined : pairs[root];
+    if (related === undefined && root !== "TEST-999" && !large)
+      return invalid("Supply a fixture root.");
+    if (related !== undefined && params.getAll("related").join() !== related)
       return invalid("Supply the related root.");
     const activityThrough = new Date(start + Math.floor((end - start) / 2)).toISOString();
     const measures = { timeByState, timeByPart, activityThrough, partialWorkSessions: 1 };
     const receipt = {
-      scope: { kind: "roots", roots: root === issue ? [issue, "TEST-2"] : [root] },
+      scope: { kind: "roots", roots: related === undefined ? [root] : [root, related] },
       window: { from, to },
-      label: root === issue ? "TEST-1 + TEST-2" : root,
+      label: related === undefined ? root : `${root} + ${related}`,
       generation,
       publishedAt: "2026-01-02T03:04:00.000Z",
       coverage: [

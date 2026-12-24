@@ -53,12 +53,14 @@ A root and any `related` keys select the named issues and their descendants.
 Do not combine roots with a project or with `scope=all`.
 
 For example, use `/api/timeline?root=DEMO-17&related=DEMO-25&hours=24` to read one day for two roots.
-Use explicit UTC `from` and `to` bounds to pin the window for independent requests such as opening details.
+`hours=24` (the default) or `hours=168` ends at the current generation's data cut, not at the caller's clock.
+Use explicit UTC `from` (inclusive) and `to` (exclusive) to request a fixed historical window.
+`receipt.window` reports the bounds actually read. If retention covers only part of the requested window, the receipt reports partial read-model coverage.
 
 1. Read `/api/timeline/summary` for totals or `/api/timeline` for buckets and the first issue page.
 2. Read `receipt.coverage` before interpreting a zero or an empty list.
-3. Use the returned continuation as `cursor`. Repeat the same selection parameters. A rolling continuation keeps the first request's time bounds.
-4. Pass `receipt.generation` as `generation` when you open detail. On a conflict, reload the overview before you continue.
+3. Use the returned continuation as `cursor`. Repeat the same scope and window selector.
+4. For detail, repeat the same selection and pass `receipt.generation` as `generation`. On a conflict, reload the overview before you continue.
 
 Session identity includes the host and session ID.
 A membership link alone does not prove activity on that issue at a given time.

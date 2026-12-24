@@ -65,20 +65,39 @@ export function staleGeneration(): HttpError {
   return new HttpError(409, "stale_generation", "The data changed. Reload the activity view.");
 }
 
-function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
-  let filter = "";
-  const bindings: Bindings = {};
+// A surface filters its own rows with the same scope rule. Name a row's own project column
+// when the row can belong to an issue that has no snapshot in `issues`.
+export function scopeFilter(
+  scope: Scope,
+  columns: { issue: string; project?: string }
+): { sql: string; bindings: Bindings } {
   if (scope.kind === "project") {
-    filter = "WHERE project = $project";
-    bindings.project = scope.project;
-  } else if (scope.kind === "roots") {
-    filter = `WHERE issue_key IN (
-      SELECT value FROM json_each($roots)
-      UNION SELECT issue_key FROM issue_ancestors WHERE ancestor IN (SELECT value FROM json_each($roots))
-    )`;
-    bindings.roots = JSON.stringify(scope.roots);
+    return {
+      sql:
+        columns.project === undefined
+          ? `${columns.issue} IN (SELECT issue_key FROM issues WHERE project = $project)`
+          : `${columns.project} = $project`,
+      bindings: { project: scope.project },
+    };
   }
-  return { scoped: `scoped AS (SELECT issue_key, title, status FROM issues ${filter})`, bindings };
+  if (scope.kind === "roots") {
+    return {
+      sql: `${columns.issue} IN (
+        SELECT value FROM json_each($roots)
+        UNION SELECT issue_key FROM issue_ancestors WHERE ancestor IN (SELECT value FROM json_each($roots))
+      )`,
+      bindings: { roots: JSON.stringify(scope.roots) },
+    };
+  }
+  return { sql: "1", bindings: {} };
+}
+
+function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
+  const { sql, bindings } = scopeFilter(scope, { issue: "issue_key", project: "project" });
+  return {
+    scoped: `scoped AS (SELECT issue_key, title, status FROM issues WHERE ${sql})`,
+    bindings,
+  };
 }
 
 export type SelectionRead = {
@@ -91,7 +110,7 @@ export type SelectionRead = {
 };
 
 // Read the selection and its data in the same SQLite transaction so the receipt describes those rows.
-export function readSelection<T>(
+export function withSelection<T>(
   model: ReadModel,
   selection: Selection,
   read: (selection: SelectionRead) => T,
@@ -120,8 +139,9 @@ function resolveSelection(
     throw new HttpError(503, "model_unavailable", model.failure() ?? "No refresh has finished.");
   if (expectedGeneration !== undefined && expectedGeneration !== generation.id)
     throw staleGeneration();
-  const requestedFrom = Date.parse(window.from);
-  const requestedTo = Date.parse(window.to);
+  const rolling = "hours" in window;
+  const requestedTo = rolling ? generation.to : Date.parse(window.to);
+  const requestedFrom = rolling ? requestedTo - window.hours * 3_600_000 : Date.parse(window.from);
   const from = Math.max(requestedFrom, generation.from);
   const to = Math.min(requestedTo, generation.to);
   if (from >= to) {
