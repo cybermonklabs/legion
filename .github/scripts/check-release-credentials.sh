@@ -16,12 +16,8 @@
 #    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
 #    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
 #    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    (the dot form) in the step-level `env:` of a step whose `run:` calls a push command
-#    (PUSH_COMMANDS: `release-push.sh push-tag`, which pushes a release's tag, or `push-pin`, which
-#    force-moves the branch release-pin), as a command and through the checkout's own copy
-#    (behind `$GITHUB_WORKSPACE/`, as below), and runs nothing but those, `release-push.sh tag`
-#    (KEY_COMMANDS) and an `echo` of `::warning::` lines; the workflow's `env:` reaches every job,
-#    so the key there is never allowed.
+#    in the step-level `env:` of a step that runs only the checkout's `release-push.sh push-pin`.
+#    A workflow or job `env:` would expose the key to other steps.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -84,16 +80,15 @@
 # past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
 # `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
 # `"$GITHUB_WORKSPACE/out/x"`), other than a repository shell script in
-# NOT_DEPENDENCY_SCRIPTS run from the checkout, or is `release-push.sh
-# fold-notes`, at any path or none (`.github/scripts/release-push.sh fold-notes`), which runs
-# changie: release-push.sh's other commands are not dependency code, and fold-notes is. A command
-# runs one of these from the checkout only when its word is the script's path behind
+# NOT_DEPENDENCY_SCRIPTS run from the checkout. The release planner is dependency code because it
+# runs Changie. A command runs one of the exempt scripts from the checkout only when its word
+# is the script's path behind
 # `$GITHUB_WORKSPACE/` (or `${GITHUB_WORKSPACE}/`): a bare or `./` path, a `../` in front, or a
 # path from another directory names whatever file sits there once a working-directory or a `cd`
 # earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
 # code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
 # and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
-# the runner's own. The names jobs run it through .github/actions/private-names-packed-plugin
+# the runner's own. Publishers run it through .github/actions/private-names-packed-plugin
 # or .github/actions/private-names-release-notes.
 # release-registry-image.sh reads registry metadata and verifies an attestation. It
 # sources nothing and uses the runner's own tools, without running any image it reads.
@@ -203,17 +198,7 @@ NOT_DEPENDENCY_SCRIPTS = (
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-# The pushes a step holding the deploy key makes, one of which it must run: a release pushes its
-# tag, and release-envoy-listener.yaml's moves the branch release-pin to that release.
-PUSH_COMMANDS = ("push-tag", "push-pin")
-# Every release-push.sh command such a step may run: the pushes and `tag`, which makes the tag
-# push-tag pushes and pushes nothing. Beside them it may run only an `echo` of `::warning::` lines,
-# which reports a push it lets fail; anything else could push with the key.
-KEY_COMMANDS = ("tag", *PUSH_COMMANDS)
-KEY_STEP = (
-    "release-push.sh push-tag or push-pin, and nothing but release-push.sh tag, push-tag and "
-    "push-pin and an echo of ::warning:: lines"
-)
+KEY_STEP = "only the checkout's release-push.sh push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
 WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
@@ -228,8 +213,7 @@ OTHER_SECRET = re.compile(
     re.IGNORECASE,
 )
 
-# What makes a step run dependency code. changie is a third-party binary, which `release-push.sh
-# fold-notes` runs in each release's build job to render that release's changelog entries.
+# Commands that run dependency code, including the third-party Changie binary.
 DEPENDENCY_COMMANDS = {
     "bun", "bunx", "go", "node", "npx", "pulumi", "mise", "make",
     "python", "python3", "pip", "uv", "cargo", "sudo", "changie",
@@ -287,8 +271,8 @@ CREDENTIALED_USES = {
 def is_release_push(command: str) -> bool:
     """Whether the command word names release-push.sh, at any path: what it is left with after a
     path relative to the checkout sheds its prefix, so a bare `release-push.sh`, the relative
-    `./release-push.sh` and `.github/scripts/release-push.sh` all read as the one script. dependency_command
-    asks it of a `fold-notes`, and rule 6 of a step that needs a checkout before it."""
+    `./release-push.sh` and `.github/scripts/release-push.sh` all read as the one script.
+    Rule 6 uses this to require a checkout before a release support step."""
     return PATH_PREFIX.sub("", command).rsplit("/", 1)[-1] == "release-push.sh"
 
 
@@ -329,8 +313,8 @@ def dependency_command(words: list[str]) -> str | None:
             return f"'docker {rest[0]} {rest[1]}'"
         return None
     path = PATH_PREFIX.sub("", command)
-    if is_release_push(command) and words[1:2] == ["fold-notes"]:
-        return f"'{command} fold-notes' (it runs changie)"
+    if path.rsplit("/", 1)[-1] == "release-plan.sh":
+        return f"'{command}' (it runs changie)"
     # The exemptions are the checkout's own scripts, run from the checkout (from_checkout), not a
     # name counted at any path or under any directory: release-push.sh's other commands and
     # check-private-names.sh are no dependency code, and a script elsewhere is not one of them,
@@ -502,38 +486,25 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
-def release_push_of(words: list[str], commands: tuple[str, ...]) -> bool:
-    """Whether the command is the checkout's release-push.sh (from_checkout) with one of
-    `commands`."""
+def deploy_key_step(run: str) -> bool:
+    commands = commands_of(run)
+    if len(commands) != 1:
+        return False
+    command, *args = commands[0]
     return (
-        from_checkout(words[0]) and is_release_push(words[0])
-        and len(words) > 1 and words[1] in commands
+        any(command == anchor + RELEASE_PUSH for anchor in WORKSPACE_ANCHORS)
+        and args[:1] == ["push-pin"]
     )
 
 
-def key_step_command(words: list[str]) -> bool:
-    """Whether a step holding the deploy key may run the command: one of KEY_COMMANDS, or an `echo`
-    whose every argument is a `::warning::` line."""
-    if words[0] == "echo":
-        return len(words) > 1 and all(word.startswith("::warning::") for word in words[1:])
-    return release_push_of(words, KEY_COMMANDS)
-
-
 def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs one of
-    PUSH_COMMANDS and no command key_step_command refuses: the dot form, exactly, as the one value
-    of that key."""
+    """Allow the key only in the env of the step that advances the release pin."""
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
     run = steps[path[1]].get("run")
-    if not isinstance(run, str):
-        return False
-    commands = commands_of(run)
-    return all(key_step_command(words) for words in commands) and any(
-        release_push_of(words, PUSH_COMMANDS) for words in commands
-    )
+    return isinstance(run, str) and deploy_key_step(run)
 
 
 def describe(step: Mapping, index: int) -> str:

@@ -147,7 +147,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd assets && sha256sum -- ./*.tar.gz dispatch-grant.json > SHA256SUMS)
+          (cd assets && sha256sum -- *.tar.gz dispatch-grant.json > SHA256SUMS)
           mkdir -p notes
           touch notes/release-notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*

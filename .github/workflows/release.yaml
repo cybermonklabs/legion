@@ -1112,7 +1112,7 @@ jobs:
         if: ${{ !cancelled() && steps.legion_attest.outcome == 'success' }}
         env: *release_token
         run: |
-          (cd assets && sha256sum -- ./*.tar.gz > SHA256SUMS)
+          (cd assets && sha256sum -- *.tar.gz > SHA256SUMS)
           mkdir -p "$RUNNER_TEMP/notes/legion-notes"
           notes="$RUNNER_TEMP/notes/legion-notes/release-notes.md"
           printf '\n## Worker image\n\n`%s@%s`\n' "$WORKER_IMAGE" "$WORKER_DIGEST" >> "$notes"

@@ -116,7 +116,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd infra-assets && sha256sum -- ./*.tar.gz > SHA256SUMS)
+          (cd infra-assets && sha256sum -- *.tar.gz > SHA256SUMS)
           printf '## AWS provider\n\nUse the [AWS provider version %s](https://github.com/%s/releases/tag/envoy-infra-aws-v%s).\n' \
             "$AWS_VERSION" "$GITHUB_REPOSITORY" "$AWS_VERSION" > notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "envoy-infra-v$VERSION" "$GITHUB_WORKSPACE/notes.md" infra-assets/*

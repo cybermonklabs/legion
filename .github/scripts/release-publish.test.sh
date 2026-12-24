@@ -192,3 +192,33 @@ for state in reserve-missing reserve-same reserve-other; do
 done
 echo 'PASS: image version reservation creates only a missing Git tag and never moves it'
 printf '%s\n' 'PASS: publishing uses standard commands and only adds missing provider assets'
+
+python3 - "$script_dir/../workflows" "$work" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+import yaml
+
+workflows, work = map(Path, sys.argv[1:])
+for filename, step_name, directory, assets in (
+    ("release.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
+    ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
+     "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+    ("release-envoy-infra.yaml", "Publish the Pulumi component",
+     "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
+):
+    root = work / filename
+    target = root / directory
+    target.mkdir(parents=True)
+    for asset in assets:
+        (target / asset).write_text(asset)
+    steps = yaml.safe_load((workflows / filename).read_text())["jobs"]["publish"]["steps"]
+    [publish] = [step["run"] for step in steps if step.get("name") == step_name]
+    [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
+    subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
+    names = [row.split(maxsplit=1)[1] for row in (target / "SHA256SUMS").read_text().splitlines()]
+    assert len(names) == len(assets) and set(names) == assets, (filename, names)
+    subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
+print("PASS: every publisher checksums the assets by bare name")
+PY

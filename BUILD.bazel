@@ -344,9 +344,13 @@ tool_harness_test(
         ".github/scripts/release-create.sh",
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
     ],
     tools = [
         "jq",
+        "pyyaml",
         "tar",
     ],
 )

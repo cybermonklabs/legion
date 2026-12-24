@@ -520,7 +520,7 @@ genuine_pin() {
   return 1
 }
 
-# A package directory, which fold-orphans, fold-notes and fold-check all take.
+# A package directory for fold-orphans and fold-check.
 # It goes into paths and pathspecs, so package_dir_re keeps it free of
 # pathspec magic (a leading ':') and of glob characters and it needs no
 # --literal-pathspecs; a fragment's name is anything git holds, so each git
@@ -550,10 +550,9 @@ changie_config_at_head() {
 }
 
 # fragments_of <package-dir>: set fragments to the changelog fragments of
-# <package-dir> that HEAD holds, in name order, which fold-notes and fold-check
-# both render: the entries directly in <package-dir>/.changes/unreleased/
-# (git's tree, never the working tree) that are regular .yaml files. Any other
-# entry there is rendered nowhere, so one ::error:: names every such entry of
+# <package-dir> that HEAD holds, in name order, for fold-check to render: regular .yaml files
+# directly in <package-dir>/.changes/unreleased/ in Git's tree, not the working tree. Any other
+# entry there is not rendered, so one ::error:: names every such entry of
 # the package, sorted, and the command fails.
 fragments_of() {
   local dir=$1 entry meta path
