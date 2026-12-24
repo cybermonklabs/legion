@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// The labels markdown defines are the definitions its parse holds, each once, in order: a
-// `[^label]:` line inside a fenced or an indented code block is code and defines nothing, where a
-// match of the line alone counted it, and a batch then wrote a reference to it that no definition
-// of the document answers (INFRA-4345 R5).
 func TestTheFootnoteLabelsMarkdownDefinesAreTheDefinitionsItsParseHolds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

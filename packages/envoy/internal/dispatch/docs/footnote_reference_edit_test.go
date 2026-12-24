@@ -9,29 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A `[^label]` an edit writes is a footnote reference where the document, or the same batch,
-// defines that label: a replace whose with ends in `[^1]` in the batch that inserts `[^1]: ...` at
-// the end, an insert of a paragraph referring to a definition the same batch inserts, a replace
-// whose with writes such a paragraph and another block, an insert of a paragraph referring to a
-// definition the document holds, a replace that does the same, an insert into a decision
-// referring to a definition the document holds or the same batch inserts, and an insert of a table
-// row referring to a definition the document holds or the same batch inserts. A reference no
-// definition names keeps the text main stores, so no text main stores is refused, and a `[^1]:`
-// line inside a code block the batch inserts is code, which defines nothing (INFRA-4345 R5, from
-// dispatch://INFRA-1134's two cases on GTM-8's proposal, where each read back `\[^1]`).
 func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, markdown string
 		ops            []model.EditOp
 		want           string
-		// referring is the text of a paragraph whose `[^1]` the tree must hold as a footnote
-		// reference node: the rendering shows what a read prints, and the node shows the store
-		// holds a reference rather than text a renderer happens to write bare.
-		referring string
-		// plain is the text of a paragraph that must hold its `[^1]` as text: a reference with no
-		// definition renders the same `[^1]`, and a reference node adds no text to its paragraph's.
-		plain string
+		referring      string
+		plain          string
 	}{
 		{
 			name:     "a replace and the insert of its definition, in one batch",
@@ -53,8 +38,6 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			referring: "It happens.",
 		},
 		{
-			// The with writes blocks, whose read-back, like an insert's, waits for the batch's
-			// definition.
 			name:     "a replace writing blocks and the insert of its definition, in one batch",
 			markdown: "Intro.\n\nIt happens.\n",
 			ops: []model.EditOp{
@@ -77,8 +60,6 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			want:     "It happens.[^1]\n\nAnd again.[^1]\n\n[^1]: Each range is a note.\n",
 		},
 		{
-			// An insert into a block reads its markdown as that block's content, which refers to
-			// the document's definitions as any insert's markdown does.
 			name:      "an insert into a block referring to the document's definition",
 			markdown:  ":::decision{#d1}\nWe ship.\n:::\n\nIt happens.[^1]\n\n[^1]: Each range is a note.\n",
 			ops:       []model.EditOp{{Op: "insert", Into: "block:d1", Markdown: "On Friday.[^1]"}},
@@ -96,8 +77,6 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			referring: "On Friday.",
 		},
 		{
-			// A row an insert adds to a table is read as rows of that table, which refer to the
-			// document's definitions as the insert's other markdown does.
 			name:      "an insert of a table row referring to the document's definition",
 			markdown:  "| a | b |\n| --- | --- |\n| c | d |\n\nIt happens.[^1]\n\n[^1]: Each range is a note.\n",
 			ops:       []model.EditOp{{Op: "insert", After: "d", Markdown: "| e[^1] | f |"}},
@@ -114,9 +93,6 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			want:      "| a | b |\n| --- | --- |\n| c | d |\n| e[^1] | f |\n\n[^1]: Each range is a note.\n",
 			referring: "e",
 		},
-		// A reading that refers to the document's or the batch's definitions is taken only where it
-		// changes nothing but `[^label]` read as a reference; else the write keeps main's text
-		// (TNDeep10486's rows P2-01, 09, P2-03, P2-09, P2-10, P2-11 and P2-13).
 		{
 			name:     "a label written into a code span keeps the span and stays code",
 			markdown: "Write `[^x]` to cite.\n\n[^2]: Note.\n",
@@ -230,18 +206,9 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 	}
 }
 
-// A write referring to a footnote label that a later operation of its batch defines is read back
-// once the batch has applied every operation, and refused where the batch's last tree still reads
-// back otherwise: here an insert writes a callout holding the definition, and a later operation
-// deletes that callout, so the reference reads back as text. A delete takes everything inside a
-// block an insert of the batch wrote, which is that block's own, where it keeps a block an insert
-// wrote into a block the document held (resolveDelete, INFRA-6228 R4). The refusal names that
-// write's operation and field, and the paragraph that reads back otherwise, whichever path wrote
-// the reference (INFRA-4345 R5).
 func TestAWriteReferringToALaterDefinitionIsRefusedWhereTheBatchLeavesNone(t *testing.T) {
 	t.Parallel()
 	const misread = `outside Proof schema: the markdown the document would be stored as reads back otherwise (a paragraph reads back holding "It happens.[^1]", not "It happens.")`
-	// The definition is written inside a callout the same insert writes, and goes with it.
 	defineThenDelete := []model.EditOp{
 		{Op: "insert", After: "end", Markdown: ":::callout{#c1 kind=\"note\" title=\"T\"}\n[^1]: Each range is a note.\n:::\n"},
 		{Op: "delete", Block: "c1"},

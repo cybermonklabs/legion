@@ -1,0 +1,1 @@
+{"model":"gpt-6.1-sol","stream":true,"store":false,"include":["reasoning.encrypted_content"],"reasoning":{"effort":"high","summary":"auto"},"input":[{"role":"user","content":"What is 17 times 23? Reply with the number alone."}]}
