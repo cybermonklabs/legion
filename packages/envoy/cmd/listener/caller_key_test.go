@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -24,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -124,15 +124,19 @@ func callerKeyPublishBody(role, sender, key string) map[string]any {
 	return map[string]any{"topic": contracts.RoleTopicPrefix + role, "source_session": sender, "message": "caller message", "dedupe_key": key}
 }
 
+func callerKeyIdempotentBody(role, sender, key string) map[string]any {
+	return map[string]any{"topic": contracts.RoleTopicPrefix + role, "source_session": sender, "message": "caller message", "idempotency_key": key}
+}
+
 func callerKeySendBody(target, key, source string) map[string]any {
 	return map[string]any{"target_session": target, "message": "delivery message", "source": source, "idempotency_key": key}
 }
 
-func callerKeyDispatchPublish(t *testing.T, d *listenerDeps, role, key string) callerKeyAnswer {
+func callerKeyDispatchPublish(t *testing.T, d *listenerDeps, role, key string, status int) callerKeyAnswer {
 	t.Helper()
 	request := dispatchRolePublish(role)
 	request.IdempotencyKey = key
-	return callerKeyAccepted(t, callerKeyPost(t, d, "publish", request, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusAccepted, false)
+	return callerKeyAccepted(t, callerKeyPost(t, d, "publish", request, callerKeyCredential{principal: rigDispatchPrincipal}), status, false)
 }
 
 func callerKeyQueued(target, key string) contracts.Envelope {
@@ -146,34 +150,60 @@ func callerKeyRequireEnvelope(t *testing.T, got contracts.Envelope, source, key 
 	}
 }
 
+var callerKeySources = []struct {
+	source     string
+	credential callerKeyCredential
+}{
+	{"agent", callerKeyCredential{}},
+	{"dispatch", callerKeyCredential{principal: rigDispatchPrincipal}},
+}
+
+func callerKeyStoppedAgent(t *testing.T, rig *senderLimitRig, sessionID string, capabilities []string) string {
+	t.Helper()
+	entry := legionAgentEntry(sessionID, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "implementer")
+	withLegionAgent(t, rig.deps, entry)
+	rig.recorded(t, sessionID, capabilities)
+	return entry.RoleToken
+}
+
 func TestCallerKeyUnderADispatchEventKeyLeavesDispatchsForwardAndKeepStored(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"no_credential", "no_credential_drain", "broker_token", "shared_bearer", "slack"} {
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name           string
+		broker, shared bool
+		source         string
+		held           bool
+	}{
+		{name: "no_credential", held: true},
+		{name: "no_credential_drain"},
+		{name: "broker_token", broker: true, held: true},
+		{name: "shared_bearer", shared: true, held: true},
+		{name: "slack", source: "slack", held: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := callerKeyRig(t)
 			d, client := rig.deps, rig.harness.client
 			heldRole, keptRole := callerKeyName(), callerKeyName()
 			holder, sender := callerKeyName(), callerKeyName()
 			key := "dispatch-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-			credential := callerKeyCredential{}
-			if name == "broker_token" {
+			credential := callerKeyCredential{shared: row.shared}
+			if row.broker {
 				credential.broker = &ciphertoken.Caller{Session: sender}
 			}
-			credential.shared = name == "shared_bearer"
 			claimRoleFor(t, d.registry, d.sessions, holder, heldRole, nil)
 			liveBody := callerKeyPublishBody(heldRole, sender, key)
 			keptBody := callerKeyPublishBody(keptRole, sender, key)
-			if name == "slack" {
-				liveBody["source"], keptBody["source"] = "slack", "slack"
+			if row.source != "" {
+				liveBody["source"], keptBody["source"] = row.source, row.source
 			}
-			if name != "no_credential_drain" {
+			if row.held {
 				callerKeyAccepted(t, callerKeyPost(t, d, "publish", liveBody, credential), http.StatusOK, false)
 			}
 			callerKeyAccepted(t, callerKeyPost(t, d, "publish", keptBody, credential), http.StatusAccepted, false)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+heldRole, key)
 			item.Source, item.SourceEventID = "dispatch", strings.TrimPrefix(key, "dispatch-")
-			if name != "no_credential_drain" {
+			if row.held {
 				forward := item
 				forward.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
 				subject := contracts.LegacyAgentSubject(holder)
@@ -196,61 +226,52 @@ func TestCallerKeyUnderADispatchEventKeyLeavesDispatchsForwardAndKeepStored(t *t
 	}
 }
 
+func callerKeyCallerThenDispatch(t *testing.T, rig *senderLimitRig, role, key string, status int, subject string) {
+	t.Helper()
+	first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), key), callerKeyCredential{}), status, false)
+	second := callerKeyDispatchPublish(t, rig.deps, role, key, status)
+	if first.EventID == second.EventID {
+		t.Fatalf("Dispatch was answered the caller's event %s", first.EventID)
+	}
+	callerKeyCount(t, rig.harness.client, subject, 2)
+}
+
 func TestCallerKeyOnARoleLeavesDispatchsRoleDeliveriesStored(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"unheld", "stopped_agent", "stopped_agent_role_send", "live_holder", "live_holder_minted_key"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := callerKeyRig(t)
-			d, client := rig.deps, rig.harness.client
-			role, holder, sender := callerKeyName(), callerKeyName(), callerKeyName()
-			key := dispatchRolePublish(role).IdempotencyKey
-			if name == "live_holder_minted_key" {
-				key = strings.ReplaceAll(uuid.NewString(), "-", "")
-			}
-			if strings.HasPrefix(name, "stopped_agent") {
-				entry := legionAgentEntry(holder, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "implementer")
-				role = entry.RoleToken
-				withLegionAgent(t, d, entry)
-				rig.recorded(t, holder, []string{"btw", "steer", "aside"})
-			}
-			if strings.HasPrefix(name, "live_holder") {
-				claimRoleFor(t, d.registry, d.sessions, holder, role, []string{"btw", "steer", "aside"})
-			}
-			body := callerKeyPublishBody(role, sender, "")
-			delete(body, "dedupe_key")
-			body["idempotency_key"] = key
-			if name == "stopped_agent_role_send" {
-				target := callerKeyName()
-				delete(body, "idempotency_key")
-				body["dedupe_key"] = contracts.AgentSendDedupeKey(target, key)
-				callerKeyAccepted(t, callerKeyPost(t, d, "publish", body, callerKeyCredential{}), http.StatusOK, false)
-				send := callerKeySendBody(target, key, "dispatch")
-				send["role"] = role
-				callerKeyAccepted(t, callerKeyPost(t, d, "send", send, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, false)
-				callerKeyCount(t, client, listenerwire.LegionHandoffSubject("infra", holder), 2)
-				return
-			}
-			status := http.StatusOK
-			if name == "unheld" {
-				status = http.StatusAccepted
-			}
-			first := callerKeyAccepted(t, callerKeyPost(t, d, "publish", body, callerKeyCredential{}), status, false)
-			request := dispatchRolePublish(role)
-			request.IdempotencyKey = key
-			second := callerKeyAccepted(t, callerKeyPost(t, d, "publish", request, callerKeyCredential{principal: rigDispatchPrincipal}), status, false)
-			if first.EventID == second.EventID {
-				t.Fatalf("Dispatch was answered the caller's event %s", first.EventID)
-			}
-			subject := contracts.LegacyAgentSubject(holder)
-			if name == "unheld" {
-				subject = bus.KeptRoleSubject(role)
-			} else if name == "stopped_agent" {
-				subject = listenerwire.LegionHandoffSubject("infra", holder)
-			}
-			callerKeyCount(t, client, subject, 2)
-		})
-	}
+	t.Run("unheld", func(t *testing.T) {
+		t.Parallel()
+		rig, role := callerKeyRig(t), callerKeyName()
+		callerKeyCallerThenDispatch(t, rig, role, dispatchRolePublish(role).IdempotencyKey, http.StatusAccepted, bus.KeptRoleSubject(role))
+	})
+	t.Run("stopped_agent", func(t *testing.T) {
+		t.Parallel()
+		rig, holder := callerKeyRig(t), callerKeyName()
+		role := callerKeyStoppedAgent(t, rig, holder, []string{"btw", "steer", "aside"})
+		callerKeyCallerThenDispatch(t, rig, role, dispatchRolePublish(role).IdempotencyKey, http.StatusOK, listenerwire.LegionHandoffSubject("infra", holder))
+	})
+	t.Run("stopped_agent_role_send", func(t *testing.T) {
+		t.Parallel()
+		rig, holder, target := callerKeyRig(t), callerKeyName(), callerKeyName()
+		role := callerKeyStoppedAgent(t, rig, holder, []string{"btw", "steer", "aside"})
+		key := dispatchRolePublish(role).IdempotencyKey
+		callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyPublishBody(role, callerKeyName(), contracts.AgentSendDedupeKey(target, key)), callerKeyCredential{}), http.StatusOK, false)
+		send := callerKeySendBody(target, key, "dispatch")
+		send["role"] = role
+		callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", send, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, false)
+		callerKeyCount(t, rig.harness.client, listenerwire.LegionHandoffSubject("infra", holder), 2)
+	})
+	t.Run("live_holder", func(t *testing.T) {
+		t.Parallel()
+		rig, role, holder := callerKeyRig(t), callerKeyName(), callerKeyName()
+		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, []string{"btw", "steer", "aside"})
+		callerKeyCallerThenDispatch(t, rig, role, dispatchRolePublish(role).IdempotencyKey, http.StatusOK, contracts.LegacyAgentSubject(holder))
+	})
+	t.Run("live_holder_minted_key", func(t *testing.T) {
+		t.Parallel()
+		rig, role, holder := callerKeyRig(t), callerKeyName(), callerKeyName()
+		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, []string{"btw", "steer", "aside"})
+		callerKeyCallerThenDispatch(t, rig, role, strings.ReplaceAll(uuid.NewString(), "-", ""), http.StatusOK, contracts.LegacyAgentSubject(holder))
+	})
 }
 
 func callerKeyWakes(t *testing.T, rig *senderLimitRig, target string, count int, project bool) {
@@ -272,65 +293,71 @@ func callerKeyWakes(t *testing.T, rig *senderLimitRig, target string, count int,
 	}
 }
 
+func callerKeySendToLive(t *testing.T, dispatchCopy func(t *testing.T, rig *crashRig, target, key string) string) {
+	t.Helper()
+	target, key := callerKeyName(), uuid.NewString()+":btw"
+	rig := newCrashRig(t)
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	receiver := rig.relayed(target, answerDone)
+	first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", callerKeySendBody(target, key, "agent"), callerKeyCredential{}), http.StatusOK, false)
+	dispatchID := dispatchCopy(t, rig, target, key)
+	callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(target), 2)
+	crashAwaitEvents(t, receiver, []string{first.EventID, dispatchID}, nil, "both independently stored sends")
+}
+
+func callerKeySendToStopped(t *testing.T, rig *senderLimitRig, target string, fields map[string]any) {
+	t.Helper()
+	callerKeyStoppedAgent(t, rig, target, nil)
+	key := uuid.NewString() + ":btw"
+	for _, row := range callerKeySources {
+		body := callerKeySendBody(target, key, row.source)
+		maps.Copy(body, fields)
+		callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", body, row.credential), http.StatusOK, false)
+	}
+}
+
 func TestCallerKeySendUnderADispatchDeliveryKeyLeavesDispatchsCopiesHandoffAndWakeStored(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"live_session", "queued_copy", "unknown_session_wake", "stopped_agent_handoff", "stopped_agent_wake"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			target, key := callerKeyName(), uuid.NewString()+":btw"
-			if name == "live_session" || name == "queued_copy" {
-				rig := newCrashRig(t)
-				useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
-				receiver := rig.relayed(target, answerDone)
-				first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", callerKeySendBody(target, key, "agent"), callerKeyCredential{}), http.StatusOK, false)
-				var dispatchID string
-				if name == "queued_copy" {
-					queued := callerKeyQueued(target, key)
-					ack, err := rig.harness.client.PublishAckWithin(testwait.Context(t), queued)
-					if err != nil || ack.Duplicate {
-						t.Fatalf("Dispatch queued-copy acknowledgement: %+v, error %v; want Duplicate == false", ack, err)
-					}
-					dispatchID = queued.EventID
-				} else {
-					second := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", callerKeySendBody(target, key, "dispatch"), callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, false)
-					dispatchID = second.EventID
-				}
-				callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(target), 2)
-				crashAwaitEvents(t, receiver, []string{first.EventID, dispatchID}, nil, "both independently stored sends")
-				return
-			}
-			rig := callerKeyRig(t)
-			status := http.StatusNotFound
-			if strings.HasPrefix(name, "stopped_agent") {
-				withLegionAgent(t, rig.deps, legionAgentEntry(target, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "implementer"))
-				rig.recorded(t, target, nil)
-				status = http.StatusOK
-			}
-			for _, source := range []string{"agent", "dispatch"} {
-				body := callerKeySendBody(target, key, source)
-				credential := callerKeyCredential{}
-				if source == "dispatch" {
-					credential.principal = rigDispatchPrincipal
-				}
-				if name == "stopped_agent_wake" {
-					body["handoff"] = false
-				}
-				response := callerKeyPost(t, rig.deps, "send", body, credential)
-				if status == http.StatusNotFound {
-					if response.Code != status {
-						t.Fatalf("send to unknown session answered %d %s, want 404", response.Code, response.Body.String())
-					}
-				} else {
-					callerKeyAccepted(t, response, status, false)
-				}
-			}
-			if name == "stopped_agent_handoff" {
-				callerKeyCount(t, rig.harness.client, listenerwire.LegionHandoffSubject("infra", target), 2)
-			} else {
-				callerKeyWakes(t, rig, target, 2, name == "stopped_agent_wake")
-			}
+	t.Run("live_session", func(t *testing.T) {
+		t.Parallel()
+		callerKeySendToLive(t, func(t *testing.T, rig *crashRig, target, key string) string {
+			return callerKeyAccepted(t, callerKeyPost(t, rig.deps, "send", callerKeySendBody(target, key, "dispatch"), callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, false).EventID
 		})
-	}
+	})
+	t.Run("queued_copy", func(t *testing.T) {
+		t.Parallel()
+		callerKeySendToLive(t, func(t *testing.T, rig *crashRig, target, key string) string {
+			queued := callerKeyQueued(target, key)
+			ack, err := rig.harness.client.PublishAckWithin(testwait.Context(t), queued)
+			if err != nil || ack.Duplicate {
+				t.Fatalf("Dispatch queued-copy acknowledgement: %+v, error %v; want Duplicate == false", ack, err)
+			}
+			return queued.EventID
+		})
+	})
+	t.Run("unknown_session_wake", func(t *testing.T) {
+		t.Parallel()
+		rig, target, key := callerKeyRig(t), callerKeyName(), uuid.NewString()+":btw"
+		for _, row := range callerKeySources {
+			response := callerKeyPost(t, rig.deps, "send", callerKeySendBody(target, key, row.source), row.credential)
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("send to unknown session answered %d %s, want 404", response.Code, response.Body.String())
+			}
+		}
+		callerKeyWakes(t, rig, target, 2, false)
+	})
+	t.Run("stopped_agent_handoff", func(t *testing.T) {
+		t.Parallel()
+		rig, target := callerKeyRig(t), callerKeyName()
+		callerKeySendToStopped(t, rig, target, nil)
+		callerKeyCount(t, rig.harness.client, listenerwire.LegionHandoffSubject("infra", target), 2)
+	})
+	t.Run("stopped_agent_wake", func(t *testing.T) {
+		t.Parallel()
+		rig, target := callerKeyRig(t), callerKeyName()
+		callerKeySendToStopped(t, rig, target, map[string]any{"handoff": false})
+		callerKeyWakes(t, rig, target, 2, true)
+	})
 	t.Run("unknown_session_queued_copy", func(t *testing.T) {
 		t.Parallel()
 		rig := newWakeCopiesRig(t)
@@ -362,47 +389,6 @@ func spelledTakeoverKey(prefix, frameKey string, seq uint64) string {
 	return prefix + hex.EncodeToString(sum[:16])
 }
 
-func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
-	t.Parallel()
-	t.Run("both_forms_read", func(t *testing.T) {
-		t.Parallel()
-		role, key := callerKeyName(), "publish."+uuid.NewString()
-		const seq = uint64(41)
-		msgID := key + ":" + bus.KeptRoleSubject(role) + ":frame:41"
-		for _, prefix := range []string{"publish.", "publish.takeover."} {
-			t.Run(prefix, func(t *testing.T) {
-				copy := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
-				copy.Source = "dispatch"
-				if original := takenFrameOriginal(copy, msgID, role); original.DedupeKey != key || original.EventID != copy.EventID {
-					t.Errorf("reader of %q returned %+v, want original key %q and event %q", copy.DedupeKey, original, key, copy.EventID)
-				}
-				if !isWithdrawnFrame("withdrawn."+copy.DedupeKey, msgID, role) {
-					t.Errorf("reader did not recognize withdrawal of %q", copy.DedupeKey)
-				}
-				other := copy
-				other.DedupeKey = spelledTakeoverKey(prefix, key, seq+1)
-				if got := takenFrameOriginal(other, msgID, role); got.DedupeKey != other.DedupeKey {
-					t.Errorf("reader treated another sequence's copy %q as %q", other.DedupeKey, got.DedupeKey)
-				}
-				if isWithdrawnFrame("withdrawn."+other.DedupeKey, msgID, role) {
-					t.Error("reader treated another sequence's mark as withdrawn")
-				}
-			})
-		}
-	})
-	t.Run("mark_keeps_main_form", func(t *testing.T) {
-		t.Parallel()
-		key, role := "publish."+uuid.NewString(), callerKeyName()
-		frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "envoy.role.forward."+key)
-		frame.Source = "dispatch"
-		mark := withdrawnFrame(frame, key, 73)
-		want := "withdrawn." + spelledTakeoverKey("publish.", key, 73)
-		if mark.DedupeKey != want || !isWithdrawnFrame(mark.DedupeKey, key+":"+bus.KeptRoleSubject(role)+":frame:73", role) {
-			t.Fatalf("withdrawal key %q, want older listeners' form %q", mark.DedupeKey, want)
-		}
-	})
-}
-
 func callerKeyFamily() []string {
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	return []string{"legion-outbox:7:" + suffix, "legion-update-ask:token:7:" + suffix, "legion-answer:" + suffix}
@@ -417,95 +403,6 @@ func callerKeyStateTopic(t *testing.T) string {
 	return contracts.LegionStateSubject(token)
 }
 
-func TestCallerKeyAndTheDaemonsKeyFamily(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"daemon_token_stored", "shared_bearer_taken"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			for _, key := range callerKeyFamily() {
-				t.Run(strings.SplitN(key, ":", 2)[0], func(t *testing.T) {
-					t.Parallel()
-					rig := callerKeyRig(t)
-					d, client := rig.deps, rig.harness.client
-					d.keepRoleWithoutSourceSession = true
-					liveRole, keptRole, holder := callerKeyName(), callerKeyName(), callerKeyName()
-					claimRoleFor(t, d.registry, d.sessions, holder, liveRole, nil)
-					credential := callerKeyDaemon()
-					if name == "shared_bearer_taken" {
-						credential = callerKeyCredential{shared: true}
-					}
-					for _, row := range []struct {
-						topic  string
-						status int
-					}{
-						{contracts.RoleTopicPrefix + liveRole, http.StatusOK},
-						{callerKeyStateTopic(t), http.StatusOK},
-						{contracts.RoleTopicPrefix + keptRole, http.StatusAccepted},
-					} {
-						callerKeyAccepted(t, callerKeyPost(t, d, "publish", map[string]any{
-							"topic": row.topic, "dedupe_key": key, "message": "daemon notice",
-						}, credential), row.status, false)
-					}
-					callerKeyCount(t, client, contracts.LegacyAgentSubject(holder), 1)
-					state := callerKeyStateTopic(t)
-					stored := 0
-					for _, frame := range storedEnvelopes(t, client, state) {
-						if frame.item.DedupeKey == key {
-							stored++
-						}
-					}
-					if stored != 1 {
-						t.Fatalf("daemon's state key %q has %d stored copies, want one", key, stored)
-					}
-					callerKeyCount(t, client, bus.KeptRoleSubject(keptRole), 1)
-					next := callerKeyName()
-					callerKeyDrain(t, d, keptRole, next)
-					callerKeyCount(t, client, contracts.LegacyAgentSubject(next), 1)
-				})
-			}
-		})
-	}
-	t.Run("outbox_key_other_text", func(t *testing.T) {
-		t.Parallel()
-		rig := callerKeyRig(t)
-		role, holder, key := callerKeyName(), callerKeyName(), callerKeyFamily()[0]
-		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-		body := callerKeyPublishBody(role, "", key)
-		body["message"] = "different text from the caller"
-		callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, callerKeyCredential{}), http.StatusOK, false)
-		body["message"] = "daemon notice"
-		callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, callerKeyDaemon()), http.StatusOK, false)
-		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 2)
-	})
-	t.Run("older_listener_copy", func(t *testing.T) {
-		t.Parallel()
-		for _, key := range callerKeyFamily()[:2] {
-			t.Run(strings.SplitN(key, ":", 2)[0], func(t *testing.T) {
-				t.Parallel()
-				rig := callerKeyRig(t)
-				role, holder := callerKeyName(), callerKeyName()
-				claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-				frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "envoy.role.forward."+key)
-				frame.PayloadSummary = "daemon notice"
-				base := frame.DedupeKey
-				if strings.HasPrefix(key, "legion-outbox:") {
-					sum := sha256.Sum256([]byte(strconv.Itoa(len(frame.PayloadSummary)) + ":" + frame.PayloadSummary + frame.Payload))
-					base += "#" + hex.EncodeToString(sum[:])
-				}
-				subject := contracts.LegacyAgentSubject(holder)
-				ack, err := rig.harness.client.PublishStoredAckKeptFor(testwait.Context(t), subject, frame, base+":"+subject, bus.Keep{})
-				if err != nil || ack.Duplicate {
-					t.Fatalf("store older listener's copy: %+v, %v", ack, err)
-				}
-				body := callerKeyPublishBody(role, "", key)
-				body["message"] = frame.PayloadSummary
-				callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, callerKeyDaemon()), http.StatusOK, true)
-				callerKeyCount(t, rig.harness.client, subject, 1)
-			})
-		}
-	})
-}
-
 func callerKeyTakeover(t *testing.T, d *listenerDeps, role string, frame contracts.Envelope, seq uint64) bus.StoredAck {
 	t.Helper()
 	ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, role, frame, seq, bus.Keep{})
@@ -513,70 +410,6 @@ func callerKeyTakeover(t *testing.T, d *listenerDeps, role string, frame contrac
 		t.Fatalf("take over frame %s at %d: %+v, %v; want a newly stored copy", frame.EventID, seq, ack, err)
 	}
 	return ack
-}
-
-func TestCallerKeyRefusesTheTakeoverForm(t *testing.T) {
-	t.Parallel()
-	t.Run("publish_route_refused", func(t *testing.T) {
-		t.Parallel()
-		for _, credentialName := range []string{"no_credential", "daemon_token"} {
-			t.Run(credentialName, func(t *testing.T) {
-				t.Parallel()
-				rig := callerKeyRig(t)
-				role, holder := callerKeyName(), callerKeyName()
-				claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-				credential := callerKeyCredential{}
-				if credentialName == "daemon_token" {
-					credential = callerKeyDaemon()
-				}
-				for _, frameKey := range []string{"dispatch-" + id.New(), callerKeyFamily()[0]} {
-					key := spelledTakeoverKey("agent.takeover.", frameKey, 37)
-					response := callerKeyPost(t, rig.deps, "publish", callerKeyPublishBody(role, "", key), credential)
-					requireRefusalNaming(t, "caller choosing a takeover key", response.Code, response.Body.String(), http.StatusBadRequest, "dedupe_key")
-				}
-				callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 0)
-				assertNothingKept(t, rig.harness.client, role)
-			})
-		}
-	})
-	t.Run("copies_drained", func(t *testing.T) {
-		t.Parallel()
-		rig := callerKeyRig(t)
-		role, holder := callerKeyName(), callerKeyName()
-		for i, source := range []string{"dispatch", "agent"} {
-			key := "dispatch-" + id.New()
-			if source == "agent" {
-				key = callerKeyFamily()[0]
-			}
-			frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "envoy.role.forward."+key)
-			frame.Source = source
-			callerKeyTakeover(t, rig.deps, role, frame, uint64(i+1))
-		}
-		callerKeyDrain(t, rig.deps, role, holder)
-		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 2)
-	})
-	t.Run("send_route_refused", func(t *testing.T) {
-		t.Parallel()
-		rig := callerKeyRig(t)
-		sender := callerKeyName()
-		for _, target := range []string{"takeover", "  takeover  "} {
-			body := callerKeySendBody(target, uuid.NewString(), "agent")
-			body["source_session"], body["role"] = sender, "example-reviewer"
-			data, err := json.Marshal(body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			logs := &logtest.Buffer{}
-			response := httptest.NewRecorder()
-			sendHandler(rig.deps, logging.NewWithWriter("caller-key", logs)).ServeHTTP(response, postJSON("/v1/messages/send", string(data)))
-			requireRefusalNaming(t, "send into takeover key space", response.Code, response.Body.String(), http.StatusBadRequest, "target_session")
-			assertRecordFields(t, soleRecord(t, logs.String()), map[string]any{
-				"msg": "listener send", "route": "/v1/messages/send", "status": float64(http.StatusBadRequest), "outcome": "invalid_request",
-				"target_session": "takeover", "role": "example-reviewer", "source": "agent", "source_session": sender,
-			})
-		}
-		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject("takeover"), 0)
-	})
 }
 
 func callerKeyBrokerHandler(t *testing.T, d *listenerDeps, broker *ciphertokentest.StubBroker) http.Handler {
@@ -639,53 +472,59 @@ func TestCallerKeyCannotWriteAPublishersSource(t *testing.T) {
 	}
 }
 
+func callerKeyAgentSend(target string) map[string]any {
+	body := callerKeySendBody(target, uuid.NewString(), "agent")
+	body["source_session"] = callerKeyName()
+	return body
+}
+
+func callerKeyRepeat(t *testing.T, rig *senderLimitRig, route string, body map[string]any, status int, subject string) {
+	t.Helper()
+	first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, route, body, callerKeyCredential{}), status, false)
+	second := callerKeyAccepted(t, callerKeyPost(t, rig.deps, route, body, callerKeyCredential{}), status, true)
+	if first.EventID != second.EventID {
+		t.Fatalf("repeat answered event %s, want stored event %s", second.EventID, first.EventID)
+	}
+	callerKeyCount(t, rig.harness.client, subject, 1)
+}
+
 func TestCallerKeyRepeatStoresOnce(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"publish_held", "publish_unheld", "send_live", "send_stopped_agent", "send_unknown_session"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := callerKeyRig(t)
-			d, client := rig.deps, rig.harness.client
-			target, sender, key := callerKeyName(), callerKeyName(), uuid.NewString()
-			route, status := "send", http.StatusOK
-			body := callerKeySendBody(target, key, "agent")
-			body["source_session"] = sender
-			subject := contracts.LegacyAgentSubject(target)
-			switch name {
-			case "publish_held", "publish_unheld":
-				route = "publish"
-				body = callerKeyPublishBody(target, sender, key)
-				if name == "publish_held" {
-					holder := callerKeyName()
-					claimRoleFor(t, d.registry, d.sessions, holder, target, nil)
-					subject = contracts.LegacyAgentSubject(holder)
-				} else {
-					status, subject = http.StatusAccepted, bus.KeptRoleSubject(target)
-				}
-			case "send_live":
-				rig.live(t, target, nil)
-			case "send_stopped_agent":
-				withLegionAgent(t, d, legionAgentEntry(target, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "implementer"))
-				rig.recorded(t, target, nil)
-				subject = listenerwire.LegionHandoffSubject("infra", target)
-			case "send_unknown_session":
-				for range 2 {
-					response := callerKeyPost(t, d, route, body, callerKeyCredential{})
-					if response.Code != http.StatusNotFound {
-						t.Fatalf("send to unknown session answered %d %s, want 404", response.Code, response.Body.String())
-					}
-				}
-				callerKeyWakes(t, rig, target, 1, false)
-				return
+	t.Run("publish_held", func(t *testing.T) {
+		t.Parallel()
+		rig, role, holder := callerKeyRig(t), callerKeyName(), callerKeyName()
+		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
+		callerKeyRepeat(t, rig, "publish", callerKeyPublishBody(role, callerKeyName(), uuid.NewString()), http.StatusOK, contracts.LegacyAgentSubject(holder))
+	})
+	t.Run("publish_unheld", func(t *testing.T) {
+		t.Parallel()
+		rig, role := callerKeyRig(t), callerKeyName()
+		callerKeyRepeat(t, rig, "publish", callerKeyPublishBody(role, callerKeyName(), uuid.NewString()), http.StatusAccepted, bus.KeptRoleSubject(role))
+	})
+	t.Run("send_live", func(t *testing.T) {
+		t.Parallel()
+		rig, target := callerKeyRig(t), callerKeyName()
+		rig.live(t, target, nil)
+		callerKeyRepeat(t, rig, "send", callerKeyAgentSend(target), http.StatusOK, contracts.LegacyAgentSubject(target))
+	})
+	t.Run("send_stopped_agent", func(t *testing.T) {
+		t.Parallel()
+		rig, target := callerKeyRig(t), callerKeyName()
+		callerKeyStoppedAgent(t, rig, target, nil)
+		callerKeyRepeat(t, rig, "send", callerKeyAgentSend(target), http.StatusOK, listenerwire.LegionHandoffSubject("infra", target))
+	})
+	t.Run("send_unknown_session", func(t *testing.T) {
+		t.Parallel()
+		rig, target := callerKeyRig(t), callerKeyName()
+		body := callerKeyAgentSend(target)
+		for range 2 {
+			response := callerKeyPost(t, rig.deps, "send", body, callerKeyCredential{})
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("send to unknown session answered %d %s, want 404", response.Code, response.Body.String())
 			}
-			first := callerKeyAccepted(t, callerKeyPost(t, d, route, body, callerKeyCredential{}), status, false)
-			second := callerKeyAccepted(t, callerKeyPost(t, d, route, body, callerKeyCredential{}), status, true)
-			if first.EventID != second.EventID {
-				t.Fatalf("repeat answered event %s, want stored event %s", second.EventID, first.EventID)
-			}
-			callerKeyCount(t, client, subject, 1)
-		})
-	}
+		}
+		callerKeyWakes(t, rig, target, 1, false)
+	})
 	t.Run("daemon_two_listeners", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
@@ -713,8 +552,7 @@ func TestCallerKeyRepeatStoresOnce(t *testing.T) {
 		t.Parallel()
 		rig := callerKeyRig(t)
 		target := callerKeyName()
-		withLegionAgent(t, rig.deps, legionAgentEntry(target, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "implementer"))
-		rig.recorded(t, target, nil)
+		callerKeyStoppedAgent(t, rig, target, nil)
 		body := callerKeySendBody(target, uuid.NewString(), "dispatch")
 		body["handoff"] = false
 		dispatch := callerKeyCredential{principal: rigDispatchPrincipal}
@@ -836,6 +674,15 @@ func callerKeyMinted(t *testing.T, key string, dispatch bool) {
 	}
 }
 
+func callerKeyAwaitMinted(t *testing.T, standIn *sessionStandIn, eventID, what string) {
+	t.Helper()
+	for _, frame := range crashAwaitEvents(t, standIn, []string{eventID}, nil, what) {
+		if frame.item.EventID == eventID {
+			callerKeyMinted(t, frame.item.DedupeKey, false)
+		}
+	}
+}
+
 func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 	t.Parallel()
 	t.Run("durable_handoff", func(t *testing.T) {
@@ -871,10 +718,7 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		frame.Source = "dispatch"
 		const seq = takeoverHostSeq
 		hexKey := strings.TrimPrefix(spelledTakeoverKey("publish.", frame.DedupeKey, seq), "publish.")
-		body := callerKeyPublishBody(role, callerKeyName(), "")
-		delete(body, "dedupe_key")
-		body["idempotency_key"] = hexKey
-		caller := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, callerKeyCredential{}), http.StatusAccepted, false)
+		caller := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), hexKey), callerKeyCredential{}), http.StatusAccepted, false)
 		callerKeyTakeover(t, rig.deps, role, frame, seq)
 		copied := callerKeyCopy(t, rig.harness.client, bus.KeptRoleSubject(role), frame.EventID)
 		callerKeyMinted(t, copied.item.DedupeKey, true)
@@ -890,11 +734,8 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		t.Parallel()
 		rig := callerKeyRig(t)
 		role, nextRole, holder, key := callerKeyName(), callerKeyName(), callerKeyName(), uuid.NewString()
-		body := callerKeyPublishBody(role, callerKeyName(), "")
-		delete(body, "dedupe_key")
-		body["idempotency_key"] = key
-		first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, callerKeyCredential{}), http.StatusAccepted, false)
-		second := callerKeyDispatchPublish(t, rig.deps, role, key)
+		first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), key), callerKeyCredential{}), http.StatusAccepted, false)
+		second := callerKeyDispatchPublish(t, rig.deps, role, key, http.StatusAccepted)
 		if first.EventID == second.EventID {
 			t.Fatal("Dispatch's kept publish was answered the caller's event")
 		}
@@ -915,21 +756,14 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		a, b, role := callerKeyName(), callerKeyName(), callerKeyName()
 		first := rig.relayed(a, crashAnswerReceived)
 		rig.claim(rig.mux, a, role)
-		body := callerKeyPublishBody(role, callerKeyName(), "")
-		delete(body, "dedupe_key")
-		body["idempotency_key"] = uuid.NewString()
-		sent := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, callerKeyCredential{}), http.StatusOK, false)
+		sent := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), uuid.NewString()), callerKeyCredential{}), http.StatusOK, false)
 		crashAwaitEvents(t, first, []string{sent.EventID}, nil, "A's unread initial forward")
 		first.close()
 		awaitNoRelaySubscriber(t, rig.url, a)
 		second := rig.relayed(b, crashAnswerReceived)
 		rig.claim(rig.mux, b, role)
 		callerKeyCountAfterDrain(t, rig, role, b, sent.EventID, 1)
-		for _, frame := range crashAwaitEvents(t, second, []string{sent.EventID}, nil, "B's unread first takeover") {
-			if frame.item.EventID == sent.EventID {
-				callerKeyMinted(t, frame.item.DedupeKey, false)
-			}
-		}
+		callerKeyAwaitMinted(t, second, sent.EventID, "B's unread first takeover")
 		second.close()
 		awaitNoRelaySubscriber(t, rig.url, b)
 		backA := startSessionStandIn(t, rig.url, a, crashAnswerReceived)
@@ -937,11 +771,7 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), sent.EventID))
 		rig.claim(rig.mux, a, role)
 		callerKeyCountAfterDrain(t, rig, role, a, sent.EventID, 2)
-		for _, frame := range crashAwaitEvents(t, backA, []string{sent.EventID}, nil, "A's unread second takeover") {
-			if frame.item.EventID == sent.EventID {
-				callerKeyMinted(t, frame.item.DedupeKey, false)
-			}
-		}
+		callerKeyAwaitMinted(t, backA, sent.EventID, "A's unread second takeover")
 		backA.close()
 		awaitNoRelaySubscriber(t, rig.url, a)
 		backB := startSessionStandIn(t, rig.url, b, crashAnswerReceived)
@@ -949,11 +779,7 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		awaitAcked(t, rig.consumers, b, rig.seqOn(contracts.LegacyAgentSubject(b), sent.EventID))
 		rig.claim(rig.mux, b, role)
 		callerKeyCountAfterDrain(t, rig, role, b, sent.EventID, 2)
-		for _, frame := range crashAwaitEvents(t, backB, []string{sent.EventID}, nil, "B's unread third takeover") {
-			if frame.item.EventID == sent.EventID {
-				callerKeyMinted(t, frame.item.DedupeKey, false)
-			}
-		}
+		callerKeyAwaitMinted(t, backB, sent.EventID, "B's unread third takeover")
 		head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: role})
 		if err != nil || head.left {
 			t.Fatalf("kept lane has not drained to its end: %+v, %v", head, err)
@@ -968,10 +794,7 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		const seq = takeoverHostSeq
 		hexKey := strings.TrimPrefix(spelledTakeoverKey("publish.", frame.DedupeKey, seq), "publish.")
 		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-		body := callerKeyPublishBody(role, callerKeyName(), "")
-		delete(body, "dedupe_key")
-		body["idempotency_key"] = "takeover." + hexKey
-		caller := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, callerKeyCredential{}), http.StatusOK, false)
+		caller := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), "takeover."+hexKey), callerKeyCredential{}), http.StatusOK, false)
 		callerKeyTakeover(t, rig.deps, role, frame, seq)
 		if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, role, rig.deps.delivery.now); err != nil {
 			t.Fatal(err)
@@ -997,18 +820,13 @@ func TestCallerKeyLaterCopiesKeepTheirScope(t *testing.T) {
 		rig := callerKeyRig(t)
 		role, previous, holder := callerKeyName(), callerKeyName(), callerKeyName()
 		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, previous, role, nil)
-		body := callerKeyPublishBody(role, callerKeyName(), "")
-		delete(body, "dedupe_key")
-		body["idempotency_key"] = uuid.NewString()
-		first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", body, callerKeyCredential{}), http.StatusOK, false)
+		first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), uuid.NewString()), callerKeyCredential{}), http.StatusOK, false)
 		frame := callerKeyCopy(t, rig.harness.client, contracts.LegacyAgentSubject(previous), first.EventID)
 		callerKeyTakeover(t, rig.deps, role, frame.item, frame.seq)
 		callerKeyDrain(t, rig.deps, role, holder)
 		copy := callerKeyCopy(t, rig.harness.client, bus.KeptRoleSubject(role), first.EventID)
 		hexKey := strings.TrimPrefix(copy.item.DedupeKey, "publish.")
-		request := dispatchRolePublish(role)
-		request.IdempotencyKey = hexKey
-		callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", request, callerKeyCredential{principal: rigDispatchPrincipal}), http.StatusOK, false)
+		callerKeyDispatchPublish(t, rig.deps, role, hexKey, http.StatusOK)
 		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 2)
 	})
 	t.Run("later_paths_base", callerKeyLaterPathsBase)
@@ -1082,22 +900,16 @@ func callerKeyPublishRequest(role, key, source string) any {
 		request.IdempotencyKey = key
 		return request
 	}
-	return map[string]any{
-		"topic": contracts.RoleTopicPrefix + role, "source_session": callerKeyName(),
-		"message": "caller message", "idempotency_key": key,
-	}
+	return callerKeyIdempotentBody(role, callerKeyName(), key)
 }
 
 func callerKeyLaterPathsBase(t *testing.T) {
 	t.Parallel()
 	key := uuid.NewString()
-	for _, source := range []string{"agent", "dispatch"} {
+	for _, row := range callerKeySources {
+		source, credential := row.source, row.credential
 		t.Run(source, func(t *testing.T) {
 			t.Parallel()
-			credential := callerKeyCredential{}
-			if source == "dispatch" {
-				credential.principal = rigDispatchPrincipal
-			}
 			t.Run("forward_retry", func(t *testing.T) {
 				t.Parallel()
 				client := setupPublishTestClient(t)
@@ -1189,167 +1001,6 @@ func callerKeyLaterPathsBase(t *testing.T) {
 				t.Parallel()
 				callerKeyPastWithdrawn(t, key, source, credential)
 			})
-		})
-	}
-}
-
-func callerKeyPastWithdrawn(t *testing.T, key, source string, credential callerKeyCredential) {
-	t.Helper()
-	rig, _ := newLateForwardRig(t)
-	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
-	a, b, role := callerKeyName(), callerKeyName(), callerKeyName()
-	toB := rig.relayed(b, answerDone)
-	rig.gone(a)
-	if response := rig.claimThrough(rig.away, a, role, lateForwardProcess); response.Code != http.StatusOK {
-		t.Fatalf("claim before late forward: %d %s", response.Code, response.Body.String())
-	}
-	request := callerKeyPublishRequest(role, key, source)
-	if dispatch, ok := request.(listenerwire.PublishRequest); ok {
-		dispatch.Payload = nil
-		request = dispatch
-	}
-	waiting, release := rig.holdForwardOf(func(item contracts.Envelope) bool {
-		return item.DedupeKey == "envoy.role.forward.publish."+key
-	})
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- callerKeyPost(t, rig.deps, "publish", request, credential) }()
-	testwait.Receive(t, "the late forward to pass its fence", waiting)
-	rig.claim(rig.mux, b, role)
-	rig.idle(rig.cfg(), role)
-	rig.clock.advance(56 * time.Minute)
-	release()
-	first := callerKeyAccepted(t, testwait.Receive(t, "the late publish to answer", answered), http.StatusOK, false)
-	crashAwaitEvents(t, toB, []string{first.EventID}, nil, "the forward after withdrawal to B")
-	original := callerKeyCopy(t, rig.harness.client, contracts.LegacyAgentSubject(a), first.EventID)
-	if marks := withdrawalMarks(t, rig, role, first.EventID); marks != 1 {
-		t.Fatalf("kept lane holds %d withdrawal marks, want one", marks)
-	}
-	back := startSessionStandIn(t, rig.url, a, answerDone)
-	rig.register(rig.mux, a, "epoch-2")
-	awaitAcked(t, rig.consumers, a, original.seq)
-	rig.claim(rig.mux, a, role)
-	retry := rig.harness.publishDeps(t)
-	retry.clock, retry.delivery = rig.deps.clock, rig.deps.delivery
-	useDispatchPrincipal(retry, rigDispatchPrincipal)
-	callerKeyAccepted(t, callerKeyPost(t, retry, "publish", request, credential), http.StatusOK, true)
-	crashAwaitEvents(t, back, []string{first.EventID}, nil, "the retry past A's withdrawn frame")
-	found := false
-	for _, message := range callerKeyStored(t, rig.harness.client, contracts.LegacyAgentSubject(a)) {
-		if strings.Contains(message.MsgID, ":past-withdrawn:") {
-			found = true
-			callerKeyAssertBase(t, message, source)
-		}
-	}
-	if !found {
-		t.Fatal("retry stored no forward past the withdrawn frame")
-	}
-	for _, message := range callerKeyStored(t, rig.harness.client, bus.KeptRoleSubject(role)) {
-		var item contracts.Envelope
-		if err := json.Unmarshal(message.Data, &item); err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasPrefix(item.DedupeKey, "withdrawn.") {
-			wantID := "publish." + key + ":" + bus.KeptRoleSubject(role) + ":frame:" + strconv.FormatUint(original.seq, 10)
-			if message.MsgID != wantID {
-				t.Errorf("withdrawal's own id %q, want unchanged raw frame id %q", message.MsgID, wantID)
-			}
-			wantKey := "withdrawn." + spelledTakeoverKey("publish.", "publish."+key, original.seq)
-			if item.DedupeKey != wantKey {
-				t.Errorf("withdrawal key %q, want older listener form %q", item.DedupeKey, wantKey)
-			}
-		}
-	}
-}
-
-var takeoverSpellings = []string{bus.PublishDedupePrefix, bus.PublishDedupePrefix + "takeover."}
-
-func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
-	t.Parallel()
-	t.Run("prefix_already_present", func(t *testing.T) {
-		t.Parallel()
-		rig := callerKeyRig(t)
-		d, client := rig.deps, rig.harness.client
-		role, holder := callerKeyName(), callerKeyName()
-		key := "dispatch-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-		claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
-		callerKeyAccepted(t, callerKeyPost(t, d, "publish", callerKeyPublishBody(role, callerKeyName(), "envoy.caller."+key), callerKeyCredential{}), http.StatusOK, false)
-		subject := contracts.LegacyAgentSubject(holder)
-		stored := callerKeyStored(t, client, subject)
-		if want := "envoy.caller.envoy.role.forward.envoy.caller." + key + ":" + subject; len(stored) != 1 || stored[0].MsgID != want {
-			t.Fatalf("the caller's forward is stored as %+v, want one copy under %q", stored, want)
-		}
-		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
-		item.Source, item.SourceEventID = "dispatch", strings.TrimPrefix(key, "dispatch-")
-		forward := item
-		forward.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
-		ack, err := client.PublishStoredAckKeptFor(testwait.Context(t), subject, forward, bus.ForwardMsgID(forward.DedupeKey, subject), bus.Keep{})
-		if err != nil || ack.Duplicate {
-			t.Fatalf("Dispatch forward acknowledgement: %+v, error %v; want Duplicate == false", ack, err)
-		}
-		callerKeyCount(t, client, subject, 2)
-	})
-	for _, prefix := range takeoverSpellings {
-		t.Run("frozen_takeover_drains/"+prefix, func(t *testing.T) {
-			t.Parallel()
-			rig := callerKeyRig(t)
-			role, holder := callerKeyName(), callerKeyName()
-			key := bus.PublishDedupePrefix + uuid.NewString()
-			const seq = uint64(61)
-			frozen := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
-			frozen.Source = "dispatch"
-			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), frozen, takenFrameMsgID(key, role, seq)); err != nil {
-				t.Fatalf("store the frozen takeover copy: %v", err)
-			}
-			callerKeyDrain(t, rig.deps, role, holder)
-			callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 1)
-		})
-		t.Run("frozen_takeover_expiry_and_receipt/"+prefix, func(t *testing.T) {
-			t.Parallel()
-			const role, holder, sendersKey, seq = "frozen-takeover", "ses_frozen_holder", "legion-outbox:17", uint64(5)
-			item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: receiptDaemon, Text: "a kept message"},
-				contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+sendersKey)
-			frozen := item
-			frozen.DedupeKey = spelledTakeoverKey(prefix, item.DedupeKey, seq)
-			stored := bus.StoredMessage{Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
-				MsgID: takenFrameMsgID(item.DedupeKey, role, seq)}
-			at := stored.Time.Add(time.Minute)
-			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, keptRoleDrop{reason: deadLetterExpired})
-			if letter.SourceDedupeKey != sendersKey {
-				t.Errorf("the expired copy's dead letter names key %q, want the sender's %q", letter.SourceDedupeKey, sendersKey)
-			}
-			owed := keptCopyReceipt(role, bus.KeyedMsgID(frozen, contracts.LegacyAgentSubject(holder)), stored, frozen)
-			receipt, _, ok := keptRoleReceipt(owed, frozen, holder, stored.Time, at)
-			if !ok || receipt.SourceDedupeKey != sendersKey {
-				t.Errorf("the copy's receipt (%t) names key %q, want the sender's %q", ok, receipt.SourceDedupeKey, sendersKey)
-			}
-		})
-		t.Run("withdrawal_mark/"+prefix, func(t *testing.T) {
-			t.Parallel()
-			rig := callerKeyRig(t)
-			d, client := rig.deps, rig.harness.client
-			role, holder := callerKeyName(), callerKeyName()
-			key := bus.PublishDedupePrefix + uuid.NewString()
-			const seq = uint64(67)
-			forwarded := listenerTestEnvelope(contracts.RoleTopicPrefix+role, contracts.RoleForwardDedupePrefix+key)
-			forwarded.Source = "dispatch"
-			mark := forwarded
-			mark.DedupeKey, mark.Payload = "withdrawn."+spelledTakeoverKey(prefix, key, seq), ""
-			if err := client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), mark, takenFrameMsgID(key, role, seq)); err != nil {
-				t.Fatalf("store the withdrawal mark: %v", err)
-			}
-			callerKeyDrain(t, d, role, holder)
-			callerKeyCount(t, client, contracts.LegacyAgentSubject(holder), 0)
-			ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, role, forwarded, seq, bus.Keep{})
-			if err != nil || !ack.Duplicate {
-				t.Fatalf("a takeover copy after the drain passed the mark: %+v, %v; want the mark's duplicate", ack, err)
-			}
-			if withdrawn, err := keptMarkAt(testwait.Context(t), *d.delivery, role, ack.Sequence); err != nil || !withdrawn {
-				t.Fatalf("the entry at %d reads as withdrawn %t, %v; want the mark", ack.Sequence, withdrawn, err)
-			}
-			if err := drainKeptRole(testwait.Context(t), *d.delivery, role, d.delivery.now); err != nil {
-				t.Fatal(err)
-			}
-			callerKeyCount(t, client, contracts.LegacyAgentSubject(holder), 0)
 		})
 	}
 }
