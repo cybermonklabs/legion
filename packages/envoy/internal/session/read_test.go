@@ -507,20 +507,7 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if err := r.Delete(context.Background(), "ses_a"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	// Put and Delete bring the copy up to their own records before the watcher delivers them, so the
-	// copy's fence would answer at once; the watcher's own progress counts only the records it
-	// applied. A record it applied after the recreate, on a stream confirmation older than
-	// streamConfirmMaxAge, would read the stream first, find the new bucket and move the epoch.
-	// Asked with no bound of its own, WaitCaughtUp answers at once whether the watcher has caught up
-	// with the stream's last record, and testwait asks again until it has.
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the watcher to apply ses_a's Put and Delete", func() (kvwatch.Progress, bool) {
-		progress, err := r.watcher.WaitCaughtUp(ctx, 0)
-		if err != nil {
-			t.Fatalf("read the session bucket's stream: %v", err)
-		}
-		return progress, progress.CaughtUp
-	})
 	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
