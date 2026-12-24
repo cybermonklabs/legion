@@ -1337,6 +1337,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
+	if rig.pushC = rig.pushHolder(true); rig.pushC == "" {
+		t.Fatal("C, the one worker, holds no live push sender hold")
+	}
 	testwait.Eventually(t, "C's Legion intake to have read the starting state", func() bool {
 		return rig.sqlBool(`select exists (select from legion_reads where project = 'TAKE' and ok)`)
 	})
@@ -1380,8 +1383,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				t.Fatal("C lost the outbox hold before SIGKILL")
 			}
 		case row.name == takeoverPushHold:
-			if rig.pushC = rig.pushHolder(false); rig.pushC == "" || len(push.Requests()) != 0 {
-				t.Fatalf("%s: C's hold row is gone or a push was sent before SIGKILL", row.name)
+			if !workerHoldIs(t, database, row.name, rig.pushC) || !rig.sqlBool(duePushOwed) || len(push.Requests()) != 0 {
+				t.Fatalf("%s: C no longer holds its live hold over the due unsent delivery, or a push was sent before SIGKILL", row.name)
 			}
 		}
 		if row.doneSQL != "" && rig.sqlBool(row.doneSQL) {
@@ -2464,6 +2467,7 @@ const (
 	duePushRecipient = "push-recipient@example.test"
 	duePushAsk       = "50000000-0000-0000-0000-000000000001"
 	duePushSent      = `select exists (select from push_deliveries where ask_id = '` + duePushAsk + `' and sent_at is not null)`
+	duePushOwed      = `select exists (select from push_deliveries where ask_id = '` + duePushAsk + `' and sent_at is null and next_attempt_at <= now())`
 )
 
 func pushSenderEnv(t *testing.T, service *webpushtest.Service) map[string]string {
@@ -3658,6 +3662,15 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	workers.Env = listener.quickSweepEnv()
 	workers.Env["ENVOY_URL"] = front.URL
 	workers.OwnProcessGroup = true
+	resumeGate, err := pgx.Connect(ctx, pair.databaseURL(t))
+	if err != nil {
+		t.Fatalf("connect to hold %s: %v", api.DeliveryResumeLease, err)
+	}
+	t.Cleanup(func() { _ = resumeGate.Close(context.Background()) })
+	var gated bool
+	if err := resumeGate.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, api.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
+		t.Fatalf("hold %s until the owed work is planted: taken %v, %v", api.DeliveryResumeLease, gated, err)
+	}
 	c := startTaggedRole(t, pair.database, tagC, "worker", workers)
 	d := startTaggedRole(t, pair.database, tagD, "worker", workers)
 	a.waitHealthy(t)
@@ -3760,6 +3773,9 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	for _, p := range []*dispatchProcess{c, d} {
 		p.waitHealthy(t)
 		roleProcessID(t, p)
+	}
+	if err := resumeGate.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, api.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
+		t.Fatalf("release %s: held %v, %v", api.DeliveryResumeLease, gated, err)
 	}
 	pair.a, pair.b = c, d
 
