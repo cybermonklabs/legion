@@ -107,7 +107,6 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 	return strings.Join(lines, "\n")
 }
 
-//nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	t.Parallel()
 	grant := natsgrant.Daemon()
