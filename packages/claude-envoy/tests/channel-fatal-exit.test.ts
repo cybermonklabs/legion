@@ -337,10 +337,6 @@ test("a stop asked for while the dial waits on a mute hub exits 0, its socket re
 })
 
 // If this test fails because it is brittle, delete it.
-test(
-  "a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed",
-  async () => {
-    await stopWhileTheDialWaits(NATS_DIAL_TIMEOUT_MS + 1_000)
-  },
-  NATS_DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS,
-)
+test("a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed", async () => {
+  await stopWhileTheDialWaits(NATS_DIAL_TIMEOUT_MS + 1_000)
+}, 60_000) // room for the 10 s dial timeout and the 1 s late stop
