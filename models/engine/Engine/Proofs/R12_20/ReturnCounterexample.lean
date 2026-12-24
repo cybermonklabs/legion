@@ -348,17 +348,19 @@ theorem originalReturnReplayFitsAndIsFair (merge : OpaqueMerge.State) :
 
 private abbrev root : EscalationKey := ⟨0, 0⟩
 private abbrev child : EscalationKey := ⟨1, 0⟩
-private abbrev twoRows {α : Type} (old fresh : Option α) : ParentDutyKey → Option α :=
-  put (put (fun _ => none) duty old) freshReturnDuty fresh
+private def insertRow {κ α : Type} [DecidableEq κ] (rows : κ → Option α) (key : κ) : Option α → κ → Option α
+  | none => rows
+  | some value => put rows key (some value)
+
+private def twoRows {α : Type} (old fresh : Option α) : ParentDutyKey → Option α :=
+  insertRow (insertRow (fun _ => none) duty old) freshReturnDuty fresh
 
 private theorem returnRows {α : Type} {key : ParentDutyKey} {old fresh : Option α} {value : α}
     (found : twoRows old fresh key = some value) :
     (key = duty ∧ old = some value) ∨ (key = freshReturnDuty ∧ fresh = some value) := by
-  by_cases new : key = freshReturnDuty
-  · exact Or.inr ⟨new, by simpa [twoRows, put, new] using found⟩
-  · by_cases same : key = duty
-    · exact Or.inl ⟨same, by simpa [twoRows, put, new, same] using found⟩
-    · simp [twoRows, put, new, same] at found
+  cases old <;> cases fresh <;>
+    by_cases new : key = freshReturnDuty <;> by_cases same : key = duty <;>
+      simp [twoRows, insertRow, put, new, same] at found ⊢ <;> assumption
 
 private structure ReturnLedger (r : Runner Original) (n : Nat) : Prop where
   waited : (fleet (r.state n)).engine.eligibleSince =
@@ -392,13 +394,13 @@ private theorem returnLedger (merge : OpaqueMerge.State) (n : Nat) : ReturnLedge
   by_cases finite : n < 41
   · replay_cases n <;> try omega
     all_goals constructor
-    all_goals first | rfl | (change _ = _; simp only [twoRows, Nat.reduceLT, Nat.reduceLE, ite_true, ite_false, putNoneEmpty])
+    all_goals first | rfl | (change _ = _; simp only [twoRows, insertRow, Nat.reduceLT, Nat.reduceLE, ite_true, ite_false, putNoneEmpty])
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 41 ≤ n by omega)
     have stable : (returnedRun merge).state (41+k) = (returnedTail merge).state k :=
       (whole merge).joinStateAtTail (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2 k
     have later : ¬ 41+k < 13 ∧ ¬ 41+k < 9 ∧ ¬ 41+k < 31 ∧ ¬ 41+k < 33 ∧
         ¬ 41+k < 20 ∧ ¬ 41+k < 35 ∧ ¬ 41+k < 29 ∧ ¬ 41+k < 37 ∧ ¬ 41+k < 32 ∧ ¬ 41+k < 38 ∧ ¬ 41+k < 3 := by omega
-    constructor <;> rw [stable] <;> simp only [later, ite_false, and_false, twoRows, putNoneEmpty] <;> rfl
+    constructor <;> rw [stable] <;> simp only [later, ite_false, and_false, twoRows, insertRow, putNoneEmpty] <;> rfl
 
 private theorem onlyParentSlot {r : Runner Original} {n : Nat} (ledger : ReturnLedger r n)
     {key : EscalationKey} (held : (fleet (r.state n)).hasAdmittedSlot key) : key = root := by
@@ -471,14 +473,14 @@ theorem originalReturnReplayReconciles (merge : OpaqueMerge.State) :
         by_cases before : n < 20
         · exact before
         · rw [(logs n).owed] at unpaid
-          simp [twoRows, put, before, show duty ≠ freshReturnDuty by decide] at unpaid
+          simp [twoRows, insertRow, put, before, show duty ≠ freshReturnDuty by decide] at unpaid
       exact ⟨19, by omega, Or.inl ⟨⟨1, 2⟩, rfl⟩⟩
     · subst key
       have early : n < 35 := by
         by_cases before : n < 35
         · exact before
         · rw [(logs n).owed] at unpaid
-          simp [twoRows, put, before] at unpaid
+          simp [twoRows, insertRow, put, before] at unpaid
       exact ⟨34, by omega, Or.inl ⟨⟨1, 2⟩, rfl⟩⟩
   · intro n key datum owing uncancelled noEffect permanently
     rw [(logs n).owed] at owing
@@ -488,7 +490,7 @@ theorem originalReturnReplayReconciles (merge : OpaqueMerge.State) :
         by_cases early : n < 32
         · exact early
         · rw [(logs n).cancelled] at uncancelled
-          simp [twoRows, put, early, show duty ≠ freshReturnDuty by decide] at uncancelled
+          simp [twoRows, insertRow, put, early, show duty ≠ freshReturnDuty by decide] at uncancelled
       refine ⟨31, by omega, .childMoved, rfl, Or.inl (by intro bad; cases bad), ?_⟩
       intro key same moved due
       exact (moved (congrArg EscalationKey.issue (onlyParentSlot (logs 32) due.2.1))).elim
@@ -498,7 +500,7 @@ theorem originalReturnReplayReconciles (merge : OpaqueMerge.State) :
         ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ [0]; decide), rfl⟩
       by_cases within : n ≤ 41
       · exact (permanently 41 within current).elim
-      · exact (noEffect (by rw [(logs n).effects]; simp [twoRows, put, show ¬ n < 38 by omega])).elim
+      · exact (noEffect (by rw [(logs n).effects]; simp [twoRows, insertRow, put, show ¬ n < 38 by omega])).elim
   · intro n key decision chosen current
     rw [(logs n).decided] at chosen
     rcases returnRows chosen with ⟨h, chosen⟩ | ⟨h, chosen⟩
@@ -511,7 +513,7 @@ theorem originalReturnReplayReconciles (merge : OpaqueMerge.State) :
     · subst key
       have after : 37 ≤ n := by split at chosen <;> first | cases chosen | omega
       have eq : ParentDecision.takeWork = decision := Option.some.inj (by simpa [ite_eq_right (Nat.not_lt_of_ge after)] using chosen)
-      exact ⟨n, Nat.le_refl _, Or.inl (by rw [← eq, (logs (n+1)).effects]; simp [twoRows, put, show ¬ n+1 < 38 by omega])⟩
+      exact ⟨n, Nat.le_refl _, Or.inl (by rw [← eq, (logs (n+1)).effects]; simp [twoRows, insertRow, put, show ¬ n+1 < 38 by omega])⟩
 
 #print axioms originalReturnReplayReconciles
 

@@ -245,7 +245,7 @@ private theorem freshReturnWrites (merge : OpaqueMerge.State) :
       have eq : (⟨1, 2⟩ : ParentDuty) = entry := Option.some.inj written
       subst entry
       exact ⟨⟨c, ⟨⟨3, ⟨0, 0⟩, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
-        Or.inl rfl, 0, rfl, by decide⟩, rfl, rfl⟩
+        Or.inl rfl, 0, rfl, Nat.le_refl 1⟩, rfl, rfl⟩
     · apply ordinaryDrain (s := parentReturns merge) rfl
       · intro _ row found; exact ⟨row, found, rfl, rfl⟩
       · rintro _ ⟨kind, _⟩ _ h; cases kind <;> cases h
@@ -281,10 +281,10 @@ private theorem freshReturnWrites (merge : OpaqueMerge.State) :
 /-- The exact prefix of the refutation can now settle a different duty
 while preserving the child's clock and all of the old durable facts. -/
 theorem originalReturnReplaySettlesFreshDuty (merge : OpaqueMerge.State) :
-    let prefix := parentMatchedPrefix merge false
-    prefix.state 27 = personWaitingDelivered merge ∧
-    prefix.sender 27 = parentTailMail false ∧
-    RuleRunner.Path Original (prefix.state 27) (parentReturns merge) ∧
+    let history := parentMatchedPrefix merge false
+    history.state 27 = personWaitingDelivered merge ∧
+    history.sender 27 = parentTailMail false ∧
+    RuleRunner.Path Original (history.state 27) (parentReturns merge) ∧
     RuleRunner.Path Original (parentReturns merge) (returnSettled merge) ∧
     (fleet (returnSettled merge)).engine.eligibleSince duty.child = some 0 ∧
     (fleet (returnSettled merge)).engine.decisions duty = some .takeWork ∧
