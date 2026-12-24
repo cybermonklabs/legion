@@ -156,11 +156,14 @@ type rig struct {
 	callerTokens      map[string]string
 	noAutoCompaction  bool
 	idlePressure      bool
+	// budget is what the rig's context left it when it was made; spans take shares of it.
+	budget time.Duration
 
 	mu       sync.Mutex
 	procs    map[string]*proc
 	started  int
 	sessions []uuid.UUID
+	planned  float64 // the shares of budget the test's spans took so far
 }
 
 const memoryTeardown = 3 * time.Second
@@ -279,7 +282,137 @@ roles:
 	r.gatewayArgs = append(r.gatewayArgs, "--operator", operator)
 	r.executorTokenFile = r.file("executor-token", "e2e-executor-token\n")
 	t.Cleanup(r.stopAll)
+	end, _ := r.ctx.Deadline()
+	r.budget = time.Until(end)
 	return r
+}
+
+// spansPlan is the most of a rig's time a test's spans may plan together: the rest is for what no
+// span covers, such as starting the harness's processes.
+const spansPlan = 0.9
+
+// A span is one part of a test under a bound of its own: a heavy setup the test needs before it
+// measures (rig.setup), or the part it measures after them (rig.measure). Its bound is a share of
+// the rig's time, what the test binary's deadline left the rig when it was made, so a test's
+// bounds fit together under Bazel's deadline and a control mutant's slower run under its own
+// longer one alike; a test's shares may plan at most spansPlan of it. A setup runs under its
+// span's context, and one that runs past its bound fails the test as "setup ... took 14.2s, over its
+// 12.1s bound", so a slow node fails as a slow setup, never as a step or memory reading whose time
+// a setup ate. A measured part runs past its bound as an error, which leaves its own checks to run
+// and report. A span that cannot end before the rig's context does fails at its start, naming
+// both. While a span runs it writes its elapsed time to standard error once a second, so the
+// test's log keeps it when the binary is killed.
+type span struct {
+	t       *testing.T
+	name    string
+	setup   bool
+	bound   time.Duration
+	of      string
+	began   time.Time
+	ctx     context.Context
+	cancel  context.CancelFunc
+	stop    chan struct{}
+	stopped chan struct{}
+	halted  sync.Once
+}
+
+func (r *rig) setup(what string, share float64) *span {
+	r.t.Helper()
+	return r.begin("setup "+what, true, share)
+}
+
+func (r *rig) measure(what string, share float64) *span {
+	r.t.Helper()
+	return r.begin("measure "+what, false, share)
+}
+
+func (r *rig) begin(name string, setup bool, share float64) *span {
+	t := r.t
+	t.Helper()
+	r.mu.Lock()
+	r.planned += share
+	planned := r.planned
+	r.mu.Unlock()
+	if planned > spansPlan {
+		t.Fatalf("%s takes %.0f%% of the rig's %s, and the test's spans then plan %.0f%% of it, over %.0f%%",
+			name, share*100, r.budget.Round(time.Millisecond), planned*100, spansPlan*100)
+	}
+	bound := time.Duration(share * float64(r.budget)).Round(time.Millisecond)
+	s := &span{t: t, name: name, setup: setup, bound: bound, began: time.Now(), stop: make(chan struct{}), stopped: make(chan struct{}),
+		of: fmt.Sprintf("%.0f%% of the rig's %s", share*100, r.budget.Round(time.Millisecond))}
+	if end, _ := r.ctx.Deadline(); s.began.Add(bound).After(end) {
+		t.Fatalf("%s needs its %s bound (%s), and the rig's time ends in %s: the parts no span covers took the rest",
+			name, bound, s.of, end.Sub(s.began).Round(time.Millisecond))
+	}
+	s.ctx, s.cancel = context.WithTimeout(r.ctx, bound)
+	s.say("began, bound %s (%s)", bound, s.of)
+	go s.tick()
+	t.Cleanup(s.halt)
+	return s
+}
+
+func (s *span) say(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "span: %s: %s: %s %s\n", s.t.Name(), s.name, time.Now().UTC().Format("15:04:05.000Z"), fmt.Sprintf(format, args...))
+}
+
+func (s *span) tick() {
+	defer close(s.stopped)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for over := false; ; {
+		select {
+		case <-s.stop:
+			return
+		case now := <-ticker.C:
+			switch elapsed := now.Sub(s.began).Round(time.Second); {
+			case elapsed < s.bound:
+				s.say("%s of its %s bound", elapsed, s.bound)
+			case !over:
+				over = true
+				s.say("%s, over its %s bound", elapsed, s.bound)
+			}
+		}
+	}
+}
+
+// halt stops the span's clock and ends its context.
+func (s *span) halt() {
+	s.halted.Do(func() {
+		close(s.stop)
+		<-s.stopped
+		s.cancel()
+	})
+}
+
+// end ends the span. A setup over its bound fails the test; a measured part over its bound is an
+// error.
+func (s *span) end() {
+	s.t.Helper()
+	took := time.Since(s.began).Round(time.Millisecond)
+	s.halt()
+	if took <= s.bound {
+		s.say("took %s of its %s bound", took, s.bound)
+		s.t.Logf("%s took %s of its %s bound (%s)", s.name, took, s.bound, s.of)
+		return
+	}
+	s.say("took %s, over its %s bound", took, s.bound)
+	if s.setup {
+		s.t.Fatalf("%s took %s, over its %s bound (%s)", s.name, took, s.bound, s.of)
+	}
+	s.t.Errorf("%s took %s, over its %s bound (%s)", s.name, took, s.bound, s.of)
+}
+
+// fatalf fails the test for an error inside a setup's span: as the setup over its bound when its
+// bound ended first, else with the error alone.
+func (s *span) fatalf(format string, args ...any) {
+	s.t.Helper()
+	took, ended := time.Since(s.began).Round(time.Millisecond), s.ctx.Err() != nil
+	s.halt()
+	if ended || took > s.bound {
+		s.say("took %s, over its %s bound", took, s.bound)
+		s.t.Fatalf("%s took %s, over its %s bound (%s): %s", s.name, took, s.bound, s.of, fmt.Sprintf(format, args...))
+	}
+	s.t.Fatalf(format, args...)
 }
 
 func (r *rig) mkdir(name string) string {

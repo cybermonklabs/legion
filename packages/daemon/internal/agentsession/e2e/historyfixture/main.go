@@ -17,9 +17,11 @@
 //
 // It writes the log's events through the log's own writes, under a lease it takes, with the
 // core's Step deciding each write from the events before it, so the core state of each checkpoint
-// is the one a driver would have saved. Unlike a driver's, its checkpoints carry no window head
-// and the session opens with no open checkpoint, so a driver that resumes it builds its requests'
-// head from the agent definition as it is then.
+// is the one a driver would have saved. With --copy it stores the events before the last turn as
+// the rows those writes would store, with COPY in one transaction, and writes the last turn and the
+// release through the log (sink.go; sink_test.go compares the two). Unlike a driver's, its
+// checkpoints carry no window head and the session opens with no open checkpoint, so a driver
+// that resumes it builds its requests' head from the agent definition as it is then.
 package main
 
 import (
@@ -51,6 +53,7 @@ func main() {
 	every := flag.Int("checkpoint-mib", 2, "write a soft checkpoint after each this many MiB of history")
 	flag.Uint64Var(&o.seed, "seed", 1, "the seed of the text and bytes written")
 	flag.BoolVar(&o.compressiblePrefix, "compressible-prefix", false, "use repeated bytes before the newest checkpoint; keep a random tail")
+	flag.BoolVar(&o.copy, "copy", false, "store the history before the last turn with COPY in one transaction, as the log's writes store it")
 	executorID := flag.String("executor-id", "", "the executor of the session's workspace; with none the session has no workspace")
 	dir := flag.String("dir", "", "the session's workspace directory on --executor-id")
 	flag.Parse()
@@ -74,6 +77,7 @@ type options struct {
 	target, every         int64
 	seed                  uint64
 	compressiblePrefix    bool
+	copy                  bool
 }
 
 func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
@@ -144,7 +148,21 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 	if err != nil {
 		return uuid.Nil, err
 	}
-	w := &writer{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
+	w := &writer{ctx: ctx, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
+	through := logSink{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch}
+	w.sink = through
+	var copied *copySink
+	if o.copy {
+		head, err := log.Head(ctx, sid)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if copied, err = newCopySink(ctx, strings.TrimSpace(string(raw)), sid, owner, head.HeadSeq, head.CheckpointSeq); err != nil {
+			return uuid.Nil, err
+		}
+		defer func() { retErr = errors.Join(retErr, copied.close()) }()
+		w.sink = copied
+	}
 	w.start = event.ToolStarted{
 		ExecutorID: fixture.ExecutorID, WorkspaceDir: fixture.Dir, ExecutorIncarnation: incarnation.String(),
 	}
@@ -177,6 +195,13 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 			checkpoints++
 			sinceCheckpoint = 0
 		}
+	}
+	if copied != nil {
+		// The last turn and the release go through the log, from the head the copy leaves.
+		if err := copied.commit(); err != nil {
+			return uuid.Nil, err
+		}
+		w.sink = through
 	}
 	if o.compressiblePrefix {
 		// Give every size the same ordinary payloads after its checkpoint.
@@ -222,7 +247,7 @@ var summary = "Summary of the session so far: the work read each part of the bui
 
 type writer struct {
 	ctx   context.Context
-	log   sessionlog.Log
+	sink  sink
 	sid   uuid.UUID
 	owner event.Actor
 	epoch int64
@@ -282,7 +307,7 @@ func (w *writer) write(evs ...event.Event) ([]int64, error) {
 	for i := range evs {
 		evs[i].Epoch = w.epoch
 	}
-	seqs, err := w.log.Write(w.ctx, w.sid, w.epoch, evs...)
+	seqs, err := w.sink.write(evs...)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +331,7 @@ func (w *writer) turn() error {
 		DeliveryID: fmt.Sprintf("historyfixture-%d", n), Source: event.SourceACP, Wake: true,
 		Items: []event.Item{event.Text(event.RoleUser, fmt.Sprintf("Read part %d of the build log and say what it shows.", n))},
 	})
-	inSeq, _, err := w.log.AppendInput(w.ctx, w.sid, w.owner, in, sessionlog.AppendOpts{})
+	inSeq, err := w.sink.appendInput(in)
 	if err != nil {
 		return err
 	}
@@ -369,7 +394,7 @@ func (w *writer) turn() error {
 	})
 	result.Epoch = w.epoch
 	results = append(results, result)
-	resultSeqs, err := w.log.AppendResult(w.ctx, w.sid, results...)
+	resultSeqs, err := w.sink.appendResult(results...)
 	if err != nil {
 		return err
 	}
