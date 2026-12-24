@@ -188,8 +188,15 @@ def plan_run(run_dir, cases, edit, samples):
         if case.get('request_sha256') and _sha(body) != case['request_sha256']:
             raise ValueError(f'{ident}: request bytes differ from the frozen digest')
         api = case.get('api', _ANTHROPIC)
-        normalize, revise = edit_substitutions(body, api, edit)
-        arms = build_arms(body, api, revise, [*normalize, *case.get('case_substitutions', ())])
+        normalize = []
+        if 'revised_request' in case:
+            # A whole-block swap (such as a different base prompt) gives its revised body directly.
+            arms = {'current': body, 'revised': Path(case['revised_request']).read_bytes()}
+            if not only_instructions_differ(arms['current'], arms['revised'], api):
+                raise ValueError(f'{ident}: the arms differ outside the instruction text')
+        else:
+            normalize, revise = edit_substitutions(body, api, edit)
+            arms = build_arms(body, api, revise, [*normalize, *case.get('case_substitutions', ())])
         digests = {}
         for arm, data in arms.items():
             params = batch_params(data)
@@ -334,7 +341,7 @@ def paired_summary(scored, group, seed):
     rng = random.Random(seed)
     rate = {arm: statistics.fmean(statistics.fmean(cells[c][arm]) for c in cases) for arm in ARMS}
     pooled = {arm: [sum(sum(cells[c][arm]) for c in cases), sum(len(cells[c][arm]) for c in cases)] for arm in ARMS}
-    per_case = {c: statistics.fmean(cells[c]['revised']) - statistics.fmean(cells[c]['current']) for c in cases}
+    per_case = {c: {arm: statistics.fmean(cells[c][arm]) for arm in ARMS} for c in cases}
     draws = []
     for _ in range(BOOTSTRAP):
         chosen = [rng.choice(cases) for _ in cases]
