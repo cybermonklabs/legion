@@ -110,6 +110,8 @@ func TestASharedListenerKeepsEngineFramesOutOfAnIssueWatch(t *testing.T) {
 	rig.storeEvent(t, contracts.DispatchEngineProjectSubject("INFRA", "rank.committed"))
 	rig.storeEvent(t, contracts.DispatchEngineSubject("INFRA", "INFRA-1", "issue.status_changed"))
 	rig.storeEvent(t, contracts.DispatchEngineSubject("INFRA", "INFRA-1", "merge_queue.entry_changed"))
+	rig.storeEvent(t, contracts.DispatchEngineProjectSubject("OTHER", "rank.committed"))
+	rig.storeEvent(t, contracts.DispatchEngineSubject("OTHER", "OTHER-1", "merge_queue.entry_changed"))
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
 }

@@ -523,6 +523,8 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		storeScopeEvent(t, rig, contracts.DispatchEngineProjectSubject(scopeProject, "rank.committed"), "")
 		storeScopeEvent(t, rig, contracts.DispatchEngineSubject(scopeProject, "PRIV-1", "issue.status_changed"), "")
 		storeScopeEvent(t, rig, contracts.DispatchEngineSubject(scopeProject, "PRIV-1", "merge_queue.entry_changed"), "")
+		storeScopeEvent(t, rig, contracts.DispatchEngineProjectSubject(scopeOtherProject, "rank.committed"), "")
+		storeScopeEvent(t, rig, contracts.DispatchEngineSubject(scopeOtherProject, "PUB-1", "merge_queue.entry_changed"), "")
 		issue := storeScopeEvent(t, rig, ownIssue, "")
 		frames := takeScopeFrames(t, client, 1, testwait.UntilGiveUp(t))
 		if frames[0].item.EventID != issue.EventID {

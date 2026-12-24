@@ -173,8 +173,18 @@ func (s *Store) appendQueueChanges(ctx context.Context, tx pgx.Tx, repo string, 
 			return nil, err
 		}
 		var requests []string
+		var direct []string
+		if change.queueChange.issue == change.queueRecipient.issue {
+			for _, refusal := range change.refusals {
+				if refusal.SessionID != "" {
+					direct = append(direct, refusal.SessionID)
+				}
+			}
+		}
 		for _, refusal := range arch.Payload.Refusals {
-			if refusal.RequestID != nil {
+			if refusal.RequestID != nil && !slices.ContainsFunc(change.refusals, func(r mergebot.CheckRefusal) bool {
+				return r.RequestID == *refusal.RequestID && r.SessionID != ""
+			}) {
 				requests = append(requests, *refusal.RequestID)
 			}
 		}
@@ -184,11 +194,12 @@ func (s *Store) appendQueueChanges(ctx context.Context, tx pgx.Tx, repo string, 
 				union
 				select h.session from issue_role_session_holders h where i.mode='a1' and h.issue_key=i.key
 					and h.role='merger' and h.works_step and h.daemon_proven
+				union select unnest($5::text[])
 				union
 				select r.session_id from work_session_requests r where r.issue_key=i.key and r.run_epoch=i.run_epoch
 					and r.mode_epoch=i.mode_epoch and ((r.role='merger' and r.state='wanted' and r.task_id=$3)
 					or (r.role in ('tester','reviewer','attester') and r.request_id::text=any($4::text[])))
-			) target where i.key=$2 and btrim(target.session_id)<>''`, event.ID, change.queueRecipient.issue, change.task, requests); err != nil {
+			) target where i.key=$2 and btrim(target.session_id)<>''`, event.ID, change.queueRecipient.issue, change.task, requests, direct); err != nil {
 			return nil, err
 		}
 		written = append(written, event)

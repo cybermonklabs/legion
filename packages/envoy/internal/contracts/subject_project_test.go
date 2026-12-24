@@ -258,3 +258,22 @@ func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testi
 		}
 	}
 }
+
+func TestQueueAndProjectEngineSubjectsNameTheirProjectNotAnOrdinaryWatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		topic   string
+		engine  bool
+		project string
+	}{
+		{DispatchEngineSubject("INFRA", "INFRA-12", "merge_queue.entry_changed"), true, "INFRA"},
+		{DispatchEngineProjectSubject("INFRA", "rank.committed"), true, "INFRA"},
+		{DispatchEngineSubject("OTHER", "OTHER-1", "merge_queue.entry_changed"), true, "OTHER"},
+		{DispatchIssueSubject("INFRA", "INFRA-12", "merge_queue.entry_changed"), false, "INFRA"},
+	} {
+		project, repo, ok := SubjectProject(tc.topic)
+		if !ok || project != tc.project || repo != "" || IsDispatchEngineTopic(tc.topic) != tc.engine {
+			t.Errorf("%s classified as project=%q repo=%q known=%t engine=%t", tc.topic, project, repo, ok, IsDispatchEngineTopic(tc.topic))
+		}
+	}
+}

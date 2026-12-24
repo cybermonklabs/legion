@@ -70,7 +70,8 @@ func testQueueEntryRecipients(t *testing.T) {
 		{first, "a1", firstArchitect, strings.Repeat("a", 40), 91},
 		{second, "a2", secondArchitect, strings.Repeat("b", 40), 92},
 	} {
-		execSQL(`update issues set mode=$2,status='in_progress',claimed_by=jsonb_build_object('kind','session','id',$3::text) where key=$1`, row.issue, row.mode, row.architect)
+		execSQL(`update issues set mode=$2,status='in_progress',claimed_at=clock_timestamp(),
+			claimed_by=jsonb_build_object('kind','session','id',$3::text) where key=$1`, row.issue, row.mode, row.architect)
 		execSQL(`insert into pull_request_heads(repo,number,head_sha,head_ref,base_ref,state,issue_key,checked_at,event_at)
 			values ($1,$2,$3,'work','main','open',$4,clock_timestamp(),clock_timestamp())`, repo, row.number, row.head, row.issue)
 	}

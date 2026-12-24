@@ -26,6 +26,9 @@ func TestTheDaemonConsumesEngineEvents(t *testing.T) {
 		engine        = "notifications.dispatch.engine.>"
 		projectEngine = "notifications.dispatch.engine.INFRA.project.rank.committed"
 		issueEngine   = "notifications.dispatch.engine.INFRA.INFRA-12.issue.status_changed"
+		queueEngine   = "notifications.dispatch.engine.INFRA.INFRA-12.merge_queue.entry_changed"
+		otherRank     = "notifications.dispatch.engine.OTHER.project.rank.committed"
+		otherQueue    = "notifications.dispatch.engine.OTHER.OTHER-1.merge_queue.entry_changed"
 		foreignEngine = "notifications.dispatch.engine.OTHER.OTHER-1.issue.status_changed"
 		oldIssue      = "notifications.dispatch.issue.INFRA.INFRA-12.issue.updated"
 		wake          = "notifications.legion.wake"
@@ -34,6 +37,7 @@ func TestTheDaemonConsumesEngineEvents(t *testing.T) {
 	grant := natsgrant.Daemon()
 	seed, public := testnats.User(t)
 	controlSeed, controlPublic := testnats.User(t)
+	otherSeed, otherPublic := testnats.User(t)
 	user := func(key string, subscribe []string) testnats.GrantedUser {
 		return testnats.GrantedUser{Public: key, Grant: testnats.Grant{
 			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -41,7 +45,7 @@ func TestTheDaemonConsumesEngineEvents(t *testing.T) {
 		}}
 	}
 	withoutEngine := slices.DeleteFunc(slices.Clone(grant.Subscribe), func(s string) bool { return s == engine })
-	hub := testnats.StartGranted(t, user(public, grant.Subscribe), user(controlPublic, withoutEngine))
+	hub := testnats.StartGranted(t, user(public, grant.Subscribe), user(otherPublic, grant.Subscribe), user(controlPublic, withoutEngine))
 	ctx := testnats.Context(t)
 	connect := func(seed string) *natsgo.Conn {
 		conn, err := testnats.AwaitConnectSeed(t, hub.URL(), seed)
@@ -69,14 +73,14 @@ func TestTheDaemonConsumesEngineEvents(t *testing.T) {
 	exceptions := subscribe(daemon, role)
 	require.NoError(t, daemon.LastError())
 	var oldSequence uint64
-	for _, subject := range []string{foreignEngine, projectEngine, issueEngine, oldIssue, wake, role} {
+	for _, subject := range []string{foreignEngine, otherRank, projectEngine, issueEngine, otherQueue, queueEngine, oldIssue, wake, role} {
 		ack, err := js.Publish(subject, []byte(subject), natsgo.Context(ctx))
 		require.NoError(t, err)
 		if subject == oldIssue {
 			oldSequence = ack.Sequence
 		}
 	}
-	for _, subject := range []string{foreignEngine, projectEngine, issueEngine} {
+	for _, subject := range []string{foreignEngine, otherRank, projectEngine, issueEngine, otherQueue, queueEngine} {
 		msg, err := events.NextMsgWithContext(ctx)
 		require.NoError(t, err)
 		require.Equal(t, subject, msg.Subject)
@@ -92,7 +96,7 @@ func TestTheDaemonConsumesEngineEvents(t *testing.T) {
 		filter  string
 		want    []string
 	}{
-		{"legion-go-INFRA-engine", "notifications.dispatch.engine.INFRA.>", []string{projectEngine, issueEngine}},
+		{"legion-go-INFRA-engine", "notifications.dispatch.engine.INFRA.>", []string{projectEngine, issueEngine, queueEngine}},
 		{"legion-go-INFRA-dispatch", "notifications.dispatch.issue.>", []string{oldIssue}},
 		{"legion-go-INFRA-wake", wake, []string{wake}},
 	} {
@@ -105,6 +109,17 @@ func TestTheDaemonConsumesEngineEvents(t *testing.T) {
 			require.Equal(t, subject, messages[0].Subject)
 			require.NoError(t, messages[0].AckSync(natsgo.Context(ctx)))
 		}
+	}
+	foreign, err := connect(otherSeed).JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	sub, err := foreign.PullSubscribe("notifications.dispatch.engine.OTHER.>", "legion-go-OTHER-engine", natsgo.BindStream(bus.Stream), natsgo.Context(ctx))
+	require.NoError(t, err)
+	for _, subject := range []string{foreignEngine, otherRank, otherQueue} {
+		messages, err := sub.Fetch(1, natsgo.Context(ctx))
+		require.NoError(t, err)
+		require.Len(t, messages, 1)
+		require.Equal(t, subject, messages[0].Subject)
+		require.NoError(t, messages[0].AckSync(natsgo.Context(ctx)))
 	}
 	stored, err := read.GetMsg(bus.Stream, oldSequence, natsgo.Context(ctx))
 	require.NoError(t, err)
