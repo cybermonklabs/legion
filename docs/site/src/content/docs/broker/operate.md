@@ -2008,6 +2008,7 @@ The broker refuses a pane session registration or a pane's trade for the pilot a
 If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
 
 The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation` and `thumbprint`.
+From that registration on, the broker holds the session name for the pilot account alone. It refuses every other identity's trade under the name, also that of an identity that held it before. Tokens already issued to that identity keep their expiry (`BROKER_ACCESS_TOKEN_SECONDS`), and the broker logs the take.
 The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
 The answer carries `binding_id`, `owner` and `binding_generation`.
 To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.

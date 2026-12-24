@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -38,7 +39,12 @@ func (p *Provider) RegisterActorBinding(ctx context.Context, registrar string, b
 	if err != nil || len(thumbprint) != 32 {
 		return oauthstore.ActorBinding{}, ErrActorBindingInvalid
 	}
-	return p.store.RegisterActorBinding(ctx, b)
+	stored, from, err := p.store.RegisterActorBinding(ctx, b, p.exchange.ActorPilot.Principal())
+	if from != "" {
+		slog.Warn("broker: the actor binding's registration took the pilot's session name from its holder",
+			"session", b.Session, "from", from, "to", p.exchange.ActorPilot.Principal(), "generation", b.Generation)
+	}
+	return stored, err
 }
 
 func (p *Provider) EndActorBinding(ctx context.Context, registrar string, b oauthstore.ActorBinding) error {

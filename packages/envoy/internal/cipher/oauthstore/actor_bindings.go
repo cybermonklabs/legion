@@ -30,25 +30,47 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 	return b, err
 }
 
-func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding) (ActorBinding, error) {
+// RegisterActorBinding also holds the binding's session name for holder with no expiry, taking it
+// from any other identity. It returns the identity whose live claim it took, if any; tokens issued
+// to that identity keep their own expiry.
+func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder string) (ActorBinding, string, error) {
+	ctx, err := s.BeginTX(ctx)
+	if err != nil {
+		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
+	}
+	defer s.Rollback(ctx)
 	// The live-session index serializes simultaneous registrations, including the first one.
 	db := s.db(ctx)
-	_, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint)
+	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint)
 		select $1, $2, $3, $4, $5, $6, $7 where not exists (
 			select 1 from oauth_actor_bindings where session = $2 and generation >= $4)
 		on conflict do nothing`, uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner, b.Thumbprint)
 	if err != nil {
-		return ActorBinding{}, fmt.Errorf("register actor binding: %w", err)
+		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
 	// Read the committed row even on a retry. A conflicting write never changes its key.
 	stored, err := s.ActorBindingForSession(ctx, b.Session)
 	if err != nil {
-		return ActorBinding{}, err
+		return ActorBinding{}, "", err
 	}
-	if stored.ActorUID == b.ActorUID && stored.Generation == b.Generation && stored.Registrar == b.Registrar && stored.Owner == b.Owner && stored.Thumbprint == b.Thumbprint {
-		return stored, nil
+	if stored.ActorUID != b.ActorUID || stored.Generation != b.Generation || stored.Registrar != b.Registrar || stored.Owner != b.Owner || stored.Thumbprint != b.Thumbprint {
+		return ActorBinding{}, "", ErrActorBindingUnavailable
 	}
-	return ActorBinding{}, ErrActorBindingUnavailable
+	var from string
+	err = db.QueryRow(ctx, `select principal from oauth_session_bindings
+		where session = $1 and principal <> $2 and expires_at > now() for update`, b.Session, holder).Scan(&from)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ActorBinding{}, "", fmt.Errorf("register actor binding: read the session name's holder: %w", err)
+	}
+	if _, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at)
+		values ($1, $2, `+heldByConfiguration+`)
+		on conflict (session) do update set principal = excluded.principal, expires_at = excluded.expires_at`, b.Session, holder); err != nil {
+		return ActorBinding{}, "", fmt.Errorf("register actor binding: hold the session name: %w", err)
+	}
+	if err := s.Commit(ctx); err != nil {
+		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
+	}
+	return stored, from, nil
 }
 
 // ActorBindingForSession locks the active generation when called in the mint transaction.

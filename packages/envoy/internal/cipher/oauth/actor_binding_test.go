@@ -4,9 +4,11 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -124,6 +126,54 @@ func TestPilotExchangeRequiresRegisteredKey(t *testing.T) {
 	accessTokenOf(t, status, body)
 	if body["credential_id"] != nil {
 		t.Fatal("pilot exchange issued a machine launcher credential")
+	}
+}
+
+// TestPilotRegistrationTakesTheSessionName gives another account a live claim on the pilot's name
+// before the registration, as the session's home before its move holds one. It then ages every
+// finite claim on the name, so a hold that ends with that claim lets another account in.
+func TestPilotRegistrationTakesTheSessionName(t *testing.T) {
+	t.Parallel()
+	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{
+		{Account: account, Project: project, Person: person},
+		{Account: otherAccount, Project: project, Person: person},
+	})
+	ctx := t.Context()
+	if _, err := f.store.BindSession(ctx, pilotSession, kubernetes.Principal(account), false, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	f.registers(t, account, "prior-pod", pilotSession)
+	f.registers(t, otherAccount, "other-pod", pilotSession)
+	pilotKey := newKey(t)
+	registerPilot(t, f, pilotKey, 1)
+	var holder string
+	var forever bool
+	if err := f.pool.QueryRow(ctx, `select principal, expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1`,
+		pilotSession).Scan(&holder, &forever); err != nil || holder != google.Principal(signInMachine) || !forever {
+		t.Errorf("after the pilot's registration its session name is held by %q with no expiry: %t (%v); want %s with no expiry",
+			holder, forever, err, google.Principal(signInMachine))
+	}
+	refused := func(trade string, form url.Values) {
+		t.Helper()
+		if status, body := f.exchange(t, form, newKey(t)); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+			t.Errorf("%s after the pilot's registration = %d %v; want 400 invalid_grant and no access token", trade, status, body)
+		}
+	}
+	other := exchangeForm(f.podTokenOf(t, otherAccount, "other-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession)
+	refused("the earlier holder's trade", exchangeForm(f.podTokenOf(t, account, "prior-pod"), oauthwire.SubjectTokenTypeKubernetes, pilotSession))
+	refused("another account's trade", other)
+	if _, err := f.pool.Exec(ctx, `update oauth_session_bindings set expires_at = now() - interval '1 second'
+		where session = $1 and expires_at <> 'infinity'::timestamptz`, pilotSession); err != nil {
+		t.Fatal(err)
+	}
+	refused("another account's trade once every finite claim on the name lapsed", other)
+	status, body := f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), pilotKey)
+	accessTokenOf(t, status, body)
+	if body["owner"] != pilotOwner || body["binding_generation"] != float64(1) {
+		t.Errorf("the pilot's bound exchange returned owner=%v and binding_generation=%v, want %s and 1", body["owner"], body["binding_generation"], pilotOwner)
+	}
+	if holder, err := f.store.SessionHolder(ctx, pilotSession); err != nil || holder != google.Principal(signInMachine) {
+		t.Errorf("after the pilot's bound exchange its session name is held by %q (%v), want %s", holder, err, google.Principal(signInMachine))
 	}
 }
 
