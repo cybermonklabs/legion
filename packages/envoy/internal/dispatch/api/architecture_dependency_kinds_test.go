@@ -392,6 +392,7 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 			"&dependency_kind=%zz",
 			"&dependency%5Fkind=build;runtime",
 			"&dependency_kind=build&other=a;b",
+			"&other=a;dependency_kind=build",
 		} {
 			target := referencesTarget(read.path, "from", "api", nil) + suffix
 			t.Run(target, func(t *testing.T) {

@@ -321,6 +321,11 @@ func TestParseDependsOnKinds(t *testing.T) {
 			edges: map[string][]Dependency{"x": {{ID: "a", Kind: Build}}, "a": nil},
 		},
 		{
+			name:  "a tag that a tab ends is read on a mapping written on one line",
+			files: map[string][]byte{"x.md": note("depends_on: {a: !x\tbuild}"), "a.md": note("title: A")},
+			edges: map[string][]Dependency{"x": {{ID: "a", Kind: Build}}, "a": nil},
+		},
+		{
 			name: "a flow mapping over two lines below a title holding U+2028 is refused",
 			files: map[string][]byte{
 				"x.md": note("title: \"A\u2028B\"\ndepends_on: {a: build,\n  g: runtime}"),
@@ -381,6 +386,8 @@ func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 		{"a tag of an edge holds a closer before the break", "depends_on: {a: !x] build,\n  g: runtime}"},
 		{"a tag of the mapping holds a closer before the break", "depends_on: !x] {a: build,\n  g: runtime}"},
 		{"a front matter that is one flow mapping breaks the depends_on mapping", "{\n  title: X,\n  depends_on: {a: build,\n    g: runtime}\n}"},
+		{"a title of many-byte letters and a bracket before a mapping that breaks", "{title: \"" + strings.Repeat("é", 30) + "[x]\", depends_on: {a: build,\n  g: runtime}}"},
+		{"the mapping starts on the next line below brackets on its key's line", "{title: X, paths: [internal/x], depends_on:\n  {a: build}}"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
