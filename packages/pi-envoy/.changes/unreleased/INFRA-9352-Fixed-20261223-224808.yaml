@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session the host switches to in the same Pi process no longer follows or registers the topics
+  the session it left followed, including those whose registration the listener accepted. A topic
+  the held role or a plugin's notice still needs stays with the role and ends with it. The session
+  switched to follows the topics its own records hold at once, so a session the host returns to
+  follows its own topics again and none that the other session followed.
+time: 2026-12-23T22:48:08Z
+custom:
+    Issue: INFRA-9352
