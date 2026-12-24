@@ -61,9 +61,10 @@ theorem waitAfterDepartureOfRegisteredWait (r : Runner Original) (input : InputT
   have absentBefore : (world (r.state accepted)).dispatch.personAnswers id = none := by
     cases earlier : (world (r.state accepted)).dispatch.personAnswers id with
     | none => rfl
-    | some unit =>
-      cases unit
-      exact (Option.noConfusion ((R9.configuredAnswerPersists r accepted id input.limits cfg earlier first (by omega)).symm.trans noAnswer))
+    | some value =>
+      cases value
+      have impossible := (R9.configuredAnswerPersists r accepted id input.limits cfg earlier first (by omega)).symm.trans noAnswer
+      cases impossible
   have different : (world (r.state accepted)).daemon.personWaits key.issue ≠ some id := by
     intro wasStored
     obtain ⟨priorPayload, persists⟩ :=
@@ -87,11 +88,15 @@ theorem waitAfterDepartureOfRegisteredWait (r : Runner Original) (input : InputT
     have answered : (world (r.state k)).dispatch.personAnswers prior = some () := by
       cases answer : (world (r.state k)).dispatch.personAnswers prior with
       | none => exact (earliest k (by omega) (by omega) ⟨prior, priorWait, answer⟩).elim
-      | some unit => cases unit; rfl
+      | some value => cases value; rfl
     refine ⟨answered, ?_⟩
     let missing (j : Nat) := (world (r.state j)).daemon.personWaits key.issue ≠ some prior
     obtain ⟨gone, lowerGone, upperGone, lost, firstLost⟩ :=
-      R9ARecovery.earliestAtMost missing k accepted ⟨accepted, hi, Nat.le_refl _, by rw [wasEmpty]; intro impossible; cases impossible⟩
+      R9ARecovery.earliestAtMost missing k accepted ⟨accepted, hi, Nat.le_refl _, by
+        change (world (r.state accepted)).daemon.personWaits key.issue ≠ some prior
+        rw [wasEmpty]
+        intro impossible
+        cases impossible⟩
     have strict : k < gone := by
       by_cases same : k = gone
       · subst gone; exact (lost (registeredValue priorWait)).elim
