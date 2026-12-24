@@ -242,9 +242,12 @@ The daemon is one pipeline, and each stage has one home:
   While one runs for an issue, no walk decides the issue and no controller request opens a round over its pod.
   A restart forgets that registration: the first walk after it reads the standing records from the store and registers their finish again, and until that walk a controller request is not held.
   Only an operation that a walk has just started decides a round, at most once and at its start: it checks the replacement's repository cache first, through the informer and then a bounded live check, and only then reads the claims and pause holds, and anything that would call for a later decision ends the operation for the next walk to decide.
+  The claims and holds can change while a check or a read waits, so whatever decides reads them after its last wait.
   A replacement record is written only after the same operation's decision line, from a workspace read that began after that line, and no read is carried from one operation to the next.
-  Under a cold cache, a round that can keep its pod reads its workspace in a probe that may keep the pod and never decides: when the cache turns ready before the read ends, the probe drops the read and asks for a walk.
-  An ask is written only for a claim whose stored state records the round; a claim that starts in the round's pod is only sent the round's open, and the next pass asks it.
+  Under a cold cache, a round that can keep its pod reads its workspace in a probe that may keep the pod and never decides, because a read that finds work origin lacks keeps the pod whether or not the cache is ready, and a wait for the cache would hold such a round past its bound.
+  The probe asks for a walk when the cache turns ready before its read ends or when a check at the read's end finds it ready; otherwise the next periodic walk probes again.
+  Its read takes connections of the store's pool apart from its operation, which reads the store while that read holds a connection.
+  An ask is written only for a claim whose stored state records the round; a claim that starts in the round's pod is only sent the round's open, by the ask pass or by a walk that holds the round, and the next pass asks it.
   A join and a round's end take one lock, and the end sets its mark and sends the end to every supervised claim of the issue under that lock, so a machine that takes a join's open first takes the end after it.
   A project release holds the scheduler apart from the sweep, so that no sweep step holds a round: each pass reads the release's mark under the walk's turn and does nothing while it holds, and a release that has set its mark takes that turn and waits for each registered operation to end before it records, reads or deletes anything, so no replacement record is written over a pod the release deleted.
 

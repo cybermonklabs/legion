@@ -42,11 +42,14 @@ body: |-
   informer and a live check bounded at 10 seconds, and only then reads the claims and writes its
   decision: a cache that is not ready holds the round with no decision line and tells the
   controller once past the bound, and the next walk checks again. A round that can keep its pod
-  reads its workspace in a probe while the cache is cold: the probe keeps the pod or logs the cache
-  wait when its read ends first, and when the cache turns ready first it drops the read and asks for
-  a walk at once, so the decision comes within two minutes of the cache clearing. A role started in
-  an open round's pod is sent the round's open by the next pass and asked by the pass after it;
-  a round's end reaches every claim of the issue under the lock that guards those opens.
+  reads its workspace in a probe while the cache is cold, and the probe tells the controller once
+  when it finds the bound passed under the hold: a read that ends first keeps the pod, or has the
+  probe check the cache again and ask for a walk if it is ready; when the cache turns ready first
+  the probe drops the read and asks for a walk at once, so the decision comes within two minutes of
+  the cache clearing. A keep whose record the store refuses leaves the round open. A role started
+  in an open round's pod is sent the round's open by the next pass, a walk that holds the round
+  included, and asked by the pass after it; a round's end reaches every claim of the issue under
+  the lock that guards those opens.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep, and a probe, log their duration too.

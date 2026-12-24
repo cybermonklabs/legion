@@ -41,7 +41,8 @@ In the base and partial controls it would also refuse the head's worker image, w
 The probe is not on the pod-update path, and the roles run the Bun stub agent, so no Oh My Pi runs in any pod.
 Boot still builds the actual Sandbox runtime and binds its launch-round, replacement-record, memory and volume hooks.
 The probe stand-in refuses the boot unless it is handed that concrete runtime, and the wrapper is applied to that runtime after the stand-in.
-The wrapper delegates the optional pod, workspace and act-reading interfaces.
+The wrapper delegates the optional pod, workspace and act-reading interfaces, and the repository-cache gate and sweep, so every case runs the cache checks of round opening and replacement and the sweep's cache reconciliation against the fixture's real repository cache.
+The cache delegation is in `pod_update_scheduling_cache_gate_test.go`, which the script, like the broker fixture, lays over neither the base nor the standing tree, whose daemons have no cache gate.
 Only the no-process-hold variant deliberately omits `IssuePodReplacer`.
 
 The driver binds the daemon on `0.0.0.0`, because the shared start helper `startDaemonLoggingFor` reads `/healthz` on loopback.
@@ -247,11 +248,11 @@ They include no asynchronous replacement time.
 `startedAt` is the decision for a decided replacement, so the line covers its workspace read, and the probe's start for a probe.
 An operation that a gate or a cache hold stops before any read writes no line.
 `outcome` is `completed`, `refused`, `released`, `error`, `kept`, `unrecorded`, `cache-wait` or `cancelled`, and an `error` field carries the error where there is one.
-The outcome `error` covers a runtime call that failed and a store that refused to finish the replacement's record.
+The outcome `error` covers a runtime call that failed, a store that refused to finish the replacement's record, and a probe whose context ended.
 `released` is a call that the project release's hold refused: the record is forgotten, nothing was replaced, and the round stays open.
-`kept` is a replacement or a probe whose read of the workspace kept the pod, and `unrecorded` a replacement whose record the store refused; neither names an operation, so `operation` is empty.
-`cache-wait` is a decided replacement that found the replacement pod's repository cache not ready, or its repository unread, after its read and before it wrote a record, or a probe whose read ended without keeping the pod while the cache was still held: it names no operation, and a later walk decides the round again.
-`cancelled` is a probe that found the cache ready before its read ended: it dropped the read, which keeps nothing, and asked for a walk, which decides the round on a read of its own.
+`kept` is a replacement or a probe whose read of the workspace kept the pod and whose keep was recorded, and `unrecorded` a replacement whose record, or a keep whose record, the store refused, which leaves the round open; neither names an operation, so `operation` is empty.
+`cache-wait` is a decided replacement that found the replacement pod's repository cache not ready, or its repository unread, after its read and before it wrote a record, or a probe whose read ended without keeping the pod and whose check at that end still found the cache held: it names no operation, and the next periodic walk decides the round again.
+`cancelled` is a probe that found the cache ready before its read ended, or at its check when the read ended: it dropped the read, which keeps nothing, and asked for a walk, which decides the round on a read of its own.
 A cache found not ready by the runtime's last check inside the call is `refused`, with the operation of the record it forgets.
 A record that another act's finish took is `completed`: the pod was replaced, and that finish ended the round as its act.
 Emit once per actual operation, including a deliberately held call that expires, and once per keep, probe or refused record, separately from sweep timing.

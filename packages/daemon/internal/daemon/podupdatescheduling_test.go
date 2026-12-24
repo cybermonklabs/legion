@@ -119,6 +119,171 @@ func TestPodUpdateAskSettleDoesNotOpenOrReopenRounds(t *testing.T) {
 	}
 }
 
+func (r *podUpdateRig) askRowsOf(role claim.Role, round string) []record.OutboxRow {
+	r.t.Helper()
+	var of []record.OutboxRow
+	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
+		var ask record.UpdateAsk
+		if err := json.Unmarshal(row.Payload, &ask); err != nil {
+			r.t.Fatalf("decode update ask %d: %v", row.ID, err)
+		}
+		if ask.Role == role && ask.Round == round {
+			of = append(of, row)
+		}
+	}
+	return of
+}
+
+func (r *podUpdateRig) wantAskedOnce(role claim.Role, round string) {
+	r.t.Helper()
+	if n := r.deliveredTo(role); n != 1 {
+		r.t.Fatalf("the %s's topic was delivered %d asks, want one", role, n)
+	}
+	if c := r.claimOf(role); c.UpdateRound != round || c.UpdateTaskedAt == nil {
+		r.t.Fatalf("the %s records round %q, asked at %v, want round %s marked asked", role, c.UpdateRound, c.UpdateTaskedAt, round)
+	}
+}
+
+// TestPodUpdateARoleStartedInTheRoundsPodIsAskedWithinTwoMinutes starts the passes in their slowest
+// order, the role ready just after an ask pass, and wants the ask written 20 s inside the two
+// minutes, the passes' own time: a walk that holds the round joins the role, so the ask pass after
+// it asks at 60 s, where a walk that joins nobody leaves the join to that ask pass and the ask to 120 s.
+func TestPodUpdateARoleStartedInTheRoundsPodIsAskedWithinTwoMinutes(t *testing.T) {
+	t.Parallel()
+	implementer, tester, reviewer := claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer
+	for _, tc := range []struct {
+		name string
+		more []podUpdateRole
+		hold func(*podUpdateRig)
+	}{
+		{name: "while the issue's replacement runs", hold: func(r *podUpdateRig) {
+			r.signal(implementer, "a1b2c3d")
+			r.settleAll()
+			r.walkHeld(r.rt.HoldReplacePod, "the replacement call before its runtime turn")
+		}},
+		{name: "with no operation of the issue running"},
+		{name: "while the drift read fails", hold: func(r *podUpdateRig) {
+			r.rt.FailPodDrift(errors.New("the api server did not answer"))
+		}},
+		{name: "while the issue's claims run in two pods", more: []podUpdateRole{readyWorker(reviewer)}, hold: func(r *podUpdateRig) {
+			r.displacedInto(reviewer, podUpdateReplacementPod)
+			r.settleAll()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, append([]podUpdateRole{readyWorker(implementer), {role: tester, state: supervise.StateQueued}}, tc.more...)...)
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			rig.awaitAsked(implementer, podUpdateRound)
+			rig.settleAll()
+			if tc.hold != nil {
+				tc.hold(rig)
+			}
+			rig.clockAt(podUpdateBound.Add(-2 * time.Minute))
+			rig.startInPod(tester, podUpdatePod)
+			ready := rig.clock.Now()
+			walk := func() {
+				rig.s.walkAndStart(rig.ctx, rig.snapshot(), make(chan struct{}, 1), func(op func()) { op() }, true)
+				rig.settleAll()
+			}
+			askPass := func() {
+				rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+				rig.settleAll()
+			}
+			rig.clock.advance(orphanSweepInterval / 2)
+			walk()
+			if c := rig.claimOf(tester); c.UpdateRound != podUpdateRound {
+				t.Fatalf("the first walk after the tester's ready left it in round %q, want it joined to %s", c.UpdateRound, podUpdateRound)
+			}
+			for pass := 1; len(rig.askRowsOf(tester, podUpdateRound)) == 0 && rig.clock.Now().Before(ready.Add(2*time.Minute)); pass++ {
+				rig.clock.advance(orphanSweepInterval / 2)
+				if pass%2 == 0 {
+					walk()
+				} else {
+					askPass()
+				}
+			}
+			if n, asked := len(rig.askRowsOf(tester, podUpdateRound)), rig.clock.Now().Sub(ready); n != 1 || asked > 2*time.Minute-20*time.Second {
+				t.Fatalf("the passes from the tester's ready wrote %d asks of it by %s, want one within two minutes less 20 s for the passes' own time", n, asked)
+			}
+			for range 2 {
+				askPass()
+			}
+			rows := rig.askRowsOf(tester, podUpdateRound)
+			if len(rows) != 1 {
+				t.Fatalf("later passes left %d asks of the tester, want the one", len(rows))
+			}
+			rig.runAsk(rows[0])
+			rig.wantAskedOnce(tester, podUpdateRound)
+		})
+	}
+}
+
+func TestPodUpdateAJoinNeverReopensAnEndedRound(t *testing.T) {
+	t.Parallel()
+	implementer, tester := claim.RoleImplementer, claim.RoleTester
+	started := func(t *testing.T) *podUpdateRig {
+		rig := newPodUpdateRig(t, readyWorker(implementer), podUpdateRole{role: tester, state: supervise.StateQueued})
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitAsked(implementer, podUpdateRound)
+		rig.settleAll()
+		rig.startInPod(tester, podUpdatePod)
+		return rig
+	}
+	t.Run("an end between the ask pass's read and its join", func(t *testing.T) {
+		t.Parallel()
+		rig := started(t)
+		read := rig.s.noticeGroup(rig.snapshot())
+		rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+		rig.s.postRoundOpen(podUpdateIssue, joiningClaims(read, podUpdateRound), supervise.PodUpdateOpen{Round: podUpdateRound, Reasons: podUpdateDrift})
+		rig.awaitClaim(implementer, "the end to land", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		rig.settleAll()
+		if c := rig.claimOf(tester); c.UpdateRound != "" {
+			t.Fatalf("a join after the round's end put the tester in round %q", c.UpdateRound)
+		}
+	})
+	t.Run("an end after the join", func(t *testing.T) {
+		t.Parallel()
+		rig := started(t)
+		rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+		rig.awaitRound(tester, podUpdateRound)
+		rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+		rig.awaitClaim(tester, "the end to reach the claim that joined", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	})
+	t.Run("an end between a join's post and its machine taking the open", func(t *testing.T) {
+		t.Parallel()
+		rig := started(t)
+		release := rig.holdInDecision(tester)
+		rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+		rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+		release()
+		rig.settleAll()
+		if c := rig.claimOf(tester); c.UpdateRound != "" {
+			t.Fatalf("the tester took its join's open after the round's end and stayed in round %q", c.UpdateRound)
+		}
+	})
+	t.Run("an end after a walk that read no member while the join's open waited", func(t *testing.T) {
+		t.Parallel()
+		rig := started(t)
+		release := rig.holdInDecision(tester)
+		rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+		rig.s.supervisor.post(rig.tokens[implementer], supervise.PodUpdateEnded{Claim: rig.tokens[implementer], Round: podUpdateRound})
+		rig.awaitClaim(implementer, "the implementer to leave the round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		active := rig.s.beginPodOperations([]podOperation{{issue: podUpdateIssue, replace: &podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod}}}, nil)
+		if len(active) != 1 {
+			t.Fatalf("registered operations %+v, want the issue's one", active)
+		}
+		rig.s.walkPodUpdates(rig.ctx, rig.snapshot(), true)
+		release()
+		rig.awaitRound(tester, podUpdateRound)
+		rig.s.endPodOperation(podUpdateIssue, false)
+		rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
+		rig.awaitClaim(tester, "the end to reach the claim whose open landed after the walk", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	})
+}
+
 func TestPodUpdateDecisionLogFollowsFreshHoldsAndPrecedesWorkspaceRead(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RoleTester, supervise.SuspendedByOperator))

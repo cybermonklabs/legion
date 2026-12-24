@@ -205,6 +205,7 @@ Every second tick runs the full walk, once a minute, which opens one round per i
 The first walk comes one minute after supervision starts, preserving the existing opening pace and limits.
 Orphan reconciliation, stale-plugin refreshes and another issue's replacement cannot hold this scheduling loop.
 The tick between two walks runs a pass that only settles asks for fresh, round-bearing live claims: it opens no round, writes an ask only for a claim whose stored state records the round, and sends a round's open (`PodUpdateOpen`) only to a claim that started or resumed in the round's pod and does not record the round yet.
+A walk that holds an open round, over unread drift, two pods, a running turn, a cache hold or a replacement it starts, settles the same joins and asks before it moves on, from the claims and pause holds it read.
 That open and the round's end take one lock: the end sets the round's ended mark and sends its end to every supervised claim of the issue while it holds the lock, so no open is sent for an ended round, and a machine that takes an open first takes the end after it.
 This gives an asynchronous round post time to settle without making a late-ready claim wait for two full minute ticks.
 The round is recorded on every claim of the issue that has a session and has not retired, since its agent has run and may hold unpushed work, and on a claim whose launch waits on the round's pod, with a session or with none (`postedClaims`).
@@ -263,10 +264,12 @@ A confirmed gone pod ends its round without a replacement call.
 After the last fixed hold clears past the bound, the decision is due within two minutes without a new grace period; a pause instead retains its moving effective bound.
 A replacement that uses a repository cache also waits, even past the bound, if that cache is not ready.
 The cache check is the replacement operation's first step, before it reads the claims and before any decision: the informer, then a live check bounded at a sixth of the sweep interval (10 seconds).
-A wait, an unread repository, a refusal or a live check past its bound holds the round, logs that it waits for the cache, tells the controller once past the bound, and writes no decision; the next walk checks again.
+A wait, a refusal or a live check past its bound holds the round, logs that it waits for the cache, tells the controller once past the bound, and writes no decision; an unread repository holds the round the same way and logs that it is unread, with no notice; the next walk checks again.
 A round that can keep its pod (drift that does not break it, or a round that reads every head) is not held from its read, since a cold cache does not hold a round whose read keeps the pod: the operation probes instead.
-The probe tells the controller once past the bound, reads the workspace, and checks the cache every quarter of the sweep interval (15 seconds).
-A read that ends first keeps the pod, or logs the cache wait; a cache that turns ready first cancels the read, drops it without waiting for it to return, and asks for a walk at once, which decides the round on a read of its own.
+The probe reads the workspace and checks the cache every quarter of the sweep interval (15 seconds), and while the cache holds it tells the controller once, when it finds the bound passed.
+A read that ends first and keeps the pod ends the round; any other read that ends first has the probe check the cache once more, and the probe then asks for a walk at once if the cache is ready, or else logs the cache wait and leaves the round to the next periodic walk.
+A cache that turns ready first cancels the read, drops it without waiting for it to return, and asks for a walk at once, which decides the round on a read of its own.
+A keep whose record cannot be written leaves the round open, and the next walk reads the workspace again.
 The probe writes no decision and no replacement record.
 After the cache clears past the bound the decision comes within two minutes, while each scheduler pass ends inside its half-minute tick: at the next walk (60 seconds), plus a controller request's hold of the walk's turn (30 seconds) and the live check (10 seconds), or after a probe's next check (15 + 10 seconds) and the walk it asks for, with the same hold and live check.
 Answers, ended turns and ended background work can make the replacement due before the bound, but none of them makes a cache ready.

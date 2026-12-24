@@ -76,13 +76,7 @@ func (s *supervision) passClaims(ctx context.Context) ([]supervise.Claim, bool) 
 
 func (s *supervision) walkAndStart(ctx context.Context, claims []supervise.Claim, rewalk chan<- struct{}, start func(func()), periodic bool) (walkSeconds, dispatchSeconds float64) {
 	step := time.Now()
-	landed := func() {
-		select {
-		case rewalk <- struct{}{}:
-		default:
-		}
-	}
-	operations := s.walkPodUpdates(runtime.WithStoredReads(ctx, landed), claims, periodic)
+	operations := s.walkPodUpdates(runtime.WithStoredReads(ctx, func() { askForWalk(rewalk) }), claims, periodic)
 	walkSeconds = time.Since(step).Seconds()
 	step = time.Now()
 	for _, op := range operations {
@@ -182,11 +176,16 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 		}
 		return
 	}
-	if !clock.pastBound(group, round) {
-		s.askRound(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
-		s.postRoundOpen(issue, joiningClaims(group, round),
-			supervise.PodUpdateOpen{Round: round, Reasons: s.roundTerms(group, round), Repository: roundRepository(group, round)})
+	s.askOpenRound(ctx, issue, group, round, clock)
+}
+
+func (s *supervision) askOpenRound(ctx context.Context, issue string, group []supervise.Claim, round string, clock roundClock) {
+	if s.roundOver(issue, group, round) || clock.pastBound(group, round) {
+		return
 	}
+	s.postRoundOpen(issue, joiningClaims(group, round),
+		supervise.PodUpdateOpen{Round: round, Reasons: s.roundTerms(group, round), Repository: roundRepository(group, round)})
+	s.askRound(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
 }
 
 func joiningClaims(group []supervise.Claim, round string) []supervise.Claim {
@@ -206,7 +205,7 @@ func askForWalk(rewalk chan<- struct{}) {
 	}
 }
 
-func (s *supervision) makePodReplacement(ctx context.Context, replace podReplacement) bool {
+func (s *supervision) makePodReplacement(ctx context.Context, replace podReplacement) (rewalk bool) {
 	hold := s.replacementCache(ctx, replace)
 	if replace.by == viaIssue {
 		return s.replaceIssuePodForRound(ctx, replace, hold)
@@ -295,7 +294,7 @@ func (s *supervision) podOperationCount() int {
 	return len(s.podUpdateActive)
 }
 
-func (s *supervision) logPodReplacementDecision(ctx context.Context, replace podReplacement, group []supervise.Claim, clock roundClock) {
+func (s *supervision) logPodReplacementDecision(ctx context.Context, replace podReplacement, group []supervise.Claim, clock roundClock, decided time.Time) {
 	queued, err := s.supervisor.store.QueuedUpdateAsks(ctx, replace.issue, replace.round)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -334,7 +333,7 @@ func (s *supervision) logPodReplacementDecision(ctx context.Context, replace pod
 	}
 	s.log.Info("supervise: pod update replacement decided",
 		"issue", replace.issue, "round", replace.round, "pod", replace.pod,
-		"decidedAt", s.plan.clock.Now().UTC(), "roundOpenedAt", opening,
+		"decidedAt", decided, "roundOpenedAt", opening,
 		"effectiveBound", bound, "atTheBound", clock.pastBound(group, replace.round),
 		"unanswered", unanswered, "deliveryStateError", err)
 }
