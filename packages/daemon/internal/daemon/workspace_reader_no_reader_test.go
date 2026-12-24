@@ -608,3 +608,19 @@ func TestKeptWorkComesBeforeAShimRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestANoReaderArchitectAsksTheControllerToResumeARole(t *testing.T) {
+	t.Parallel()
+	const issue, pod = "LEGION-1", "pod-uid-1"
+	for _, shows := range []noReaderCase{noReaderKeptWork, noReaderUnasked, noReaderStopCoveredWork} {
+		architect := noReaderArchitectSteps(issue, pod, shows)
+		if !strings.Contains(architect, "send the project's controller a message to resume one") ||
+			!strings.Contains(architect, "Name issue "+issue+" and pod "+pod+" in the message.") ||
+			strings.Contains(architect, "Dispatch ask") || strings.Contains(architect, "escalate") {
+			t.Errorf("case %d: the architect's steps do not ask the controller to resume a role:\n%s", shows, architect)
+		}
+		if controller := noReaderControllerSteps(issue, pod, shows); !strings.Contains(controller, "resume_agent") {
+			t.Errorf("case %d: the controller's steps do not resume a role with resume_agent:\n%s", shows, controller)
+		}
+	}
+}

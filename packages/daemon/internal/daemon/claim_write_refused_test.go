@@ -220,6 +220,12 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if addressed := strings.Contains(notice.Reason, "Architect:"); addressed != (tc.architect != "") {
 				t.Errorf("the notice's reason addresses an architect: %t, want %t, as an architect is told:\n%s", addressed, tc.architect != "", notice.Reason)
 			}
+			if tc.architect != "" {
+				if !strings.Contains(notice.Reason, "send the project's controller a message with the claim and this notice") ||
+					strings.Contains(notice.Reason, "Dispatch ask") || strings.Contains(notice.Reason, "escalate") {
+					t.Errorf("the notice's reason sends the architect elsewhere than a message to the controller:\n%s", notice.Reason)
+				}
+			}
 
 			next := refusal
 			next.Claim.Generation = 4
