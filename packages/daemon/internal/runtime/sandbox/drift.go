@@ -51,6 +51,7 @@ type sandboxShape struct {
 type sandboxMetadataShape struct {
 	WorkloadPool     string          `json:"workload_pool"`
 	IdentityProvider string          `json:"identity_provider"`
+	ServiceAccount   string          `json:"service_account,omitempty"`
 	LauncherEnv      []corev1.EnvVar `json:"launcher_env,omitempty"`
 }
 
@@ -61,9 +62,10 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM, virtual bool) string {
 			RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
 			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM, virtual),
 		}
-		if endpoint := microVM.Metadata; endpoint != nil {
+		if endpoint := metadataEndpointForPod(r, kind, microVM); endpoint != nil {
 			where.Metadata = &sandboxMetadataShape{
 				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
+				ServiceAccount: endpoint.ServiceAccount,
 				LauncherEnv: r.appendLauncherMetadataEnv(nil),
 			}
 		}

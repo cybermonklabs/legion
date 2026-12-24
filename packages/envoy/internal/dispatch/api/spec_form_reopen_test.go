@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -44,7 +43,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				t.Parallel()
 				documentClock := clocktest.New(time.Now())
 				tree := clonedSpecFormTree(t, specFormTreeTemplate, testServerOptions{specRoots: "ACME-1", documentSocket: true, documentClock: documentClock}, nil)
-				documents := tree.deps.Docs.(*docs.Service)
+				documents := documentServiceIn(t, tree.deps.Docs)
 				issue := createFormIssue(t, tree.handler, tree.root, name, fault.document(fault.clean))
 				request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
 				peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
@@ -101,7 +100,7 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				t.Parallel()
 				unsettled := owed == "an edit not yet settled"
 				tree := clonedSpecFormTree(t, specFormTreeTemplate, testServerOptions{specRoots: "ACME-1", documentSocket: true, documentClock: clocktest.New(time.Now())}, nil)
-				documents := tree.deps.Docs.(*docs.Service)
+				documents := documentServiceIn(t, tree.deps.Docs)
 				body := fault.document(fault.clean)
 				if !unsettled {
 					body += withdrawnDecision

@@ -16,6 +16,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_MERGE_BOT_MODES":              TestMergeBotModesSetting,
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":        TestMergeBotGroupSizesSetting,
 	"DISPATCH_MERGE_BOT_STACKS":             TestMergeBotStacksSetting,
+	"DISPATCH_MERGE_WINDOW_CI_GATE":         TestMergeWindowCIGateSetting,
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  TestMergeWindowApprovalCheckSetting,
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": TestMergeWindowApprovalCheckSetting,
 	"DISPATCH_CLOSE_PULL_REQUESTS":          TestTheCloseSettingIsOffUnlessOn,

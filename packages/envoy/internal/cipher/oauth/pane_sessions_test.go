@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 )
 
-// TestAPaneRegistrarWhoseEntryNamesNoPersonIsRefused: BROKER_PANE_REGISTRARS lists two machines.
-// The one whose exchange entry names no person, personlessAccount, is refused
-// oauth.ErrMachineRefused naming it, since a pane's token acts for its entry's person, and its
-// pane could never trade. The twin: daemonAccount, whose entry names a person, registers the key.
 func TestAPaneRegistrarWhoseEntryNamesNoPersonIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(c *oauth.Config) {

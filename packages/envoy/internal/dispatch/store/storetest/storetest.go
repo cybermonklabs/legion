@@ -54,9 +54,14 @@
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
-// outlives the run. It sets one setting of each database it makes, which goes with the database:
-// JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
-// autovacuum off for two tables, embeddings and search_items, which each clone copies
+// outlives the run. It sets two settings of each database it makes, a template included, which go
+// with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
+// role starts each session there at store.RoleStatementTimeout
+// (testdb.WithRoleStatementTimeout), the default that migration
+// 20261224031500_role_statement_timeout gives the server's role in production's database, which a
+// copy of a database does not keep. So each test runs under production's statement bound, and a
+// statement path that outlasts it fails the test as it would fail its caller. Open's template also
+// turns autovacuum off for two tables, embeddings and search_items, which each clone copies
 // (embeddingsStatistics, searchItemsStatistics).
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
@@ -208,15 +213,15 @@ func templateBounds(end time.Time, bounded bool) (lockTimeout, statementTimeout 
 	return testdb.LockTimeoutUntil(end, bounded), testdb.LockTimeoutUntil(end.Add(testwait.CleanupShare), bounded)
 }
 
-// migrateWith migrates the database databaseURL names with this tree's runner over set, a
-// directory laid out as the embedded one (store.Store.MigrateSet), on production's lock
-// discipline, and then runs each of templateSteps on it, in order (runTemplateSteps): a build of
-// OpenAtSendRequestKeyColumn's template and of the question revision templates, over the sets of
-// their database histories. It closes its pool before it returns, so the database is left with no
-// connection.
 func migrateWith(databaseURL string, set fs.FS) error {
+	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.MigrateSet(ctx, set)
+	})
+}
+
+func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.MigrateSet(ctx, set); err != nil {
+		if err := migrate(ctx, database); err != nil {
 			return err
 		}
 		return runTemplateSteps(ctx, database)
@@ -683,13 +688,13 @@ func newTestDatabase(t testing.TB, template string) string {
 // testDatabasePrefix begins the name of each database this package makes for one test.
 const testDatabasePrefix = "dispatch_test_"
 
-// createTestDatabase makes name, t's database, a copy of template, dropped after t ends, with JIT
-// off, on one admin connection (createDatabase), and answers the template it copied: where
-// template is gone and again is not nil, what again answers (createFrom). timing records its admin
-// statements for the clone summary (clones). Where again answers a template, only timing's
-// interval starts over, at the next admin Acquire, so the rebuild again may have made of Open's
-// template stays out of the summary, as every template's making does; the wait and the failed
-// create before it still count.
+// createTestDatabase makes name, t's database, a copy of template, dropped after t ends, with
+// production's settings, on one admin connection (createDatabase), and answers the template it
+// copied: where template is gone and again is not nil, what again answers (createFrom). timing
+// records its admin statements for the clone summary (clones). Where again answers a template, only
+// timing's interval starts over, at the next admin Acquire, so the rebuild again may have made of
+// Open's template stays out of the summary, as every template's making does; the wait and the
+// failed create before it still count.
 func createTestDatabase(t testing.TB, name, template string, again func() (string, error), timing *cloneTiming) string {
 	t.Helper()
 	if again != nil {
@@ -702,9 +707,9 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 			return resolved, err
 		}
 	}
-	var jitErr error
+	var settingsErr error
 	template, createErr := createFrom(template, again, func(from string) (err error) {
-		err, jitErr = createDatabase(t, name, from, timing)
+		err, settingsErr = createDatabase(t, name, from, timing)
 		return err
 	})
 	if createErr != nil {
@@ -713,11 +718,8 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 		}
 		t.Fatalf("clone isolated database from template %s: %v", template, createErr)
 	}
-	if jitErr != nil {
-		if template == emptyTemplate {
-			t.Fatalf("turn JIT off on %s: %v", name, jitErr)
-		}
-		t.Fatalf("turn JIT off on the clone %s: %v", name, jitErr)
+	if settingsErr != nil {
+		t.Fatal(settingsErr)
 	}
 	return template
 }
@@ -1209,6 +1211,10 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
 			return
 		}
+		if err := adminExecUntil(end, bounded, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+			entry.err = fmt.Errorf("give the role its statement_timeout on the template database: %w", err)
+			return
+		}
 		connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
 		if err != nil {
 			entry.err = err
@@ -1237,12 +1243,13 @@ func cloneStatement(name, template string) string {
 	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
 }
 
-// createDatabase creates name from template and disables JIT with separate statements outside a
+// createDatabase creates name from template, then turns JIT off and gives the login's role
+// store.RoleStatementTimeout there (production's settings), each with a separate statement outside a
 // transaction. It waits for one admin connection using t's connect end, as in adminExecUntil.
-// It registers the drop after creation succeeds, even if the JIT statement later fails.
+// It registers the drop after creation succeeds, even if a settings statement later fails.
 // It returns the connection before reporting errors. An acquisition failure is a create error.
-// It records the wait and the run of both statements in timing, for the clone summary.
-func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, jitErr error) {
+// It records the wait and the run of its statements in timing, for the clone summary.
+func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, settingsErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded, timing)
 	if err != nil {
@@ -1260,8 +1267,13 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 		return err, nil
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	_, err = connection.Exec(ctx, testdb.WithoutJIT(name))
-	return nil, err
+	if _, err := connection.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		return nil, fmt.Errorf("turn JIT off on %s: %w", name, err)
+	}
+	if _, err := connection.Exec(ctx, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+		return nil, fmt.Errorf("give the role its statement_timeout on %s: %w", name, err)
+	}
+	return nil, nil
 }
 
 // adminExecUntil runs one of makeTemplate's statements on the admin pool. Its
