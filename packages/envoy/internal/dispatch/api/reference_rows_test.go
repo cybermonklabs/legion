@@ -530,34 +530,20 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 // block, written one after the other, a comment of another issue that cites the issue after each,
 // and a child issue after every third. The whole read lists them newest first, so the 16 are the
 // last 16 documents written, whose excerpts' trees hold the call as a footnote_reference, and the
-// first 4 written keep the tree of their stored text alone, which reads the call as text. A page
-// read while a version of the newest document that drops its note's definition is written, once
-// the route has read its reader's viewer and before it reads a row, answers that document's row
-// byte for byte as the page before that version does, the call drawn as a footnote, since the
-// version its rows are read at defines the note; the page read after that version draws the call
-// as text, the control that the version changes the row.
+// first 4 written keep the tree of their stored text alone, which reads the call as text.
 func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *testing.T) {
 	t.Parallel()
-	var armed atomic.Bool
-	var act func()
-	hooks := &referenceReadHooks{afterViewer: func() {
-		if armed.CompareAndSwap(true, false) {
-			act()
-		}
-	}}
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, referenceReadHooks: hooks})
+	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "ACME")
 	issue := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"}, "alice").Key
 	reference := "dispatch://" + issue
 	other := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
 	const documents = 20
 	var refs []string
-	var newest model.Artifact
 	for index := range documents {
 		name := fmt.Sprintf("Footnoted %d", index)
 		markdown := fmt.Sprintf("# %s\n\nThe plan of %s rests on a note.[^n%d]\n\n[^n%d]: The note of document %d.\n", name, reference, index, index, index)
-		newest = createProjectDocument(t, handler, "ACME", name, markdown)
-		refs = append(refs, "dispatch://ACME/artifact/"+newest.Slug)
+		refs = append(refs, "dispatch://ACME/artifact/"+createProjectDocument(t, handler, "ACME", name, markdown).Slug)
 		createReferenceAPIComment(t, handler, other, fmt.Sprintf("Comment %d waits on %s.", index, reference))
 		if index%3 == 2 {
 			createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue}, "alice")
@@ -589,55 +575,6 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 			})
 		}
 	}
-
-	t.Run("a version written between the page's rows and its footnotes", func(t *testing.T) {
-		document := refs[documents-1]
-		query := referenceRowsQuery(reference, "header")
-		query.Set("limit", "200")
-		target := "/api/v2/reference-rows?" + query.Encode()
-		rowOf := func(when string) referenceRowsEdge {
-			t.Helper()
-			response := reader.get(t, target)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s %s: status=%d body=%s", target, when, response.Code, response.Body.String())
-			}
-			rows := decodeReferenceRowsEdges(t, decodeBody[referenceRowsPage](t, response).Items)
-			at := slices.IndexFunc(rows, func(edge referenceRowsEdge) bool { return edge.Node.Document == document })
-			if at < 0 || rows[at].Excerpt == nil {
-				t.Fatalf("GET %s %s holds no row of %s with an excerpt: %s", target, when, document, response.Body.String())
-			}
-			return rows[at]
-		}
-		noted := func(edge referenceRowsEdge) bool {
-			return bytes.Contains(edge.Excerpt.TextTree, []byte(`"footnote_reference"`))
-		}
-		before := rowOf("before the version that drops the note's definition")
-		if !noted(before) {
-			t.Fatalf("control: the row of %s draws its call as text before the version that drops the note's definition: %s", document, before.raw)
-		}
-		act = func() {
-			dropped := fmt.Sprintf("# Footnoted %d\n\nThe plan of %s rests on a note.[^n%d]\n", documents-1, reference, documents-1)
-			if _, err := replaceDocumentText(database, deps.Docs, newest.ID, dropped, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-				t.Fatalf("drop the note's definition from %s: %v", document, err)
-			}
-			if named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+newest.ID+"/versions",
-				map[string]string{"summary": "The note dropped"}, "alice"); named.Code != http.StatusCreated {
-				t.Fatalf("store the version that drops the note's definition: status=%d body=%s", named.Code, named.Body.String())
-			}
-		}
-		armed.Store(true)
-		during := rowOf("as a version that drops the note's definition is written once the route has read its viewer")
-		if armed.Load() {
-			t.Fatalf("GET %s ran nothing once it had read its viewer, so no version was written", target)
-		}
-		if after := rowOf("after the version that drops the note's definition"); noted(after) {
-			t.Fatalf("control: the row of %s draws its call as a footnote after the version that drops the note's definition: %s", document, after.raw)
-		}
-		if !bytes.Equal(during.raw, before.raw) {
-			t.Errorf("the row of %s read as a version that drops its note's definition is written is\n  %s\nthe row before that version, the version its rows are read at, is\n  %s",
-				document, during.raw, before.raw)
-		}
-	})
 }
 
 // A person, a session and a role that each mention the issue in their own text are rows of the
