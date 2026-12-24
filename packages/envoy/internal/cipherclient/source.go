@@ -11,32 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// Source is one platform identity this process can prove, read fresh each time it is asked: the
-// subject token of the broker's RFC 8693 exchange, and the type the exchange reads it under. The
-// grant issues no refresh token, so every renewal asks its Source again — a projected token the
-// kubelet rewrote in place, a metadata token minted anew, a pool token traded again, a GitHub
-// Actions run's token asked of GitHub again — and a Source that caches must cache for less than
-// the token it answers lives.
-//
-// Each implementation is one identity this process can prove. Each is a Source so one client
-// serves them all and a caller names which it has in one line.
 type Source interface {
 	Token(ctx context.Context) (token string, tokenType string, err error)
 	Describe() string
 }
 
-// ProjectedToken is the identity of a pod: the projected Kubernetes service-account token its
-// runtime mounts, minted for the broker's exchange audience. The kubelet rewrites that file in
-// place well before the token expires, so it is read at call time and never once at start.
-//
-// Refusals name the setting, never the file path, where someone could paste the token itself.
 type ProjectedToken struct {
 	Path    string
 	Setting string
 }
 
-// NewProjectedToken is the identity of a pod holding its projected service-account token at path,
-// the file MachineTokenFileVar names.
 func NewProjectedToken(path string) *ProjectedToken { return &ProjectedToken{Path: path} }
 
 func (p *ProjectedToken) Token(context.Context) (string, string, error) {
@@ -59,16 +43,11 @@ func (p *ProjectedToken) Describe() string {
 	return "the projected service-account token " + setting + " names"
 }
 
-// MetadataIdentity is the identity of a machine on Google Cloud: the Google identity token its
-// Compute Engine metadata server mints for Audience, asked for with format=full and fetched
-// through no proxy (internal/googleidentity, the one reader of that server in this repository).
 type MetadataIdentity struct {
 	Audience   string
 	FromBroker bool
 }
 
-// NewMetadataIdentity is the identity of a machine whose metadata server mints its token for
-// audience.
 func NewMetadataIdentity(audience string) *MetadataIdentity {
 	return &MetadataIdentity{Audience: audience}
 }
@@ -81,12 +60,6 @@ func (m *MetadataIdentity) Token(ctx context.Context) (string, string, error) {
 	return token, oauthwire.SubjectTokenTypeGoogle, nil
 }
 
-// Describe names the audience: the broker's (FromBroker) as such, or by MachineAudienceVar where
-// that setting chose it (audienceText); as written where it is a plain http(s) URL
-// (internal/redact's allow-list), since the audience is a value a person can paste a credential
-// into, and this text is in every trade's log line and error. It names the metadata server by
-// googleidentity.MetadataHostVar only while that variable is set: a Compute Engine VM's server is
-// at its own address.
 func (m *MetadataIdentity) Describe() string {
 	audience := audienceText(m.Audience)
 	if m.FromBroker {

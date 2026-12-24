@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A lasting key reserves the role's first name. The next key gets a numbered claim,
-// whose real slot must pass the runtime's collision checks before the version writes anything.
 func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -83,7 +81,6 @@ func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T)
 	}
 }
 
-// The owner's acceptance step runs on the tree architect, not a slot named acceptance.
 func TestAssignedSlotChecksExcludeTheOwner(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -103,8 +100,6 @@ func TestAssignedSlotChecksExcludeTheOwner(t *testing.T) {
 	}
 }
 
-// A kept legacy step can start on its role's claim even though its stored agent name is empty.
-// Its effective slot must be checked before a later version writes anything.
 func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 	t.Parallel()
 	for _, collides := range []bool{true, false} {
@@ -157,8 +152,6 @@ func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 	}
 }
 
-// A real transition names the prober's own claim even though both steps retain key a's stored
-// name. The production inventory must include that claim before the outbox attempts its start.
 func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -189,8 +182,6 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	}
 }
 
-// Defaulting builtin roles must not erase the caller's models or runtime slot restrictions.
-// Each case gives a real plan to a newly constructed engine rather than inspecting config fields.
 func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 	t.Parallel()
 	besideReviewer := plan.Deployment{GHDirBesideFiles: true}

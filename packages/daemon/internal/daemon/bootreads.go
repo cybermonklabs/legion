@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
-	"slices"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
@@ -36,13 +34,12 @@ type bootReads struct {
 	planGuidance           []byte
 	variantInstructions    []variantInstructions
 	hookPrompts            map[string]string
-	rolePrompts            []rolePrompt
 	tmux                   tmuxReads
 	sandbox                sandboxReads
 	warnings               []string
 }
 
-const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
 type variantInstructions struct {
 	experiment string
@@ -50,14 +47,7 @@ type variantInstructions struct {
 	contents   []byte
 }
 
-type rolePrompt struct {
-	name   claim.Role
-	source string
-	words  []byte
-	read   func() ([]byte, error)
-}
-
-func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
+func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, paneLegion string, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
 	lookup := environLookup(environ)
@@ -131,17 +121,6 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 		r.hookPrompts[hook.Name] = words
 	}
-	for _, role := range slices.Sorted(maps.Keys(cfg.RolePromptFiles)) {
-		file := cfg.RolePromptFiles[role]
-		words, err := file.Read(role)
-		if err != nil {
-			return bootReads{}, err
-		}
-		r.rolePrompts = append(r.rolePrompts, rolePrompt{
-			name: role, source: file.PathShown(role), words: words,
-			read: func() ([]byte, error) { return file.Read(role) },
-		})
-	}
 	for _, experiment := range cfg.ExperimentsDeclared() {
 		for _, variant := range experiment.Variants {
 			if variant.InstructionsPath == "" {
@@ -170,7 +149,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
-		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, log)
+		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, paneLegion, log)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
 		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
@@ -229,7 +208,7 @@ type tmuxReads struct {
 	unproven *launchProbe
 }
 
-func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (tmuxReads, error) {
+func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, paneLegion string, log *slog.Logger) (tmuxReads, error) {
 	r := tmuxReads{environ: environ}
 	var err error
 	lookup := environLookup(environ)
@@ -264,7 +243,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	for _, key := range cfg.ProviderKeys {
 		providerKeys = append(providerKeys, key.Env)
 	}
-	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
+	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != "", cfg.DispatchTokenBroker); err != nil {
 		return tmuxReads{}, err
 	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {
@@ -284,7 +263,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 	}
 	if paneUser != "" {
-		read, err := host.deployment(cfg, environ, lookup, account, sudo)
+		read, err := host.deployment(cfg, environ, lookup, account, sudo, paneLegion)
 		if err != nil {
 			return tmuxReads{}, err
 		}
@@ -337,42 +316,17 @@ func checkRoleConfigFiles(cfg config.Config) error {
 	return nil
 }
 
-// CheckedNATS is whom the daemon's NATS credentials authenticate as, as CheckStart read them: the
-// pane seed's user and the daemon seed's user by public key, and the account the daemon's service
-// token names (nats_daemon_service_token_file, else NATS_DAEMON_SERVICE_TOKEN_FILE), each "" when
-// the daemon has no such credential; never a seed or a token. The service token is refused beside
-// a daemon seed, so DaemonUser and DaemonServiceAccount are never both set.
 type CheckedNATS struct {
 	PaneUser, DaemonUser, DaemonServiceAccount string
 }
 
-// CheckStart is `legion config check`'s reading of what boot reads before it writes
-// anything (readBoot), over the daemon's environment (environ, the `os.Environ()` form of the
-// process the check runs in, which is the daemon's own; and the process's for the OMP
-// invocation), then of postgres_dsn as the store reads it before it opens a connection
-// (pg.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
-// such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
-// credential, and the warnings boot logs of what the operator configured that the daemon takes
-// and warns of (checkOperatorConfig) and of a boot probe of the pane user that ended or was
-// stopped before it answered or finished, or could not read its self-test helper's /proc entry,
-// which refuses nothing at boot either (probedPaneUser):
-// the check reads the probe by the boot's rule, refusing where this host's /proc hides the pane
-// user's processes from the daemon, which the probe's run judges from the daemon's own mount
-// before any helper runs (paneUserProbe.run), where sudo refused the rule or where the probe
-// answered a fault. The store refuses a postgres_dsn pgx cannot parse, such as a
-// malformed URL, a bad pool_* key or an sslrootcert, sslcert or sslkey file it cannot read, and
-// one whose default_query_exec_mode the store's text rule cannot run in. pgx fills what the DSN
-// leaves unset from the process's own PG* environment variables, whatever environ holds, as it
-// does at boot. Each such refusal is pgdsn.ConnectError, as store.Open wraps it: a DSN pgx cannot
-// parse is named by its setting alone, with none of pgx's text, since that text quotes the DSN (a
-// keyword DSN's password among it, which pgx masks only when written `password=<value>`); any
-// other refusal names the DSN's address and the driver's detail, never the DSN's password.
-func CheckStart(cfg config.Config, environ []string) (CheckedNATS, []string, error) {
-	return checkStartWith(cfg, environ, os.Getenv, thisHost())
+// Where a separate tmux pane user is configured, paneLegion is the legion its sudo rule permits.
+func CheckStart(cfg config.Config, environ []string, paneLegion string) (CheckedNATS, []string, error) {
+	return checkStartWith(cfg, environ, os.Getenv, thisHost(), paneLegion)
 }
 
-func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost) (CheckedNATS, []string, error) {
-	r, err := readBoot(cfg, environ, getenv, true, host, slog.New(slog.DiscardHandler))
+func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost, paneLegion string) (CheckedNATS, []string, error) {
+	r, err := readBoot(cfg, environ, getenv, true, host, paneLegion, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}

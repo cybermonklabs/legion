@@ -56,6 +56,9 @@ for ((first = 0; first < shards; first += batch)); do
       continue
     fi
     say "shard $((index + 1)) of $shards (TEST_SHARD_INDEX=$index): $count tests"
+    while IFS= read -r name; do
+      say "deal $((index + 1)) $name"
+    done < "$work/shard.$index"
     if [ "$count" -eq "$total" ] && [ "$total" -gt 1 ]; then
       say "shard $((index + 1)) lists all $total tests: the binary does not read its shard"
       failed=1

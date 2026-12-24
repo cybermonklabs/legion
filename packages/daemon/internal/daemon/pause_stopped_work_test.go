@@ -70,9 +70,6 @@ func (d *podDisk) counted(work runtime.WorkspaceWork, mergedHeads []string) runt
 	return work
 }
 
-// PodWorkspaceWork is the fake runtime's read through the issue pod's launcher, with every commit
-// podDisk holds unbookmarked on the pod the read names counted where the read is of every head,
-// but those among the merged heads the read was sent.
 func (r podRolesRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 	if err != nil || !allHeads || r.disk == nil {
@@ -81,7 +78,6 @@ func (r podRolesRuntime) PodWorkspaceWork(ctx context.Context, issue string, all
 	return r.disk.counted(work, mergedHeads), nil
 }
 
-// PodCreatedAt is when the API server made pod, as podDisk records it.
 func (r podRolesRuntime) PodCreatedAt(pod string) (time.Time, bool) {
 	if r.disk == nil {
 		return time.Time{}, false
@@ -246,15 +242,6 @@ var stoppedPodRoutes = []stoppedPodRoute{
 	},
 }
 
-// (a), (c) and (g): over a drift that breaks the pod, each of the round's three replacements of P
-// has the launcher read every head of P's disk, whatever process the round would read through. A
-// commit origin lacks that no bookmark names keeps P, and the round ends with no replacement and
-// says why: the keep's line names P, the read of every head and the work it found. A read of every
-// head that finds nothing lets the replacement go on, and its line names P's uid, the scope allHeads
-// and the clean result.
-//
-// Where the read is the ordinary one, the commit no bookmark names is not counted and the round
-// removes P; where the keep weighs no stop, the drift that breaks P replaces it over the work.
 func TestARoundReplacesAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t *testing.T) {
 	t.Parallel()
 	for _, route := range stoppedPodRoutes {
@@ -295,11 +282,6 @@ func TestARoundReplacesAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t *
 	}
 }
 
-// (b): the launcher's reply does not affirm the read of every head, as an older launcher's does
-// not, so the read could not be made: the round keeps P over the drift that breaks it, and the
-// keep's line says the read failed and why.
-//
-// Where the keep weighs no stop, the drift that breaks P replaces it over the read that failed.
 func TestARoundKeepsAPodAPauseStoppedARoleInWhereItsLauncherCannotReadEveryHead(t *testing.T) {
 	t.Parallel()
 	floor := floorDrift(t)
@@ -314,12 +296,6 @@ func TestARoundKeepsAPodAPauseStoppedARoleInWhereItsLauncherCannotReadEveryHead(
 	}
 }
 
-// (d): the pause stopped the tester alone, and the tester has been ready in P since: every role the
-// pause stopped has run again. The read of every head still finds a commit no bookmark names, and
-// the round keeps P: a role that ran need not have pushed.
-//
-// Where the protection ends once each stopped role has been ready, the round reads only through the
-// tester and replaces P over the drift that breaks it.
 func TestARoundKeepsAPodAPauseStoppedARoleInAfterEveryStoppedRoleRanAgain(t *testing.T) {
 	t.Parallel()
 	floor := floorDrift(t)
@@ -333,14 +309,6 @@ func TestARoundKeepsAPodAPauseStoppedARoleInAfterEveryStoppedRoleRanAgain(t *tes
 	rig.wantStoppedPodKept("found work", "launcher, every head")
 }
 
-// After (a)'s keep of P under a drift that breaks it, the issue's decline of P stands, so the
-// sweeps open no round over P and ask no role again, and each says why: the round would only read
-// the same work again (podDeclineStands). Once a live claim of the issue starts a turn, which can
-// push the work, the decline no longer stands: the next sweep opens the round again, asks the
-// tester, and the round's read of every head keeps P again over the same commit.
-//
-// Where the walk opens a round over a covered pod whatever the decline says, the first sweep after
-// the keep opens the round again and the second asks the tester again.
 func TestARoundOverAPodAPauseStoppedARoleInOpensAgainOnlyOnceItsKeepNoLongerStands(t *testing.T) {
 	t.Parallel()
 	const tester = claim.RoleTester
@@ -390,18 +358,6 @@ func TestARoundOverAPodAPauseStoppedARoleInOpensAgainOnlyOnceItsKeepNoLongerStan
 	}
 }
 
-// A launch's keep of P over a read of every head of its disk that found the commit no bookmark
-// names is recorded before any round (recordPauseStopKept): the issue's silent decline of P, which
-// tells the controller nothing. Where the tester, whose launch that keep refused, then waits for
-// P's update round, the next sweep opens the round over the drift that breaks P all the same: only
-// that round's keep tells the controller that a claim waits. The round's read of every head finds
-// the commit again and keeps P, and the controller's update-stalled notice names the waiting
-// tester (recordPodKept). That decline told the controller, so the sweep after it opens no round
-// and says why. With no claim waiting, the silent decline holds the round back from the first
-// sweep, as a round's keep does.
-//
-// Where the sweep holds the round back over every decline that stands, the round over the waiting
-// tester never opens, and the controller is never told.
 func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaitsForIt(t *testing.T) {
 	t.Parallel()
 	const tester = claim.RoleTester
@@ -487,17 +443,6 @@ func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaits
 	}
 }
 
-// The tester's launch waits for P's update round, and the round's read of every head of P's disk
-// finds the commit no bookmark names, so its keep writes the controller's decline of P with the
-// update-stalled notice (recordPodKept). A turn of the architect, which runs in P, then starts after
-// that decline's last read, so the sweep opens the round over P again, and the turn ends. The
-// tester's next try reads the decline as ended too (launchDeclineView), reads every head, finds the
-// same commit and records its silent keep (recordPauseStopKept), which leaves the controller's row:
-// the controller was told of that pod and that work. The round's read then keeps P over the same
-// commit, and the controller is told nothing more, one notice in all.
-//
-// Where a silent keep over another role's row of the same work writes the row again as the
-// architect's, the round's keep tells the controller a second time.
 func TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNothingMore(t *testing.T) {
 	t.Parallel()
 	const architect = claim.RoleArchitect
@@ -513,20 +458,6 @@ func TestALaunchsSilentKeepOfTheWorkTheControllerWasToldOfTellsTheControllerNoth
 	}
 }
 
-// The tester's launch waits for P's update round, and the round's read of every head of P's disk
-// finds the commit no bookmark names, so its keep writes the controller's decline of P and tells
-// the controller of that work (recordPodKept). A turn of the architect opens the round again, and
-// that round's read of every head could not be made: its keep tells the controller so, and the
-// controller's row of the failed read keeps the work the read before it found (store's
-// recordDecline). Another turn of the architect opens the round once more. The tester's next try
-// reads every head, finds that same work in P, and records its silent keep (recordPauseStopKept):
-// the controller was last told of the failed read, not of the work, so the keep takes the row back
-// as its own. The round's read then keeps P over the same commit, and its keep tells the
-// controller of the work, three notices in all.
-//
-// Where a silent keep of the row's pod and work leaves the row the controller's whatever reason
-// the row holds, the row still reads as the controller's, and the round's keep tells the
-// controller nothing: it is left told only of the failed read.
 func TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack(t *testing.T) {
 	t.Parallel()
 	const tester, architect = claim.RoleTester, claim.RoleArchitect
@@ -643,15 +574,6 @@ func (r *podUpdateRig) wantPKeptByBothRounds() {
 	}
 }
 
-// After silentFailedReadOverTheControllersRow, the controller was told of the work in P, and the
-// row's reason is the launch's failed read, which told nobody. The round's read of every head of
-// P's disk could not be made either, and P stays: the round's keep tells the controller of the
-// read that could not be made, a second notice, whose remedy says that repeating replace_pod will
-// not make the same read succeed.
-//
-// Where the controller's told check compares the row's reason, or where the launch's silent keep
-// writes what the controller was told, the row reads as told of the failed read, and the round's
-// keep tells the controller nothing.
 func TestARoundsFailedReadAfterALaunchsSilentFailedReadTellsTheControllerOfIt(t *testing.T) {
 	t.Parallel()
 	rig := silentFailedReadOverTheControllersRow(t)
@@ -664,13 +586,6 @@ func TestARoundsFailedReadAfterALaunchsSilentFailedReadTellsTheControllerOfIt(t 
 	}
 }
 
-// After silentFailedReadOverTheControllersRow, the controller was told of the work in P, and the
-// row's reason is the launch's failed read, which told nobody. The round's read of every head of
-// P's disk finds the same commit, and P stays: the controller was told of that work, so the
-// round's keep tells it nothing more, one notice in all.
-//
-// Where the controller's told check compares the row's reason, the row reads as told of the failed
-// read, and the round's keep tells the controller of the work a second time.
 func TestARoundsReadOfTheToldWorkAfterALaunchsSilentFailedReadTellsTheControllerNothingMore(t *testing.T) {
 	t.Parallel()
 	rig := silentFailedReadOverTheControllersRow(t)
@@ -681,16 +596,6 @@ func TestARoundsReadOfTheToldWorkAfterALaunchsSilentFailedReadTellsTheController
 	}
 }
 
-// After silentFailedReadOverTheControllersRow, another turn of the architect ends the decline of
-// the failed read, and the tester's next try reads every head of P's disk and finds the work the
-// row holds: that is the work and the reason the controller was told of, so the launch's silent
-// keep moves the row's reason back and leaves the row the controller's, still told. The round's
-// read then finds the same commit, and P stays: its keep tells the controller nothing more, one
-// notice in all.
-//
-// Where a silent keep reads the controller's row by the row's reason, the failed read it holds
-// differs from the keep's, so the keep writes the row again as the architect's, and the round's
-// keep tells the controller of the work a second time.
 func TestALaunchsSilentKeepOfTheToldWorkAfterItsSilentFailedReadLeavesTheControllerToldOfIt(t *testing.T) {
 	t.Parallel()
 	rig := silentFailedReadOverTheControllersRow(t)
@@ -706,19 +611,6 @@ func TestALaunchsSilentKeepOfTheToldWorkAfterItsSilentFailedReadLeavesTheControl
 	}
 }
 
-// A launch's own act over P, in which an ended pause stopped the implementer, asks the daemon at
-// its reading of the stops (pauseStopCovers), which has a launcher read every head of P's disk
-// first. A keep the launch hands the daemon of another pod, Q, is no decline of P: P is read again.
-// That read finds the commit no bookmark names, so the launch keeps P and hands the daemon the keep
-// (recordPauseStopKept): the daemon writes the issue's decline of P, naming P, the work and the
-// read's moment, as the architect's and telling no role. The launch's claim waits for P's update
-// round and is tried again every minute, and with nothing changed the daemon keeps P now, with no
-// read, and says the decline stands. Once a live claim of the issue has had a turn, which can push
-// the work, the decline no longer stands, and the daemon has the launcher read every head again: a
-// launch's view ends the decline only once that turn has ended (launchDeclineView), and turnOf
-// starts the turn and ends it.
-//
-// Where the answer ignores the decline, every try reads every head of P's disk again.
 func TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsRead(t *testing.T) {
 	t.Parallel()
 	const tester = claim.RoleTester
@@ -772,21 +664,6 @@ func TestALaunchsKeepOfAPodAPauseStoppedARoleInStandsUntilSomethingCanChangeItsR
 	ask("after the tester's turn", runtime.PauseStopReadEveryHead)
 }
 
-// A launch's keep of P over a read of every head of its disk that found no path of P that can read
-// it records the decline of a pod no path can read (recordPauseStopKept, noReaderDecline), as a
-// round's keep of such a pod does: reason workspace_no_reader, one record of the read, and its two
-// notices, to the architect and to the controller, queued once for P, so a second keep of P queues
-// none. Each copy names the launch and says that the stop covers P, so no person's confirmation
-// lets the idle release, an update round or a launch take it (noReaderStopCovered). No timer reads
-// P again: past pods.DeclineUnreadRetry the decline is due no retry, and the launch's next try still
-// keeps P with no read.
-//
-// control:_an_ordinary_failed_read: a read that could not be made keeps the silent decline,
-// workspace_unread, with no record of the read and no notice; past pods.DeclineUnreadRetry its
-// retry is due, and the launch's next try reads every head of P again.
-//
-// Where the launch's keep records the silent decline of a failed read for a read that found no
-// reader, nobody is told, and the next try past the hour reads P again.
 func TestALaunchsKeepOfAStoppedPodNoPathCanReadIsToldOnceAndReadOnNoTimer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -885,16 +762,6 @@ func TestALaunchsKeepOfAStoppedPodNoPathCanReadIsToldOnceAndReadOnNoTimer(t *tes
 	}
 }
 
-// A turn of the tester that started before the launch's read of every head of P, and runs on after
-// it, can change P's disk after that read, so the launch's keep records the decline's moment before
-// that turn's start (keptMoment). While the turn still runs, the launch's next tries keep P now,
-// with no read, so the launch reads no head of P's disk and logs no second keep at Warn
-// (internal/runtime/sandbox's pauseStopRead): a read made then would find only what the turn has
-// left so far. Once the turn has ended, its start, after the decline's moment, ends the decline,
-// and the next try reads every head of P's disk again.
-//
-// Where the launch reads the decline as the sweep does, the first try while the turn runs reads
-// every head again.
 func TestALaunchsKeepOfAStoppedPodStandsWhileATurnThatRanAtItsReadRuns(t *testing.T) {
 	t.Parallel()
 	const tester = claim.RoleTester
@@ -944,14 +811,6 @@ func TestALaunchsKeepOfAStoppedPodStandsWhileATurnThatRanAtItsReadRuns(t *testin
 	}
 }
 
-// A turn of the tester that started before the launch's read of every head of P's disk and ended
-// before the daemon recorded the launch's keep ran during the read, and can have pushed what the
-// read found, or made more: the keep records the decline's moment before that turn's start
-// (keptMoment), so the turn's start ends the decline, and the launch's next try reads every head
-// of P's disk again.
-//
-// Where the moment moves only before a turn still running at the record, it is the read's own,
-// after the turn's start, and the next try keeps P now, with no read.
 func TestALaunchsKeepOfAStoppedPodEndsForATurnThatRanAtItsReadAndEndedBeforeTheRecord(t *testing.T) {
 	t.Parallel()
 	const tester = claim.RoleTester
@@ -992,16 +851,6 @@ func TestALaunchsKeepOfAStoppedPodEndsForATurnThatRanAtItsReadAndEndedBeforeTheR
 	}
 }
 
-// A turn of the architect that started after the launch's read of every head of P's disk and has
-// ended, and a turn of the tester that started after the architect's and still runs at the record,
-// both started after the read: the keep records the read's own moment (keptMoment), since a turn
-// that started after the read owes a read of its own once it has ended (launchDeclineView). So the
-// architect's turn, which started between the read and the tester's turn, ends the decline, and the
-// launch's next try reads every head of P's disk again while the tester's turn still runs.
-//
-// Where the moment moves before the start of any turn that runs or ended after the read, whenever
-// it started, the moment is after the architect's turn, the decline stands over it, and the next
-// try keeps P now, with no read.
 func TestALaunchsKeepOfAStoppedPodKeepsTheReadsMomentOverATurnThatStartedAfterTheRead(t *testing.T) {
 	t.Parallel()
 	const tester, architect = claim.RoleTester, claim.RoleArchitect
@@ -1044,14 +893,6 @@ func TestALaunchsKeepOfAStoppedPodKeepsTheReadsMomentOverATurnThatStartedAfterTh
 	}
 }
 
-// A turn of the tester that started and ended before the launch's read of every head of P's disk
-// ran before that read, which saw all the turn did: the keep records the read's own moment
-// (keptMoment), and the decline stands. The launch's next try keeps P now, with no read of every
-// head (runtime.PauseStopKeepNow), and says that the issue's decline of P over that read stands.
-//
-// Where the moment moves before the start of a turn that ended at any time, it is before the
-// tester's turn, whose start then ends the decline, and the next try reads every head of P's disk
-// again, as every minute's try would.
 func TestALaunchsKeepOfAStoppedPodStandsOverATurnThatEndedBeforeItsRead(t *testing.T) {
 	t.Parallel()
 	const tester = claim.RoleTester
@@ -1089,18 +930,6 @@ func TestALaunchsKeepOfAStoppedPodStandsOverATurnThatEndedBeforeItsRead(t *testi
 	}
 }
 
-// (e): the stop names P, and the API server's clock runs two minutes ahead of the daemon's, so P's
-// creation time is later than the stop's moment. P is covered all the same, and the round keeps it
-// over the commit no bookmark names. Once a turn of the tester pushes that commit, the next round
-// replaces P over a clean read of every head, and the tester comes back in the pod Q that replaced
-// it. The stop does
-// not cover Q, before a daemon restart and after it: the round over Q reads through the tester, the
-// ordinary read, and replaces Q over the work that read finds, as a round over a drift that breaks
-// the pod does.
-//
-// Where a stop covers a pod made before the stop's moment in place of the pod its uid names, the
-// round replaces P over the ordinary read; where a stop covers every pod of its issue, the round
-// keeps Q.
 func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) {
 	t.Parallel()
 	const tester, replacement = claim.RoleTester, podUpdateReplacementPod
@@ -1159,17 +988,6 @@ func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) 
 	wantRead(t, "Q's replacement's line", replaced[0], replacement, "ordinary", "found work")
 }
 
-// (f): the pause's stop of the implementer, a role of P beside the live tester, stays owed through
-// the resume: its transaction fails as a broken connection fails it (owedPauseStop), and the
-// claim's machine's repair after the resume fails again. The store holds no row of the stop, and
-// the round over P counts the owed stop, reads every head of P's disk, and keeps P over the commit
-// no bookmark names. Then the same with the stop's record landing between the ordinary read of a
-// replacement that found no stop and its last word under the pod's launch turn: the pause stops the
-// implementer there, its stop is owed, the pause ends, and the repair lands the stop's row, naming
-// P. The last word reads the stops again and refuses the replacement, and says why.
-//
-// Where the owed stops are left out, the round replaces P over the ordinary read; where the keep and
-// the last word weigh no stop, it replaces P in both.
 func TestAPauseStopOwedAfterTheResumeCoversThePodItStoppedARoleIn(t *testing.T) {
 	t.Parallel()
 	const stopped, live = claim.RoleImplementer, claim.RoleTester
@@ -1232,14 +1050,6 @@ func TestAPauseStopOwedAfterTheResumeCoversThePodItStoppedARoleIn(t *testing.T) 
 	})
 }
 
-// (i): the stop's row names no pod, as a row written before the store kept a stop's pod names none.
-// The first read of the pause's holds binds it to the pod the issue runs, P, and says so; from then
-// on the row names P. It covers P, so the round keeps P over the commit no bookmark names, and once
-// a turn of the tester pushes the commit the next round replaces P over a clean read of every
-// head. The issue's next pod, Q, is not covered: the round over Q reads through the tester and
-// replaces Q over the work that read finds, over the drift that breaks it.
-//
-// Where a stop covers every pod of its issue, the round keeps Q.
 func TestAPauseStopThatNamesNoPodCoversThePodTheIssueRunsWhenTheDaemonReadsIt(t *testing.T) {
 	t.Parallel()
 	const tester, replacement = claim.RoleTester, podUpdateReplacementPod
@@ -1319,13 +1129,6 @@ func (r *podUpdateRig) finishedAfterARestart(member claim.Role) map[string]any {
 	return finished[0]
 }
 
-// (j): a replacement by issue of P recorded after the launcher's read of every head, clean, whose
-// call then failed after its suspension landed, as a call that ran out of time does: the record
-// stands with the read's scope, and the daemon that finishes the replacement after a restart logs
-// the read of every head. A record that carries no scope, as records written before the daemon kept
-// it carry none, logs the ordinary read.
-//
-// Where the record drops the scope when it is written or read, the finish logs the ordinary read.
 func TestTheFinishOfAReplacementAfterARestartLogsTheScopeOfItsRead(t *testing.T) {
 	t.Parallel()
 	t.Run("a read of every head", func(t *testing.T) {

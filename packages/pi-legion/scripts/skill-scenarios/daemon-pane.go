@@ -1,32 +1,3 @@
-// Daemon-pane is the skill-scenario rig's one reading of the Legion daemon: what the daemon gives a
-// phase worker's or a tree's root architect's pane, computed by the daemon's own functions, for
-// worker-pane.ts and daemon-standin.ts to run Oh My Pi and the stand-in daemon under, and the
-// prompt a launch of any role starts with, for a reader of that prompt. It belongs to no module:
-// daemon-pane.ts runs it with `go run -overlay` as a main inside a checkout's packages/daemon, the
-// one place the daemon's internal packages can be imported from.
-//
-//	phase <role>             prints the phase rolePhases gives the role, then on a second line
-//	                         the handoff word (handoffWords), empty for merger and architect
-//	pane                     reads a paneRequest (JSON) on stdin, writes the claim's gh bundle
-//	                         under its LEGION_GH_OWNERS_DIR, and prints its paneResponse (JSON);
-//	                         a tree's root architect is told the design gate steps of a deployment
-//	                         that gates no step (systemPromptArgument)
-//	prompt <role> <root|child> <repository> <default branch> [--plan-guidance <file>]
-//	                         prints the system prompt a launch of the role starts with
-//	                         (rolePrompt), byte for byte as the daemon writes its prompt file, for
-//	                         the rig's claim on the root issue of its tree or on a child under it,
-//	                         whose repository (`owner/name`) and its default branch are the rig's
-//	                         world (rig-world.json); an owner's addressing (ownsPlan) goes on with
-//	                         the roles a step of its plan may name (deploymentRolesLine), then with
-//	                         the models sentence of a deployment that lists none
-//	                         (modelsFragmentCopy) where the checkout's daemon has the key `models`,
-//	                         a root architect's then with the design gate steps of a deployment
-//	                         that sets no `gates.design`, and every architect's ends with the
-//	                         production check of one that sets no `production_check`
-//	                         (productionCheckLine) where the daemon has that key, as such a
-//	                         launch's does; with --plan-guidance, an owner's prompt (ownsPlan)
-//	                         then ends with the daemon's copy of that file (planGuidanceCopy), and
-//	                         a checkout whose daemon has no key plan_guidance refuses the flag
 package main
 
 import (

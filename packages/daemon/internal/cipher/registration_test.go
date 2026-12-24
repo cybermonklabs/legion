@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 )
 
-// registrationBroker is POST /v1/oauth/exchange/pod-sessions as the broker serves it: it records
-// each write's credential headers and body, and answers the next of outages (the broker's answer
-// through a key set it cannot read, keySetOutage), then the next of answers, or once both run out
-// a registration of pod (the pod uid the broker reads from the token every write presents) that
-// lasts a day, bound to the thumbprint the write sent — or to bound, where a test sets it, as a
-// broker that kept another binding answers — at the generation the write sent, or at newer, where
-// a test sets it, as a broker holding a later process's registration answers a stale write.
 type registrationBroker struct {
 	t     *testing.T
 	pod   string
@@ -40,7 +33,6 @@ type registrationBroker struct {
 	writes  []registrationWrite
 }
 
-// registrationWrite is one write the broker received and what it answered.
 type registrationWrite struct {
 	authorization, proof, contentType string
 	body                              map[string]any
@@ -106,17 +98,12 @@ func (b *registrationBroker) received() []registrationWrite {
 	return slices.Clone(b.writes)
 }
 
-// registrationExpiry is when the stub broker's registrations lapse.
 var registrationExpiry = time.Date(2026, 11, 17, 5, 0, 0, 0, time.UTC)
 
-// testThumbprint is the RFC 7638 thumbprint of a role's own key, as its shim's hello names it.
 const testThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 
-// testPodToken is a pod's projected token as the shim's hello carries it.
 const testPodToken = "eyJhbGciOiJSUzI1NiJ9.e30.pod-signature"
 
-// manualTimers is the clock a renewal schedules by, run by hand: each After is held until the test
-// fires it, so the test reads every wait the renewal chose and decides when each one ends.
 type manualTimers struct {
 	mu      sync.Mutex
 	pending []*manualTimer
@@ -157,7 +144,6 @@ func (m *manualTimers) after(d time.Duration, f func()) func() bool {
 	}
 }
 
-// fire runs the earliest timer neither fired nor stopped, moving the clock to its turn first.
 func (m *manualTimers) fire() bool {
 	m.mu.Lock()
 	var next *manualTimer
@@ -178,7 +164,6 @@ func (m *manualTimers) fire() bool {
 	return true
 }
 
-// armed is how many timers are neither fired nor stopped.
 func (m *manualTimers) armed() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -197,14 +182,6 @@ func (m *manualTimers) scheduled() []time.Duration {
 	return slices.Clone(m.waits)
 }
 
-// TestRegisterPodSessionPostsThePodToken pins the registration's wire: one POST to
-// /v1/oauth/exchange/pod-sessions whose body is the pod's token, the session name and the
-// thumbprint of the role's own key, and whose only credential is the daemon's own ServiceAccount
-// token as a bearer — the credential the route's class reads (the broker's serviceAuth:
-// serviceCaller verifies bearer(r) with MachineLogin.VerifyServiceToken), read from the token file
-// at each call so the kubelet's rotation is picked up, and never a launcher proof. It answers the
-// registration's expiry once the broker's answer names the pod and the key the daemon registered;
-// a refusal is an *APIError with the broker's code, and neither token is ever in an error.
 func TestRegisterPodSessionPostsThePodToken(t *testing.T) {
 	broker, server := newRegistrationBroker(t, "pod-uid-1")
 	path := tokenFile(t, "the-daemon's-token")
@@ -265,13 +242,6 @@ func TestRegisterPodSessionPostsThePodToken(t *testing.T) {
 	}
 }
 
-// TestARegistrarNotListedRefusalIsRetried: the broker answers 403 POD_REGISTRAR_NOT_LISTED to a
-// registrar its BROKER_POD_REGISTRARS does not pair with the pod's account, which it does until
-// the deployment's registrar rows are applied (t-e-21), so that one 403 is a refusal a retry can
-// change and every other 403 stays permanent. A renewal against a broker that answers it twice
-// and then takes the write retries on its backoff — 15 seconds, then 30 — writes the
-// registration, and then waits RegistrationRenewal for the next write. Each refused write is
-// logged naming the pod and the session, and never a token.
 func TestARegistrarNotListedRefusalIsRetried(t *testing.T) {
 	for _, tc := range []struct {
 		code      string
@@ -327,9 +297,6 @@ func TestARegistrarNotListedRefusalIsRetried(t *testing.T) {
 	}
 }
 
-// TestAPermanentRefusalEndsTheRenewal: a refusal no retry changes — here the pod's account in no
-// exchange entry — is logged once, naming the pod and the session, and nothing more is written or
-// scheduled for that registration.
 func TestAPermanentRefusalEndsTheRenewal(t *testing.T) {
 	broker, server := newRegistrationBroker(t, "pod-uid-2")
 	broker.answers = []enrollAnswer{{status: http.StatusForbidden, body: `{"code":"POD_ACCOUNT_NOT_LISTED","error":"not listed"}`}}
@@ -352,8 +319,6 @@ func TestAPermanentRefusalEndsTheRenewal(t *testing.T) {
 	}
 }
 
-// TestTheRenewalEndsWithItsContext: a renewal is the claim's process's, and its context ends with
-// it: the write scheduled next is stopped, and a timer that fires anyway writes nothing.
 func TestTheRenewalEndsWithItsContext(t *testing.T) {
 	broker, server := newRegistrationBroker(t, "pod-uid-3")
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
@@ -377,10 +342,6 @@ func TestTheRenewalEndsWithItsContext(t *testing.T) {
 	}
 }
 
-// TestARenewalReadsAFreshTokenForEachWrite: every write asks for the pod token it presents, so a
-// write six hours after the hello presents the token the pod holds then, and a token that cannot
-// be read is a failed write, retried on the backoff like any other. Every write sends the
-// registration's thumbprint again: the broker keeps the binding the last write named.
 func TestARenewalReadsAFreshTokenForEachWrite(t *testing.T) {
 	broker, server := newRegistrationBroker(t, "pod-uid-4")
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
@@ -421,12 +382,6 @@ func TestARenewalReadsAFreshTokenForEachWrite(t *testing.T) {
 	}
 }
 
-// TestARegistrationAnsweredForAnotherPodIsNotRenewed: the broker answers the registration as it now
-// stands, the pod uid it read from the token included (handlers_pod_sessions.go,
-// podSessionResponse). An answer that names another pod than the one the daemon registered
-// means the token the daemon presented was not that pod's, so the write is a permanent failure:
-// nothing is written again or scheduled. The one log line names the session and both uids, and
-// no token.
 func TestARegistrationAnsweredForAnotherPodIsNotRenewed(t *testing.T) {
 	const (
 		session = "ses_planner"
@@ -461,10 +416,6 @@ func TestARegistrationAnsweredForAnotherPodIsNotRenewed(t *testing.T) {
 	}
 }
 
-// TestRegisterPodSessionRefusesAnEmptyThumbprint: a Legion registration binds the session to the
-// role's own key, and a write that names no key would leave the session open to every role of the
-// pod (the broker keeps a registration with no thumbprint pod-bound), so RegisterPodSession
-// refuses one before it sends anything, with a permanent error naming the session.
 func TestRegisterPodSessionRefusesAnEmptyThumbprint(t *testing.T) {
 	broker, server := newRegistrationBroker(t, "pod-uid-1")
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
@@ -479,10 +430,6 @@ func TestRegisterPodSessionRefusesAnEmptyThumbprint(t *testing.T) {
 	}
 }
 
-// TestAnAnswerForAnotherPodOrKeyIsRefused: the broker answers the registration as it stands after
-// the write, the pod uid it read from the token and the thumbprint the row is bound to included.
-// An answer that names another pod, or another key, than the daemon registered is a permanent
-// failure naming the pod, the session and both values.
 func TestAnAnswerForAnotherPodOrKeyIsRefused(t *testing.T) {
 	const otherThumbprint = "0tHerKeyThumbprint-aaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, c := range []struct {
@@ -512,14 +459,6 @@ func TestAnAnswerForAnotherPodOrKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded: every write sends the launch generation
-// of the process it registers, and the broker answers the registration as it holds it, its
-// generation included, writing a write only when its generation is at least the one held. A
-// renewal of an earlier process (generation 2) answered with a later generation (3) — a later
-// process of the claim has registered the session since — is superseded: a permanent failure
-// naming the pod, the session and both generations, logged once, and nothing more is written or
-// scheduled. The same key on both sides is the case only the generation tells apart: an answer
-// bound to another key is refused anyway (TestAnAnswerForAnotherPodOrKeyIsRefused).
 func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 	const (
 		pod     = "pod-uid-6"
@@ -531,8 +470,7 @@ func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
 		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
-		Token: func(context.Context) (string, error) { return testPodToken, nil },
-		// The claim has moved on to generation 3, the generation the broker answers.
+		Token:  func(context.Context) (string, error) { return testPodToken, nil },
 		Latest: func() int64 { return 3 },
 	})
 	defer stop()
@@ -568,14 +506,6 @@ func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 	}
 }
 
-// TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign: the broker answers a write with a
-// registration at a generation above the claim's current one — above every process this daemon
-// has launched for the claim — so no process of this claim wrote it: another claim of this daemon
-// registered the session id, or another process of the daemon's account wrote the row (review
-// round 4 of #4153, R4-1, R4-2). That is a permanent failure like any superseded write: the
-// renewal writes no more, and its error is a SupersededError marked Foreign that carries the
-// answered generation and the claim's current one as Latest reads it, never a later process of
-// this claim.
 func TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign(t *testing.T) {
 	const (
 		pod     = "pod-uid-10"
@@ -589,8 +519,7 @@ func TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign(t *testing.T) {
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
 		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
-		Token: func(context.Context) (string, error) { return testPodToken, nil },
-		// The claim has moved on to generation 4, still below the 9 the broker answers.
+		Token:  func(context.Context) (string, error) { return testPodToken, nil },
 		Latest: func() int64 { return 4 },
 	})
 	defer stop()
@@ -604,14 +533,6 @@ func TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign(t *testing.T) {
 	}
 }
 
-// TestAPodSessionRegistrationWaitsOutA503sRetryAfter: the broker answers a pod-session
-// registration 503 with Retry-After when it cannot check the daemon's bearer or the pod's token
-// because the key set of the token's issuer could not be read, and the tokens may well be sound
-// once that wait has passed. The renewal reads the 503 as a write a retry can change, and schedules
-// the next write after the larger of its backoff (15 s after a first failure) and the wait the
-// answer asked for, read as at most a minute; that write, once the wait has passed on the client's
-// clock, is sent and taken, and the renewal goes on to its next renewal. Each 503 is the broker's
-// own answer (keySetOutage), asking the row's wait.
 func TestAPodSessionRegistrationWaitsOutA503sRetryAfter(t *testing.T) {
 	const (
 		pod     = "pod-uid-11"
@@ -619,8 +540,7 @@ func TestAPodSessionRegistrationWaitsOutA503sRetryAfter(t *testing.T) {
 	)
 	for _, row := range []struct {
 		name, retryAfter string
-		// wait is what the renewal waits after the 503 before its next write.
-		wait time.Duration
+		wait             time.Duration
 	}{
 		{"45 s", "45", 45 * time.Second},
 		{"5 s at the 15 s backoff", "5", 15 * time.Second},
@@ -657,10 +577,6 @@ func TestAPodSessionRegistrationWaitsOutA503sRetryAfter(t *testing.T) {
 	}
 }
 
-// releaseBroker is POST /v1/oauth/exchange/pod-sessions/release answering every call with status
-// and body, but the next calls with the next of outages (the broker's answer through a key set it
-// cannot read, keySetOutage) where a test sets them, and recording each call's credential headers
-// and raw body.
 type releaseBroker struct {
 	status int
 	body   string
@@ -670,7 +586,6 @@ type releaseBroker struct {
 	outages []keySetAnswer
 }
 
-// releaseCall is one release the broker received.
 type releaseCall struct {
 	authorization, proof, contentType, body string
 }
@@ -707,26 +622,14 @@ func (b *releaseBroker) received() []releaseCall {
 	return slices.Clone(b.calls)
 }
 
-// TestAReleaseIsSentAsARegistrationIsAndTakenOnlyAtItsCount: ReleasePodSessions posts the names to
-// POST /v1/oauth/exchange/pod-sessions/release as RegisterPodSession posts its write, under the
-// daemon's own ServiceAccount token and no launcher proof, the body exactly {"sessions": [...]} as
-// given. It takes the names as released only from a 200 that counts the distinct names sent: a 200
-// counting otherwise, or not at all, is an answer it cannot read and an error, and every other
-// answer is the broker's refusal with its code, a 404 read as a broker with no such route.
-//
-// The control (the pull request records the run): ReleasePodSessions taking any 200 as released
-// fails the rows of a 200 that counts every name sent and of one that counts none.
 func TestAReleaseIsSentAsARegistrationIsAndTakenOnlyAtItsCount(t *testing.T) {
 	names := []string{"ses_b", "ses_a", "ses_b"}
 	for _, c := range []struct {
-		name, body string
-		status     int
-		// apiStatus is the *APIError's status the release answers, 0 for none; permanent and
-		// unserved are what that refusal reads as.
+		name, body          string
+		status              int
 		apiStatus           int
 		permanent, unserved bool
-		// unread is a fragment of the error of a 200 the release cannot read, "" for none.
-		unread string
+		unread              string
 	}{
 		{name: "a 200 counting the distinct names", status: http.StatusOK, body: `{"sessions":2,"released":1}`},
 		{name: "a 200 counting every name sent", status: http.StatusOK, body: `{"sessions":3,"released":1}`, unread: "releasing 3 sessions, where the daemon sent 2 distinct names"},
@@ -768,13 +671,6 @@ func TestAReleaseIsSentAsARegistrationIsAndTakenOnlyAtItsCount(t *testing.T) {
 	}
 }
 
-// TestAReleasePastTheBrokersBoundsIsNotSent: the broker refuses a release of more than 4096 names,
-// or with a body longer than 1 MiB, so ReleasePodSessions sends neither, and answers a permanent
-// *ReleaseTooLargeError naming the bound. A release at the count bound whose body is under the
-// byte bound is sent, so neither bound is the client's own, tighter one.
-//
-// The control (the pull request records the run): ReleasePodSessions without its byte bound sends
-// the 4096 names of 300 bytes.
 func TestAReleasePastTheBrokersBoundsIsNotSent(t *testing.T) {
 	named := func(n, size int) []string {
 		names := make([]string, n)
@@ -816,22 +712,12 @@ func TestAReleasePastTheBrokersBoundsIsNotSent(t *testing.T) {
 	}
 }
 
-// TestAPodSessionReleaseWaitsOutA503sRetryAfter: the broker answers a release 503 with Retry-After
-// when it cannot check the daemon's bearer because the key set of its issuer could not be read,
-// and the bearer may well be sound once that wait has passed. Neither that answer nor a release
-// within its wait is a refusal a retry cannot change, so supervise reads each as unanswered and
-// keeps the names held (releaseSessions); a release within the wait under a context that ends
-// before the wait does, as each of supervise's attempts inside its one RPC bound may, sends
-// nothing. Once the wait has passed on the client's clock, the release is sent and the broker's
-// 200 releases the names. The 503 is the broker's own answer (keySetOutage), asking its 5 s.
 func TestAPodSessionReleaseWaitsOutA503sRetryAfter(t *testing.T) {
 	names := []string{"ses_a", "ses_b"}
 	for _, row := range []struct {
-		name string
-		// passed is how far the client's clock moves after the 503, before the release.
+		name   string
 		passed time.Duration
-		// sent is whether the release is sent, which then ends with the broker's 200.
-		sent bool
+		sent   bool
 	}{
 		{"within the wait", 2 * time.Second, false},
 		{"after the wait", 5 * time.Second, true},
@@ -845,7 +731,6 @@ func TestAPodSessionReleaseWaitsOutA503sRetryAfter(t *testing.T) {
 				t.Fatalf("the release the broker answered 503 = %v, want its outage, ISSUER_UNAVAILABLE, not permanent", err)
 			}
 			clock.Advance(row.passed)
-			// A second, shorter than the 3 s left of the wait within it.
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			err := client.ReleasePodSessions(ctx, names)

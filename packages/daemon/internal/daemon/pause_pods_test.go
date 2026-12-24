@@ -26,11 +26,6 @@ func (c *factCollector) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (in
 	return intake.Result{}, nil
 }
 
-// Decision 22 of dispatch://INFRA-3759: the resume's one admission pass is a fact of its own,
-// intake.ProjectResumed, applied through the workflow's handlers and keyed on the ended pause, so
-// a resume applies it once and the resume of another pause applies its own. It is no controller
-// tick, which would queue a tick notice (internal/admit's
-// TestTheResumesPassPromotesAndQueuesNoTickNotice holds what admission does with it).
 func TestTheResumesPassIsAFactOfItsOwnAppliedOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -95,13 +90,6 @@ func podHoldEnd(t *testing.T, pool *store.Pool, issue string) string {
 	return end
 }
 
-// Decision 14 of dispatch://INFRA-3759: the stuck warning measures a resume from its stuck clock,
-// which the wake pacing's let-out moved past the wake's own moment, and passes over every resume
-// of a project paused now. Ten minutes after the wake, with the clock younger than that, nothing
-// is stuck; past the clock's ten minutes, a paused project is warned of nothing; once the pause
-// ends, the same pass warns. A resume of a claim of another project's issue, which this daemon
-// runs under its own project and the pause holds, is passed over the same way: the pause is the
-// daemon's project's, not its issue key's.
 func TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject(t *testing.T) {
 	t.Parallel()
 	w, pool, logged := wakeRuntime(t)
@@ -141,8 +129,6 @@ func TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject(t *testing
 	}
 }
 
-// Decision 13 of dispatch://INFRA-3759: a pod's hold ends at the first ready of a role of the pod,
-// which reaches the daemon as the claim's durable ready (podResume).
 func TestAPodHoldEndsAtTheReadyOfARoleOfThePod(t *testing.T) {
 	t.Parallel()
 	w, pool, _ := wakeRuntime(t)
@@ -173,8 +159,6 @@ func (c closeAuthorizingTrees) IssueSuspension(context.Context, string, store.Is
 	return c.act, nil
 }
 
-// A store-authorized issue suspension that deletes the pod ends the pause's hold as deleted.
-// A suspension the store does not authorize deletes nothing and leaves the hold standing.
 func TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withTwoIssuers wires svc to verify the tokens of two named issuers, as BROKER_K8S_OIDC_ISSUER's
-// first=<URL>,second=<URL> does, each a local OIDC issuer of its own read by the kubernetes
-// provider itself, at t's give-up (testwait.BoundArm), and returns the two with their signing keys.
 func withTwoIssuers(t *testing.T, svc *Service) (first, second *oidctest.Issuer, firstKey, secondKey *oidctest.Key) {
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
@@ -28,12 +25,6 @@ func withTwoIssuers(t *testing.T, svc *Service) (first, second *oidctest.Issuer,
 	return first, second, firstKey, secondKey
 }
 
-// TestATokenLoginsCredentialIsHeldToTheIssuersItsEntryNames: a token login's credential records
-// the URL of the issuer whose token made it, in its row and in its token_login audit row, and
-// authenticates only while the subject's BROKER_SERVICE_LOGINS entry names that issuer. A
-// credential recording none, made before credentials recorded one, counts as the first issuer's,
-// and one recording an issuer the setting no longer holds is named by no entry. A later login from
-// another issuer moves the credential to that issuer.
 func TestATokenLoginsCredentialIsHeldToTheIssuersItsEntryNames(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -65,8 +56,7 @@ func TestATokenLoginsCredentialIsHeldToTheIssuersItsEntryNames(t *testing.T) {
 		return row, audit
 	}
 	for i, c := range []struct {
-		name string
-		// issuer is the URL the login's token named, "" for a credential that records none.
+		name   string
 		issuer string
 		names  []string
 		want   bool
@@ -111,10 +101,6 @@ func TestATokenLoginsCredentialIsHeldToTheIssuersItsEntryNames(t *testing.T) {
 	})
 }
 
-// TestAPodsEnrollmentRecordsTheIssuerOfItsToken: Create records in a pod's enrollment row the
-// URL of the issuer whose token proved the pod (enrollments.issuer), each of two named issuers'
-// own, which the request machine reads the pod's exchange entry against; a session's row records
-// none.
 func TestAPodsEnrollmentRecordsTheIssuerOfItsToken(t *testing.T) {
 	const account = "system:serviceaccount:legion:worker"
 	ctx := context.Background()
@@ -158,9 +144,6 @@ func TestAPodsEnrollmentRecordsTheIssuerOfItsToken(t *testing.T) {
 	})
 }
 
-// TestCreateRefusesAPodWhoseIssuerNameIsNotInIssuers: a pod token whose issuer name svc.Issuers
-// does not hold (including when svc.Issuers is nil) is refused by Create with an error and writes
-// no enrollment row, rather than storing NULL for enrollments.issuer.
 // If this test fails because it is brittle, delete it.
 func TestCreateRefusesAPodWhoseIssuerNameIsNotInIssuers(t *testing.T) {
 	const account = "system:serviceaccount:legion:worker"

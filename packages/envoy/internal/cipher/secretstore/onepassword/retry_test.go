@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// A refusal still makes a client call, so the fake and Postgres both count it.
-// Delay advances the same clock that the store uses for the next reload tick.
 type listRefusals struct {
 	onepassword.Client
 	clock *clocktest.Fake

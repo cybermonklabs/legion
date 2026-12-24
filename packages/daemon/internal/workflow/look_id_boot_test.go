@@ -146,41 +146,6 @@ func queueLookBootStart(t *testing.T, rig checkRig, issue record.Issue, check re
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return rig.engine.enqueueAt(t.Context(), tx, issue.Key, start, lookBootWoken) })
 }
 
-// TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask holds the R6 inventory of
-// dispatch://INFRA-3518: every kind of open look with no look id of its own gets one at the boot
-// (Engine.RepairOpenChecks), made for that look (26 base32 characters, stored with the look and
-// the check instance, so CurrentLookID names it), and one start row of the same look: the
-// check's role, the look's number and the check's opening time, the issue's generation, the
-// look id, marked as the new task of an open look (record.SuperviseRequest.LookReissue), and the
-// task checkTask writes now from the record's last wake and its last mark, which gives
-// check_opened_at and the look id. The look keeps its number, the check stays open, nothing else
-// of the check changes, and no other row is queued but one read of the issue's checks, queued
-// first, where the issue's newest stored read of them is not usable: none, or one that failed
-// (lookChecks). The new task then names that cause, and tells the role to read the checks itself
-// with dispatch results. Over a decoded read the boot asks for no read, and the task lists each
-// check a look runs, or says the read names none. The kinds: a look with no id; an id made for
-// the previous look; an id made for a check a later merge replaced; a look whose task an older
-// daemon wrote with no check_opened_at, whose start row stays as it was beside the new one; a
-// last look, whose new task says it is the last; and the look of an issue that runs again, a
-// child re-entered at a later generation, whose row carries that generation (the outbox's
-// checkLookHolds finishes it while the run holds the issue). The same holds for a look of an
-// issue out of the workflow that has its own id, where a task of that look gives no look id or
-// another look's id: a task pending on the checking role's claim, whose delivery holds that id,
-// where the release before ran a start of the look that this release queued, with its look id
-// taken off by the way back; a start row of the look queued for that role, where the way back
-// took the look id off a start that this release queued before the issue's last run; and such a
-// start beside a phase task whose delivery kept the look's own id from the task it replaced,
-// since a task of no look is no task of the look whatever id its delivery holds. The send drops
-// such a task and the fence finishes such a row (record.LookHolds), so the look gets a new id and
-// a new task. The controls change nothing and queue nothing: a look with its own id and no task
-// pending; a look with its own id whose pending task of the look, or whose queued start of the
-// look, gives that id; such a start beside a pending task of the look with no look id, and such
-// a pending task beside a queued start of the look with no look id, since the task of the look's
-// own id takes the other's place; the same task or start with no look id while the issue runs
-// again, whose checking role can hold the id from the look's task and report with it while the
-// run holds the issue; a pending task or a queued start of the previous look, or of the check a
-// later merge replaced, neither of which gives the look's id; and a check with no open look. The
-// engine's journal carries no look id and no task.
 func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -393,17 +358,6 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 	}
 }
 
-// TestTheBootGivesEveryOpenCheckItsGeneration holds the second half of the boot's pass over the
-// open production checks (Engine.RepairOpenChecks): an open check with no generation, one an
-// older binary opened, gets one read from its issue as the record holds it before any fact
-// (bootGeneration), and nothing else of it changes. A done child's check gets the child's
-// generation, so a person's park of the child closes nothing (ranAgain is false). A root in the
-// workflow holds such a check only as a root an older binary re-admitted after the check's merge,
-// and its check gets the root's generation less one, after one re-admission and after two, which
-// is below the root's, so the root's leave with no merge closes it (ranAgain is true). A root that
-// older binary re-admitted and that then left with no merge gets its own generation, and keeps its
-// check open as that binary left it. A check that has a generation and a closed check are left as
-// they are. Each look holds its own id here, so the pass gives no look a new task.
 func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 	t.Parallel()
 	root := func(generation uint64, out bool) record.Issue {

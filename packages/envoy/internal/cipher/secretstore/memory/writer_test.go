@@ -96,9 +96,6 @@ func TestAWriteNeverExposesAPartialFile(t *testing.T) {
 	}
 }
 
-// TestADeleteAnswersTheSharedRecoveryWindow: a memory delete answers the end of its recovery
-// window secretstore.RecoveryWindowDays from the delete, the window every store's delete
-// schedules, so a local run's `delete` prints the date a deployment's would.
 // If this test fails because it is brittle, delete it.
 func TestADeleteAnswersTheSharedRecoveryWindow(t *testing.T) {
 	t.Parallel()

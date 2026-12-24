@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldDialer is a dialer whose dials, once released, return a live connection whatever their
-// context says: a connector dial that completed just as Close cancelled the serving context.
-// Every dial after the first, which is Start's proof, is held until release is closed.
 type heldDialer struct {
 	fakeDialer
 	held    chan struct{}
@@ -33,9 +30,6 @@ func (h *heldDialer) Dial(_ context.Context, instance string) (net.Conn, error) 
 
 func (h *heldDialer) build(context.Context, Signer) (Dialer, error) { return h, nil }
 
-// A connection whose upstream dial completes after Close has begun is closed at both ends at
-// once and never copied for, so it cannot keep Close waiting until the drain is over, nor, had it
-// arrived after the drain's force-close, escape that close and hold Close forever.
 func TestALateDialDuringCloseIsClosedNotCopied(t *testing.T) {
 	const drain = 5 * time.Second
 	up := newUpstream(t)

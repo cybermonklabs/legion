@@ -42,12 +42,41 @@ export function visible(element: Element, allowPendingMarkdown = false): boolean
   ) {
     return false;
   }
-  const scrollport = element.closest(
-    "[data-live-thread], [data-inbox-pane-scroller], [data-margin-sheet]"
-  );
+  const scrollport = element.closest("[data-live-thread], [data-inbox-pane-scroller]");
+  if (element.closest("[data-margin-sheet]") !== null) return visibleInMargin(element, rect);
   if (scrollport === null) return true;
   const clip = scrollport.getBoundingClientRect();
   return rect.bottom > clip.top && rect.top < clip.bottom;
+}
+
+function visibleInMargin(element: Element, rect: DOMRect): boolean {
+  let top = Math.max(rect.top, 0);
+  let left = Math.max(rect.left, 0);
+  let bottom = Math.min(rect.bottom, window.innerHeight);
+  let right = Math.min(rect.right, window.innerWidth);
+  for (
+    let box = element.parentElement;
+    box !== null && box !== document.body && box !== document.documentElement;
+    box = box.parentElement
+  ) {
+    const { overflowX, overflowY, position } = getComputedStyle(box);
+    const clipX = overflowX !== "" && overflowX !== "visible";
+    const clipY = overflowY !== "" && overflowY !== "visible";
+    if (clipX || clipY) {
+      const clip = box.getBoundingClientRect();
+      if (clipX) {
+        left = Math.max(left, clip.left);
+        right = Math.min(right, clip.right);
+      }
+      if (clipY) {
+        top = Math.max(top, clip.top);
+        bottom = Math.min(bottom, clip.bottom);
+      }
+      if (top >= bottom || left >= right) return false;
+    }
+    if (position === "fixed") break;
+  }
+  return true;
 }
 
 export function elementDraw(entry: ElementPaint): Draw {

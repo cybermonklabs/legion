@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,44 +17,62 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func createOnlyRow() topology.Store {
+type createOnlyFixture struct {
+	url  string
+	next atomic.Uint32
+}
+
+func TestCreateOnly(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	fixture := createOnlyFixture{url: url}
+	t.Run("MakesAMissingStoreExactlyAsDeclared", fixture.makesMissingStore)
+	t.Run("ReportsAHeldStoresDifferencesAndChangesNothing", fixture.reportsDifferences)
+	t.Run("ComparesAConsumersLimitOfUnacknowledgedDeliveriesWithItsRow", fixture.comparesAckLimit)
+	t.Run("ReadsAgainAStoreACreateFindsHeld", fixture.readsAgain)
+	t.Run("NamesACreateThatDrewNoAnswer", fixture.namesUnansweredCreate)
+}
+
+func (f *createOnlyFixture) connect(t *testing.T) (*nats.Conn, topology.Store) {
+	t.Helper()
+	conn := testnats.Connect(t, f.url)
+	t.Cleanup(conn.Close)
+	id := f.next.Add(1)
+	return conn, createOnlyRow(fmt.Sprintf("CREATE_ONLY_%d", id), fmt.Sprintf("create-only.%d.>", id))
+}
+
+func createOnlyRow(stream, subject string) topology.Store {
 	return topology.Store{
 		Stream: &nats.StreamConfig{
-			Name: "CREATE_ONLY", Subjects: []string{"create-only.>"}, Retention: nats.LimitsPolicy,
+			Name: stream, Subjects: []string{subject}, Retention: nats.LimitsPolicy,
 			Storage: nats.FileStorage, Replicas: 1, Discard: nats.DiscardOld, MaxAge: time.Hour,
 			Duplicates: 2 * time.Minute, MaxBytes: 1 << 20,
 		},
 		Consumers: []topology.Consumer{{Config: nats.ConsumerConfig{
-			Durable: "create-only-reader", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "create-only.>", AckWait: time.Minute,
+			Durable: "create-only-reader", AckPolicy: nats.AckExplicitPolicy, FilterSubject: subject, AckWait: time.Minute,
 		}}},
 	}
 }
 
-func TestCreateOnlyMakesAMissingStoreExactlyAsDeclared(t *testing.T) {
+func (f *createOnlyFixture) makesMissingStore(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
-	row := createOnlyRow()
+	conn, row := f.connect(t)
 	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row)
 	if err != nil || len(differences) != 0 || len(changes) != 2 {
 		t.Fatalf("CreateOnly made %v and found %v (%v), want the stream and its consumer made", changes, differences, err)
 	}
-	if found, owed, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames); err != nil || len(found) != 0 || len(owed) != 0 {
-		t.Fatalf("Check finds %v and owes %v (%v) after CreateOnly, want nothing", found, owed, err)
+	if found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}); err != nil || len(found) != 0 {
+		t.Fatalf("Check finds %v (%v) after CreateOnly, want nothing", found, err)
 	}
 }
 
-func TestCreateOnlyReportsAHeldStoresDifferencesAndChangesNothing(t *testing.T) {
-	t.Parallel()
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
+func (f *createOnlyFixture) reportsDifferences(t *testing.T) {
+	// Run before the parallel cases so the wildcard subscriptions see only this case's requests.
+	conn, row := f.connect(t)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := createOnlyRow()
 	held := row.Config()
 	held.MaxBytes = 2 << 20
 	if _, err := js.AddStream(&held, testnats.MaxWait(t)); err != nil {
@@ -97,27 +116,23 @@ func TestCreateOnlyReportsAHeldStoresDifferencesAndChangesNothing(t *testing.T) 
 	}
 }
 
-func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testing.T) {
+func (f *createOnlyFixture) comparesAckLimit(t *testing.T) {
 	t.Parallel()
-	row := createOnlyRow()
-	row.Consumers[0].Config.MaxAckPending = 10_000
 	t.Run("made as declared", func(t *testing.T) {
 		t.Parallel()
-		_, url := testnats.Start(t)
-		conn := testnats.Connect(t, url)
-		t.Cleanup(conn.Close)
+		conn, row := f.connect(t)
+		row.Consumers[0].Config.MaxAckPending = 10_000
 		if _, differences, err := reconcile.CreateOnly(testwait.Context(t), conn, row); err != nil || len(differences) != 0 {
 			t.Fatalf("CreateOnly found %v (%v), want nothing", differences, err)
 		}
-		if found, _, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames); err != nil || len(found) != 0 {
+		if found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}); err != nil || len(found) != 0 {
 			t.Fatalf("Check finds %v (%v) on a consumer made at its declared 10,000, want nothing", found, err)
 		}
 	})
 	t.Run("held at the server's default", func(t *testing.T) {
 		t.Parallel()
-		_, url := testnats.Start(t)
-		conn := testnats.Connect(t, url)
-		t.Cleanup(conn.Close)
+		conn, row := f.connect(t)
+		row.Consumers[0].Config.MaxAckPending = 10_000
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatal(err)
@@ -131,7 +146,7 @@ func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testin
 		if _, err := js.AddConsumer(config.Name, &held, testnats.MaxWait(t)); err != nil {
 			t.Fatal(err)
 		}
-		found, _, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames)
+		found, err := reconcile.Check(testwait.Context(t), conn, []topology.Store{row})
 		want := reconcile.Difference{Stream: config.Name, Consumer: held.Durable, Field: "max_ack_pending", Declared: "10000", Deployed: "1000"}
 		if err != nil || len(found) != 1 || found[0] != want {
 			t.Fatalf("Check finds %v (%v), want exactly %v", found, err, want)
@@ -152,16 +167,13 @@ func (l *laggingMember) RequestWithContext(ctx context.Context, subject string, 
 	return l.Requester.RequestWithContext(ctx, subject, data)
 }
 
-func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
+func (f *createOnlyFixture) readsAgain(t *testing.T) {
 	t.Parallel()
-	_, url := testnats.Start(t)
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
+	conn, row := f.connect(t)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := createOnlyRow()
 	held := row.Config()
 	held.MaxBytes = 2 << 20
 	if _, err := js.AddStream(&held, testnats.MaxWait(t)); err != nil {
@@ -173,8 +185,8 @@ func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	lagging := &laggingMember{Requester: conn, missing: map[string]string{
-		"$JS.API.STREAM.INFO.CREATE_ONLY":                      `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`,
-		"$JS.API.CONSUMER.INFO.CREATE_ONLY.create-only-reader": `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`,
+		"$JS.API.STREAM.INFO." + held.Name:                            `{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`,
+		"$JS.API.CONSUMER.INFO." + held.Name + "." + consumer.Durable: `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`,
 	}}
 	changes, differences, err := reconcile.CreateOnly(testwait.Context(t), lagging, row)
 	if err != nil || len(changes) != 0 {
@@ -194,17 +206,18 @@ func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 
 type answeredCreate struct {
 	reconcile.Requester
-	answer func(subject string) (*nats.Msg, error)
+	subject string
+	answer  func(subject string) (*nats.Msg, error)
 }
 
 func (a *answeredCreate) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	if subject == "$JS.API.CONSUMER.CREATE.CREATE_ONLY.create-only-reader.create-only.>" {
+	if subject == a.subject {
 		return a.answer(subject)
 	}
 	return a.Requester.RequestWithContext(ctx, subject, data)
 }
 
-func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
+func (f *createOnlyFixture) namesUnansweredCreate(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("the request was lost with its connection")
 	errorAnswer := func(code int, errCode uint16, description string) func(string) (*nats.Msg, error) {
@@ -233,16 +246,16 @@ func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			_, url := testnats.Start(t)
-			conn := testnats.Connect(t, url)
-			t.Cleanup(conn.Close)
-			changes, _, err := reconcile.CreateOnly(testwait.Context(t), &answeredCreate{Requester: conn, answer: row.answer}, createOnlyRow())
+			conn, store := f.connect(t)
+			consumer := store.Consumers[0].Config
+			subject := "$JS.API.CONSUMER.CREATE." + store.Name() + "." + consumer.Durable + "." + consumer.FilterSubject
+			changes, _, err := reconcile.CreateOnly(testwait.Context(t), &answeredCreate{Requester: conn, subject: subject, answer: row.answer}, store)
 			var unanswered *reconcile.UnansweredCreate
 			got := errors.As(err, &unanswered)
 			if err == nil || got != row.unanswered || len(changes) != 1 {
 				t.Fatalf("CreateOnly after a consumer create of %s made %v and ended with %v (an UnansweredCreate: %t), want the stream made and an UnansweredCreate %t", row.name, changes, err, got, row.unanswered)
 			}
-			want := reconcile.Change{Stream: "CREATE_ONLY", Consumer: "create-only-reader"}
+			want := reconcile.Change{Stream: store.Name(), Consumer: consumer.Durable}
 			if row.unanswered && unanswered.Change != want {
 				t.Fatalf("the UnansweredCreate names %+v, want %+v", unanswered.Change, want)
 			}

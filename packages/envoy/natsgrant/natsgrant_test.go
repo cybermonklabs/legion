@@ -525,11 +525,11 @@ func topologyPublish(t *testing.T) []string {
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
 // table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the revisions stream with Dispatch's durable. No publish entry collides, by
+// state bucket and the CI events stream with ClickHouse's durable. No publish entry collides, by
 // nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
 // with the info, create or update of the notification stream, of the interest bucket's stream or
 // of a stream the table does not hold, with a stream's delete or purge, with the create of another
-// consumer of the revisions stream or of any consumer of the notification stream, with a
+// consumer of the CI events stream or of any consumer of the notification stream, with a
 // consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
 // or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
 // its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
@@ -540,7 +540,7 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>", "the walk of the table reached no consumer")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the walk of the table reached no consumer")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")
@@ -562,8 +562,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.STREAM.PURGE.*",
-		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
-		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.other.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other.>",
 		"$JS.API.CONSUMER.CREATE.OBJ_envoy_intake_bodies.>",
@@ -764,7 +764,11 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
 		"notifications.envoy.exceptions.notifications.role.INFRA.x",
 		"notifications.envoy.exceptions.notifications.team.deploy-squad",
+		"envoy.private.direct_send.origin.ses_a.msg.1",
 		"notifications.envoy.relayreply",
+		"notifications.envoy.refused_message_end",
+		"notifications.envoy.refused_message_endx.ses_a",
+		"notifications.envoy.refused_message_end.ses_a.extra",
 		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
@@ -790,7 +794,9 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.relayreply.other.t1",
 		"notifications.envoy.resume.ses_a",
 		"notifications.envoy.exceptions.notifications.agent.ses_a",
+		"notifications.envoy.refused_message_end.ses_a",
 		"notifications.envoy.exceptions.notifications.role.PRIV.reviewer",
+		"envoy.private.direct_send.handled.ses_a.msg.1.stream.15.event",
 	} {
 		require.True(t, admits(edge.Publish, subject), "Edge does not publish %s", subject)
 	}
@@ -869,6 +875,56 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	}
 }
 
+func TestTheRefusalRecordsAreGrantedInTheirOwnBucketForTheMachineAlone(t *testing.T) {
+	const (
+		info   = "$JS.API.STREAM.INFO.KV_envoy_refusals"
+		create = "$JS.API.STREAM.CREATE.KV_envoy_refusals"
+		update = "$JS.API.STREAM.UPDATE.KV_envoy_refusals"
+		direct = "$JS.API.DIRECT.GET.KV_envoy_refusals."
+		keys   = "$KV.envoy_refusals."
+	)
+	for _, machine := range []struct{ id, own, other string }{
+		{"m", "listener-m", "listener-host/252Eexample/252Einternal"},
+		{"host.example.internal", "listener-host/252Eexample/252Einternal", "listener-m"},
+	} {
+		own := keys + "refusal." + machine.own + ".digest.ses_a"
+		other := keys + "refusal." + machine.other + ".digest.ses_a"
+		for _, row := range []struct {
+			name       string
+			grant      natsgrant.Permissions
+			records    bool
+			configures bool
+		}{
+			{"Listener", natsgrant.Listener(machine.id), true, true},
+			{"ListenerHost", natsgrant.ListenerHost(machine.id), true, true},
+			{"WebhookListener", natsgrant.WebhookListener(machine.id), true, true},
+			{"WebhookListenerHost", natsgrant.WebhookListenerHost(machine.id), true, true},
+			{"Dispatch", natsgrant.Dispatch(machine.id), true, true},
+			{"Host", natsgrant.Host(machine.id), true, false},
+			{"Edge", edge(t, machine.id, "PRIV"), false, false},
+		} {
+			for _, subject := range []string{info, own, direct + own} {
+				require.Equal(t, row.records, admits(row.grant.Publish, subject), "%s(%q) publishing %s", row.name, machine.id, subject)
+			}
+			for _, subject := range []string{create, update} {
+				require.Equal(t, row.configures, admits(row.grant.Publish, subject), "%s(%q) publishing %s", row.name, machine.id, subject)
+			}
+			for _, key := range []string{other, strings.TrimSuffix(own, ".ses_a"), own + ".extra"} {
+				for _, subject := range []string{key, direct + key} {
+					require.False(t, admits(row.grant.Publish, subject), "%s(%q) publishes %s", row.name, machine.id, subject)
+				}
+			}
+			for _, subject := range []string{
+				"$JS.API.STREAM.MSG.GET.KV_envoy_refusals",
+				"$JS.API.CONSUMER.CREATE.KV_envoy_refusals.watch",
+				"$JS.API.STREAM.PURGE.KV_envoy_refusals",
+			} {
+				require.False(t, admits(row.grant.Publish, subject), "%s(%q) publishes %s", row.name, machine.id, subject)
+			}
+		}
+	}
+}
+
 // The auth service's guard passes the edge's grant: it opens neither direction and names no system
 // subject. The same check on a copy with no subscribe list finds that direction open.
 func TestTheEdgeGrantOpensNoDirection(t *testing.T) {
@@ -896,7 +952,7 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
-	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {
+	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b", "a\xffb"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)
 		require.False(t, natsgrant.SessionToken(id), "SessionToken(%q)", id)
@@ -991,10 +1047,11 @@ func listenerStreamOwners() []string {
 }
 
 // A grant that holds the create or the update of a stream outside topology.Declared() can give
-// that stream a configuration whose source is ENVOY_CI_REVISIONS, and read the copies through any
-// read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
-// until the production cut. This inventory names, for each row of grantTable that holds such a
-// call (undeclaredStreamChanges), the cut that removes stream creates and updates from serving
+// that stream a configuration whose source is a declared stream, ENVOY_CI_EVENTS among them, and
+// read the copies through any read of that stream it holds (the comment on natsgrant.Measure).
+// This indirect read stays open until the production cut. This inventory names, for each row of
+// grantTable that holds such a call (undeclaredStreamChanges), the cut that removes stream creates
+// and updates from serving
 // grants in production and in the grant table. The held operator keeps those calls: after the
 // cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
 // Topology() is walked and holds none, since each of its stream calls names a declared stream, and
@@ -1005,12 +1062,12 @@ func listenerStreamOwners() []string {
 // name, count; a declared stream's create, a stream's info, a consumer's create and an entry a
 // deny covers whole do not.
 // If this test fails because it is brittle, delete it.
-func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *testing.T) {
+func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testing.T) {
 	var declared []string
 	for _, store := range topology.Declared() {
 		declared = append(declared, store.Name())
 	}
-	require.Contains(t, declared, "ENVOY_CI_REVISIONS")
+	require.Contains(t, declared, "ENVOY_CI_EVENTS")
 	const (
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
@@ -1044,7 +1101,7 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 				"$JS.API.>",
 				"$JS.API.STREAM.UPDATE.*",
 				"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-				"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
+				"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
 				"$JS.API.STREAM.INFO.*",
 				"$JS.API.CONSUMER.CREATE.>",
 			}}, declared))
@@ -1061,6 +1118,8 @@ func operatorReleased() []string {
 	publish := []string{
 		"$JS.API.INFO",
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+		"$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci",
 		"$JS.API.STREAM.INFO.KV_envoy_session_consumers",
 	}
 	for _, b := range copiedBuckets {
@@ -1123,7 +1182,8 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+		"$JS.API.STREAM.PURGE.ENVOY_CI_COPIES",
 	)
 	for _, s := range []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_dpop_proofs", "KV_envoy_webhook_redelivery"} {
 		publish = append(publish,

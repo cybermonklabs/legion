@@ -26,7 +26,12 @@ func (w *workflowRuntime) queueMergeState(pull pullRead) {
 }
 
 func (w *workflowRuntime) queueMergeStateOf(pr workflow.PullRequestKey) {
-	w.queueMergeState(pullReadOf(pr.Repo, pr.Number))
+	read := pullReadOf(pr.Repo, pr.Number)
+	if !pr.RecheckClock.IsZero() {
+		w.queueHeadRecheck(read, pr.RecheckClock)
+		return
+	}
+	w.queueMergeState(read)
 }
 
 func (w *workflowRuntime) queueMergeStateFollow(follow *record.PullRequest) {
@@ -54,6 +59,7 @@ func newMergeStateSet() *wakeSet[pullRead] {
 
 func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 	go w.readBaseMergeStates(ctx)
+	defer w.stopHeadRechecks()
 	for {
 		reads, ok := w.mergeStates.take(ctx)
 		if !ok {
@@ -65,6 +71,7 @@ func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 		}
 		started := make(map[pullRead]*record.PullRequest, len(reads))
 		for _, read := range reads {
+			w.armHeadRecheckLocked(ctx, read)
 			follow, queued := w.mergeStateQueued[read]
 			if !queued {
 				continue
@@ -245,7 +252,7 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, read pullRead) (re
 		return record.MergeStateUnread, false, nil, nil
 	}
 	pr := followed(current, pull)
-	fact, err := w.applyMergeabilityAnswer(ctx, github, current, pull, readAt, w.mergeabilityEventID(current, answeredAt))
+	fact, err := w.applyMergeabilityAnswer(ctx, current, pull, readAt, w.mergeabilityEventID(current, answeredAt))
 	if err != nil {
 		return fact.MergeState, answerIncomplete(fact), &pr, fmt.Errorf("%w: %w", errUnapplied, err)
 	}

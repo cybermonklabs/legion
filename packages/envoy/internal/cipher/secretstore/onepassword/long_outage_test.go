@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 )
 
-// The control and outage use the real shared Postgres count with identical
-// reloads and ten-second value reads on both replicas.
 // If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetDuringLongListOutages(t *testing.T) {
 	for _, length := range []time.Duration{6 * time.Hour, 24 * time.Hour} {
