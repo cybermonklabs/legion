@@ -128,11 +128,10 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
             pushPort ??= /^fake push listening on 127\.0\.0\.1:(\d+)$/.exec(line)?.[1];
           }
         );
-        const check = startCheck(watched, supervisor, 30_000, (reason) =>
+        const check = startCheck(watched, supervisor, "the fake push service", (reason) =>
           startRefusal(watched, `the fake push service ${reason}`)
         );
-        while (pushPort === undefined)
-          await check("before it reported its port", "report its port");
+        while (pushPort === undefined) await check("reported its port");
         const push = `http://127.0.0.1:${pushPort}`;
         const vapid = createECDH("prime256v1");
         const publicKey = vapid.generateKeys();
