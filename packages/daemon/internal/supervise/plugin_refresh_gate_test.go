@@ -98,6 +98,7 @@ func (h *harness) mustRefreshPass(gate *fakeAdmitter, trigger string) {
 }
 
 func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackThere(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -126,6 +127,7 @@ func TestARefreshAdmittedWhileIdleIsRelaunchedAtItsWakeAndGivesItsCreditBackTher
 }
 
 func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgainWhenIdle(t *testing.T) {
+	t.Parallel()
 	const next = "review the pull request"
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
@@ -165,6 +167,7 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgain
 }
 
 func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = refreshContract
@@ -200,6 +203,7 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 }
 
 func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		prepare func(h *harness, gate *fakeAdmitter)
@@ -247,6 +251,7 @@ func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 }
 
 func TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -269,6 +274,7 @@ func TestAnUncreditedRelaunchAsksTheGateAndRelaunchesNothingWhenItIsFull(t *test
 }
 
 func TestARefreshOverAClaimWithNoProcessToReplaceGivesItsCreditBack(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateSuspended)
 	h.m.deps.PluginContract = refreshContract
@@ -288,6 +294,7 @@ func TestARefreshOverAClaimWithNoProcessToReplaceGivesItsCreditBack(t *testing.T
 }
 
 func TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateWorking)
 	h.m.deps.PluginContract = refreshContract
@@ -315,6 +322,7 @@ func TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd(t *testing.T) {
 }
 
 func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateWorking)
 	h.m.deps.PluginContract = refreshContract
@@ -352,6 +360,7 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 }
 
 func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -371,6 +380,7 @@ func TestARefreshWhoseWakeIsLetGoWithTheClaimsProcessGivesItsCreditBack(t *testi
 }
 
 func TestARefreshWhoseTurnEndsAHeldSuspensionGivesItsCreditBack(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -411,6 +421,7 @@ func (s *cleanupReservedAfterFirstCheckStore) CheckLaunch(ctx context.Context, c
 }
 
 func TestARefreshTheLaunchPathRefusesGivesItsCreditBack(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	h.m.deps.PluginContract = refreshContract
@@ -485,6 +496,7 @@ func (h *harness) wantTakeBackRefused(gate *fakeAdmitter, kept runtime.Locator, 
 }
 
 func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	kept := h.locator()
@@ -502,6 +514,7 @@ func TestATakeBackTheStoreRefusesAtTheRefreshsTurnGivesTheCreditBack(t *testing.
 }
 
 func TestATakeBackTheStoreRefusesAtTheRelaunchsOwnDecisionGivesTheCreditBack(t *testing.T) {
+	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateIdle)
 	kept := h.locator()

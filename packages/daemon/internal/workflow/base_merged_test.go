@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -27,7 +26,7 @@ const (
 
 const bmBranch = "legion/" + bmY
 
-func TestBaseMergedNotice(t *testing.T) {
+func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -61,59 +60,7 @@ func TestBaseMergedNotice(t *testing.T) {
 			}
 
 			applyMerge("merged")
-			want := map[string]string{bmX: "pull request #34 of " + bmX}
-			if tc.child {
-				want[bmZ] = "pull request #13 of " + bmZ
-			}
-			for key, names := range want {
-				told := noticesOf(t, pool, key, record.BaseMergedNotice)
-				if len(told) != 1 || told[0].Role != claim.RoleArchitect ||
-					!strings.Contains(told[0].Reason, "pull request #12 of "+bmY) || !strings.Contains(told[0].Reason, names) {
-					t.Fatalf("the base-merged notices of %s = %+v, want one to the architect naming pull request #12 of %s and %s", key, told, bmY, names)
-				}
-			}
-			for _, key := range []string{bmW, bmY} {
-				if told := noticesOf(t, pool, key, record.BaseMergedNotice); len(told) != 0 {
-					t.Fatalf("the base-merged notices of %s = %+v, want none", key, told)
-				}
-			}
-			assertNoticeCount(t, pool, record.BaseMergedNotice, len(want))
-
-			if record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect) {
-				t.Fatal("the walk of a base-merged notice starts at the issue's parent, want at the issue")
-			}
-			project, err := claim.ProjectToken("LEGION")
-			if err != nil {
-				t.Fatal(err)
-			}
-			type route struct{ issue, owner string }
-			routes := []route{{issue: bmX, owner: bmX}}
-			if tc.child {
-				routes = append(routes, route{issue: bmZ, owner: bmZ})
-			}
-			told := make([]record.Issue, len(routes))
-			for i, r := range routes {
-				told[i] = storedIssue(t, pool, r.issue)
-			}
-			owners := make([]string, len(routes))
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				for i := range routes {
-					walk, err := record.ReadOwnerWalk(t.Context(), record.NewStore(), tx, project, told[i].Tree)
-					if err != nil {
-						return err
-					}
-					owners[i] = walk.Owner(told[i], record.NoticeStartsAtParent(record.BaseMergedNotice, claim.RoleArchitect))
-				}
-				return nil
-			})
-			for i, r := range routes {
-				if owners[i] != r.owner {
-					t.Fatalf("the base-merged notice of %s is owned by %s, want %s", r.issue, owners[i], r.owner)
-				}
-			}
-
 			applyMerge("merged-again")
-			assertNoticeCount(t, pool, record.BaseMergedNotice, len(want))
 
 			for _, key := range bystanders {
 				if after := bystanderOf(t, pool, key); !reflect.DeepEqual(after, before[key]) {

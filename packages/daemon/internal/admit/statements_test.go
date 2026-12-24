@@ -93,19 +93,14 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		admission, reads := passCounted(t, 2*held+2)
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		if stalled {
-			registerController(t, pool)
 			if _, err := pool.Exec(context.Background(), `update slots set admitted_at = $1`, fixedNow.Add(-pastTheGate)); err != nil {
 				t.Fatalf("age the slots of %d roots past the gate arm's bound: %v", held, err)
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", "tell-the-stalls", intake.EntrySweep{}, handlers...); err != nil {
-				t.Fatalf("apply the fact that reports the stalled roots: %v", err)
+				t.Fatalf("apply the fact that tells the architects of %d stalled roots: %v", held, err)
 			}
 			for i := range held {
-				var notices int
-				if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1
-					and kind = 'notice' and payload->>'kind' = 'architect-stalled'`, slottedKey(i)).Scan(&notices); err != nil || notices != 1 {
-					t.Fatalf("stalled root %s has %d architect notices, %v; want one before measuring repeated sweeps", slottedKey(i), notices, err)
-				}
+				assertDesignGateOverdue(t, pool, slottedKey(i), 1, "the first fact told the root's architect")
 			}
 		}
 		seedGate(t, pool, record.DesignGate{Issue: slottedKey(0), ArtifactID: "spec", LatestVersion: 1})

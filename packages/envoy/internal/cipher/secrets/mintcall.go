@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -32,7 +33,11 @@ type mintStatusError struct {
 
 func (e *mintStatusError) Error() string {
 	if e.rateLimited {
-		return fmt.Sprintf("%s: %s answered HTTP %d, a rate limit", e.what, e.who, e.code)
+		wait := rateLimitedWait
+		if e.waitNamed {
+			wait = e.wait
+		}
+		return fmt.Sprintf("%s: %s answered HTTP %d, a rate limit; retry after %ds", e.what, e.who, e.code, int64(math.Ceil(wait.Seconds())))
 	}
 	return fmt.Sprintf("%s: %s answered HTTP %d", e.what, e.who, e.code)
 }
@@ -95,6 +100,9 @@ func rateLimited(who string, response *http.Response, body []byte) bool {
 	if response.StatusCode == http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
 		return true
 	}
+	if who == "GitHub" && response.StatusCode < http.StatusInternalServerError && response.Header.Get("Retry-After") != "" {
+		return true
+	}
 	lower := bytes.ToLower(body)
 	return bytes.Contains(lower, []byte("rate limit")) || bytes.Contains(lower, []byte("ratelimit")) || bytes.Contains(lower, []byte("rate_limit"))
 }
@@ -116,7 +124,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 	for attempt := 1; ; attempt++ {
-		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit)
+		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {
@@ -133,8 +141,23 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	}
 }
 
-func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64) ([]byte, http.Header, error) {
-	ctx, cancel := retry.attemptContext(request.Context())
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+
+func (arm WaitArm) within(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	if arm == nil {
+		return context.WithTimeout(ctx, bound)
+	}
+	return arm(ctx, bound)
+}
+
+func mintAttempt(client *http.Client, request *http.Request, attempt int, retry *Retry, what, who string, want int, limit int64, arm WaitArm) ([]byte, http.Header, error) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if arm != nil {
+		ctx, cancel = arm(request.Context(), mintAttemptTimeout)
+	} else {
+		ctx, cancel = retry.attemptContext(request.Context())
+	}
 	defer cancel()
 	var askedConnection, gotConnection atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{

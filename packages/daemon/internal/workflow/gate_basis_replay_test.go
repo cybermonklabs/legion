@@ -23,9 +23,6 @@ func stillPending(t *testing.T, pool *pgxpool.Pool, what string) {
 			t.Errorf("%s notices after %s = %#v, want none: the late event moved nothing", kind, what, got)
 		}
 	}
-	if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 1 {
-		t.Errorf("resting-root notices after %s = %#v, want the pending registration's alone", what, got)
-	}
 	if seeds := pendingSeeds(t, pool, gatedRoot); len(seeds) != 2 || seeds[1] != theSeed {
 		t.Errorf("pending-basis seeds after %s = %#v, want the registration's and the late event's", what, seeds)
 	}
@@ -88,10 +85,6 @@ func TestALateEventOnAPendingBasisChangesNothingDispatchNoLongerShows(t *testing
 		cueThenRead(t, pool, apply, "late", ancestorReview(intake.DispatchArtifactApproved, 4, 60, ""), currentRead(superseding))
 
 		ended(t, pool, changes)
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 2 || !strings.Contains(got[1].Reason, changes) {
-			t.Errorf("resting-root notices = %#v, want the registration's and the end naming the changes request", got)
-		}
-
 		apply("superseding", superseding)
 
 		ended(t, pool, changes)

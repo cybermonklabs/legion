@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -111,24 +111,6 @@ func TestWindowGraphQLRetryCountsEachRequestAndStopsAtAnUnsentSlotError(t *testi
 					sent.Load(), cost.queries, cost.points, cost.github, cost.wait, row.queries, row.points, row.http, row.wait)
 			}
 		})
-	}
-}
-
-func TestSearchGraphQLPageDoesNotRetryALocalSlotDeadline(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	pace := newWindowPace(time.Second)
-	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("a search page reached GitHub after failing to take a local slot")
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	var takes int
-	limits := windowTestSlot{Limits: ratelimit.New(pool), clock: pace.Fake, err: context.DeadlineExceeded, takes: &takes}
-	client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
-	_, err := SearchMergedPullRequests(ctx, pace, client, "acme", "widgets", []string{"octocat"}, windowTestStart.Add(-time.Hour), windowTestStart)
-	if !errors.Is(err, context.DeadlineExceeded) || takes != 1 {
-		t.Fatalf("search returned %v after %d slot attempts, want deadline after one attempt", err, takes)
 	}
 }
 

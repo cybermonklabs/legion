@@ -89,9 +89,8 @@ For the step's worker, compaction and fresh session check under the claim's lock
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
 A phase worker asks its architect for help.
-The architect can use `escalate` with `to: "parent"` when the architect of the immediate parent in Dispatch can fix the problem.
-If a person must authorize a fresh session, open a Dispatch ask and give the role, issue and evidence.
-The daemon sends no copy to the controller.
+An architect that needs its parent issue's architect sends that architect a message.
+If a person must authorize a fresh session, the architect opens a Dispatch ask and gives the role, issue and evidence.
 The controller's compaction has the operator's effect, codes and answer, and only the authentication and two refusal sentences differ.
 For an agent the operator's own suspension holds, landed or held over it, the controller's sentence names that hold and the operator's `legion claims resume` as what starts the agent, where the operator's names the fresh session or asks again later, since that suspension refuses the controller's fresh session (`refuseNotRunning`, `packages/daemon/internal/api/compact.go`, and `refuseHeldSuspension`, `packages/daemon/internal/api/freshsession.go`).
 The controller's fresh session has the operator's effect and answer, but not every refusal of the operator's: the suspension and the resume it runs are the controller's own, so before it reads anything else of the claim it is refused `409 SUSPENDED_BY_OPERATOR` for an agent the operator's own suspension holds, landed or held for a turn (`claimFreshSession`, `packages/daemon/internal/api/freshsession.go`).

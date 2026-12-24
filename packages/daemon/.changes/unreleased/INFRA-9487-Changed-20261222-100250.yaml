@@ -1,9 +1,9 @@
 kind: Changed
 body: |-
-  The `escalate` operation and an escalating `retry_or_escalate` require `to` (entry `20261222100250`, `escalation-to`).
-  Escalate to the immediate parent architect in Dispatch. If only a person can decide, open a Dispatch ask yourself.
-  Each escalation has a request ID so retrying that call sends no second copy. A new escalation of the same hold can send new evidence.
-  HTTP 202 confirms the escalation was accepted for delivery; a missing Dispatch parent returns `NO_PARENT`.
+  `escalate` now reaches the architect of the parent issue that Dispatch names when the architect calls it, not the controller (entry `20261224030513`, `parent-escalation`).
+  If only a person can decide, the architect opens a Dispatch ask itself; the daemon opens none.
+  Each escalation has a request ID, so retrying that call sends no second copy.
+  HTTP 202 confirms the escalation was queued for delivery. An issue with no parent in Dispatch gets `NO_PARENT`.
   Root stall watches keep their transcript and log, without sending a daemon alert.
 time: 2026-12-22T10:02:50Z
 custom:

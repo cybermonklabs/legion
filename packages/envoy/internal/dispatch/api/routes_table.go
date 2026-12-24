@@ -22,9 +22,10 @@ import (
 type routeAuth string
 
 const (
-	authPublic routeAuth = "public"
-	authAny    routeAuth = "any"
-	authBearer routeAuth = "bearer"
+	authPublic  routeAuth = "public"
+	authAny     routeAuth = "any"
+	authBearer  routeAuth = "bearer"
+	authBrowser routeAuth = "browser"
 )
 
 type writeScope string
@@ -133,6 +134,8 @@ type routeDecl struct {
 	TestHook bool
 
 	WriteClass writeScope
+
+	WritesContent bool
 
 	ID *idRoute
 

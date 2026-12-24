@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -35,13 +38,16 @@ import (
 const relaunchDeliveryPrefix = "relaunch:"
 
 type rootArchitectRig struct {
-	t       *testing.T
-	pool    *store.Pool
-	st      *store.Store
-	rt      *fake.Runtime
-	machine *supervise.Machine
-	conn    *fake.Conn
-	token   claim.Token
+	t        *testing.T
+	pool     *store.Pool
+	st       *store.Store
+	rt       *fake.Runtime
+	machine  *supervise.Machine
+	conn     *fake.Conn
+	token    claim.Token
+	runner   *outbox
+	listener *noticeListener
+	sup      *supervisor
 }
 
 func newRootArchitectRig(t *testing.T) *rootArchitectRig {
@@ -65,15 +71,20 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	sup.deps.ClaimActivity = st.ClaimActivity
 	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
+	listener := newNoticeListener()
+	listener.refuseUnheldRoles()
+	envoy := httptest.NewServer(listener)
+	t.Cleanup(envoy.Close)
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
-		now: time.Now,
+		notices: notify.New(envoy.URL, "envoy-token"), now: time.Now,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
-	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect), conn: fake.NewConn()}
+	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect), conn: fake.NewConn(),
+		runner: runner, listener: listener, sup: sup}
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
 	if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree,
 		Role: claim.RoleArchitect, Generation: root.Generation}, time.Now())); err != nil {
@@ -275,6 +286,95 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	}
 	if strings.Contains(reasons[0], supervise.RelaunchSentence(c.EndedWork)) || !strings.Contains(reasons[0], "the tree of LEGION-208 at generation 1") {
 		t.Fatalf("the fresh architect's catch-up reads %q, want the tree with no sentence of what the relaunch ended", reasons[0])
+	}
+}
+
+func (r *rootArchitectRig) runDueRows() {
+	r.t.Helper()
+	due, err := r.runner.listDue(context.Background(), "", nil, time.Now().UTC())
+	if err != nil {
+		r.t.Fatalf("list the due outbox rows: %v", err)
+	}
+	for _, row := range due {
+		_ = r.runner.runRow(context.Background(), row)
+	}
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
+}
+
+func TestAFailedRootArchitectsNextSessionHearsItsFailure(t *testing.T) {
+	t.Parallel()
+	rig := newRootArchitectRig(t)
+	topic, died := notify.RoleTopicPrefix+string(rig.token), "worker-died on LEGION-208"
+	onTopic := func(published []listenerPublish) []listenerPublish {
+		var matched []listenerPublish
+		for _, p := range published {
+			if p.Message == died {
+				matched = append(matched, p)
+			}
+		}
+		return matched
+	}
+	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
+	gone := runtime.Observation{Locator: *rig.claim().Locator, Kind: runtime.Gone, At: time.Now(),
+		Detail: "pod legion-legion-208 (uid 8a1f) ended: the node was drained"}
+	if err := rig.machine.Handle(context.Background(), supervise.RuntimeObservation{Observation: gone}); err == nil {
+		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
+	}
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
+	failed := rig.claim()
+	if failed.State != supervise.StateFailed {
+		t.Fatalf("the root architect after its refused relaunch = %s, want failed", failed.State)
+	}
+
+	waiting := func() int {
+		t.Helper()
+		var rows int
+		if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'notice' and payload->>'kind' = 'worker-died'`).Scan(&rows); err != nil {
+			t.Fatalf("count the worker-died rows: %v", err)
+		}
+		return rows
+	}
+
+	rig.runDueRows()
+	if rows := waiting(); rows != 1 {
+		t.Fatalf("the failed root architect's worker-died left %d rows once the outbox first ran it, want it waiting for the next session", rows)
+	}
+	held := rig.machine.View().WakeWaiting
+	if held == nil || held.Kind != supervise.WakeLaunchHeld {
+		t.Fatalf("the failed root architect's start left the wait %+v, want its launch held", held)
+	}
+	rig.sup.deps.Clock.(*hourClock).passTheHold(held.At)
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
+	rig.runDueRows()
+	if relaunched := rig.claim(); relaunched.Generation <= failed.Generation || relaunched.Locator == nil {
+		t.Fatalf("the failed root architect = %+v once its launch hold passed, want a new launch: its failure queues its start", relaunched)
+	}
+	rig.boot()
+	due := func() {
+		t.Helper()
+		if _, err := rig.pool.Exec(context.Background(), `update outbox set next_at = now() where kind = 'notice'`); err != nil {
+			t.Fatalf("bring the notices due: %v", err)
+		}
+		rig.runDueRows()
+	}
+	due()
+	if refused := onTopic(rig.listener.refusedOn(topic)); len(refused) == 0 {
+		t.Fatalf("UNKNOWN: the listener refused no worker-died on %s before the next session held the role, so the case never met a role nobody holds", topic)
+	}
+	rig.listener.holds(string(rig.token), rig.claim().Session)
+	due()
+
+	taken := onTopic(rig.listener.acceptedOn(topic))
+	if len(taken) != 1 {
+		t.Fatalf("the next session of %s took %d worker-died notices, want its predecessor's failure once", rig.token, len(taken))
+	}
+	var notice record.Notice
+	if err := json.Unmarshal([]byte(taken[0].Payload), &notice); err != nil {
+		t.Fatalf("decode the worker-died %q: %v", taken[0].Payload, err)
+	}
+	if f := notice.Failure; f == nil || f.Death != failed.LastDeathCause || f.StartFailure != "the pod did not start" || f.Cause != string(failed.FailureCause) ||
+		!strings.Contains(f.Death, gone.Detail) {
+		t.Fatalf("the next session took the failure %+v, want the death %q, the start failure and the cause %s", notice.Failure, failed.LastDeathCause, failed.FailureCause)
 	}
 }
 

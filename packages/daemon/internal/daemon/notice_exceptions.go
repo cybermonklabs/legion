@@ -154,24 +154,12 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	}
 	state := held.State
 	if ended := architectEnded(tree, state); ended != "" {
-		var coming bool
-		if payload.Kind == "worker-died" && payload.Role == claim.RoleArchitect && row.Issue == tree.root.Key &&
-			state == supervise.StateFailed {
-			if !held.SuspendedBy.Holds() && tree.root.AllowsArchitectRecovery() {
-				err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-					var err error
-					coming, err = record.TreeRunning(ctx, r.records, tx, tree.root, r.gatedSteps)
-					return err
-				})
-			}
-		} else {
-			coming, err = r.architectComing(ctx, tree, architect, state)
-		}
+		coming, err := r.architectComing(ctx, tree, architect, state)
 		if err != nil {
 			return err
 		}
 		if coming {
-			return wait.Routine(fmt.Errorf("%w: the architect %s of %s can still recover: %w",
+			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
 				errNoticeWaits, architect, row.Issue, published))
 		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
@@ -479,14 +467,15 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false, nil
 	}
-	var notice record.Notice
-	decoder := json.NewDecoder(strings.NewReader(exception.Payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&notice); err != nil {
+	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
+	if !found || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false, nil
 	}
-	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
-	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
+	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
+		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
+	})
+	notice, isNotice := payload.(record.Notice)
+	if err != nil || !isNotice || kind != notice.Kind {
 		return reportedNotice{}, false, nil
 	}
 	if !createdAt.IsZero() {

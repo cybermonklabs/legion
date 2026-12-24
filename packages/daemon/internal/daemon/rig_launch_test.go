@@ -245,36 +245,6 @@ func TestRigLaunch(t *testing.T) {
 	})
 }
 
-func TestRigLaunchDecodesArchitectStallForBothRowKinds(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		role    rigLaunchClaim
-		payload record.OutboxPayload
-	}{
-		{"architect", rigLaunchClaim{Tree: "RIG-1", Issue: "RIG-1", Role: "architect"},
-			record.Notice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: "The root is slow before its design gate."}},
-		{"historical controller", rigLaunchClaim{Role: "controller"},
-			record.ControllerNotice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: "The root is slow before its design gate."}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := rigOwnLaunch(t, "http://127.0.0.1:1")
-			req.Claim = tc.role
-			payload, err := json.Marshal(tc.payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.Notices = []rigLaunchNotice{{Issue: "RIG-1", Kind: "architect-stalled", Row: 17, Payload: payload}}
-			data, err := json.Marshal(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := decodeRigLaunchRequest(data); err != nil {
-				t.Fatalf("the architect-stalled notice is refused for %s: %v", tc.name, err)
-			}
-		})
-	}
-}
-
 const rigPlantedInstructions = "rig-planted-instructions-5d1e: a line of this deployment's own instructions."
 
 const rigPlantedGuidance = "rig-planted-guidance-8c2b: a line of this deployment's own plan guidance."
@@ -437,11 +407,12 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 	switch kind {
 	case record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice,
 		record.ParkedDecisionNotice, record.UpdateStalledNotice, record.TreeStalledNotice,
-		record.MemoryGuardKillNotice, record.ProjectPausedNotice, record.ProjectResumedNotice, record.IntakeGaveUpNotice:
+		record.ArchitectStalledNotice, record.MemoryGuardKillNotice, record.ProjectPausedNotice,
+		record.ProjectResumedNotice, record.IntakeGaveUpNotice:
 		return true, false
 	case "held", "worker-died", "worker-stalled", "session-store-fault",
 		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.ProviderErrorsNotice,
-		record.ClaimWriteRefusedNotice, record.ArchitectStalledNotice:
+		record.ClaimWriteRefusedNotice:
 		return true, true
 	default:
 		return false, true
@@ -509,7 +480,7 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: req.DefaultBranch}, nil
 		},
-		appOwners:       func(appauth.AppRole, claim.Role) []string { return []string{owner} },
+		appOwners:       func(appauth.AppRole) []string { return []string{owner} },
 		repositoryRoles: workspaceRoles(req.Workspace),
 	}
 	c := supervise.Claim{Token: token, Project: project, Tree: req.Claim.Tree, Issue: req.Claim.Issue, Role: role, Generation: 1}

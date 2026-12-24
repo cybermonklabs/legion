@@ -6,39 +6,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestTheDaemonRefusesToAskAPersonForAnArchitect(t *testing.T) {
-	t.Parallel()
-	for _, mode := range []string{"direct", "held"} {
-		t.Run(mode, func(t *testing.T) {
-			r := newEscalationRig(t)
-			issue := retroRunningTree()
-			if mode == "held" {
-				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing}
-			}
-			grant := r.architect(issue)
-			var answer string
-			if mode == "direct" {
-				answer = r.direct(grant, escalationRequestID, "person", http.StatusBadRequest).Body.String()
-			} else {
-				answer = r.post("/legion/v1/phase/retry", map[string]string{
-					"grantId": grant, "issue": issue.Key, "decision": "escalate", "to": "person", "requestId": escalationRequestID,
-				}, http.StatusBadRequest).Body.String()
-			}
-			if !strings.Contains(answer, "open a Dispatch ask") {
-				t.Errorf("person refusal = %s; want guidance to open an architect-owned Dispatch ask", answer)
-			}
-			if rows := outboxRows(t, r.runner.pool); rows != 0 {
-				t.Fatalf("attempt to ask a person queued %d rows; want none", rows)
-			}
-		})
-	}
-}
-
-func TestAHeldEscalationDeduplicatesTheCallRatherThanTheHold(t *testing.T) {
+func TestAnEscalationDeduplicatesTheCallRatherThanTheIssue(t *testing.T) {
 	t.Parallel()
 	board := escalationCustodyFixture{issues: map[string]dispatch.Issue{}}
 	r := newEscalationRigOn(t, board)
@@ -46,14 +17,13 @@ func TestAHeldEscalationDeduplicatesTheCallRatherThanTheHold(t *testing.T) {
 	r.architect(root)
 	child := root
 	child.Key, child.Parent, child.Rank = "LEGION-209", &root.Key, "V"
-	child.Phase, child.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 	board.record(root)
 	board.record(child)
 	grant := r.architect(child)
 	call := func(id, reason string) {
 		t.Helper()
-		r.post("/legion/v1/phase/retry", map[string]string{
-			"grantId": grant, "issue": child.Key, "decision": "escalate", "to": "parent", "requestId": id, "reason": reason,
+		r.post("/legion/v1/escalations", map[string]string{
+			"grantId": grant, "requestId": id, "reason": reason,
 		}, http.StatusAccepted)
 	}
 	call(escalationRequestID, "the runner has no network access")

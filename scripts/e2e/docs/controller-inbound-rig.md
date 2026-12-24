@@ -12,9 +12,9 @@ The driver starts its own listener, Dispatch server and daemon from the checkout
 A scripted model drives the Oh My Pi panes without accessing a production service.
 See [the common rig](../../../packages/daemon/internal/daemon/RIG.md) for the shared launcher and test database inputs.
 
-`TestControllerInboundLive/escalation-custody` observes a held escalation on the parent architect's real transcript.
+`TestControllerInboundLive/escalation-custody` observes an escalation on the parent architect's real transcript.
 It repeats the same call and checks the notice appears once.
-The daemon refuses to ask a person; the source architect opens its own Dispatch ask instead.
+The daemon opens no ask; the source architect opens its own Dispatch ask.
 An ordinary addressed message reaches the controller before and after the escalation; the escalation never reaches it.
 
 The script exits zero only after the scenario runs and passes and its processes stop.

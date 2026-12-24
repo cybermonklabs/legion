@@ -127,6 +127,45 @@ func TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt(t *testing.T) 
 	}
 }
 
+func TestALaunchWhoseMintGitHubRefusesOrTroublesFailsAsAHoldOrAWait(t *testing.T) {
+	t.Parallel()
+	refuse := &atomic.Bool{}
+	refuse.Store(true)
+	for name, tc := range map[string]struct {
+		option         rigOption
+		refused, waits bool
+	}{
+		"every lease of the issue's owner refused": {option: withRefusedOwner("sjawhar", refuse), refused: true},
+		"a provisioning token under GitHub's trouble": {option: withOptions(func(o *Options) {
+			o.Tokens = failingTokens{err: &appauth.TransientError{Err: errors.New("GitHub App token exchange failed (502)")}}
+		}), waits: true},
+		"a provisioning token that failed otherwise": {option: withOptions(func(o *Options) {
+			o.Tokens = failingTokens{err: errors.New("no installation token")}
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, tc.option)
+			spec := rootSpec(t)
+			g.launcher(spec.Claim)
+			err := failedLaunch(t, g, spec)
+			if err == nil {
+				t.Fatal("the launch started, want its mint to fail it")
+			}
+			if got := errors.As(err, new(*runtime.CredentialRefused)); got != tc.refused {
+				t.Errorf("Spawn = %v, refused %v, want refused %v", err, got, tc.refused)
+			}
+			if got := errors.As(err, new(*runtime.CredentialWaits)); got != tc.waits {
+				t.Errorf("Spawn = %v, waits %v, want waits %v", err, got, tc.waits)
+			}
+		})
+	}
+}
+
+type failingTokens struct{ err error }
+
+func (f failingTokens) Token(context.Context, ghrepo.Repository) (string, error) { return "", f.err }
+
 func TestEachRoleProjectsTheGhDirectoriesOfItsOwnBundle(t *testing.T) {
 	t.Parallel()
 	var refuse atomic.Bool
@@ -206,7 +245,7 @@ func TestALaunchWhoseRolesNameDifferentDefaultsFails(t *testing.T) {
 	}
 }
 
-func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testing.T) {
+func TestAnOwnerOnlyOneAppCanMintDriftsItsSlots(t *testing.T) {
 	t.Parallel()
 	var implement, review atomic.Bool
 	implement.Store(true)
@@ -234,8 +273,16 @@ func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testin
 	if len(named) != 1 || !strings.Contains(named[0], "acme") {
 		t.Errorf("the controller's pod holds %q, want one reason naming acme: the review App, which is the controller's own, reaches it", named)
 	}
-	if named := ghDriftReasons(t, g, issue, claim.RoleTester); len(named) != 0 {
-		t.Errorf("the issue pod reads %q as drift, want none: the implement App reaches no acme repository, so no pod of both Apps projects acme", named)
+	tester := slotGhReasons(t, g, issue, claim.RoleTester)
+	if len(tester) != 1 || tester[0].Kind != runtime.DriftGhOwner || !strings.Contains(tester[0].Text, "acme") {
+		t.Errorf("the tester slot's drift = %v, want one draining reason for the review App's acme owner", tester)
+	}
+	implementer, err := g.r.IssuePodDrift(g.ctx, testTree, issue.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named := ghVolumeReasons(implementer, claim.RoleImplementer); len(named) != 0 {
+		t.Errorf("the implementer slot has drift %v for an owner its App cannot mint", named)
 	}
 }
 

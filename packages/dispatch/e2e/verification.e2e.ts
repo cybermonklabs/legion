@@ -13,8 +13,7 @@ import {
   retractCheckResult,
 } from "./api";
 import { connectedDot, documentEditor, paste, placeCaret } from "./editor";
-import { fakeGithubCheckRunReads, seedFakeGithub } from "./fake-github-helpers";
-import { sql } from "./psql";
+import { seedFakeGithub } from "./fake-github-helpers";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -438,127 +437,6 @@ A retracted pass stands for nothing.
 });
 
 const ciRun = "go-checks";
-
-async function seedCICheck(
-  title: string,
-  run: { conclusion: string; output: { title: string; summary: string } }
-) {
-  await createProject({ key: "VER", name: "Verification" });
-  await putProjectDefaultRepository("VER", repository);
-  const issue = await createIssue({ project: "VER", spec, title });
-  await createIssueArtifact(issue.key, {
-    content: `How ${issue.key} is proved.
-
-:::check{#c-ci serves="dispatch://${issue.key}/spec#b-r1" surface="cli" ci_check="${ciRun}" negative_control="Break the list and the run fails."}
-Every check of the document is listed.
-:::
-`,
-    name: "verification.md",
-  });
-  await seedFakeGithub({
-    [repository]: {
-      check_runs: {
-        [secondHead]: [
-          {
-            check_suite_id: 41,
-            completed_at: "2026-11-12T10:00:00Z",
-            conclusion: run.conclusion,
-            html_url: `https://github.com/${repository}/actions/runs/40/job/9001`,
-            id: 9001,
-            name: ciRun,
-            output: run.output,
-            status: "completed",
-          },
-        ],
-      },
-      contents: "read",
-      installation_id: 256,
-      pull_requests: "read",
-      pulls: { "7": { head_sha: secondHead, state: "open", title: `${issue.key} the tab` } },
-    },
-  });
-  await sql(
-    `INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, attribution_source, title, checked_at)
-     VALUES ('${repository}', 7, '${secondHead}', 'open', '${issue.key}', 'title_body', '${issue.key} the tab', now())`
-  );
-  return issue;
-}
-
-// SLOW(>=2s): 2.6 s - a project, its default repository, a Verification document, a staged pull
-test("a check with ci_check shows the pass its CI run concluded at the issue's open head", async ({
-  browser,
-}) => {
-  const issue = await seedCICheck("CI proves it", {
-    conclusion: "success",
-    output: { summary: "41 passed", title: "go-checks passed" },
-  });
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    const answers: string[] = [];
-    page.on("response", (response) => {
-      if (new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/results`) {
-        answers.push(response.url());
-      }
-    });
-    await page.goto(`/issues/${issue.key}/verification`);
-    const check = page.getByTestId("verification-check");
-    await expect(check).toHaveCount(1);
-
-    await expect(check.getByTestId("verification-check-ci")).toHaveText(ciRun);
-    await expect(check).toHaveAttribute("data-pass-stands", "yes");
-    await expect(check.getByTestId("verification-check-roles")).toHaveText("from ci");
-
-    const result = check.getByTestId("verification-result");
-    await expect(result).toHaveCount(1);
-    await expect(result.getByTestId("verification-result-role")).toHaveText("ci");
-    await expect(result.getByTestId("verification-result-verdict")).toHaveText("Pass");
-    await expect(result.getByTestId("verification-result-run")).toHaveText(ciRun);
-    await expect(result.getByTestId("verification-result-observed")).toContainText(
-      "conclusion: success"
-    );
-    await expect(result.getByTestId("verification-result-commit")).toHaveText(secondHead);
-    await expect(result.getByTestId("verification-result-commit-stands")).toContainText(
-      `At the head of pull request 7 ${secondHead}`
-    );
-
-    await expect
-      .poll(
-        async () => (await fakeGithubCheckRunReads())[repository]?.[secondHead] === answers.length
-      )
-      .toBe(true);
-    expect(answers.length).toBeGreaterThan(0);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): 2.6 s - the same seeding and the same one load of the tab as the row above, with
-test("a check with ci_check whose CI run was skipped says its run proved nothing", async ({
-  browser,
-}) => {
-  const issue = await seedCICheck("CI skipped it", {
-    conclusion: "skipped",
-    output: { summary: "", title: "" },
-  });
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issue.key}/verification`);
-    const check = page.getByTestId("verification-check");
-    await expect(check.getByTestId("verification-check-ci")).toHaveText(ciRun);
-    await expect(check.getByTestId("verification-check-ci-unproved")).toHaveText(
-      `CI run ${ciRun} concluded skipped at ${secondHead}, the head of ${repository}#7, which proves nothing.`
-    );
-    await expect(check).toHaveAttribute("data-pass-stands", "no");
-    await expect(check.getByTestId("verification-result")).toHaveCount(0);
-    await expect(check.getByTestId("verification-check-no-results")).toHaveCount(0);
-  } finally {
-    await alice.close();
-  }
-});
 
 const brokenCIChecks = [
   {

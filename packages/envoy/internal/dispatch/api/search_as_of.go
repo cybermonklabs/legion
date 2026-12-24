@@ -29,21 +29,40 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
 		onlyKinds = " and not (" + exclude + ")"
 	}
+	projection, ordinary, projected := "", "", ""
+	if kinds&(1<<searchCommentKind) == 0 {
+		projection = searchAsOfProjectedStatusComments(searchAsOfLiteral(versions))
+		ordinary = " and (v.kind <> 'comment' or v.id not in (select id from status_comment_versions))"
+		projected = "\n  union all\n  " + "select " + columns + searchKeywordRank("v.search") + ` as r
+    from status_comment_versions v, q where v.search @@ q.tsq`
+	}
 	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
-	return "text_versions as not materialized " + versions.SQL() + ",\n" +
+	return "text_versions as not materialized " + versions.SQL() + ",\n" + projection +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + onlyKinds + "\n" +
+		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + onlyKinds + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " = 'T'" + onlyKinds + "\n" +
+		"           where " + searchAsOfQueryTree + " = 'T'" + onlyKinds + ordinary + "\n" +
 		"          offset 0) v, q\n" +
-		"   where v.search @@ q.tsq\n" +
+		"   where v.search @@ q.tsq" + projected + "\n" +
 		"),\n" + posts + searchAsOfIssues
+}
+
+func searchAsOfProjectedStatusComments(cut string) string {
+	return `status_comment_versions as materialized (
+  select 'comment'::text as kind, c.id::text as id, v.project_key,
+         ` + searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("v.body", searchViewer)) + ` as search
+    from public.comments c
+   cross join ` + searchAsOfVersionAt("comment", "c.id::text", "n.body, n.project_key", cut) + `
+   where ` + searchStatusProjectFilterSQL(searchViewer) + `
+     and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
+),
+`
 }
 
 const searchAsOfQueryTree = `(select querytree(q.tsq) from q)`
@@ -152,7 +171,8 @@ func searchAsOfKeywordLegs(cut string, ranksFirst bool, kinds searchKinds) strin
          true, ` + rank + `
     from q, unnest(q.own_keys) as named(key), issues i, text_versions v
    where i.key = named.key and v.kind = 'issue' and v.id = i.key and ` + searchOneProject.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
+     and ` + searchNamedKeyMeets(`v.search @@ q.tsq`)
 	legs := joinKeywordSearchArms(kinds, [...]string{issue, "\n" + searchAsOfDocumentLegs(cut), posts[0], posts[1], posts[2]})
 	if ranksFirst && kinds&asOfPostKinds != asOfPostKinds {
 		legs = "select * from (" + legs + ") kept\n  union all\n" + searchAsOfBoundedTail
@@ -269,6 +289,8 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
     select case r.kind
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
+      when 'comment' then (select ` + searchStatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
+        from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
   ) txt on true

@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "id_test",
     srcs = ["id_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/id/id_test.tsv",
     deps = [":id"],
 )

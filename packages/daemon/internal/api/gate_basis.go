@@ -61,7 +61,7 @@ func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req Ga
 	}
 	if over := dispatchbody.Check(req.Reason); dispatchbody.IsDecisionBlock(over) {
 		s.writeFailure(w, r, http.StatusBadRequest, "REASON_HOLDS_DECISION_BLOCK", fmt.Sprintf(
-			"the reason holds a decision block, and the daemon posts the reason on the issue as a message, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
+			"the reason holds a decision block, and the daemon posts the reason on the issue as a comment, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
 			over))
 		return true
 	}
@@ -303,6 +303,10 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		for _, review := range basisReviews {
 			intake.LogRefusedReview(s.log, ancestor.Key, basisID, review, "read", "ancestor_reviews")
 			if review.Version == shown.LatestVersion {
+				if review.Kind != nil && *review.Kind == "parent_owner" {
+					return refuse("BASIS_REQUEST_NOT_OPEN", "open approval request %s still waits on a person, but version %d of %s's %s (%s) was already %s by %s; a pending basis must name a version with no review",
+						shown.AskID, shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
+				}
 				return refuse("BASIS_REQUEST_NOT_OPEN", "version %d of %s's %s (%s) already holds a review (%s by %s), so the request open on it no longer waits for the person's answer to that version",
 					shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
 			}

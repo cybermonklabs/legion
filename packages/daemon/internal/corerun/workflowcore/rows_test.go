@@ -2,6 +2,7 @@ package workflowcore_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +15,7 @@ import (
 
 func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer"})
 	})
@@ -30,17 +31,75 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	}
 }
 
+func TestLoaderSortsAndDeduplicatesPhaseRows(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		for _, row := range []record.PhaseRow{
+			{Issue: issueKey, Role: claim.RoleReviewer, StepTask: "default", StepPlace: 4, HandoffCommit: "review"},
+			{Issue: issueKey, Role: claim.RoleTester, StepTask: "default", StepPlace: 3, HandoffCommit: "test"},
+			{Issue: issueKey, Role: claim.RoleImplementer, StepTask: "default", StepPlace: 2, HandoffCommit: "implement"},
+			{Issue: issueKey, Role: claim.RolePlanner, StepTask: "default", StepPlace: 1, HandoffCommit: "plan"},
+		} {
+			if err := record.NewStore().PutPhase(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if _, err := r.pool.Exec(t.Context(), `insert into phases select * from phases
+		where issue = $1 and role = 'tester' and step_task = 'default' and step_place = 3`, issueKey); err == nil ||
+		!strings.Contains(err.Error(), "23505") {
+		t.Fatalf("duplicating the tester's source row = %v, want primary-key refusal 23505", err)
+	}
+
+	var source []int
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := record.NewStore().Phases(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.StepTask == "default" && row.StepPlace > 0 && row.StepPlace <= 4 {
+				source = append(source, row.StepPlace)
+			}
+		}
+		return nil
+	})
+	if len(source) != 4 || source[0] != 2 || source[1] != 1 || source[2] != 4 || source[3] != 3 {
+		t.Fatalf("source rows by role = %v; want [2 1 4 3], so the loader must reorder them", source)
+	}
+	got := r.load(workflow.Event{}).Rows
+	seen := make(map[int64]bool)
+	for i, row := range got {
+		if i > 0 {
+			prev := got[i-1]
+			if prev.Task > row.Task || prev.Task == row.Task && (prev.Place > row.Place ||
+				prev.Place == row.Place && prev.Role >= row.Role) {
+				t.Fatalf("rows are not strictly ordered by task, place and role: %+v", got)
+			}
+		}
+		if row.Task == "default" && row.Place >= 1 && row.Place <= 4 {
+			seen[row.Place] = true
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("loaded rows cover %d of the four source places: %+v", len(seen), got)
+	}
+}
+
 func TestATaskTheStepStartsGetsItsBranch(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '' where issue = $1`, issueKey)
+		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '', running_kind = '', position = 0 where issue = $1`, issueKey)
 		return err
 	})
 	r.carry("start", func(s *workflow.State) {
-		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	}, workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "planner", Place: 1, Phase: workflow.Planning}})
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and branch = $2`, issueKey, claim.IssueBranch(issueKey)); n != 1 {
-		t.Fatalf("tasks on the issue's own branch = %d, want the started task's", n)
+		s.Tasks[0].State, s.Tasks[0].At = workflow.TaskRunning, 1
+	})
+	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'default' and branch = $2
+		and state = 'running' and running_kind = 'step' and position = 1 and step_wait = ''`, issueKey, claim.IssueBranch(issueKey)); n != 1 {
+		t.Fatalf("running tasks at step 1 on the issue's own branch without a wait = %d, want 1", n)
 	}
 }

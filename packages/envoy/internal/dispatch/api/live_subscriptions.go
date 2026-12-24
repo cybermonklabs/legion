@@ -105,7 +105,7 @@ type liveStreamFrame struct {
 
 type eventWriteProgress struct {
 	written int64
-	dropped []LiveEventFrame
+	dropped []queuedLiveEvent
 }
 
 type eventCursorBarrier chan eventWriteProgress

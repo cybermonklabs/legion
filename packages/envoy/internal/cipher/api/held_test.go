@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -22,8 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -67,7 +71,7 @@ type holdBroker struct {
 	client   *ciphertest.Client
 }
 
-func newHoldBroker(t *testing.T) *holdBroker {
+func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldAda: projectaccess.MemberFull, servedBob: projectaccess.MemberFull})
 	account := &brokerAccount{bearer: dispatch.Token}
@@ -81,6 +85,9 @@ func newHoldBroker(t *testing.T) *holdBroker {
 		d.Hold = gate
 		withProvider(t, func(c *oauth.Config) { c.Exchange.Projects, c.Exchange.Hold = access, gate })(d)
 		d.MachineLogin.OAuth = d.OAuth
+		for _, change := range adjust {
+			change(d)
+		}
 	})
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
@@ -245,12 +252,6 @@ func expectRecordNames(t *testing.T, capture *logtest.Recorder, what string, bod
 	}
 }
 
-// TestHeldSessionRouteIsRefused: a session whose enrollment names a person Dispatch holds is
-// refused 403 MEMBERSHIP_HELD on a session route, before the route runs, and the broker's record of
-// the refusal names the session; bob's is served. While Dispatch refuses the broker's own account
-// every such session is 503 HOLD_UNCHECKABLE, and a pod's, whose enrollment names no person, is
-// asked nothing and served.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -283,16 +284,6 @@ func TestHeldSessionRouteIsRefused(t *testing.T) {
 	expectServed(t, "a pod's read of its own enrollment, which names no person, while Dispatch refuses the broker's account", status, body)
 }
 
-// TestHeldSessionRereadIsRefused: POST /v1/secrets/{name}/reread, which authenticates a session
-// that signs it itself (rereadSecret), refuses a session whose enrollment names a person Dispatch
-// holds 403 MEMBERSHIP_HELD, as every session route does, and the broker's record of the refusal
-// names the session; bob's session is answered what the broker serves, and a caller with no proof
-// is answered 202 as before, the same for every name. While Dispatch refuses the broker's own
-// account, ada's session is 503 HOLD_UNCHECKABLE.
-//
-// Control: rereadSecret asking no hold after the proof verifies, as it did: ada's reread answers
-// 200 with whether the broker serves the name, and the test fails there.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -324,11 +315,60 @@ func TestHeldSessionRereadIsRefused(t *testing.T) {
 	expectUncheckable(t, "ada's session's reread while Dispatch refuses the broker's account", heldAda, status, body)
 }
 
-// TestHeldLauncherRouteIsRefused: a machine login whose credential names a person Dispatch holds
-// is refused 403 MEMBERSHIP_HELD on a launcher route, enrolling nothing, and the broker's record
-// of the refusal names the machine login; bob's is served. While Dispatch refuses the broker's
-// own account, each is 503 HOLD_UNCHECKABLE.
-//
+type enrollmentReads struct {
+	armed atomic.Bool
+	reads atomic.Int32
+}
+
+func (e *enrollmentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if e.armed.Load() && strings.Contains(data.SQL, "from enrollments") {
+		e.reads.Add(1)
+	}
+	return ctx
+}
+
+func (*enrollmentReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (e *enrollmentReads) during(run func()) int32 {
+	e.reads.Store(0)
+	e.armed.Store(true)
+	defer e.armed.Store(false)
+	run()
+	return e.reads.Load()
+}
+
+func TestAHeldSessionRequestReadsItsEnrollmentOnce(t *testing.T) {
+	t.Parallel()
+	tracer := &enrollmentReads{}
+	b := newHoldBroker(t, func(d *api.Deps) {
+		traced, err := store.Open(testwait.Context(t), d.Enroll.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
+		if err != nil {
+			t.Fatalf("open a traced store on the test schema: %v", err)
+		}
+		t.Cleanup(traced.Close)
+		d.Enroll.Store = traced
+	})
+	ada, adaKey := b.newSessionEnrollment(t, "session-"+t.Name()+"-ada", heldAda)
+	b.hold()
+	for _, row := range []struct {
+		what string
+		send func() (int, []byte)
+	}{
+		{"ada's secret request", func() (int, []byte) { return b.ask(t, ada, adaKey) }},
+		{"ada's session's reread", func() (int, []byte) {
+			return b.session(t, adaKey, ada, http.MethodPost, "/v1/secrets/WORKER_TOKEN/reread", nil)
+		}},
+	} {
+		var status int
+		var body []byte
+		reads := tracer.during(func() { status, body = row.send() })
+		expectRefused(t, row.what+" while Dispatch holds her", heldAda, status, body)
+		if reads != 1 {
+			t.Errorf("%s read the enrollments table %d times, want once: the hold step asks about the operator its proof's verification read", row.what, reads)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

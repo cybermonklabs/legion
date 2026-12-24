@@ -112,18 +112,12 @@ func controllerInboundEscalation(t *testing.T) {
 	address("before")
 
 	parentWords := "The parent needs to resolve the shared dependency: " + marker + "-parent"
-	held := map[string]string{"issue": child.Key, "decision": "escalate", "to": "parent", "reason": parentWords, "requestId": escalationRequestID}
-	post("/legion/v1/phase/retry", held)
+	escalation := map[string]string{"reason": parentWords, "requestId": escalationRequestID}
+	post("/legion/v1/escalations", escalation)
 	parent.await(t, controllerInboundTurnWith(parentWords))
-	post("/legion/v1/phase/retry", held)
+	post("/legion/v1/escalations", escalation)
 
 	personWords := "A person must decide which deployment may proceed: " + marker + "-person"
-	refused, body := r.d.request(http.MethodPost, "/legion/v1/escalations", map[string]string{
-		"grantId": grant(), "requestId": escalationRequestID, "to": "person", "reason": personWords,
-	}, false)
-	if refused != http.StatusBadRequest || !strings.Contains(string(body), "open a Dispatch ask") {
-		t.Fatalf("person escalation = HTTP %d %s; want guidance to open a Dispatch ask", refused, body)
-	}
 	var asks struct {
 		Total int
 		Items []struct{ ID, Question string }
@@ -131,7 +125,7 @@ func controllerInboundEscalation(t *testing.T) {
 	askPath := "/api/v2/issues/" + child.Key + "/asks"
 	r.person.request(t, http.MethodGet, askPath, nil, http.StatusOK, &asks)
 	if asks.Total != 0 || len(asks.Items) != 0 {
-		t.Fatalf("daemon refusal left asks on %s: %+v", child.Key, asks)
+		t.Fatalf("the daemon opened asks on %s: %+v", child.Key, asks)
 	}
 	r.agent(childSession).request(t, http.MethodPost, askPath, map[string]string{"question": personWords}, http.StatusCreated, nil)
 	r.person.request(t, http.MethodGet, askPath, nil, http.StatusOK, &asks)
@@ -150,7 +144,7 @@ func controllerInboundEscalation(t *testing.T) {
 		return n
 	}
 	if n := countInputs(parent, parentWords); n != 1 {
-		t.Fatalf("immediate parent's model read %d copies of the held escalation; want one", n)
+		t.Fatalf("immediate parent's model read %d copies of the escalation; want one", n)
 	}
 	if a, b := countInputs(controller, parentWords), countInputs(controller, personWords); a != 0 || b != 0 {
 		t.Fatalf("controller's model got %d parent and %d person escalations; want neither", a, b)
@@ -160,5 +154,5 @@ func controllerInboundEscalation(t *testing.T) {
 		where issue = $1 and kind = 'controller_notice' and strpos(payload::text, $2) > 0`, child.Key, marker).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("controller pending escalation notices = %d (%v); want none", pending, err)
 	}
-	t.Logf("the parent received one escalation; the daemon refused to ask a person; the architect opened its own ask; the controller received both addressed controls and no escalation copy")
+	t.Logf("the parent received one escalation; the daemon opened no ask; the architect opened its own ask; the controller received both addressed controls and no escalation copy")
 }

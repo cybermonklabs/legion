@@ -9,7 +9,7 @@ a line that is only `\.`, which psql reads as the end of a COPY's data, is held 
 without a server. One test does need a server: it runs `load_fixture.copy()` through the real psql
 into a database of its own, which it drops after, and reads each value back. Its server is
 SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set it skips, and under GITHUB_ACTIONS it
-fails: the CI target starts its own Postgres (//scripts/search-measure:unittest_test's postgres service).
+fails: the CI target //scripts/search-measure:unittest_measure_test starts its own Postgres.
 """
 
 import sys
