@@ -28,6 +28,16 @@ func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
 }
 
+// WithPullExpires replaces the expiry of each pull request a SessionConsumers over this client
+// sends (sessionPullExpires, 30 s) with d, and their idle heartbeat with half of d where that is
+// shorter, since the server refuses a heartbeat above half the expiry; zero or less keeps
+// sessionPullExpires. It is exported for the tests of a program that connects through this
+// package: cmd/listener's main sets it only from its test-build variable (sessionPullExpiresBuild),
+// empty in every deployed build, and reads no environment for it.
+func WithPullExpires(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.pullExpires = d })
+}
+
 func withKeeperStepGuard(guard time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keeperStepGuard = guard })
 }
