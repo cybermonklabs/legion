@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The `servicerelay` package, the loopback relay that sent model and telemetry requests over TLS with
+  the session's own Cipher credential, is removed. No process ever started it, and no package imports
+  `github.com/sjawhar/envoy/servicerelay` any more.
+time: 2026-12-24T20:17:26Z
+custom:
+  Issue: INFRA-9380
