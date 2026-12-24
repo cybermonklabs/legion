@@ -11,5 +11,5 @@ go_library(
 # keep
 exports_files(
     ["testpg.go"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
