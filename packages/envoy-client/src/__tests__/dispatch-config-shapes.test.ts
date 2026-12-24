@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { dispatchIOEntry } from "../../test/dispatch-io-entry";
 
 type ListRow = { setting: string; scope: string; value?: unknown; error?: string };
 
-const entry = resolve(import.meta.dir, "../../bin/dispatch.ts");
 const makeDirectory = temporaryDirectories("dispatch-config-shapes");
 const actor = "settings-session";
 let home: string;
@@ -137,7 +137,7 @@ beforeEach(() => {
 afterEach(() => server?.stop(true));
 
 async function run(...args: string[]) {
-  const child = Bun.spawn([process.execPath, entry, "config", ...args], {
+  const child = Bun.spawn([process.execPath, dispatchIOEntry, "config", ...args], {
     cwd: home,
     env: {
       ...bunCacheOff,
