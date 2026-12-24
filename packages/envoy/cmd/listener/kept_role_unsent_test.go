@@ -13,8 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -397,27 +398,27 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 // keep window and the role has a live holder.
 //
 // Each row writes the claim as its writer writes it, read past bus.KeptRoleClaimWindow on the
-// walk's clock, and holds the walk at its first publish, as
-// TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp does. The rows cover both reasons, with and
-// without the qualifier, on a sender's copy and on an outbox copy.
+// walk's clock, which stands at one instant, the time the copy's end is dated by, and holds the
+// walk at its first publish, as TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp does. The rows
+// cover both reasons, with and without the qualifier, on a sender's copy and on an outbox copy.
 //
 // The control is role_keep.go's release that gives a loss's or a refusal's claim up as it gives up
-// an expiry's, as {kept} or, for a qualified claim, {kept, forward_unconfirmed}: the next walk reads
-// the copy as unclaimed or as under a forward's claim, judges it by its age and its holder, and
-// forwards it, and each row fails at its count of forwards.
+// an expiry's, as {kept} or, for a qualified claim, {kept, forward_unconfirmed}: each row fails at
+// its read of the cursor that release wrote, and past that read the next walk reads the copy as
+// unclaimed or as under a forward's claim, judges it by its age and its holder, and forwards it.
 func TestALossOrRefusalWhoseEndTheBusRefusedUnsentIsEndedAgainForItsReason(t *testing.T) {
 	t.Parallel()
-	const mayHaveReached = "The message may have reached that session."
 	for _, row := range []struct {
 		role, claim string
 		dispatch    bool
-		// summary is what the dead letter of a sender's copy says after the role, and finalReason
-		// what the expiry notice of an outbox copy names.
-		summary, finalReason string
-		forwarded            bool
+		// reason is the drop the dead letter of a sender's copy is built for, and finalReason what
+		// the expiry notice of an outbox copy names.
+		reason      rolenotice.Reason
+		finalReason string
+		forwarded   bool
 	}{
-		{role: "unsent-lost-session", claim: "lost", summary: "Envoy lost it and will not deliver it"},
-		{role: "unsent-refused-session", claim: "recipient_refused_unconfirmed", summary: "the session that held the role refused it", forwarded: true},
+		{role: "unsent-lost-session", claim: "lost", reason: rolenotice.Lost},
+		{role: "unsent-refused-session", claim: "recipient_refused_unconfirmed", reason: rolenotice.RecipientRefused, forwarded: true},
 		{role: "unsent-lost-dispatch", claim: "lost_unconfirmed", dispatch: true, finalReason: "lost", forwarded: true},
 		{role: "unsent-refused-dispatch", claim: "recipient_refused", dispatch: true, finalReason: "recipient_refused"},
 	} {
@@ -454,8 +455,8 @@ func TestALossOrRefusalWhoseEndTheBusRefusedUnsentIsEndedAgainForItsReason(t *te
 					return publish(ctx, subject, item, msgID)
 				}
 			}
-			pastTheClaim := func() time.Time { return time.Now().Add(bus.KeptRoleClaimWindow + time.Minute) }
-			ended := startDrain(testwait.Context(t), rig.cfg, row.role, pastTheClaim)
+			pastTheClaim := time.Now().Add(bus.KeptRoleClaimWindow + time.Minute)
+			ended := startDrain(testwait.Context(t), rig.cfg, row.role, func() time.Time { return pastTheClaim })
 			testwait.Receive(t, "the walk's publish of the copy's end", paused.made)
 			cutMainConnection(t, rig.hold, rig.client)
 			paused.letGo()
@@ -463,9 +464,9 @@ func TestALossOrRefusalWhoseEndTheBusRefusedUnsentIsEndedAgainForItsReason(t *te
 			rig.hold.Restore()
 
 			awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
-			if cursor := rig.cursor(t); cursor.Claiming != 0 || cursor.Kept >= rig.kept.sequence {
-				t.Fatalf("role %s's cursor once the connection was back is %+v, want the claim of the copy at %d given up: the walk kept the claim of a copy whose end the bus refused unsent",
-					row.role, cursor, rig.kept.sequence)
+			if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Released: rig.kept.sequence, DeadLetter: row.claim}) {
+				t.Fatalf("role %s's cursor once the connection was back is %+v, want the copy at %d released with the claim %q: the walk kept the claim of a copy whose end the bus refused unsent, or gave it up without its reason",
+					row.role, cursor, rig.kept.sequence, row.claim)
 			}
 			rig.clk.Advance(roleKeepDrainRetryPause)
 			if err := testwait.Receive(t, "the handover to end once it ended the copy again", ended); err != nil {
@@ -505,19 +506,22 @@ func TestALossOrRefusalWhoseEndTheBusRefusedUnsentIsEndedAgainForItsReason(t *te
 			if err != nil {
 				t.Fatalf("read the sender %s's agent subject: %v", sender, err)
 			}
-			var letters []contracts.Envelope
-			for _, message := range stored {
-				var letter contracts.Envelope
-				if err := json.Unmarshal(message.Data, &letter); err != nil {
-					t.Fatalf("decode the message stored at %d on the sender's subject: %v", message.Sequence, err)
-				}
-				letters = append(letters, letter)
+			if len(stored) != 1 {
+				t.Fatalf("the sender's subject holds %d messages, want the one dead letter", len(stored))
 			}
-			summary := "Envoy dropped your message to role " + row.role + ": " + row.summary + "."
-			if len(letters) != 1 || letters[0].Source != "envoy" || letters[0].PayloadSummary != summary ||
-				strings.Contains(letters[0].Payload, mayHaveReached) != row.forwarded {
-				t.Fatalf("the sender's subject holds %+v, want one dead letter from envoy summarized %q whose text says %q exactly when the claim is qualified (%t)",
-					letters, summary, mayHaveReached, row.forwarded)
+			var letter contracts.Envelope
+			if err := json.Unmarshal(stored[0].Data, &letter); err != nil {
+				t.Fatalf("decode the message stored at %d on the sender's subject: %v", stored[0].Sequence, err)
+			}
+			keptAt, err := rig.client.NextStoredMessage(testwait.Context(t), bus.KeptRoleSubject(row.role), rig.kept.sequence)
+			if err != nil {
+				t.Fatalf("read role %s's kept copy at %d: %v", row.role, rig.kept.sequence, err)
+			}
+			drop := rolenotice.Drop{Reason: row.reason, Forwarded: row.forwarded}
+			want, msgID := keptRoleDeadLetter(row.role, keptAt, rig.kept.item, pastTheClaim, drop)
+			if stored[0].MsgID != msgID || !reflect.DeepEqual(letter, want) {
+				t.Fatalf("the sender's subject holds %+v under message id %q, want the dead letter of the drop %+v, %+v under %q",
+					letter, stored[0].MsgID, drop, want, msgID)
 			}
 		})
 	}

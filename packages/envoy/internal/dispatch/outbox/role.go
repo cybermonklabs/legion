@@ -1212,6 +1212,10 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // its place in this issue's order at the holder until then - bounded, not permanent, since the
 // next walk takes a claim that old over and the listener's sweep guarantees a walk.
 //
+// A copy the cursor names as ended for a loss or a recipient's refusal (terminalClaimOf) leads no
+// handover, however old its claim, and though a release of it holds no lock: the listener's next
+// walk ends it for that reason and never forwards it (cmd/listener's keptCopyClaimOf).
+//
 // The reads are a pass's, not a lock: a walk that advances the cursor between them, or right
 // after them, leaves the handover forwarding a copy that walk is forwarding too, which the
 // stream's duplicate window and the holder's dedupe key collapse as they collapse the two writers'
@@ -1232,9 +1236,36 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 	if err != nil {
 		return false, 0, fmt.Errorf("read role %s's kept lane after %d: %w", role, after, err)
 	}
+	if next.Sequence == terminalClaimOf(cursor.Cursor) {
+		return false, 0, nil
+	}
 	var head contracts.Envelope
 	if err := json.Unmarshal(next.Data, &head); err != nil {
 		return false, 0, nil
 	}
 	return head.DedupeKey == item.DedupeKey, next.Sequence, nil
+}
+
+// unconfirmedClaimSuffix is the qualifier the listener writes after a claim's reason for a copy
+// whose forward may have reached the holder (cmd/listener's unconfirmedClaimSuffix, which package
+// main keeps to itself).
+const unconfirmedClaimSuffix = "_unconfirmed"
+
+// terminalClaimOf is the copy c names as ended for a loss or a recipient's refusal, 0 for none, by
+// the rule the listener reads a claim by (cmd/listener's keptCopyClaimOf): the copy c claims, or
+// beside no claim the copy it released once the bus refused that copy's end unsent
+// (bus.KeptRoleCursor.Released), where DeadLetter less its qualifier is a loss's or a refusal's.
+// The reasons are read through the expiry notice's final reasons, whose values are the claim's
+// (rolenotice.Lost, rolenotice.RecipientRefused), because Dispatch's boundary refuses this package
+// an import of internal/rolenotice.
+func terminalClaimOf(c bus.KeptRoleCursor) uint64 {
+	claimed := c.Claiming
+	if claimed == 0 {
+		claimed = c.Released
+	}
+	switch reason, _ := strings.CutSuffix(c.DeadLetter, unconfirmedClaimSuffix); reason {
+	case bus.KeptExpiryFinalReasonLost, bus.KeptExpiryFinalReasonRecipientRefused:
+		return claimed
+	}
+	return 0
 }
