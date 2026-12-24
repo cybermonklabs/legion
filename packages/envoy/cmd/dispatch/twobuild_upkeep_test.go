@@ -109,13 +109,17 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 }
 
 func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
+	start := time.Now()
+	mark := func(step string) { t.Logf("PROFILE %-48s +%7.2fs", step, time.Since(start).Seconds()) }
 	b := newTwoBuilds(t)
+	mark("newTwoBuilds")
 	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
 	}
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, upkeepBlockIndexWake())
+	mark("startCurrent head")
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, "The head queues this issue")
 	upkeepVersion(t, head, issue.Key, "The head already applied this version.")
@@ -123,14 +127,19 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	upkeepRequire(t, json.Unmarshal(head.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		`{"body":"A comment whose window the release before writes again."}`, http.StatusCreated), &post))
 	commentOwner := "comment/" + post.ID
+	mark("head writes")
 	upkeepWaitFor(t, db, "the head to queue the pending issue", `select exists (select from embedding_queue where kind='issue' and id=$1)`, issue.Key)
+	mark("head queued issue")
 	waitForBlockIndex(t, db, "the head's block index to queue its pending window", `select exists (
 		select from embedding_queue where kind='document_block' and split_part(id,'#',1)=$1)`, issue.PrimaryArtifactID)
 	waitForBlockIndex(t, db, "the head's block index to queue the comment's window", `select exists (
 		select from embedding_queue where kind='comment_block' and split_part(id,'#',1)=$1)`, commentOwner)
 	waitForNoOwnerOwedWindows(t, db)
+	mark("head block index windows")
 	waitForNoUpkeepMarks(t, db)
+	mark("head no upkeep marks")
 	stop(t, head)
+	mark("stop head")
 	for _, owner := range []struct{ kind, key string }{{"document_block", issue.PrimaryArtifactID}, {"comment_block", commentOwner}} {
 		upkeepExec(t, db, `delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2`, owner.kind, owner.key)
 		if tag, err := db.Pool.Exec(t.Context(), `delete from embeddings
@@ -155,7 +164,10 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		where source = 'window' and kind in ('comment_block', 'ask_part'))`
 	upkeepExec(t, db, `delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')`, docs.BlockIndexLease)
 	registry := holdInTransaction(t, db, fmt.Sprintf("select pg_advisory_xact_lock(%d)", rankFirstRegistryLock))
+	mark("prepare rollback state")
 	older := b.launchPrevious(t, model.env)
+	t.Cleanup(func() { t.Logf("PROFILE older output:\n%s", older.Output.String()) })
+	mark("launchPrevious")
 	testwait.Until(t, "the release before's boot block index to leave a comment or ask window mark before it registers", func() (withOutput[bool], bool) {
 		requireBooting(t, older)
 		if upkeepSQLBool(t, db, `select not marking from search_upkeep_state where id`) {
@@ -164,8 +176,10 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		marked := upkeepSQLBool(t, db, countedWindowMark)
 		return readWith(marked, older.Output), marked
 	})
+	mark("older boot window mark")
 	release(t, registry)
 	waitTwoBuildHealthy(t, older)
+	mark("older healthy")
 	requireEarlierUpkeep(t, db)
 	leftover := ownUpkeepMarks(t, db)
 	if !upkeepSQLBool(t, db, countedWindowMark) {
@@ -175,6 +189,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	assertUpkeepRoutes(t, db, source, older)
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape), written)
+	mark("older routes and items checked")
 	model.open()
 	upkeepExec(t, db, `update embeddings e set next_attempt_at=now()
 		from unnest($1::text[],$2::text[]) k(kind,id) where (e.kind,e.id)=(k.kind,k.id)`, kinds, ids)
@@ -184,23 +199,30 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		left join embeddings e using(kind,id)
 		where e.embedding is null or e.embedded_hash is distinct from k.hash or coalesce(e.project_key,'') <> k.project
 	)`, kinds, ids, hashes, projects)
+	mark("rollback scanner stored pending")
 
 	older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 		`{"name":"verification.md","content":":::check{#upkeep surface=\"cli\" run=\"go test\"}\nA check with a stored result.\n:::\n"}`, http.StatusCreated)
+	mark("older artifact")
 	until := time.Now().Add(30 * time.Second)
 	for n := 0; time.Now().Before(until); n++ {
+		iteration := time.Now()
 		upkeepTitle(t, older, issue.Key, fmt.Sprintf("A title written after rollback %d", n))
+		t.Logf("PROFILE loop %d title %.2fs", n, time.Since(iteration).Seconds())
 		upkeepVersion(t, older, issue.Key, fmt.Sprintf("A version written after rollback %d.", n))
 		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", `{"body":"A window the older index must write."}`, http.StatusCreated)
 		older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", fmt.Sprintf(`{"check":"upkeep","verdict":"pass","commit":"%040x","surface":"cli","negative_control":"Dropped the stored result's write and saw the run fail."}`, n+1), http.StatusCreated)
 		recordUpkeepHandoff(t, older, issue.Key)
+		t.Logf("PROFILE loop %d writes %.2fs", n, time.Since(iteration).Seconds())
 		select {
 		case <-t.Context().Done():
 			t.Fatal(t.Context().Err())
 		case <-time.After(2 * time.Second):
 		}
 	}
+	mark("write loop")
 	upkeepWaitFor(t, db, "the older index to write a comment window", `select exists (select from embeddings where kind='comment_block')`)
+	mark("older comment window")
 	if !upkeepSQLBool(t, db, `select not marking and activated_at is null from search_upkeep_state where id`) {
 		t.Fatal("search upkeep stayed on while only the release before ran")
 	}
@@ -211,16 +233,22 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	beforeActivation := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	rolled := upkeepWindows(t, db, releaseBeforeShape)
 	requireUpkeepWindowsKept(t, windows, rolled, written)
+	mark("older checks")
 	stop(t, older)
+	mark("stop older")
 	ageOutEarlierUpkeep(t, db)
 	head = b.startCurrent(t, nil)
+	mark("startCurrent head again")
 	waitForUpkeepGate(t, db, true)
+	mark("upkeep gate")
 	waitForNoUpkeepMarks(t, db)
+	mark("no upkeep marks")
 	requireQueueAgreesWithOldShape(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	requireUpkeepItemsKept(t, beforeActivation, requireUpkeepItemsMatchSource(t, db, headShape), written)
 	requireUpkeepWindowsKept(t, rolled, upkeepWindows(t, db, headShape), written)
 	requireNoUpkeepMarks(t, db)
+	mark("end")
 }
 
 func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
