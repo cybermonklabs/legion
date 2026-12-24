@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -153,6 +154,24 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Run("HIDDEN private", func(t *testing.T) { walk(t, true) })
 	fixture.hiddenNoLonger(t)
 	t.Run("no project private", func(t *testing.T) { walk(t, false) })
+}
+
+func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	path := "/api/v2/projects/" + f.hidden.key + "/issues?limit=1"
+	visible := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl)
+	if visible.Code != http.StatusOK {
+		t.Fatalf("private project member read: %d %s", visible.Code, visible.Body.String())
+	}
+	answer := decodeBody[page[displaymodel.IssueSummary]](t, visible)
+	if answer.Total < 2 || len(answer.Items) != 1 {
+		t.Fatalf("private project member read returned %d cards, total %d; want one card and at least two matches", len(answer.Items), answer.Total)
+	}
+	hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightOutsider)
+	if hidden.Code != http.StatusNotFound || strings.Contains(hidden.Body.String(), `"items"`) || strings.Contains(hidden.Body.String(), `"total"`) {
+		t.Fatalf("private project on a full outsider's Board: %d %s; want 404 without cards or count", hidden.Code, hidden.Body.String())
+	}
 }
 
 // TestAWriteToAHiddenRowAnswersAsMissing: sightOutsider's cookie and personal token, comment on
@@ -358,6 +377,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
 	}
+	privacyReach := func(pattern string) apiRoute {
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
+			PrivacyStoresReach: true, Versions: onlyV2})[0]
+	}
 	for _, rule := range []struct {
 		name          string
 		breaks, keeps apiRoute
@@ -383,6 +406,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
+		{"a privacy store reaches only privacy-state routes", privacyReach("/projects/{key}/issues"),
+			privacyReach(projectPrivacyStatePattern), "PrivacyStoresReach is permitted only"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)

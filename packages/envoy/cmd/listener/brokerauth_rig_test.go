@@ -350,6 +350,56 @@ func TestNoBrokerTokenWritesTheLegionAgentRegistry(t *testing.T) {
 	}
 }
 
+func TestADaemonsBrokerTokenWritesTheRegistryOfItsOwnProjectAlone(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerRig(t)
+	const (
+		daemonToken  = "access-token-of-the-infra-daemon"
+		sessionToken = "access-token-of-an-infra-agent"
+		own          = "ses_rig_daemon_own"
+		other        = "ses_rig_daemon_other"
+		foreignIssue = "ses_rig_daemon_foreign_issue"
+		agent        = "ses_rig_daemon_agent"
+	)
+	rig.broker.Says(daemonToken, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(sessionToken, sessionAnswer(agent, "ada@example.com", rig.caller.JKT()))
+	otherEntry := `{"session_id":"` + other + `","legion_project":"acme","issue":"ACME-7","role":"implementer",` +
+		`"role_token":"legion-acme-acme-7-implementer","title":"Legion implementer · ACME-7","harness":"omp","started_at":"2026-10-26T03:00:00Z"}`
+	for _, write := range []struct {
+		name, token, path, body string
+		want                    int
+	}{
+		{"its own project's entry", daemonToken, "/v1/legion/agents/sessions/" + own, legionEntry(own, "INFRA-204", "implementer", "2026-10-26T03:00:00Z"), http.StatusOK},
+		{"a batch of its own project's entry", daemonToken, "/v1/legion/agents", `{"entries":[` + legionEntry(own, "INFRA-204", "implementer", "2026-10-26T03:00:00Z") + `]}`, http.StatusOK},
+		{"its own project's answering record", daemonToken, "/v1/legion/projects/infra", `{"answering":false,"updated_at":"2026-10-26T04:00:00Z"}`, http.StatusOK},
+		{"another project's entry", daemonToken, "/v1/legion/agents/sessions/" + other, otherEntry, http.StatusForbidden},
+		{"a batch holding another project's entry", daemonToken, "/v1/legion/agents", `{"entries":[` + otherEntry + `]}`, http.StatusForbidden},
+		{"another project's answering record", daemonToken, "/v1/legion/projects/acme", `{"answering":true,"updated_at":"2026-10-26T04:00:00Z"}`, http.StatusForbidden},
+		{"its own project's entry of another project's issue", daemonToken, "/v1/legion/agents/sessions/" + foreignIssue, legionEntry(foreignIssue, "ACME-7", "implementer", "2026-10-26T03:00:00Z"), http.StatusBadRequest},
+		{"a batch holding its own project's entry of another project's issue", daemonToken, "/v1/legion/agents", `{"entries":[` + legionEntry(foreignIssue, "ACME-7", "implementer", "2026-10-26T03:00:00Z") + `]}`, http.StatusBadRequest},
+		{"a session's token writing an entry of that project", sessionToken, "/v1/legion/agents/sessions/" + agent, legionEntry(agent, "INFRA-204", "tester", "2026-10-26T03:00:00Z"), http.StatusForbidden},
+	} {
+		if answer := rig.call(t, rig.handler, http.MethodPut, write.token, write.path, write.body); answer.Code != write.want {
+			t.Errorf("%s: status = %d, body = %s; want %d", write.name, answer.Code, answer.Body.String(), write.want)
+		}
+	}
+	agents := rig.deps.legionAgents.store()
+	if _, err := agents.Get(testwait.Context(t), own); err != nil {
+		t.Errorf("the daemon's own project's entry reads %v, want it stored", err)
+	}
+	if _, found, err := agents.Project(testwait.Context(t), "infra"); err != nil || !found {
+		t.Errorf("the daemon's own project's record is found %t (%v), want it stored", found, err)
+	}
+	for _, session := range []string{other, foreignIssue, agent} {
+		if _, err := agents.Get(testwait.Context(t), session); !errors.Is(err, legionagents.ErrNotFound) {
+			t.Errorf("the refused entry of %s reads %v, want no entry", session, err)
+		}
+	}
+	if _, found, err := agents.Project(testwait.Context(t), "acme"); err != nil || found {
+		t.Errorf("another project's record is found %t (%v), want none", found, err)
+	}
+}
+
 const v1RoutePatterns = 19
 
 const walkSession = "<session>"

@@ -48,9 +48,7 @@ func seedBootStore(t *testing.T, cfg config.Config, issue string, earlier bool, 
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, issue_state)
 		values ($1, $1, $2, 'shipped', 'done', 1, 'done', 'A', 1, 'acme/widgets', 'main', 'done')`, issue, cfg.Project); err != nil {
 		t.Fatalf("seed the issue: %v", err)

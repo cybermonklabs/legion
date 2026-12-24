@@ -12,7 +12,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -243,6 +243,9 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	return suggestionKind(attrs, id)
 }
 
+// AcceptSuggestion applies the replacement for a suggestion mark. The replacement is the
+// suggestion's own, text the server already holds, so no count of deletes is judged for it
+// (withCallerContent).
 func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
 	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
 	return err

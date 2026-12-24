@@ -10,17 +10,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -66,6 +65,7 @@ type overrides struct {
 	bootClaimClock          legionclock.Clock
 	bootCallBegan           func(call string, began, deadline time.Time)
 	appCalls                *appCallBounds
+	refreshClock            legionclock.Clock
 	entrySweep              time.Duration
 	owedRest                time.Duration
 	owedPasses              func(*owedPassTimer)
@@ -162,9 +162,10 @@ type plan struct {
 	launchRounds            *launchRounds
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
-	taskConfirmed           func(c supervise.Claim)
+	taskConfirmed           func(context.Context, supervise.Claim)
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
+	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	workerPrompt            func(context.Context, workerevent.Event, supervise.Delivery, string) error
 	workerRelease           string
 	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
@@ -176,7 +177,6 @@ type plan struct {
 	operatorToken           string
 	stateToken              string
 	secrets                 map[string]string
-	privateNameRules        *leakguard.RuleSet
 	listener                listenerCredential
 	nats                    natsConnection
 	instructions            string
@@ -249,7 +249,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if o.paneUser != nil {
 		host = *o.paneUser
 	}
-	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, log)
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
 		return plan{}, err
 	}
@@ -307,7 +307,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
-		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,

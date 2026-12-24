@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { BUS_UNANSWERED_PREFIX, ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
+import type { RegistrationVisit } from "@legion/envoy-client/registration-lane";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import {
   EnvoyApiError,
@@ -165,8 +166,14 @@ function createHarness(
       },
     }) as unknown as SessionInbound;
 
+  let visit: RegistrationVisit = { session: "" };
   const control: HarnessControl = {
-    open: "",
+    get open() {
+      return visit.session;
+    },
+    set open(session: string) {
+      if (visit.session !== session) visit = { session };
+    },
     deadlineMs: 60_000,
     subscribe: async (input) => subscribeResultFor(input.sessionID),
     setRole: async () => grantFor("ses_a"),
@@ -209,6 +216,7 @@ function createHarness(
   const state = createRegistrationState({
     client: () => client,
     sessionOpen: (id) => id === control.open,
+    visit: () => visit,
     stopping: () => false,
     deadlineMs: () => control.deadlineMs,
     notify: (message, level) => notices.push({ message, level }),
@@ -580,7 +588,7 @@ describe("the serial queues", () => {
       handle.actFor("ses_a");
       await Promise.resolve();
       try {
-        handle.markInboundOpen("ses_a");
+        handle.markInboundOpen({ session: "ses_a" });
       } catch {
         refused.resolve();
       }
@@ -595,7 +603,7 @@ describe("the serial queues", () => {
     reopened.resolve();
     expect(await running).toBeUndefined();
     expect(stepped).toBe(false);
-    expect(state.inboundOpenSession()).toBe("");
+    expect(state.inboundOpenVisit()).toBeUndefined();
     expect(state.roleSettledSession()).toBe("");
   });
 
@@ -1421,9 +1429,9 @@ describe("the readers", () => {
       handle.actFor("ses_a");
       handle.markAgentSessionOpen("ses_a");
       handle.markAgentSessionOpen("ses_old");
-      handle.markInboundOpen("ses_old");
+      handle.markInboundOpen({ session: "ses_old" });
       expect(handle.forgetOtherAgentSessions("ses_a")).toEqual(["ses_old"]);
-      expect(state.inboundOpenSession()).toBe("");
+      expect(state.inboundOpenVisit()).toBeUndefined();
       expect(handle.forgetOtherAgentSessions("ses_a")).toEqual([]);
       return true;
     });

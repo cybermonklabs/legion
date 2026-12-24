@@ -86,11 +86,6 @@ func (c Client) GraphQL(ctx context.Context, query string, variables map[string]
 	return nil
 }
 
-// GraphQLRateLimit is answered, the errors of a GraphQL answer GitHub sent 200 with headers, as the
-// *Answer of GitHub's rate limit where they are one (rateLimited), with the wait the headers ask,
-// or a minute (LimitHeaders.WaitAt), and the budget it spent; nil where they are no rate limit.
-// path is the path the answer names. Client.GraphQL reads every query's answer by it, and appauth
-// reads its token's viewer query by it.
 func GraphQLRateLimit(answered GraphQLErrors, headers http.Header, path string) *Answer {
 	if !answered.rateLimited(headers) {
 		return nil

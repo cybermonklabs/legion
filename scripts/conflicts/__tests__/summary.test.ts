@@ -193,7 +193,6 @@ describe("summarise", () => {
         pr: pr(44, { state: "CLOSED", createdAt: early, closedAt: "2026-10-19T23:59:59Z" }),
         read: false,
       },
-      // Closed unmerged, no closedAt (an earlier run's record).
       { pr: pr(45, { state: "CLOSED", createdAt: early }), read: true },
       {
         pr: pr(46, { state: "CLOSED", createdAt: early, closedAt: "2026-10-22T00:00:00Z" }),

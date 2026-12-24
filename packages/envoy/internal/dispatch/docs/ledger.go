@@ -495,6 +495,7 @@ func pendingBlockAsk(blockID string, ask model.Ask) refs.PendingBlockAsk {
 func (l *Ledger) QueueAskParts(
 	ctx context.Context,
 	ask model.Ask,
+	indexed refs.AskText,
 	origins text.Origins,
 	document *refs.PendingDocument,
 	at time.Time,
@@ -509,7 +510,7 @@ func (l *Ledger) QueueAskParts(
 	}
 	ctx = l.ReadContext(ctx)
 	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, origins, document)
-	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, at, questionReconciled, beside)
+	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, indexed, at, questionReconciled, beside)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -832,7 +833,7 @@ func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
+		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
 			taken[flush] = true
 			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
 		} else {

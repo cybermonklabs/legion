@@ -473,6 +473,7 @@ type Deps struct {
 	Limits                  Limits
 	Timeouts                Timeouts
 	WorkerEvent             func(context.Context, workerevent.Event) error
+	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
 	WorkerRelease           string
 	ControllerSessionMaxAge time.Duration
@@ -658,6 +659,7 @@ type Machine struct {
 	waitedOut             waitedOut
 	shimCopy              shimCopy
 	sends                 []recordedSend
+	owedEvents            []owedEvent
 	ranTask               string
 	completedTask         string
 	workAdvance           WorkAdvance
@@ -671,6 +673,7 @@ type Machine struct {
 	held                  *RequestSuspend
 	heldLaunch            bool
 	staleRelaunch         *string
+	floorHeld             string
 	turnRepoint           *runtime.Observation
 	busyTurn              bool
 	turnsDelivery         string
@@ -991,6 +994,8 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
+	m.decideOwedResult(ev)
+	defer m.writeOwedWorkerEventsAlone(ctx)
 	switch fact := ev.(type) {
 	case StreamLateRefusal:
 		m.recordPromptRefused(ctx, fact)
@@ -1565,6 +1570,7 @@ func (m *Machine) Evict() bool {
 		return false
 	}
 	m.evicted.Store(true)
+	m.dropOwedWorkerEvents(errEvictedWithOwedEvents)
 	return true
 }
 
@@ -2584,7 +2590,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
-	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
+	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
 	if spec.PhaseCommits.Known {
 		m.committing = rolePhase{generation: m.claim.Generation, entry: m.roleEntry(), commits: spec.PhaseCommits.Commits, read: true}
@@ -3514,7 +3520,7 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 	d.ShimRecord = m.shimRecord(d)
-	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
+	return m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
 }
 
 func (m *Machine) markDeliveryRan(ctx context.Context) error {
@@ -3531,7 +3537,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
 	d.ShimRecord = m.shimRecord(d)
-	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
+	if err := m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) })); err != nil {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)

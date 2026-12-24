@@ -1,9 +1,4 @@
-/** These rows make each block of the insert menu in a document's editor, after each way of opening
- *  the menu, with the pointer and with the keyboard, and read the version Dispatch stores, what a
- *  second reader sees and what one undo leaves. A recording cannot answer a new write, compare it
- *  with the version stored for the same block typed as Markdown, or relay it to a peer.
- *
- *  @stack real each row saves what the menu makes, compares it with the version the server stores
+/** @stack real each row saves what the menu makes, compares it with the version the server stores
  *  for the block typed as Markdown, and relays it and its undo to a second reader */
 import { literal } from "./dashboard-support";
 import {

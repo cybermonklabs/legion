@@ -1,9 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -213,6 +217,95 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 			t.Fatalf("the child-status notices = %+v, want %+v", got, started)
 		}
 	})
+}
+
+func givenAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, giver string, generation uint64, version int, task string) {
+	t.Helper()
+	fact := ownersPlan(t, key, generation, version, keyed(t, task, "", []string{"implementer:" + task, "reviewer:" + task}))
+	fact.GivenBy = claim.Token(treeRoleToken(t, giver, claim.RoleArchitect))
+	given, tasks, steps := givenRows(fact, givenVersion{source: record.PlanSourceOwner}, engine.cfg.DefaultSteps, engine.cfg.Deployment, stepClock)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.PutPlan(t.Context(), tx, given, tasks, steps)
+	})
+}
+
+func TestAFirstStepPassesOverAnEarlierOwnersPlanWhoseWorkItsOwnPlanKeeps(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, former string
+		version      int
+	}{
+		{name: "a task id the owner's plan keeps", former: "a", version: 1},
+		{name: "control: a task id the owner's plan leaves out", former: "z", version: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			const present, former = "LEGION-209", "LEGION-210"
+			recordedAt(t, pool, present, root.Tree)
+			givenAs(t, pool, engine, root.Key, present, 0, 1, "a")
+			givenAs(t, pool, engine, root.Key, former, root.Generation, 2, tc.former)
+			if got := pullRequestsOf(t, pool, root.Key)[42].Task; got != tc.former {
+				t.Fatalf("before the first step #42 is the work of task %q, want the former owner's task %q: the case's own premise", got, tc.former)
+			}
+
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.planFirstStep(ctx, tx, root)
+			})
+
+			now := planStandingOf(t, pool, engine, root.Key, root.Generation)
+			if now.plan == nil || now.plan.Version.Source != record.PlanSourceOwner || now.plan.Version.Version != tc.version || len(now.versions) != 1 {
+				t.Fatalf("generation %d holds %+v (versions %v), want version %d of an owner's plan alone", root.Generation, now.plan, now.versions, tc.version)
+			}
+			if got := pullRequestsOf(t, pool, root.Key)[42].Task; got != tc.former {
+				t.Errorf("after the first step #42 is the work of task %q, want task %q: the work stays with its task id", got, tc.former)
+			}
+		})
+	}
+}
+
+func TestAFirstStepThatKeepsAnEarlierPlanPassesOverNoOtherWithWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ran  bool
+	}{
+		{name: "an earlier plan with work the owner's plan keeps", ran: true},
+		{name: "control: an earlier plan with no work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 3)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
+			})
+			const present, former = "LEGION-209", "LEGION-210"
+			recordedAt(t, pool, present, root.Tree)
+			givenAs(t, pool, engine, root.Key, present, 0, 1, "b")
+			givenAs(t, pool, engine, root.Key, former, 1, 2, "b")
+			givenAs(t, pool, engine, root.Key, former, 2, 3, "a")
+			implementer := claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer))
+			if tc.ran {
+				seedRun(t, pool, root.Key, 1, "b", 1, implementer, false)
+			}
+			seedRun(t, pool, root.Key, 2, "a", 1, implementer, false)
+
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.planFirstStep(ctx, tx, root)
+			})
+
+			if walked := planStandingOf(t, pool, engine, root.Key, root.Generation).plan; walked == nil || walked.Version.Version != 3 {
+				t.Fatalf("generation %d holds %+v, want the former owner's version 3, kept for a's work: the case's own premise", root.Generation, walked)
+			}
+			if stands := planStandingOf(t, pool, engine, root.Key, 1).plan != nil; stands != tc.ran {
+				t.Errorf("generation 1's plan stands: %t, want it to stand exactly where its task b holds work", stands)
+			}
+		})
+	}
 }
 
 func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {

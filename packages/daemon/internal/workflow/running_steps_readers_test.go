@@ -220,7 +220,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("the silence repair", func(t *testing.T) {
+	t.Run("the silence classification", func(t *testing.T) {
 		for _, role := range roles {
 			s := aSilentImplementer()
 			s.issue.Running, s.role = stored.Running, role
@@ -368,7 +368,7 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 		{name: "done", at: phase.Done},
 		{name: "held by a failed claim", at: phase.Held, heldFrom: phase.Implementing, rows: step(2, "implementer")},
 		{name: "held for an escalation", at: phase.Held, heldFrom: phase.Step, rows: step(5, "checker")},
-		{name: "held for its children", at: phase.Held, heldFrom: phase.Retro, rows: row("retro", 0, "implementer", 2)},
+		{name: "held from its retro by a failed claim", at: phase.Held, heldFrom: phase.Retro, rows: row("retro", 0, "implementer", 2)},
 		{name: "held for its stopped task", at: phase.Held, heldFrom: phase.Testing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

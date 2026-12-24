@@ -10,17 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// actionsApp is GitHub Actions' App, the producer of ci-ok and pr-title.
 const actionsApp int64 = 15368
 
-// cutOverRules are the rules GitHub applies to main after the cutover's write: merge-bot required
-// from the bot's App alone beside CI's checks, and no merge_queue rule.
 func cutOverRules() mergewindow.BranchRules {
 	return mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{
-		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergebot.MergeBotApp}}}
+		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergewindow.MergeBotApp}}}
 }
 
-// recordedWaits is what the group the bot records from its latest window read says it waits for.
 func recordedWaits(t *testing.T, r *stagingRig) mergebot.LandingWait {
 	t.Helper()
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
@@ -71,6 +67,12 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			r, g := newLandingRig(t)
 			g.checks["head-3"] = "success"
 			r.readiness.Snapshot.Rules = row.rules
+			if slices.Contains(row.rules.CheckApps[checknames.MergeBotCheck], actionsApp) {
+				for i := range r.readiness.Snapshot.PullRequests {
+					pr := &r.readiness.Snapshot.PullRequests[i]
+					pr.CheckRuns = append(pr.CheckRuns, mergewindow.CheckRun{Name: checknames.MergeBotCheck, Conclusion: "success", App: actionsApp})
+				}
+			}
 			r.step(t)
 			r.step(t)
 			if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 {
@@ -87,10 +89,6 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			lands(t, r, g)
 		})
 	}
-	// The rules can go back after the start sweep ran: here they are cut over while the staging's run
-	// is still going, so the sweep runs and is done, and the window read that comes as the run passes
-	// shows a merge_queue rule again, or no merge-bot. The passed staging stays in flight with no post
-	// and no merge, at that step and the next, and lands once the rules are cut over again.
 	for _, row := range []struct {
 		name  string
 		rules mergewindow.BranchRules

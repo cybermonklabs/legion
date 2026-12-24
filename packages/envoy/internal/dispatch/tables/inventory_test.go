@@ -23,9 +23,6 @@ const sharedPackagesFile = PackageDir + "/shared-packages.txt"
 // -dispatch-root=<checkout> points them at another checkout.
 var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes the tests read")
 
-// repositoryRoot is -dispatch-root as the tests read it, a relative one from the checkout's own
-// directory of this package (testcheckout): under Bazel the runfiles tree holds only the files the
-// target declares, each a link, and the notes' reader refuses a link.
 func repositoryRoot(t testing.TB) string {
 	t.Helper()
 	return testcheckout.In(t, *dispatchRoot)
@@ -48,12 +45,12 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 		name      string
 		files     map[string]string
 		outside   []string
-		inventory []named  // each is named by the inventory
-		order     []named  // each is named by OrderProblems
-		notOrder  []string // OrderProblems names none of these paths
-		walked    []string // Packages walks each
-		notWalked []string // Packages walks none
-		exact     bool     // the inventory and OrderProblems name nothing else
+		inventory []named
+		order     []named
+		notOrder  []string
+		walked    []string
+		notWalked []string
+		exact     bool
 	}{
 		{name: "the fixture alone", exact: true, walked: []string{D + "/asks", EnvoyTree + "/zzclaimed"}},
 		{name: "a package with no claim", files: map[string]string{D + "/zzorphan/orphan.go": "package zzorphan\n"},
@@ -211,9 +208,6 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	}
 }
 
-// inventoryFixture is a fixture repository whose inventory names nothing: a module that holds a
-// package of internal/dispatch, one that holds a claimed directory outside the fixed roots, one
-// that holds the wire root, one that claims a file of internal/cistore, and shared packages.
 func inventoryFixture() map[string]string {
 	return map[string]string{
 		ArchitectureDir + "/dispatch-server.md":        "---\ntitle: Dispatch server\n---\n",
@@ -232,7 +226,6 @@ func inventoryFixture() map[string]string {
 	}
 }
 
-// sharedPackagesText is a shared-packages.txt holding one path and reason per line.
 func sharedPackagesText(shared ...string) string {
 	var b strings.Builder
 	for _, name := range shared {
@@ -243,19 +236,10 @@ func sharedPackagesText(shared ...string) string {
 }
 
 type inventoryLists struct {
-	outside []string // Paths under packages/envoy, each held by a module or shared, and not both.
-	shared  []string // The shared Go files of internal/cistore and internal/contracts, under packages/envoy.
+	outside []string
+	shared  []string
 }
 
-// inventoryProblems reads the notes of repo with the reader, keeping every claim that does not
-// conflict, and names every problem of the inventory, each once: each claim conflict with both of
-// its notes; each package of the walk that no module holds; each package of a wire family that
-// neither its own module nor dispatch-lib claims; each directory and Go file that the lint cannot
-// read, test files among them; a shared-packages.txt that cannot be read, and each of its lines
-// that has no tab and reason, an empty path or no reason, or a path that is listed more than once,
-// does not exist or cannot be read; each outside path that is held and shared, or neither; and
-// each Go file of internal/cistore and internal/contracts that is a module's file claim and in the
-// shared list, or neither. It returns the set for its caller's OrderProblems.
 func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []Problem) {
 	t.Helper()
 	model, err := readArchitectureNotes(repo)
@@ -281,8 +265,6 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 		if set.PackageModule(pkg.Dir) == "" {
 			problems = append(problems, Problem{pkg.Dir, pkg.Dir + " has no Dispatch module claim"})
 		}
-		// A package below the wire root is held only where dispatch-lib or the module of its
-		// family's name claims the family's directory.
 		if rest, ok := strings.CutPrefix(pkg.Dir, WireRoot+"/"); ok {
 			family, _, _ := strings.Cut(rest, "/")
 			root := WireRoot + "/" + family
@@ -337,9 +319,6 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 	return set, problems
 }
 
-// sharedPackages reads packages/envoy/internal/dispatch/tables/shared-packages.txt (one
-// "path\treason" per line) from repo and reports any unreadable file, malformed line, duplicate
-// path, or path that does not exist in repo.
 func sharedPackages(repo fs.FS) (map[string]bool, []Problem) {
 	shared := map[string]bool{}
 	data, err := fs.ReadFile(repo, sharedPackagesFile)

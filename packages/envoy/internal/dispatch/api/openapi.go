@@ -688,7 +688,7 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 		}
 		operation.RequestBody = &openapi31.RequestBodyOrReference{RequestBody: body}
 	case shape.hasRequestBody() || shape.OptionalRequest:
-		body, err := e.requestBody(shape, name)
+		body, err := e.requestBody(shape, name, route.WritesContent)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -769,7 +769,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
-	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+	if route.Auth == authBrowser || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
@@ -1128,7 +1128,7 @@ func (s routeShape) hasRequestBody() bool {
 	return s.Request != nil || s.Multipart || s.OpaqueRequest != ""
 }
 
-func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.RequestBody, error) {
+func (e *openAPIEmitter) requestBody(shape routeShape, name string, writesContent bool) (*openapi31.RequestBody, error) {
 	if !shape.hasRequestBody() {
 		return nil, fmt.Errorf("%s has no body to leave out: OptionalRequest is read only for a "+
 			"row with a Request, a Multipart or an OpaqueRequest", name)
@@ -1152,7 +1152,7 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.
 		body.Content["application/json"] = openapi31.MediaType{Schema: schema}
 	}
 	if shape.Multipart {
-		body.Content["multipart/form-data"] = openapi31.MediaType{Schema: openAPIMultipartSchema}
+		body.Content["multipart/form-data"] = openapi31.MediaType{Schema: openAPIMultipartSchemaFor(writesContent)}
 	}
 	if !shape.OptionalRequest {
 		body.WithRequired(true)

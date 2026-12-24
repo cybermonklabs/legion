@@ -2,18 +2,21 @@ import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
+import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import type {
   DocumentConnection,
   PendingState,
   RefusalOutcome,
 } from "@legion/proof-editor/transport";
+import { installPagehideSave } from "@legion/proof-editor/unload-fallback";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -28,7 +31,7 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type {
@@ -67,7 +70,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
-import { recordShownDocument } from "../kept-edits/kept-rows";
+import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -110,6 +113,7 @@ import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
+import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
 
 const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
@@ -134,14 +138,20 @@ export const liveTextQueryOptions = (artifactId: string) =>
 
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
-export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
+export const ownerAsksQueryOptions = (
+  artifactId: string,
+  issueKey: string | null,
+  isSpec = false
+) => {
   const { queryKey, queryFn } =
     issueKey === null
       ? {
           queryKey: ["artifact", artifactId, "asks"],
           queryFn: () => api.listArtifactAsks(artifactId),
         }
-      : issueAsksQuery(issueKey);
+      : isSpec
+        ? issueDocumentAsksQuery(issueKey, artifactId)
+        : issueAsksQuery(issueKey);
   return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
 };
 
@@ -175,7 +185,6 @@ const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
 const NEWER_CONTENT_RELOAD_MS = 60_000;
 
 const FIRST_SYNC_WAIT_MS = 2_500;
-
 function editorAccess(
   page: boolean,
   isClosed: boolean,
@@ -326,6 +335,7 @@ export function ProofDocument({
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
   const constructionRef = useRef<EditorConstruction | undefined>(undefined);
+  const sessionRef = useRef<EditingSession | undefined>(undefined);
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
@@ -479,7 +489,7 @@ export function ProofDocument({
     queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
   });
   const asksQuery = useQuery(
-    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
   );
   const blockAsks = useMemo(
     () =>
@@ -781,6 +791,8 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
+  useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
+
   useEffect(() => {
     const parent = root.current;
     if (parent === null) {
@@ -791,6 +803,9 @@ export function ProofDocument({
     let document: DocumentConnection | undefined;
     let editor: EditorHandle | undefined;
     let construction: EditorConstruction | undefined;
+    const session = createEditingSession(artifact.id);
+    sessionRef.current = session;
+    installPagehideSave();
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
     let refusals = 0;
@@ -825,8 +840,7 @@ export function ProofDocument({
       currentSync = undefined;
       if (mounted && syncWaitOver) setSyncGivenUp(true);
       disposeEditorBindings?.();
-      void construction?.destroy();
-      document?.destroy();
+      session.close();
       if (editorRef.current === tornDown) {
         editorRef.current = undefined;
       }
@@ -926,21 +940,31 @@ export function ProofDocument({
         }
       };
     };
-    const backOff = (attempt: number, failure: string) => {
+    const backOff = (attempt: number, failure: string, after?: Promise<void>) => {
       const delay = SCHEMA_REFUSAL_DELAYS_MS[attempt];
       if (delay === undefined) {
-        reportLoadFailure(new Error(failure));
+        if (after === undefined) reportLoadFailure(new Error(failure));
+        else void after.then(() => reportLoadFailure(new Error(failure)));
         return;
       }
       setConnection("connecting");
-      refusalTimer = window.setTimeout(admit, delay);
+      refusalTimer = window.setTimeout(
+        after === undefined ? admit : () => void after.then(admit),
+        delay
+      );
     };
     const readAfterRefusal = (sync: { synced: boolean }) => {
       if (!mounted || currentSync !== sync) {
         return;
       }
-      teardown();
-      backOff(refusals, "the server keeps refusing its connection; reload the page to try again");
+      const tornDown = session.saveUnreadInput().then(() => {
+        if (mounted && currentSync === sync) teardown();
+      });
+      backOff(
+        refusals,
+        "the server keeps refusing its connection; reload the page to try again",
+        tornDown
+      );
       refusals += 1;
     };
     const admit = () => {
@@ -954,7 +978,7 @@ export function ProofDocument({
           },
           (error: unknown) => admissionBlock(error)
         );
-      void Promise.all([textRead, loadTransport()])
+      void Promise.all([textRead, loadTransport(), keptInputSettled(userRef.current.login)])
         .then(([block, connect]) => {
           if (!mounted) {
             return;
@@ -997,6 +1021,9 @@ export function ProofDocument({
             },
             onOutsideSchema: () => readAfterRefusal(sync),
             onDeletedSinceOpened: () => readAfterRefusal(sync),
+            readUnreadInput: () => {
+              if (mounted && document === connection) session.takeUnreadInput();
+            },
             onUpdateRefused: (outcome) => {
               if (!mounted || document !== connection) {
                 return;
@@ -1131,6 +1158,7 @@ export function ProofDocument({
                   }
                   construction = built;
                   constructionRef.current = built;
+                  session.mount(built);
                   built.setAccess(liveAccess(connection, isClosedRef.current));
                 },
                 undo,
@@ -1154,6 +1182,7 @@ export function ProofDocument({
           });
           document = connection;
           connectionRef.current = connection;
+          session.open(connection);
         })
         .catch(reportLoadFailure);
     };
@@ -1165,6 +1194,7 @@ export function ProofDocument({
       window.clearTimeout(syncWait);
       readmitRef.current = undefined;
       teardown();
+      if (sessionRef.current === session) sessionRef.current = undefined;
     };
   }, [
     anchoredBlockId,
@@ -1248,6 +1278,7 @@ export function ProofDocument({
         </p>
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      <UnsavedInput artifactId={artifact.id} />
       {removedAdmission === undefined ? null : (
         <div className="space-y-3" data-testid="removed-document">
           <p className={failedText} role="alert">

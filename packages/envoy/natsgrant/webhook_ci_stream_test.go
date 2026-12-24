@@ -19,7 +19,7 @@ func ciEventsAdmits(publish []string, subject string) bool {
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
-	created := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
 		"$JS.API.STREAM.MSG.GET." + stream,
@@ -60,16 +60,92 @@ func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *tes
 		"$JS.API.CONSUMER.INFO." + stream + ".example-ci-reader",
 		"$JS.API.CONSUMER.CREATE." + stream + ".example-ci-reader",
 		"$JS.API.CONSUMER.CREATE." + stream + ".example-ci-reader.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
 	}
 	for name, grant := range map[string]Permissions{
 		"WebhookListener":     webhookListener(Listener("example-hub"), table),
 		"WebhookListenerHost": webhookListener(ListenerHost("example-hub"), table),
 	} {
-		require.Equal(t, want, grant.Publish[len(grant.Publish)-len(want):], "%s publish ends with the declared durable's calls", name)
+		callStart := slices.Index(grant.Publish, want[0])
+		require.GreaterOrEqual(t, callStart, 0, "%s has no declared durable calls", name)
+		require.Equal(t, want, grant.Publish[callStart:callStart+len(want)], "%s includes only the declared durable's calls in this group", name)
 		require.True(t, ciEventsAdmits(grant.Publish, "$JS.API.CONSUMER.CREATE."+stream+".example-ci-reader.notifications.ci.acme.widgets.workflow_job"),
 			"%s does not admit the filtered create nats.go sends", name)
 		for _, entry := range grant.Publish {
 			require.NotContains(t, entry, "example-measure-reader", "%s names a durable of another row", name)
+		}
+	}
+}
+
+func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
+	t.Parallel()
+	const prefix = "$JS.EVENT.ADVISORY.STREAM."
+	const info = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
+	advisories := []string{prefix + "CREATED.ENVOY_CI_COPIES", prefix + "DELETED.ENVOY_CI_COPIES"}
+	edge, err := Edge("test-edge", []string{"PRIV"})
+	require.NoError(t, err)
+	session, err := Session("ses_copy_epoch")
+	require.NoError(t, err)
+	listener := Listener("test-listener")
+	subscribes := func(g Permissions) bool {
+		return ciEventsAdmits(g.Subscribe, advisories[0]) || ciEventsAdmits(g.Subscribe, advisories[1])
+	}
+	mutant := listener
+	mutant.Subscribe = append(slices.Clone(listener.Subscribe), advisories[0])
+	require.True(t, subscribes(mutant), "the control must detect one leaked advisory")
+	for name, grant := range map[string]Permissions{
+		"Listener": listener, "ListenerHost": ListenerHost("test-hub"),
+		"Edge": edge, "Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch"), "Session": session,
+	} {
+		require.False(t, subscribes(grant), "%s receives a copy-stream advisory", name)
+		if name != "Dispatch" {
+			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read the publisher's copy incarnation", name)
+		}
+	}
+	for _, grant := range []Permissions{WebhookListener("test-webhook"), WebhookListenerHost("test-hub")} {
+		require.Contains(t, grant.Publish, info)
+		for _, advisory := range advisories {
+			require.Contains(t, grant.Subscribe, advisory)
+		}
+		for _, subject := range []string{
+			prefix + "CREATED.ENVOY_NOTIFICATIONS",
+			prefix + "DELETED.ENVOY_NOTIFICATIONS",
+			prefix + "UPDATED.ENVOY_CI_COPIES",
+		} {
+			require.False(t, ciEventsAdmits(grant.Subscribe, subject), "webhook grant is not literal: %s", subject)
+		}
+	}
+}
+
+func TestOnlyHeldOperatorCanInspectCopyBodiesAndPurge(t *testing.T) {
+	t.Parallel()
+	const notificationGet = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
+	heldOnly := []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.STREAM.PURGE.ENVOY_CI_COPIES", notificationGet}
+	findHeldOnly := func(grant Permissions) []string {
+		var found []string
+		for _, subject := range heldOnly {
+			if ciEventsAdmits(grant.Publish, subject) {
+				found = append(found, subject)
+			}
+		}
+		return found
+	}
+	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
+		grant := Operator(phase)
+		for _, metadata := range []string{"$JS.API.STREAM.INFO.ENVOY_CI_COPIES", "$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-ci"} {
+			require.Contains(t, grant.Publish, metadata, "%s metadata", phase)
+		}
+		if phase == OperatorPhaseHeld {
+			require.Equal(t, heldOnly, findHeldOnly(grant))
+			require.False(t, ciEventsAdmits(grant.Publish, "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"))
+		} else {
+			require.Empty(t, findHeldOnly(grant), "%s can read bodies or purge", phase)
+			control := grant
+			control.Publish = append(slices.Clone(grant.Publish), heldOnly[1])
+			require.Equal(t, heldOnly[1:2], findHeldOnly(control), "%s: leaked held purge must be detected", phase)
 		}
 	}
 }
