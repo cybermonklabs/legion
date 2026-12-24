@@ -84,9 +84,10 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 
 ## The pass line
 
-- Each pass logs one INFO line, `dispatch: CI-results repair pass`: `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when a limit ended it, `deadline_reached` (the pass's own bound ended it), `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned` and `ci_results_runs_not_found`.
+- Each pass logs one INFO line, `dispatch: CI-results repair pass`: `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when a limit ended it, `deadline_reached` (the pass's own bound ended it), `duration`, `ci_results_pages_capped`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned` and `ci_results_runs_not_found`.
 
 - `ci_results_run_pages` counts listing pages, `ci_results_runs_listed` counts completed runs listed, including a run once in its recent listing and again in the sweep, and `ci_results_runs_read` counts attempts not already recorded.
+  A listing asks for windows and pages of up to 50 runs (`githubapp.MaxWorkflowRunsPage`), and a pass asks for at most 20 listing pages (`delivery.CIResultsPagesPerPass`); `ci_results_pages_capped` is true where that cap ended the pass, and the next pass goes on from the sweep's position or the watermark.
 
 - Of the runs read, `ci_results_runs_recorded` counts those whose read recorded the run's results, `ci_results_runs_refused` those whose read refused the run, and `ci_results_runs_pending` those whose attempt GitHub had not completed; a run another reader recorded in between is none of the three.
 

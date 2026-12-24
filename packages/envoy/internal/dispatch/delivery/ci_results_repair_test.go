@@ -196,7 +196,7 @@ func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 			second, newest.since.Add(-time.Second), newest, start.Add(ReconcileInterval))
 	}
 	line := h.passLine()
-	if counts := runCounts(t, line); counts[0] == 0 || counts[0] > ciResultsRunsPerWindow || counts[1] != 0 {
+	if counts := runCounts(t, line); counts[0] == 0 || counts[0] > h.reconciler.runsPerWindow || counts[1] != 0 {
 		t.Fatalf("the second pass line's run counts = %v, want the newest window's runs listed and none read", counts)
 	}
 	if again := number(t, line, "ci_results_run_pages"); again >= pages {

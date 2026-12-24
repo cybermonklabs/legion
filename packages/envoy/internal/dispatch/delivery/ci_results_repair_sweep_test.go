@@ -85,9 +85,9 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 }
 
 // TestASweepListsUpToFiftyRunsInOneRequest: a process's first pass sweeps CIResultsSweepReach of
-// runs, and asks GitHub for a window of up to 50 runs in one request, so a sweep costs a request
-// for each 50 runs, not halved windows and pages of 10. The pass still reads at most
-// CIResultsReadsPerPass runs (TestADailySweepCutShortGoesOnFromItsOwnPosition).
+// runs, and asks GitHub for a window of up to 50 runs in one request; a range of more runs is still
+// halved. The pass still reads at most CIResultsReadsPerPass runs
+// (TestADailySweepCutShortGoesOnFromItsOwnPosition).
 func TestASweepListsUpToFiftyRunsInOneRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -106,6 +106,38 @@ func TestASweepListsUpToFiftyRunsInOneRequest(t *testing.T) {
 	}
 	if got, want := runCounts(t, h.passLine()), [6]int{swept, swept, swept, 0, 0, 0}; got != want {
 		t.Fatalf("the pass line's run counts = %v, want %v", got, want)
+	}
+}
+
+// TestAPassListsAtMostCIResultsPagesPerPassPages: a sweep of more runs than a pass's pages reach
+// stops at CIResultsPagesPerPass listing pages, says so on its pass line, and the next pass goes on
+// with the sweep from where it stopped, not from CIResultsSweepReach ago.
+func TestAPassListsAtMostCIResultsPagesPerPassPages(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reconciler.runsPerWindow = 10
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	for k := int64(1); k <= 400; k++ {
+		runs.addAt(8000+k, "completed", start.Add(-2*time.Hour-time.Duration(k)*2*time.Hour))
+	}
+
+	h.pass()
+	first := h.passLine()
+	if pages, capped := number(t, first, "ci_results_run_pages"), first["ci_results_pages_capped"]; pages != CIResultsPagesPerPass || capped != true {
+		t.Fatalf("the first pass listed %d pages, pages capped %v; want %d and true", pages, capped, CIResultsPagesPerPass)
+	}
+	if capped := number(t, first, "ci_results_runs_capped"); capped != 0 {
+		t.Fatalf("the first pass left %d runs to the read cap, want none: the page cap must end it first", capped)
+	}
+	asked := len(runs.windows(0))
+
+	advance(ReconcileInterval)
+	h.pass()
+	floor := start.Add(ReconcileInterval - CIResultsSweepReach)
+	if next := runs.windows(asked); len(next) == 0 || !next[0].since.After(floor) {
+		t.Fatalf("the second pass asked for %v, want windows from where the first pass's sweep stopped, after %s", next, floor)
 	}
 }
 

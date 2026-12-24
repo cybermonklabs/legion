@@ -71,6 +71,14 @@ const CIResultsRecentReach = time.Hour
 // watermark, and a sweep's resume position, stop at the first of them (readRunsOf).
 const CIResultsReadsPerPass = 100
 
+// CIResultsPagesPerPass is the most listing pages one pass asks GitHub for (listRuns), recent
+// listings and sweeps together. A sweep of CIResultsSweepReach can be tens of thousands of runs, and
+// a pass would otherwise spend its whole share of the pass's bound on listing pages; with the cap,
+// the delivery reconcile's passes spend at most 12 times this an hour on listings. The pages the cap
+// leaves are the next pass's: a sweep goes on from its own position, and the watermark from the
+// last window the pass finished.
+const CIResultsPagesPerPass = 20
+
 // CIResultsSweepInterval is how often a listing sweeps, starting at CIResultsSweepReach ago rather
 // than at its watermark (readRunsOf): a re-run of a run keeps the run's creation time, so a later
 // attempt of a run created before the watermark, whose workflow_run event was lost, is listed only
@@ -173,6 +181,7 @@ type ciResultsRepository struct {
 
 type ciResultsCounts struct {
 	deadline      bool
+	pagesCapped   bool
 	runCalls      int
 	runPages      int
 	runsListed    int
@@ -234,6 +243,7 @@ func (r *CIResultsRepair) report(c *ciResultsCounts, at *ciResultsStop, took tim
 	attrs = append(attrs,
 		"deadline_reached", c.deadline,
 		"duration", took.String(),
+		"ci_results_pages_capped", c.pagesCapped,
 		"ci_results_run_pages", c.runPages,
 		"ci_results_runs_listed", c.runsListed,
 		"ci_results_runs_read", c.runsRead,
