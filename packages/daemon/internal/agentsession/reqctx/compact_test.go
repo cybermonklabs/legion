@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
+	"runtime/metrics"
 	"strings"
 	"testing"
 
@@ -398,4 +400,37 @@ func TestSoftSummarizesAConversationTooLargeForOneRequestInParts(t *testing.T) {
 	if len(items) == 0 || !strings.HasSuffix(text(items[0].Content), fmt.Sprintf("summary %d", len(asked))) {
 		t.Errorf("the window opens with %+v; want the last summary", items)
 	}
+}
+
+// While the compaction model writes the summary, the request is the only written-out transcript:
+// no copy of each entry is held beside it and the window it was written from. Not parallel: it
+// reads the process's live heap.
+func TestASummaryRequestIsTheOnlyCopyOfItsTranscript(t *testing.T) {
+	const entries, size = 16, 1 << 20
+	conversation := make([]event.Item, entries)
+	for i := range conversation {
+		conversation[i] = event.Text(event.RoleUser, strings.Repeat(string(rune('a'+i)), size))
+	}
+	before := liveHeap()
+	var held int64
+	var sent int
+	_, err := summarize(t.Context(), "", conversation, 0, func(_ context.Context, req modelcall.Request) (string, error) {
+		held = liveHeap() - before
+		sent = len(req.Input[0].Blocks[0].Text)
+		return "summary", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.KeepAlive(conversation)
+	if sent < entries*size || held > int64(sent)*5/4 {
+		t.Fatalf("a %d-byte summary request held %d bytes beside the window", sent, held)
+	}
+}
+
+func liveHeap() int64 {
+	runtime.GC()
+	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(sample)
+	return int64(sample[0].Value.Uint64())
 }
