@@ -1287,3 +1287,4 @@
 //tools/quality/internal/tools:tools_docker_test	medium	moderate	180
 //tools/uncomment:bun_test	medium	moderate	-
 //tools/uncomment:uncomment_test	medium	moderate	-
+//packages/dispatch:e2e_cross_build_previous	medium	long	600
