@@ -30,3 +30,14 @@ func TestCommitTreeRefusesMissingOrWrongCommitAndTree(t *testing.T) {
 		})
 	}
 }
+
+func TestGitCommitReadsACommitterDateItCannotParseAsNone(t *testing.T) {
+	tree := "abcdef0123456789abcdef0123456789abcdef01"
+	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}],"committer":{"date":"Sun Dec 20 10:00:05 2026"}}`, checkRunCommit, tree, tree)
+	})
+	got, err := client.GitCommit(t.Context(), "token", "acme", "web", checkRunCommit)
+	if err != nil || got.Tree != tree || len(got.Parents) != 1 || !got.CommittedAt.IsZero() {
+		t.Fatalf("commit = %+v, %v; want its tree and parent, and no date", got, err)
+	}
+}

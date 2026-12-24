@@ -19,7 +19,7 @@
 // then sweeps: it drops each other template of its scheme and login that no running process holds,
 // so a server that outlives runs keeps the templates in use plus the newest. And a maker drops,
 // under the build lock, a database of its template's name that a cut-off drop left invalid, which
-// no process can clone, before it builds the template again (buildUnderLock). docs/testing.md, "A
+// no process can clone, before it builds the template again (buildUnderLock). docs/testing/a-database-a-go-test-creates.md, "A
 // database a Go test creates", says how to drop one by hand. Every other template is the test
 // binary's own, made once per key (makeTemplate) and dropped by Run: each OpenFrom caller's, and
 // each filled template (Filled), a copy of Open's, or of another filled template's (Filled.From),
@@ -41,7 +41,7 @@
 // (testdb.SlotsDirEnv, or os.TempDir()/dispatch-test-slots) share one budget, a slot for each test
 // at work, one for the binary's harness and one for each Dispatch process (RunProcesses), so
 // binaries that run at once wait for each other's slots rather than spend the server's
-// max_connections. docs/testing.md, "The test connection budget", says how it is counted.
+// max_connections. docs/testing/the-test-connection-budget.md, "The test connection budget", says how it is counted.
 //
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
@@ -75,6 +75,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"slices"
@@ -87,6 +88,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -131,7 +133,7 @@ var shared struct {
 const openKey = "this tree's runner (storetest.Open)"
 
 // Open returns a store on a new database carrying every migration, dropped after t ends: a clone
-// of the server's template, which TestMain resolved (Run). It skips t when
+// of the server's template, resolved in TestMain or on demand when preparation is lazy. It skips t when
 // DISPATCH_TEST_DATABASE_URL is unset. Where the clone finds the template gone, which a sweep can
 // drop once this process's template connection, and with it its hold, was lost, it resolves the
 // template again, once, and clones it (clone).
@@ -408,9 +410,9 @@ var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
 // connect end, unless RunEager or RunEagerBuilt opened it before the tests to make the templates
-// its TestMain names. It makes no template: Run resolves Open's in TestMain, on a connection of its
-// own (templateConn) and not on the admin pool, RunEager and RunEagerBuilt make the templates their
-// TestMain names, and the first test that asks makes any other (OpenFrom, OpenFilled, OpenBuilt). The
+// its TestMain names. It makes no template: Open's resolves on its own connection (templateConn),
+// not on the admin pool, in TestMain when preparation is eager or when the first test asks for it.
+// The first test that asks makes any other template TestMain did not prepare. The
 // server's URL is kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's
 // (shared.server), so no connect inherits the bound of whoever opened the pool. Each connect
 // string this package hands out instead takes, when it is made, the seconds left until the test
@@ -495,7 +497,7 @@ func serverFromEnv() (raw string, set bool, err error) {
 // holds on its template. A binary's own templates take no again: nothing but Run drops them.
 func clone(t testing.TB, template string, again func() (string, error)) *store.Store {
 	t.Helper()
-	name := randomName(t, "dispatch_test_")
+	name := randomName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
@@ -578,18 +580,51 @@ func hangGuardAt(end time.Time) time.Time {
 	return end.Add(testwait.Margin - hangGuardMargin)
 }
 
+// AwaitStopped waits, in a cleanup, for done, closed when a goroutine the test started has
+// returned once its context ended, as closeThroughTheSharedWait waits for a pool to close: through
+// the shared wait, or, in a cleanup that starts at or past the connect end, until the hang guard's
+// moment (hangGuardAt), since past that end the shared wait asks once and fails. A goroutine that
+// returns once its context ends never reaches the guard; only one that never returns does, which
+// the failure names by what.
+func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
+	t.Helper()
+	end, bounded := testdb.ConnectEnd(t)
+	if !bounded || time.Now().Before(end) {
+		testwait.Receive(t, what, done)
+		return
+	}
+	guard := time.NewTimer(time.Until(hangGuardAt(end)))
+	defer guard.Stop()
+	select {
+	case <-done:
+	case <-guard.C:
+		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, testwait.Margin-hangGuardMargin)
+	}
+}
+
 // Empty returns the connection string of a new database that holds nothing, not even the
 // version table, dropped after t ends: for a test that migrates it itself, as the two-build
 // suite has the builds it runs migrate theirs, in production's order. It makes no template.
 func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
-	name := randomName(t, "dispatch_test_")
+	return newTestDatabase(t, emptyTemplate)
+}
+
+// newTestDatabase returns the connection string of a new database of t's, a copy of template
+// (createTestDatabase), dropped after t ends, with JIT off: what Empty and CopyOf share, each after
+// its own ready.
+func newTestDatabase(t testing.TB, template string) string {
+	t.Helper()
+	name := randomName(t, testDatabasePrefix)
 	var timing cloneTiming
 	defer clones.record(&timing)
-	createTestDatabase(t, name, emptyTemplate, nil, &timing)
+	createTestDatabase(t, name, template, nil, &timing)
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
+
+// testDatabasePrefix begins the name of each database this package makes for one test.
+const testDatabasePrefix = "dispatch_test_"
 
 // createTestDatabase makes name, t's database, a copy of template, dropped after t ends, with JIT
 // off, and answers the template it copied: where template is gone and again is not nil, what again
@@ -661,6 +696,40 @@ func templateEntry(key string) *templateDatabase {
 // caller's template, each template of a Built whose From is Template1 and Empty's database copy:
 // template1, the one Postgres copies where a create database names none.
 const emptyTemplate = "template1"
+
+// CopyOf returns the connection string of a new database that is a file copy of source, a
+// database this package handed t (Empty's, say), dropped after t ends, with JIT off: two databases
+// that must hold the same rows take one restore and one copy rather than two restores. Postgres
+// copies a database only while no session is connected to it, so source must have none open. A
+// source that would connect anywhere but this package's server, read as pgx reads it (its host and
+// port parameters and fallbacks included), or one this package did not make for a test, fails t.
+func CopyOf(t testing.TB, source string) string {
+	t.Helper()
+	ready(t)
+	config, err := pgconn.ParseConfig(source)
+	if err != nil {
+		// pgconn's error can quote the connection string's password, so none of it is printed.
+		t.Fatalf("storetest.CopyOf: the source's connection string does not parse")
+	}
+	server, err := pgconn.ParseConfig(shared.server.String())
+	if err != nil {
+		t.Fatalf("storetest.CopyOf: this package's server's connection string does not parse")
+	}
+	at := hostPort(server.Host, server.Port)
+	targets := append([]*pgconn.FallbackConfig{{Host: config.Host, Port: config.Port}}, config.Fallbacks...)
+	for _, target := range targets {
+		if to := hostPort(target.Host, target.Port); to != at || !strings.HasPrefix(config.Database, testDatabasePrefix) {
+			t.Fatalf("storetest.CopyOf copies a %s database of this package's server %s, and the source is %q on %s",
+				testDatabasePrefix, at, config.Database, to)
+		}
+	}
+	return newTestDatabase(t, config.Database)
+}
+
+// hostPort is the address a connection to host and port dials.
+func hostPort(host string, port uint16) string {
+	return net.JoinHostPort(host, strconv.Itoa(int(port)))
+}
 
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
 // alone: it returns a store on a new database cloned from the template of key, dropped after t
@@ -918,11 +987,9 @@ const leftOpenQueryShown = 200
 // Postgres has ended them; any session listed then is one the Fill left open, and it fails at
 // once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateWith) or an OpenFrom
-// caller's, closes connections no pool records: the runner closes the ones it takes out of its
-// pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
-// own from the URL. The check could not tell their backends, still ending, from a session left
-// open, so it would fail migrates that left none.
+// Only a Fill supplies the backend identifiers to this check. It cannot tell a migration
+// backend that is still ending from a connection the migration left open. It would fail
+// migrations that left none, so those use the bounded grace in WaitForNoClientSessions.
 func noSessionLeftOpen(key, template string, closed []int32, end time.Time, bounded bool) error {
 	connection, err := acquireAdminUntil(end, bounded, nil)
 	if err != nil {
@@ -933,7 +1000,7 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 	var readErr error
 	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed, or its Fill took out of them and closed, as its Fill returned, on its template %s", len(closed), key, template)
 	if err := testwait.InHelper("storetest", what, func() bool {
-		sessions, readErr = templateSessions(connection, template)
+		sessions, readErr = templateSessions(context.Background(), connection, template)
 		return readErr != nil || !slices.ContainsFunc(sessions, func(session templateSession) bool {
 			return slices.Contains(closed, session.pid)
 		})
@@ -954,6 +1021,68 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 		key, len(sessions), template, strings.Join(found, "; "))
 }
 
+// WaitForNoClientSessions checks a migrated database from the admin database without
+// ending any client sessions. It gives backends five seconds to exit. At expiry, a fresh
+// read with a separate one-second budget decides the result. An empty final read passes,
+// even if an earlier read found clients. Both bounds respect the test deadline.
+func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
+	t.Helper()
+	config, err := store.ConnConfig(databaseURL)
+	if err != nil {
+		return err
+	}
+	ready(t)
+	end, bounded := testdb.ConnectEnd(t)
+	admin, err := acquireAdminUntil(end, bounded, nil)
+	if err != nil {
+		return fmt.Errorf("acquire admin connection to check client sessions: %w", err)
+	}
+	defer admin.Release()
+	testCtx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(testCtx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(testwait.Poll)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		sessions, err := templateSessions(ctx, admin, config.Database)
+		if err != nil {
+			if ctx.Err() == context.DeadlineExceeded && errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
+			return fmt.Errorf("read client sessions on %q: %w", config.Database, err)
+		}
+		if len(sessions) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+
+	// An interrupted query may have closed its connection. Give it back before the final read.
+	admin.Release()
+	finalCtx, cancelFinal := context.WithTimeout(testCtx, time.Second)
+	defer cancelFinal()
+	finalAdmin, err := shared.admin.Acquire(finalCtx)
+	if err != nil {
+		return fmt.Errorf("acquire admin connection for final read of client sessions on %q: %w", config.Database, err)
+	}
+	defer finalAdmin.Release()
+	sessions, err := templateSessions(finalCtx, finalAdmin, config.Database)
+	if err != nil {
+		return fmt.Errorf("final read of client sessions on %q: %w", config.Database, err)
+	}
+	if len(sessions) == 0 {
+		return nil
+	}
+	found := make([]string, len(sessions))
+	for i, session := range sessions {
+		found[i] = fmt.Sprintf("pid %d, application_name %q, state %q", session.pid, session.application, session.state)
+	}
+	return fmt.Errorf("client sessions still connected to %q after waiting for exit: %s", config.Database, strings.Join(found, "; "))
+}
+
 // templateSession is a client session connected to a template database, as pg_stat_activity lists
 // it.
 type templateSession struct {
@@ -963,8 +1092,8 @@ type templateSession struct {
 
 // templateSessions reads the client sessions connected to template, oldest first, each query cut
 // to leftOpenQueryShown characters.
-func templateSessions(connection *pgxpool.Conn, template string) ([]templateSession, error) {
-	rows, err := connection.Query(context.Background(), `
+func templateSessions(ctx context.Context, connection *pgxpool.Conn, template string) ([]templateSession, error) {
+	rows, err := connection.Query(ctx, `
 		select pid, coalesce(application_name, ''), coalesce(state, ''),
 			left(coalesce(query, ''), $2) || case when length(query) > $2 then '…' else '' end
 		from pg_stat_activity
@@ -1046,7 +1175,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 // cloneStatement returns the create database that makes name a copy of template's files rather
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
-	return "create database " + name + " template " + template + " strategy file_copy"
+	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of
@@ -1104,7 +1233,7 @@ func adminExecUntil(end time.Time, bounded bool, statement string, timing *clone
 
 // acquireAdminUntil is adminExecUntil's wait for one of the admin pool's connections, with its
 // bound and its error, for a caller that runs more than one statement on the connection
-// (noSessionLeftOpen). The caller releases it.
+// (noSessionLeftOpen, WaitForNoClientSessions). The caller releases it.
 func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpool.Conn, error) {
 	began := time.Now()
 	if timing != nil && timing.start.IsZero() {
@@ -1162,11 +1291,12 @@ func SetDefaultParallel() {
 // as its TestMain: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }. It is the default:
 // each other template is made by the first test that asks for it, which pays for it. MainEager
 // makes the filled templates before the tests too.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
-// Run is Main for a package whose tests also need another harness's Main, which runs m.Run
-// itself: run runs the package's tests through that Main, and Run does what Main does before and
-// after them. internal/dispatch/delivery shares one NATS server across its tests (testnats.Main):
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, and Run does what
+// Main does before and after them. internal/dispatch/delivery shares one NATS server across its
+// tests (testnats.Main):
 // func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
 //
 // Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
@@ -1222,18 +1352,19 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // templates on <host:port> after this binary's tests: <names>`, each database on the server whose
 // name begins with Open's scheme's prefix. Where a drop did not end it writes none.
 func Run(run func() int) int {
-	return runPackage(0, 0, func(int) int { return run() }, nil, nil, nil)
+	return runPackage(0, 0, func(int) int { return run() }, true, nil, nil, nil)
 }
 
 // RunProcesses is RunEager for a package whose tests start Dispatch server processes beside their
 // tests (cmd/dispatch): it takes, with the binary's tests, a slot for each of up to most processes
 // at once, and runs with no fewer than fewest however few slots it took (testdb.MainSlots), then
-// makes Open's template and each of filled's, as RunEager does. run gets how many processes it
+// makes Open's template and each of filled's as RunEager does, unless eager is false. In that case
+// every template is built only if a test asks for it. run gets how many processes it
 // may run at once after the take: the take's Processes, and most where Run takes nothing (no
 // server, -test.list) or the binary is a copy of one that holds slots. cmd/dispatch's TestMain
 // sizes its process slots by it (dispatchSlots).
-func RunProcesses(most, fewest int, run func(processes int) int, filled ...Filled) int {
-	return runPackage(most, fewest, run, nil, filled, nil)
+func RunProcesses(most, fewest int, run func(processes int) int, eager bool, filled ...Filled) int {
+	return runPackage(most, fewest, run, eager, nil, filled, nil)
 }
 
 // MainEager is Main for a package whose tests should not pay for its filled templates either:
@@ -1241,13 +1372,15 @@ func RunProcesses(most, fewest int, run func(processes int) int, filled ...Fille
 // (Filled), as RunEager says. Such a package's TestMain is func TestMain(m *testing.M) {
 // os.Exit(storetest.MainEager(m, filled...)) }, where filled are the Filled its tests pass to
 // OpenFilled, or none.
-func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, filled...) }
+func MainEager(m *testing.M, filled ...Filled) int {
+	return RunEager(func() int { return testwait.Run(m) }, filled...)
+}
 
 // MainEagerFrom is MainEager with OpenFrom templates too: before the tests it resolves Open's
 // template, as Main does, then makes each of filled's and each of from's beside them, as
 // RunEagerFrom says.
 func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
-	return RunEagerFrom(m.Run, from, filled...)
+	return RunEagerFrom(func() int { return testwait.Run(m) }, from, filled...)
 }
 
 // RunEager is Run, but before run, once Open's template is resolved, it also makes each of
@@ -1268,7 +1401,7 @@ func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
 // keeps the error, and each test that asks for the template fails with it, as each test that asks
 // for one whose first maker failed does under Main. It makes nothing where Run makes nothing.
 func RunEager(run func() int, filled ...Filled) int {
-	return runPackage(0, 0, func(int) int { return run() }, nil, filled, nil)
+	return runPackage(0, 0, func(int) int { return run() }, true, nil, filled, nil)
 }
 
 // RunEagerFrom is RunEager with OpenFrom templates too: once Open's template is resolved it makes
@@ -1276,7 +1409,7 @@ func RunEager(run func() int, filled ...Filled) int {
 // template; OpenFrom with the same Key reuses the template without running Migrate again; it uses
 // RunEager's bounds, logging and failure handling, and makes nothing where Run makes nothing.
 func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
-	return runPackage(0, 0, func(int) int { return run() }, from, filled, nil)
+	return runPackage(0, 0, func(int) int { return run() }, true, from, filled, nil)
 }
 
 // MainEagerBuilt is MainEager for a package whose tests pass Built templates to OpenBuilt: before
@@ -1284,7 +1417,9 @@ func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
 // RunEagerBuilt says. Such a package's TestMain is func TestMain(m *testing.M) {
 // os.Exit(storetest.MainEagerBuilt(m, built...)) }, where built are the Built its tests pass to
 // OpenBuilt.
-func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.Run, built...) }
+func MainEagerBuilt(m *testing.M, built ...Built) int {
+	return RunEagerBuilt(func() int { return testwait.Run(m) }, built...)
+}
 
 // RunEagerBuilt is RunEager for Built templates: before run, once Open's template is resolved, it
 // makes each of built's templates, in order, each once, through the entries OpenBuilt reads
@@ -1294,16 +1429,16 @@ func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.R
 // RunEager's line for each of built's, whose time takes in each From it made first. Run drops each
 // template it made after run, each From among them, and never template1. With no built it is Run.
 func RunEagerBuilt(run func() int, built ...Built) int {
-	return runPackage(0, 0, func(int) int { return run() }, nil, nil, built)
+	return runPackage(0, 0, func(int) int { return run() }, true, nil, nil, built)
 }
 
 // runPackage is what Run, RunProcesses, RunEager, RunEagerFrom and RunEagerBuilt do: before run,
 // where a test could ask for a database (eagerServer), the take of the binary's slots for its tests
 // and up to most Dispatch processes, no fewer than fewest (testdb.MainSlots), which ends the binary
-// with 1 where MainSlots refuses the run, and then the step makeEagerly takes; then run, given the
+// with 1 where MainSlots refuses the run, and optionally the step makeEagerly takes; then run, given the
 // processes the take allows; then the drops of the binary's own templates beside its databases',
 // the wait for all of them under the teardown's bound, and the listing of the server's templates.
-func runPackage(most, fewest int, run func(processes int) int, from []From, filled []Filled, built []Built) int {
+func runPackage(most, fewest int, run func(processes int) int, eager bool, from []From, filled []Filled, built []Built) int {
 	shared.main = true
 	processes := most
 	if raw, ok := eagerServer(); ok {
@@ -1312,7 +1447,9 @@ func runPackage(most, fewest int, run func(processes int) int, from []From, fill
 			return 1
 		}
 		processes = slots.Processes
-		makeEagerly(raw, from, filled, built)
+		if eager {
+			makeEagerly(raw, from, filled, built)
+		}
 	}
 	started := time.Now()
 	code := run(processes)

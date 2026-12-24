@@ -46,9 +46,11 @@
 -- Rolling deploy. The column is nullable, so until this pass has run an unlabelled row is
 -- invisible to the statement that reads `e.project_key = $2` - worse than the release before
 -- this one, which found that row through the owner each meaning arm joins. So a project-scoped
--- meaning search is answered by that older, joined predicate, and by the column's own only
--- once the done below reads true (api/search.go, meaningProjectScope): done is the one column
--- of this row a search reads, and the pass is what retires the older shape.
+-- meaning search takes that older, joined predicate unless it reads the done below as true, and
+-- the statement that tests the column when it does (api/search.go, meaningStatementFor,
+-- meaningStatementForSeveral and meaningStatementAtACut). One of the present that narrows by
+-- status, author or a date window takes the joined predicate without reading done. done is the
+-- one column of this row a search reads.
 --
 -- Two things that switch has to survive, both found when this change was measured (INFRA-988):
 --
@@ -56,8 +58,8 @@
 --     found it held used to do nothing about the fill for the rest of its life, and the
 --     labelling stopped where the dead holder left it until something next booted.
 --     api.RunEmbeddingProjectKeyFill now tries again every five minutes until this row reads
---     done, so that costs the labelling one wait; a scoped meaning search keeps the
---     owner-joined predicate for exactly as long as the labelling lasts, and no longer.
+--     done, so that costs the labelling one wait (embeddingProjectKeyFillRetry), and an
+--     unfiltered scoped search runs the joined statement through that wait too.
 --   - a null project_key written after done reads true, which nothing would ever label: the
 --     fill is over and no later write touches a row whose text does not change. The release
 --     before this one serves through a roll's drain and through a rollback, and its coverage
@@ -69,6 +71,7 @@
 -- This migration creates one table and inserts its one row. It reads no large table, takes no
 -- lock that grows with any table.
 -- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:c8e12a0103520cd6f4d2e5b77b6219e3faaf89471e5edf60ae55fe6636b813a1
+-- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:a268845c29b04c35fecfa024f14fe8cf2921931c0101c4805aaf6315a19151ad
 create table embeddings_project_key_backfill (
   singleton boolean primary key default true check (singleton),
   kind text not null default '',

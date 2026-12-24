@@ -7,7 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // startSh starts sh -c script, unsupervised, and kills it at the test's end if it still runs.
@@ -36,16 +37,14 @@ func startSh(t *testing.T, script string) *exec.Cmd {
 func awaitExited(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	path := fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid)
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	testwait.Eventually(t, fmt.Sprintf("process %d to exit before it is waited for", cmd.Process.Pid), func() bool {
 		stat, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		if _, after, ok := strings.Cut(string(stat), ") "); ok && strings.HasPrefix(after, "Z") {
-			return
-		}
-	}
-	t.Fatalf("process %d did not exit within 10 s", cmd.Process.Pid)
+		_, state, ok := strings.Cut(string(stat), ") ")
+		return ok && strings.HasPrefix(state, "Z")
+	})
 }
 
 // TestStoppingAServerSucceedsOnlyWhereSIGTERMEndedIt stops four processes: one still running that

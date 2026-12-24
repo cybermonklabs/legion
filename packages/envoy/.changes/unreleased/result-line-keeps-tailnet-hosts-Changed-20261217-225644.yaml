@@ -3,9 +3,9 @@ body: |-
   The pull-request body line Dispatch answers for a recorded result, and the line it writes for a
   check proved by CI, now keep a word that holds a Tailscale MagicDNS host (`<name>.<tailnet>.ts.net`):
   such a host is the company's own name, not a private one. Every other rule of the line stays: it
-  still leaves out a word holding a link (`://`), a host below or ending in `.internal`, this
-  Dispatch's own host or an issue key of a project this Dispatch holds, and every word with a rune
-  outside plain words, a credential-shaped word such as `ghp_…` among them.
+  still leaves out a word holding a link (`://`), this Dispatch's own host or an issue key of a
+  project this Dispatch holds, and every word with a rune outside plain words, a credential-shaped
+  word such as `ghp_…` among them.
 time: 2026-12-17T22:56:44Z
 custom:
     Issue: result-line-keeps-tailnet-hosts

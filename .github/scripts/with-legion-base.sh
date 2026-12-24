@@ -4,12 +4,12 @@
 # names, once the checkout holds that commit.
 #
 # The Bazel targets of the checks that compare a change with its base run through it: the daemon
-# API contract check (NAME DAEMON_API_CONTRACT_BASE), ShellCheck over the changed shell files
-# (NAME BASE) and the Dispatch boundary check (NAME DISPATCH_MODULES_BASE). The base is the one
-# the targets job computes with .github/scripts/edited-migrations-base.sh and writes to base.txt:
-# on a merge group main's commit under the group, on a dispatch its migration-base or the merge
-# base with main. The leg passes it to the
-# tests that declare env_inherit = ["LEGION_BASE_SHA"]. A test that runs without it fails here,
+# API contract check (NAME DAEMON_API_CONTRACT_BASE), the TypeScript tests' sleep rule (NAME
+# BIOME_SLEEP_BASE), the Dispatch boundary check (NAME DISPATCH_MODULES_BASE) and the check of new
+# test sleeps in Envoy (NAME BASE). The base is the one the targets job computes with
+# .github/scripts/edited-migrations-base.sh and writes to base.txt: on a merge group main's commit
+# under the group, on a dispatch its migration-base or the merge base with main. The leg passes it
+# to the tests that declare env_inherit = ["LEGION_BASE_SHA"]. A test that runs without it fails here,
 # naming the variable, rather than comparing with a base of its own choosing.
 #
 # The checkout holds that commit already: every job of .github/workflows/ci.yaml that reads

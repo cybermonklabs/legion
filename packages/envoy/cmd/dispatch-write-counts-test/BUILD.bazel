@@ -28,6 +28,8 @@ go_binary(
 
 go_test(
     name = "dispatch-write-counts-test_test",
+    size = "small",
     srcs = ["supervise_test.go"],
     embed = [":dispatch-write-counts-test_lib"],
+    deps = ["//packages/envoy/internal/testwait"],
 )
