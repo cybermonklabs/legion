@@ -16,6 +16,7 @@
  * threads the session's reply beneath it, and the page reads both back after a reload
  */
 import { randomUUID } from "node:crypto";
+import { sessionLabel } from "@legion/contracts";
 import { agentRow, listedSession, openAgents, setLiveSessions } from "./agents";
 import { listAgentComments, listAgents, replyToDirectPost } from "./api";
 import { expect, type Locator, type Page, test } from "./test";
@@ -27,20 +28,22 @@ const stackRun = process.env.DISPATCH_E2E_RELEASE_ONE_STACK === "1";
 /** The body the stack row sends, which the live test finds the stored post by. */
 const STACK_BODY = "Which release branch ships tonight?";
 
-/** Opens `session`'s row on the Agents page by the title its row carries, and answers the row
- *  and its comment box. */
+/** Opens `session`'s row on the Agents page by the label its button carries (`title`, or the short
+ *  session id the page shows for a session with no title), and answers the row and its comment box. */
 async function openConversation(
   page: Page,
   session: string,
   title: string
 ): Promise<{ readonly card: Locator; readonly field: Locator }> {
-  await openAgents(page);
+  await test.step("the Agents page", () => openAgents(page));
   const card = agentRow(page, session);
   // Dispatch's copy of the listener's list is up to 5 s old.
-  await expect(card).toBeVisible({ timeout: 30_000 });
-  await card.getByRole("button", { exact: true, name: title }).click();
+  await test.step("the session's row", () => expect(card).toBeVisible({ timeout: 30_000 }));
   const field = card.getByRole("textbox", { name: "Comment" });
-  await expect(field).toBeVisible();
+  await test.step("the session's comment box", async () => {
+    await card.getByRole("button", { exact: true, name: sessionLabel(session, title) }).click();
+    await expect(field).toBeVisible();
+  });
   return { card, field };
 }
 
@@ -119,39 +122,53 @@ test.describe("on the release-one stack", () => {
 
   // SLOW(>=2s): the post waits for a live session's take and its answer through a real model turn.
   test(STACK_ROW, async ({ page }) => {
-    test.skip(!stackRun, "only release-one-stack/browser.live.test.ts runs this row, on its own stack");
-    test.setTimeout(180_000);
+    test.skip(
+      !stackRun,
+      "only release-one-stack/browser.live.test.ts runs this row, on its own stack"
+    );
+    // The live test's deadline ends this row before Playwright's global timeout ends the run, so
+    // the report names the step the row was in and the page it showed.
+    const deadline = Number(process.env.DISPATCH_E2E_RELEASE_ONE_DEADLINE_MS);
+    test.setTimeout(Number.isFinite(deadline) ? Math.max(1_000, deadline - Date.now()) : 180_000);
     const session = process.env.DISPATCH_E2E_RELEASE_ONE_SESSION;
     if (session === undefined || session === "") {
       throw new Error(
         "the stack row needs DISPATCH_E2E_RELEASE_ONE_SESSION, the session it sends to"
       );
     }
-    const listed = (await listAgents()).find((agent) => agent.session_id === session);
+    // Each step is named so the run's report gives its time: the live test logs them.
+    const listed = await test.step("the session in the agents list", async () =>
+      (await listAgents()).find((agent) => agent.session_id === session));
     if (listed === undefined) throw new Error(`the stack lists no live session ${session}`);
 
-    const { card, field } = await openConversation(page, session, listed.title);
-    const post = await send(page, session, field, STACK_BODY);
+    const { card, field } = await test.step("the session's conversation opened", () =>
+      openConversation(page, session, listed.title));
+    const post = await test.step("the Send stored", () => send(page, session, field, STACK_BODY));
 
     expect(post.direct_session_id).toBe(session);
     expect((await rootsHolding(session, STACK_BODY)).map((root) => root.id)).toEqual([post.id]);
     await expect(card.getByText(STACK_BODY, { exact: true })).toBeVisible();
 
-    await page.reload();
-    const reopened = await openConversation(page, session, listed.title);
-    await expect(reopened.card.getByText(STACK_BODY, { exact: true })).toBeVisible();
+    const reopened = await test.step("the conversation after a reload", async () => {
+      await page.reload();
+      const again = await openConversation(page, session, listed.title);
+      await expect(again.card.getByText(STACK_BODY, { exact: true })).toBeVisible();
+      return again;
+    });
 
     let answer: string | undefined;
-    await expect
-      .poll(
-        async () => {
-          const [root] = (await listAgentComments(session)).filter((each) => each.id === post.id);
-          answer = root?.replies?.find((reply) => reply.author.id === session)?.body;
-          return answer;
-        },
-        { message: `the session's answer to ${post.id}`, timeout: 120_000 }
-      )
-      .toBeTruthy();
-    await expect(reopened.card.getByText(answer ?? "", { exact: true })).toBeVisible();
+    await test.step("the session's answer", async () => {
+      await expect
+        .poll(
+          async () => {
+            const [root] = (await listAgentComments(session)).filter((each) => each.id === post.id);
+            answer = root?.replies?.find((reply) => reply.author.id === session)?.body;
+            return answer;
+          },
+          { message: `the session's answer to ${post.id}`, timeout: 120_000 }
+        )
+        .toBeTruthy();
+      await expect(reopened.card.getByText(answer ?? "", { exact: true })).toBeVisible();
+    });
   });
 });

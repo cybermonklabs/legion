@@ -28,9 +28,14 @@ const BROWSER_ROW_WEIGHT = 30;
  *  answer. */
 const BROWSER_STEP_END_MS = 2_500;
 
+/** How long before Playwright's global timeout the e2e row's own timeout ends it, so Playwright
+ *  reports the step it was in and writes the page it showed (`error-context.md`). */
+const BROWSER_ROW_REPORT_MS = 1_500;
+
 interface ReportStep {
   readonly title: string;
   readonly duration: number;
+  readonly steps?: readonly ReportStep[];
 }
 interface ReportSuite {
   readonly specs?: readonly {
@@ -39,6 +44,7 @@ interface ReportSuite {
       readonly status: string;
       readonly results?: readonly {
         readonly duration: number;
+        readonly startTime?: string;
         readonly steps?: readonly ReportStep[];
       }[];
     }[];
@@ -46,7 +52,7 @@ interface ReportSuite {
   readonly suites?: readonly ReportSuite[];
 }
 interface Report {
-  readonly stats?: { readonly duration?: number };
+  readonly stats?: { readonly duration?: number; readonly startTime?: string };
   readonly suites?: readonly ReportSuite[];
 }
 interface ReportRow {
@@ -55,7 +61,16 @@ interface ReportRow {
   readonly durations: readonly string[];
 }
 
-function reportRows(suite: ReportSuite): ReportRow[] {
+function stepTimes(steps: readonly ReportStep[] | undefined, within: string): string {
+  return (steps ?? [])
+    .map(
+      (step) =>
+        `; ${within}${step.title}: ${step.duration} ms${stepTimes(step.steps, `${within}${step.title} > `)}`
+    )
+    .join("");
+}
+
+function reportRows(suite: ReportSuite, runStart: number): ReportRow[] {
   return [
     ...(suite.specs ?? []).flatMap((spec) =>
       spec.tests.map((each) => ({
@@ -63,13 +78,11 @@ function reportRows(suite: ReportSuite): ReportRow[] {
         status: each.status,
         durations: (each.results ?? []).map(
           (result) =>
-            `${result.duration} ms${(result.steps ?? [])
-              .map((step) => `; ${step.title}: ${step.duration} ms`)
-              .join("")}`
+            `began at ${result.startTime === undefined ? "unknown" : Date.parse(result.startTime) - runStart} ms of the run, ${result.duration} ms${stepTimes(result.steps, "")}`
         ),
       }))
     ),
-    ...(suite.suites ?? []).flatMap(reportRows),
+    ...(suite.suites ?? []).flatMap((each) => reportRows(each, runStart)),
   ];
 }
 
@@ -77,6 +90,7 @@ const harness = createStackHarness("browser");
 describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => {
   const {
     answerOfAttempt,
+    expectTaken,
     attemptsOf,
     directPost,
     directPosts,
@@ -109,11 +123,20 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
       const output = path.join(work, "playwright");
       await mkdir(output, { recursive: true });
       const grep = BROWSER_ROW.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const childOutput = async (): Promise<string> =>
-        `${await readFile(path.join(work, "playwright.stdout"), "utf8").catch(() => "")}${await readFile(
+      const childOutput = async (): Promise<string> => {
+        const streams = `${await readFile(path.join(work, "playwright.stdout"), "utf8").catch(() => "")}${await readFile(
           path.join(work, "playwright.stderr"),
           "utf8"
         ).catch(() => "")}`;
+        const contexts: string[] = [];
+        for await (const file of new Bun.Glob("**/error-context.md").scan(output)) {
+          contexts.push(
+            `${file}:\n${await readFile(path.join(output, file), "utf8").catch(() => "")}`
+          );
+        }
+        return [streams, ...contexts].join("\n");
+      };
+      const runEnd = timeLeft() - BROWSER_STEP_END_MS;
       const child = Bun.spawn(
         [
           "bunx",
@@ -128,9 +151,10 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
           "--retries=0",
           "--workers=1",
           "--reporter=line,json",
-          // Playwright ends its own run before the row's waits do, so its report and its line
-          // reporter say which step of the browser row the time went to.
-          `--global-timeout=${Math.max(1_000, timeLeft() - BROWSER_STEP_END_MS)}`,
+          // Playwright ends its own run before the row's waits do, and the e2e row's deadline ends
+          // the row before that, so its report and its line reporter say which step of the browser
+          // row the time went to.
+          `--global-timeout=${Math.max(1_000, runEnd)}`,
           "--output",
           output,
         ],
@@ -147,6 +171,9 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
             DISPATCH_E2E_RELEASE_ONE_STACK: "1",
             DISPATCH_E2E_RELEASE_ONE_SESSION: s.sid,
             E2E_AGENT_TOKEN: dispatch.token,
+            DISPATCH_E2E_RELEASE_ONE_DEADLINE_MS: String(
+              Date.now() + runEnd - BROWSER_ROW_REPORT_MS
+            ),
           },
           stdout: Bun.file(path.join(work, "playwright.stdout")),
           stderr: Bun.file(path.join(work, "playwright.stderr")),
@@ -161,7 +188,10 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
         );
       });
       const parsed = JSON.parse(await readFile(report, "utf8").catch(() => "{}")) as Report;
-      const ran = parsed.suites?.flatMap(reportRows) ?? [];
+      const ran =
+        parsed.suites?.flatMap((suite) =>
+          reportRows(suite, Date.parse(parsed.stats?.startTime ?? "") || 0)
+        ) ?? [];
       console.log(
         `release-one-stack browser: Playwright's run: ${parsed.stats?.duration ?? "unknown"} ms; ${ran
           .map((each) => `${each.title}: ${each.durations.join(", ")}`)
@@ -173,14 +203,27 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
         `the browser step's report, which must hold ${BROWSER_ROW} passed alone`
       ).toEqual([{ title: BROWSER_ROW, status: "expected" }]);
 
-      const sent = (await directPosts(s.sid)).filter((id) => !before.has(id));
-      expect(sent).toHaveLength(1);
+      // The e2e row waits for S's answer, so S's direct conversation also holds that reply now.
+      const added = await Promise.all(
+        (await directPosts(s.sid))
+          .filter((id) => !before.has(id))
+          .map(async (id) => running(await postOf(id), `the post ${id}`))
+      );
+      const sent = added.filter((each) => each.reply_to === null).map((each) => each.id);
+      expect(sent, "the root posts the browser step's Send stored").toHaveLength(1);
       const post = sent[0] ?? "";
       const answer = await answerOfAttempt(post, `session:${s.sid}`);
+      await expectTaken(post, "S");
       expect(answer).toMatchObject({
         body: answerOf("S"),
         author: { kind: "session", id: s.sid },
       });
+      expect(
+        added
+          .filter((each) => each.reply_to !== null)
+          .map((each) => ({ id: each.id, reply_to: each.reply_to })),
+        "S's answer, the one reply in the conversation the Send started"
+      ).toEqual([{ id: answer.id, reply_to: post }]);
       const [attempt] = await attemptsOf(post);
       expect(attempt?.accepted_at).not.toBeNull();
       const stored = running(await postOf(post), `the post ${post}`).body;
@@ -208,6 +251,7 @@ describe.skipIf(!stackEnabled)("release 1 browser Send on a local stack", () => 
     const post = await directPost(s.sid, { body: `Is the release tagged ${randomUUID()}` });
 
     const answer = await answerOfAttempt(post.id, `session:${s.sid}`);
+    await expectTaken(post.id, "S");
     expect(answer).toMatchObject({ body: answerOf("S"), author: { kind: "session", id: s.sid } });
     expect(wrote(mark, `/api/v1/comments/${post.id}/direct-replies`)).toHaveLength(1);
     expectNoMessageRoute(mark, "S's answer after the browser step");
