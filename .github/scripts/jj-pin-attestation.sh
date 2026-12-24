@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# The check //:jj_pin_attestation runs: where the jj or jj-aarch64 row of .github/ci-tools.yaml
-# moved from the change base's, each moved archive must verify, offline, against the bundle the
-# change commits for it and the trusted root the base holds, for the row's repository, signer
-# workflow and source ref.
-# JJ_PIN_BASE_STATE is the runfiles path of the state file of @jj_pin_base (bazel/change_base.bzl),
-# which holds the base's manifest and trusted root. JJ_PIN_ARCHIVE_JJ and JJ_PIN_ARCHIVE_JJ_AARCH64
-# are the runfiles paths of the archives the head's rows pin, which Bazel fetched and held to each
-# row's primary_digest (ci_tools_primary_archive in bazel/ci_tools.bzl).
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -35,8 +27,6 @@ fi
 case $(<"$state") in
   base) ;;
   none)
-    # The no-base fact names a head-only run, which holds no base pin to compare the head's with
-    # and no base trusted root to verify against; the ci job always stages its base.
     echo "jj-pin-attestation: the run has no change base (CI_COMPARISON_KIND=none), so no jj pin is compared, and no archive and no attestation is read"
     exit 0
     ;;
@@ -50,9 +40,6 @@ case $(<"$state") in
     ;;
 esac
 
-# A refusal quotes one line of gh's words, each carriage return made a space, so nothing gh prints
-# begins a line of its own in the job's log, where GitHub reads a line that starts with :: as a
-# workflow command.
 first_line() {
   local line=''
   IFS= read -r line || true

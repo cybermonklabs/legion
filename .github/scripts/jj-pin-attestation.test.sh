@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Tests for jj-pin-attestation.sh, the check //:jj_pin_attestation runs. Each case lays out what
-# that test's runfiles hold: the head's manifest, bundles and scripts; the change base
-# @jj_pin_base stages (its state and paths, and the base's manifest and trusted root); and the two
-# release archives. It runs the script there against a stand-in gh, which answers in the words
-# real gh 2.98.0 answered (testdata/jj-pin-attestation/README.md).
-# CI runs it as //:jj_pin_attestation_test; a part, attestations or inputs, runs alone.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -105,8 +99,6 @@ sha256_of() {
   printf '%s\n' "$sum"
 }
 
-# archive <repo> <version> <arch> <shape>: the path of that release's archive, written once. A
-# repacked archive holds other bytes than the released one, under the same release and binary.
 archive() {
   local file="$work/releases/$1/$2/$3/$4/jj-v$2-$3-unknown-linux-musl.tar.gz"
   if [ ! -f "$file" ]; then
@@ -126,9 +118,6 @@ binary_of() {
   printf '%s\n' "$sum"
 }
 
-# rows <repo> <version> <shape> <signer> <from>: a manifest whose jj and jj-aarch64 rows pin that
-# release's archives of that shape, with the signer_workflow and source_ref given, each left out
-# where it is -.
 rows() {
   local repo=$1 version=$2 shape=$3 signer=$4 from=$5 row arch url
   printf 'registry: ghcr.io/example/ci\n\ntools:\n'
@@ -157,23 +146,11 @@ ROW
   done
 }
 
-# bundle <checkout> <archive sha256> <sha256 the bundle attests> <signature>: the stand-in bundle
-# the change commits for that archive. The signature is genuine, altered (real gh refuses it) or
-# planted (the stand-in gh answers with $work/planted.*).
 bundle() {
   printf '{"stand-in bundle of":"sha256:%s","signature":"%s"}\n' "$3" "$4" \
     > "$1/.github/ci-tools-attestations/sha256-$2.jsonl"
 }
 
-# run_case <name> <bundles> <base repo> <version> <shape> <signer> <from> <head repo> <version>
-#   <shape> <signer> <from>
-# Lays out one run's runfiles and runs the script there. <bundles> is what the change commits for
-# each head archive: a bundle with a genuine, altered or planted signature, other-archive (each
-# archive's bundle file holds the other archive's bundle), or none. The variables a case sets:
-# state, the base's state (base by default; missing writes no state file and names none); paths,
-# the paths the base reads; no_root=1, a base that holds no trusted root; head_root, a trusted
-# root the change commits; edit, a sed program run over the head's manifest; and
-# archives=absent, runfiles that hold no archive, so a run that reads one fails.
 run_case() {
   local name=$1 bundles=$2 checkout runfiles base arch other repository variable file digest
   shift 2
@@ -244,11 +221,6 @@ rerun() {
   run_script "$name"
 }
 
-# hide <name> <how>: <name>'s head manifest with each line that differs from its base's followed
-# by the base's line, so that PyYAML reads the base's pin while every line a person or a line
-# reader reads shows the head's: on the same physical line behind a raw U+2028
-# (line-separator), or at the end of its row as the same key (repeated) or as that key quoted
-# with an escape (quoted).
 hide() {
   local name=$1 how=$2 i line key esc
   local -a old new tail=()

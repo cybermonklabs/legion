@@ -260,7 +260,6 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
-# The bundles are in its data so that a change that commits a bundle alone selects it.
 # keep
 tool_harness_test(
     name = "jj_pin_attestation",
