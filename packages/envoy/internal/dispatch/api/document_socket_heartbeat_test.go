@@ -444,10 +444,11 @@ func TestADocumentSocketUpgradePresentingATokenBesideACookieIsTheTokens(t *testi
 	}
 }
 
-// A broker-issued token's heartbeat on a document socket stands on the admission that recorded
-// it (seenDocumentSocket), since its proof is spent: with no admission recorded, a token the
-// broker still holds live is refused, and the socket is not kept open on a heartbeat that read no
-// project. The control asks the broker alone (callerStillResolves), which keeps the token.
+// A broker-issued token's heartbeat on a document socket stands on the caller its upgrade decided
+// (decideDocumentSocketCaller), since its proof is spent: on a request whose upgrade decided no
+// caller, a token the broker still holds live is refused, and the socket is not kept open on a
+// heartbeat that read no project. The control asks the broker alone (callerStillResolves), which
+// keeps the token.
 func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -455,25 +456,24 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testi
 	const token = "a-token-the-broker-issued"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	request := caller.presenting(t, http.MethodGet, "/ws/doc/0193b4c2-7d1e-7a00-8000-000000000001", token, nil)
-	request = request.WithContext(context.WithValue(request.Context(), socketAdmissionKey{}, &socketAdmissionRecord{recorded: make(chan struct{})}))
 	if err := rig.served.callerStillResolves(request); err != nil {
 		t.Fatalf("the broker's answer for the token alone refused it (%v), want it live", err)
 	}
 	if err := rig.served.documentSocketStillResolves(request); !errors.Is(err, errSocketNotAdmitted) {
-		t.Fatalf("a broker token's heartbeat with no admission recorded answered %v, want errSocketNotAdmitted", err)
+		t.Fatalf("a broker token's heartbeat with no caller decided answered %v, want errSocketNotAdmitted", err)
 	}
 }
 
-// A document socket's heartbeat starts only once its admission has recorded what admitted it
-// (whileCallerResolves), so an admission that takes longer than a heartbeat is decided, not cut
-// short. Here a broker token's upgrade waits in its read of the document's project
-// (roomReadBy) behind a lock the row holds on the projects table, while the server's clock
-// moves one heartbeat past the upgrade: no heartbeat is armed while it waits. Let go, the
-// admission admits the socket, which syncs its document and arms its first heartbeat as the
-// admission records itself, and the socket stays open through two heartbeats after that and
-// still serves. Control: start the heartbeat with the request, as before; a heartbeat then comes
-// mid-admission, finds no admission recorded for the broker token (errSocketNotAdmitted) and ends
-// the request, so the upgrade is refused.
+// A document socket's heartbeat runs from its upgrade's decision of its caller
+// (whileCallerResolves), on what that decision admitted, so an admission that takes longer than a
+// heartbeat is checked while it waits and decided, not cut short. Here a broker token's upgrade
+// waits in its read of the document's project (roomReadBy) behind a lock the row holds on the
+// projects table; its first heartbeat is armed one heartbeat past the upgrade, and the server's
+// clock moves to it while the admission waits, which finds the token live. Let go, the admission
+// admits the socket, which syncs its document, and the socket stays open through two heartbeats
+// after that and still serves. Control: a broker token's heartbeat answering errSocketNotAdmitted,
+// as one did before the admission recorded what admitted it, refuses the slow admission it falls
+// in, and the upgrade is refused.
 func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T) {
 	t.Parallel()
 	const heartbeat = time.Second
@@ -542,18 +542,10 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	})
 
 	first := opened.Add(heartbeat)
-	armed := fake.Armed()
-	armedMidAdmission := slices.ContainsFunc(armed, first.Equal)
-	if armedMidAdmission {
-		t.Errorf("a heartbeat is armed for %s past the upgrade while its admission waits (deadlines armed: %v), want none until the admission records itself", heartbeat, armed)
-	}
-	reads := rig.verifierClock.reads.Load()
+	awaitArmedAt(t, fake, "the heartbeat while the admission waits", first)
+	checked := rig.served.heartbeatChecks.Load()
 	fake.Set(first)
-	if armedMidAdmission {
-		waitUntil(t, "the heartbeat armed mid-admission to resolve the token (a read of the verifier's clock)", func() bool {
-			return rig.verifierClock.reads.Load() > reads
-		})
-	}
+	checksReturnAlone(t, rig.served, "the heartbeat while the admission waits to return", checked, 1)
 	if err := lock.Rollback(t.Context()); err != nil {
 		t.Fatalf("let the admission go on: %v", err)
 	}

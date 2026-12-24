@@ -22,9 +22,9 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
+	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeAuthenticationError,
 		s.seenDocumentSocket(socket))
-	checks := recordSocketAdmission(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room))
+	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
 	decide := s.decideBrokerToken(trackTransactions(s.refuseDocumentSocketCredential(caller)))
 	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
@@ -36,6 +36,7 @@ type documentSocketReaderKey struct{}
 type documentSocketReader struct {
 	actor      model.Actor
 	credential socketProjectCredential
+	admitted   admittedCredential
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -45,7 +46,7 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}
 	credential := socketProjectCredential(argument)
 	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
-		actor: actor, credential: credential,
+		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}),
 	}), nil
 }
 

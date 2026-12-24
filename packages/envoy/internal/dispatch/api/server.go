@@ -547,8 +547,9 @@ const defaultCredentialCheck = time.Second
 // rather than keep it open on a membership not yet judged again. The reopened upgrade waits for
 // the same refresh, which Membership.Confirm shares per person, under its own request's time: no
 // check of a socket starts before its upgrade has resolved its caller (whileCallerResolves). Each
-// runs from that resolution on, beside the live socket's sight gate's viewer read
-// (liveSocketViewer), so the gate's wait adds nothing to the nine seconds.
+// runs from that resolution on, beside the reads the upgrade's gate makes after it: the live
+// socket's viewer read (liveSocketViewer) and the document socket's viewer and room reads
+// (documentSocketViewer, seenDocumentSocket), so the gate's wait adds nothing to the nine seconds.
 const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
@@ -2052,15 +2053,17 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // that resolution has returned (liveUpgradeResolvedKey). The resolution is the sight gate's
 // (liveSocketViewer), which returns before the gate reads the caller's viewer, so the checks run
 // beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
-// A check that closes the socket while either read waits cancels it,
-// and the upgrade is refused with what the check found, its refusal as a request is refused, or
-// 500 where it had no answer in time (socketCheckEnd, socketCheckRefusal); serveLiveSocket gives
-// that answer, before it upgrades, for any check that closed the socket by the time its read
-// returned. Neither read's wait so adds anything to how long a revoked credential's socket
-// outlives it. The document socket's checks start inside its credential rule, once its caller is
-// resolved. A broker token's socket's first check falls at the end of the kept answer its
-// upgrade's verification read (brokerTokenActor) where that end comes first, and at once where
-// that end has passed by the time the checks start (wakeAtKeptEnd).
+// A document socket's checks start once decideDocumentSocketCaller has resolved its caller and
+// decided what admits it, before the gate reads its viewer (documentSocketViewer) and its room's
+// project (seenDocumentSocket), so they run beside those reads. A check that closes the socket
+// while any of these reads waits cancels it, and the upgrade is refused with what the check
+// found, its refusal as a request is refused, or 500 where it had no answer in time
+// (socketCheckEnd, socketCheckRefusal); serveLiveSocket and seenDocumentSocket give that answer,
+// before they upgrade, for any check that closed the socket by the time their reads returned. No
+// read's wait so adds anything to how long a revoked credential's socket outlives it. A broker
+// token's socket's first check falls at the end of the kept answer its upgrade's verification
+// read (brokerTokenActor) where that end comes first, and at once where that end has passed by
+// the time the checks start (wakeAtKeptEnd).
 //
 // For a live socket whose upgrade spans a revocation, the ten seconds a revoked credential's
 // socket may outlive it rest on the identity cache, not on the socket's own clock: the upgrade's
@@ -2092,13 +2095,6 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		go func() {
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
-			if recorded := socketAdmissionRecorded(check); recorded != nil {
-				select {
-				case <-ctx.Done():
-					return
-				case <-recorded:
-				}
-			}
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
 				s.liveChecksAwaitingUpgrade.Add(1)
@@ -2233,8 +2229,10 @@ type socketCheckEndKey struct{}
 // held only where the socket's context was still live, so a close the client caused holds none.
 // The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
 // serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
-// upgrades: a check that closes the socket while either read waits cancels that read, and the
-// upgrade answers the check.
+// upgrades; the document socket's gate reads it once its viewer read has failed
+// (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it
+// hands the socket on. A check that closes the socket while any of those reads waits cancels that
+// read, and the upgrade answers the check.
 type socketCheckEnd struct {
 	mu  sync.Mutex
 	err error
