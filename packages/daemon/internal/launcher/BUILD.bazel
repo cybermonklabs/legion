@@ -101,6 +101,7 @@ go_test(
         "memoryguard_test.go",
         "memoryguard_warmup_test.go",
         "memoryguard_watchman_test.go",
+        "metadata_account_test.go",
         "metadata_test.go",
         "metadata_tls_timeout_test.go",
         "namespace_test.go",
@@ -198,6 +199,7 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:android": [

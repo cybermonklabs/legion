@@ -8,6 +8,7 @@ go_library(
         "bot_view.go",
         "cause.go",
         "cause_projection.go",
+        "cause_staging.go",
         "consumer.go",
         "departure_evidence.go",
         "group.go",
@@ -28,6 +29,7 @@ go_library(
         "snapshot_checks.go",
         "stacks.go",
         "staging.go",
+        "staging_base.go",
         "staging_contracts.go",
         "staging_drops.go",
         "staging_errors.go",
@@ -180,6 +182,7 @@ go_test(
         "tells_issue_test.go",
         "unexplained_job_test.go",
         "unknown_member_test.go",
+        "whole_tree_test.go",
         "window_checks_parity_test.go",
     ],
     data = glob(["testdata/**"]),  # keep

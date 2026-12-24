@@ -103,7 +103,7 @@ func TestMemoryGuardAControllerPodSettingsChangeReplacesNoPod(t *testing.T) {
 		&controllerGuardSettings,
 	} {
 		on, onTemplate := built(guard)
-		if got, want := podShape(on, controllerPod{}, nil), podShape(off, controllerPod{}, nil); got != want {
+		if got, want := podShape(on, controllerPod{}, nil, false), podShape(off, controllerPod{}, nil, false); got != want {
 			t.Errorf("the controller pod's shape with the guard at %+v is\n%s\nwant the shape with it off\n%s", *guard, got, want)
 		}
 		if !reflect.DeepEqual(onTemplate, offTemplate) {

@@ -234,7 +234,8 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 		{
 			name: "the cat-file before the fetch fails", consequence: parentReadAsAtMain, words: []string{"cat-file"},
 			setup: func(t *testing.T, p *parentReadProbe, _ *setupResult) {
-				p.stubGit(t, whenForkGit(`[[ $verb == cat-file && $(<"$record/stdin") == *`+p.p3+`* ]]`, "exit 1"), "")
+				tag := p.run(p.clone, "rev-parse", "refs/tags/v1")
+				p.stubGit(t, whenForkGit(`[[ $verb == cat-file && $(<"$record/stdin") == *`+tag+`* ]]`, "exit 1"), "")
 			},
 		},
 		{
