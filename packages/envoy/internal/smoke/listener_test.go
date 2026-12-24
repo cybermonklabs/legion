@@ -366,11 +366,6 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 	}
 	baseURL := "http://" + address + ":9020"
 
-	// /healthz answers 200 from the moment the port binds: "starting" until the durable consumer
-	// binds, then "healthy" (a liveness answer, docs/solutions/envoy/async-health-startup-pattern.md).
-	// /v1 answers 503 "service starting" until NATS is connected and the interest and session
-	// caches are warm, so the subtests below start once the body says "healthy"; a 200 alone
-	// released them into that window.
 	testwait.Until(t, "the listener at "+baseURL+" to answer /healthz 200 healthy", func() (string, bool) {
 		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, baseURL+"/healthz", nil)
 		if err != nil {
