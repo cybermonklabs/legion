@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func writeLoadPlan(t *testing.T, steps []any) string {
@@ -132,6 +133,40 @@ func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *te
 			}
 			t.Errorf("version %d's form row records schema version %s, want %d, what its own text needs", row.number, shown, want[w.number])
 		}
+	}
+}
+
+func TestLoadedPlanRunStartsFollowVersionNumbers(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
+	const first = ":::plan_task{#review steps=\"tester\"}\nReview the first draft.\n:::\n"
+	const second = ":::plan_task{#review steps=\"tester\"}\nReview the second draft.\n:::\n"
+	at := time.Date(2026, time.December, 19, 10, 0, 0, 0, time.UTC)
+	plan := append(loadPlanDocument("CARD", document),
+		map[string]any{"version": map[string]any{"artifact_id": document, "number": 2, "markdown": second, "created_at": at.Add(time.Hour)}},
+		map[string]any{"version": map[string]any{"artifact_id": document, "number": 1, "markdown": first, "created_at": at}},
+	)
+	steps, err := readLoadPlan(writeLoadPlan(t, plan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != 2 {
+		t.Fatalf("load the two plan versions: loaded %d, error %v", loaded, err)
+	}
+	got := migrateRead[string](t, db, `
+		select jsonb_object_agg(v.number, to_jsonb(f)->'task_run_starts')::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, document)
+	const want = `{"1": {"review": 1}, "2": {"review": 1}}`
+	if got != want {
+		t.Fatalf("loaded task run starts %s, want %s", got, want)
 	}
 }
 

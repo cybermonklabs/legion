@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -436,18 +437,18 @@ func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 		if _, err := versions.HeadForm.CopyRow(
 			"00000000-0000-4000-8000-000000000002",
 			"00000000-0000-4000-8000-000000000001",
-			1, "hi\n", "[]", false, time.Now(), bad,
+			1, "hi\n", "[]", false, time.Now(), bad, nil,
 		); !errors.Is(err, versions.ErrInvalidSchemaVersion) {
 			t.Errorf("HeadForm.CopyRow(schemaVersion=%d): err = %v, want ErrInvalidSchemaVersion", bad, err)
 		}
 	}
-	row, err := versions.BaseForm.CopyRow(
-		"00000000-0000-4000-8000-000000000002",
-		"00000000-0000-4000-8000-000000000001",
-		1, "hi\n", "[]", false, time.Now(), 0,
-	)
-	if err != nil || len(row) != len(versions.BaseForm.CopyColumns()) {
-		t.Errorf("BaseForm.CopyRow = (len %d, %v), want len %d and nil err", len(row), err, len(versions.BaseForm.CopyColumns()))
+	const versionID = "00000000-0000-4000-8000-000000000002"
+	const artifactID = "00000000-0000-4000-8000-000000000001"
+	at := time.Now()
+	row, err := versions.BaseForm.CopyRow(versionID, artifactID, 1, "hi\n", "[]", false, at, 0, nil)
+	want := []any{versionID, artifactID, 1, "hi\n", "[]", false, at}
+	if err != nil || !slices.Equal(row, want) {
+		t.Errorf("BaseForm.CopyRow = (%v, %v), want (%v, nil)", row, err, want)
 	}
 }
 
@@ -513,7 +514,7 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	if row, err := unset.CopyRow(
 		"00000000-0000-4000-8000-000000000002",
 		"00000000-0000-4000-8000-000000000001",
-		1, "hi\n", "[]", false, time.Now(), 1,
+		1, "hi\n", "[]", false, time.Now(), 1, nil,
 	); err == nil {
 		t.Errorf("the zero Form's CopyRow = %v, want an error", row)
 	}
@@ -982,8 +983,12 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 		for _, batch := range numbers {
 			rows := make([][]any, 0, len(batch))
 			for _, number := range batch {
+				starts := map[string]int{}
+				if number == 2 {
+					starts["review"] = 1
+				}
 				row, err := form.CopyRow(fmt.Sprintf("00000000-0000-4000-8000-%012d", number), artifactID, number,
-					fmt.Sprintf("version %d\n", number), "[]", false, created.Add(time.Duration(number)*time.Hour), number+1)
+					fmt.Sprintf("version %d\n", number), "[]", false, created.Add(time.Duration(number)*time.Hour), number+1, starts)
 				if err != nil {
 					t.Fatalf("CopyRow %d: %v", number, err)
 				}
@@ -1014,6 +1019,29 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 				*forms[0].schemaVersion != number+1 || forms[0].textForm != nil {
 				t.Errorf("version %d has the form rows %+v, want one at schema version %d with no delta", number, forms, number+1)
 			}
+		}
+		var starts string
+		if err := db.Pool.QueryRow(ctx, `
+			select f.task_run_starts::text from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+			where v.artifact_id = $1 and v.number = 2`, artifactID).Scan(&starts); err != nil || starts != `{"review": 1}` {
+			t.Errorf("copied task run starts = %q, %v; want review starting at 1", starts, err)
+		}
+	})
+
+	t.Run("on the form schema before task run starts", func(t *testing.T) {
+		db := storetest.Open(t)
+		if _, err := db.Pool.Exec(ctx, `alter table artifact_version_forms drop column if exists task_run_starts`); err != nil {
+			t.Fatal(err)
+		}
+		form, err := versions.ReadForm(ctx, db.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		artifactID := seedDocument(t, db, "CPY", "CPY-1", 1, "spec")
+		copied(t, db, form, artifactID, []int{1, 2})
+		stored, err := form.Texts(ctx, db.Pool, artifactID, []int{1, 2})
+		if got := stored[2]; err != nil || got.Text != "version 2\n" || got.SchemaVersion != 3 {
+			t.Fatalf("version 2 reads %+v (%v), want the copied text and schema version", got, err)
 		}
 	})
 

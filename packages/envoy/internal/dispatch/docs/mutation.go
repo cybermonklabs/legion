@@ -2329,6 +2329,7 @@ type latestVersionRow struct {
 	docUpdateVersion int64
 	rendererVersion  *int
 	schemaVersion    int
+	taskRunStarts    map[string]int
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
@@ -2466,20 +2467,34 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	} else if cursor, err = transactionHead(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion)
+	ledger := queueFor(ctx, tx)
+	var pending map[string]int
+	if ledger != nil {
+		if previous, ok := ledger.latest[artifactID]; ok && previous.Number == number-1 {
+			pending = previous.taskRunStarts
+		}
+	}
+	starts, err := versions.TaskRunStartsForWrite(ctx, tx, artifactID, number, markdown, pending)
+	if err != nil {
+		return model.Version{}, fmt.Errorf("read task run starts for document %s version %d: %w", artifactID, number, err)
+	}
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, starts)
 	if err != nil {
 		return model.Version{}, err
 	}
 	if err := write(ctx, tx, insert); err != nil {
 		return model.Version{}, err
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer, schemaVersion: schemaVersion})
+	if ledger != nil {
+		ledger.queuedVersion(artifactID, latestVersionRow{
+			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
+			schemaVersion: schemaVersion, taskRunStarts: starts,
+		})
 	}
 	return version, nil
 }
 
-func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int) (model.Version, WriteStep, error) {
+func versionInsert(artifactID, markdown string, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, WriteStep, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)
@@ -2496,6 +2511,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
+		TaskRunStarts: taskRunStarts,
 	})
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)

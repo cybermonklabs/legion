@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch saves the version where each plan task starts and fills that value for older document versions at startup. This release does not change how Dispatch reads task identities.
+time: 2026-12-24T21:33:15Z
+custom:
+    Issue: INFRA-3570
