@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,9 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
@@ -30,13 +27,6 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 		return workCustodianReason(issue, actor), nil
 	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (engineevent.EngineHTTPAnswer, error) {
 		var zero engineevent.EngineHTTPAnswer
-		valid, err := s.deliveryCheckHeld(ctx, tx, issue.Key, body)
-		if err != nil {
-			return zero, err
-		}
-		if !valid {
-			return workDeliverySetRefusal("delivery_check_not_in_verification")
-		}
 		revision, applied, err := advanceWorkRecord(ctx, tx, issue.Key, body.ExpectedRecordRevision)
 		if err != nil {
 			return zero, err
@@ -68,12 +58,8 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 			if err := moveWorkTask(ctx, tx, issue.Key, binding.TaskID); err != nil {
 				return zero, err
 			}
-			held, err := storeWorkPRContributors(ctx, tx, issue.Key, binding)
-			if err != nil {
+			if err := storeWorkPRContributors(ctx, tx, issue.Key, binding); err != nil {
 				return zero, err
-			}
-			if !held {
-				return workDeliverySetRefusal("unresolved_contributing_task")
 			}
 		}
 		if _, err := tx.Exec(ctx, `delete from work_pr_bindings b where b.issue_key=$1
@@ -104,66 +90,31 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 }
 
 func workBindingConflict() (engineevent.EngineHTTPAnswer, error) {
-	return workDeliverySetRefusal("pull_request_bound_twice")
-}
-
-func workDeliverySetRefusal(detail string) (engineevent.EngineHTTPAnswer, error) {
 	answer := engineAnswerRefused("plan_cannot_run")
-	result, err := encodeJSON(engineevent.EngineRequestPlanCannotRunResult{Detail: detail})
+	result, err := encodeJSON(engineevent.EngineRequestPlanCannotRunResult{Detail: "pull_request_bound_twice"})
 	answer.Result = result
 	return answer, err
 }
 
-func (s *server) deliveryCheckHeld(ctx context.Context, tx pgx.Tx, issue string, set engineevent.EngineDeliverySetRequest) (bool, error) {
-	if set.Delivers != "no_repository_change" {
-		return set.DeliveryCheck == nil, nil
-	}
-	if set.DeliveryCheck == nil {
-		return false, nil
-	}
-	artifact, held, err := s.verificationDocument(ctx, tx, issue, "")
-	if err != nil || !held {
-		return false, err
-	}
-	review, err := docs.NewestReview(ctx, tx, artifact.ID)
-	if err != nil || review == nil || review.State != "approved" || int64(review.Version) != set.VerificationVersion {
-		return false, err
-	}
-	stored, err := versions.Text(ctx, tx, artifact.ID, review.Version)
-	if errors.Is(err, pgx.ErrNoRows) || stored.File {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	_, blocks, err := docs.VersionBlocks(stored)
-	return slices.ContainsFunc(blocks, func(block model.ArtifactBlock) bool {
-		return block.Type == "check" && block.ID == *set.DeliveryCheck
-	}), err
-}
-
-func storeWorkPRContributors(ctx context.Context, tx pgx.Tx, issue string, pr engineevent.EngineDeliveryPullRequest) (bool, error) {
+func storeWorkPRContributors(ctx context.Context, tx pgx.Tx, issue string, pr engineevent.EngineDeliveryPullRequest) error {
 	if _, err := tx.Exec(ctx, `delete from work_pr_contributors where issue_key=$1 and repo=$2 and number=$3`, issue, pr.Repo, pr.Number); err != nil {
-		return false, err
+		return err
 	}
 	if pr.ContributingTasks == nil || len(*pr.ContributingTasks) == 0 {
-		return true, nil
+		return nil
 	}
-	var resolved bool
-	err := tx.QueryRow(ctx, `with requested as (
+	_, err := tx.Exec(ctx, `with requested as (
 		select distinct coalesce(need.issue_key,$1) as issue_key, need.task_id
 		from jsonb_to_recordset($5::jsonb) need(issue_key text,task_id text)
 		where (coalesce(need.issue_key,$1), need.task_id) <> ($1,$4)
-	), additions as (
-		insert into work_pr_contributors(repo,number,issue_key,source_issue,task_id)
-		select $2,$3,owner.key,r.issue_key,r.task_id from requested r
-		join work_tasks t using(issue_key,task_id)
-		join issues source on source.key=r.issue_key
-		join issues owner on owner.key=$1 and owner.project_key=source.project_key
-		returning task_id
-	) select (select count(*) from requested)=(select count(*) from additions)`,
-		issue, pr.Repo, pr.Number, pr.TaskID, *pr.ContributingTasks).Scan(&resolved)
-	return resolved, err
+	)
+	insert into work_pr_contributors(repo,number,issue_key,source_issue,task_id)
+	select $2,$3,owner.key,r.issue_key,r.task_id from requested r
+	join work_tasks t using(issue_key,task_id)
+	join issues source on source.key=r.issue_key
+	join issues owner on owner.key=$1 and owner.project_key=source.project_key`,
+		issue, pr.Repo, pr.Number, pr.TaskID, *pr.ContributingTasks)
+	return err
 }
 
 func bindPlannedPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindings []engineevent.EngineDeliveryPullRequest) (bool, error) {
@@ -196,12 +147,8 @@ func bindPlannedPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindi
 				return false, err
 			}
 			if !explicit {
-				resolved, err := storeWorkPRContributors(ctx, tx, issue, binding)
-				if err != nil {
+				if err := storeWorkPRContributors(ctx, tx, issue, binding); err != nil {
 					return false, err
-				}
-				if !resolved {
-					return false, planActionRefusal("unresolved_contributing_task")
 				}
 			}
 		}

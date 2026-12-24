@@ -267,49 +267,37 @@ func TestIndependentPassReadsQualifiedContributorBeforeTheDeliveryOwnerSettles(t
 	}
 }
 
-func TestDocumentOnlyDeliveryNamesACheckOfItsApprovedVerification(t *testing.T) {
+func TestDocumentOnlyDeliveryStoresTheNamedCheck(t *testing.T) {
 	t.Parallel()
 	rig, caller, key, _ := newWorkLedgerRig(t)
 	artifact := uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "verification.md",
 		":::check{#delivery when=\"default_branch\"}\nThe new document is available.\n:::\n")
 	approveVersion(t, rig.handler, artifact.Artifact.ID, "alice", artifact.Version.Number)
-	var revision int64
-	if err := rig.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key=$1`, key).Scan(&revision); err != nil {
-		t.Fatal(err)
-	}
-	set := func(check string) {
+	set := func(check string, record int) {
 		t.Helper()
+		var revision int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key=$1`, key).Scan(&revision); err != nil {
+			t.Fatal(err)
+		}
 		body := map[string]any{"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "expected_revision": revision,
-			"expected_record_revision": 0, "authority_epoch": 1, "verification_version": artifact.Version.Number,
+			"expected_record_revision": record, "authority_epoch": 1, "verification_version": artifact.Version.Number,
 			"delivers": "no_repository_change", "pull_requests": []any{},
 		}
 		if check != "" {
 			body["delivery_check"] = check
 		}
 		response := rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/issues/"+key+"/work-record/delivery-set", "architect", body))
-		want := http.StatusConflict
-		if check == "delivery" {
-			want = http.StatusOK
-		}
-		if response.Code != want {
-			t.Errorf("delivery check %q: HTTP %d, want %d: %s", check, response.Code, want, response.Body)
-		} else if want == http.StatusConflict {
-			answer := decodeBody[map[string]any](t, response)
-			detail, _ := answer["result"].(map[string]any)
-			if answer["reason"] != "plan_cannot_run" || detail["detail"] != "delivery_check_not_in_verification" {
-				t.Errorf("delivery check %q refused for the wrong reason: %s", check, response.Body)
-			}
+		requireWorkEngineStatus(t, response, http.StatusOK)
+		read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+key+"/work-record", nil, "alice")
+		requireWorkEngineStatus(t, read, http.StatusOK)
+		stored, _ := decodeBody[map[string]any](t, read)["delivery_set"].(map[string]any)
+		if got, _ := stored["delivery_check"].(string); got != check {
+			t.Errorf("delivery check %q: the work record holds %q: %s", check, got, read.Body)
 		}
 	}
-	set("not-a-check")
-	set("")
-	set("delivery")
-	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+key+"/work-record", nil, "alice")
-	requireWorkEngineStatus(t, response, http.StatusOK)
-	record := decodeBody[map[string]any](t, response)
-	if got, ok := record["delivery_set"].(map[string]any); !ok || got["delivery_check"] != "delivery" {
-		t.Errorf("work record lost the approved delivery check: %s", response.Body)
-	}
+	set("not-a-check", 0)
+	set("", 1)
+	set("delivery", 2)
 }
 
 func TestBeforeMergeStateEventsAndResultsKeepPartAndWholeHeadsSeparate(t *testing.T) {
