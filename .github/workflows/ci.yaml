@@ -70,12 +70,10 @@ jobs:
               printf '::error::The push base %s is not a first-parent ancestor of %s.\n' "$base" "$head" >&2
               exit 1
             fi
-            # A run that a newer push replaced while it waited tested nothing (the concurrency group
-            # above), and a run that failed or was cancelled may have stopped before its tests. So
-            # measure from the newest main commit whose run of this workflow passed, when that commit
-            # is the push base or a first-parent ancestor of it. GitHub lists at most 1,000 runs for
-            # this query (10 pages of 100). Without such a commit among them, or without an answer,
-            # test every target: never measure from a commit whose run did not pass.
+            # A replaced, failed or cancelled run may not have tested its range. A successful
+            # run also cannot anchor the inventory check if its tree lacks a checker input.
+            # Use the newest passed first-parent commit with those inputs. Otherwise test every
+            # target and use the push's before commit for the inventory comparison.
             declare -A first_parent_chain=()
             while read -r commit; do first_parent_chain[$commit]=1; done < <(git rev-list --first-parent "$base")
             tested=
@@ -91,7 +89,9 @@ jobs:
                 break
               fi
               for commit in "${passed[@]}"; do
-                if [[ "$commit" =~ ^[a-f0-9]{40}$ && -n "${first_parent_chain[$commit]:-}" ]]; then
+                if [[ "$commit" =~ ^[a-f0-9]{40}$ && -n "${first_parent_chain[$commit]:-}" ]] &&
+                   inventory=$(git ls-tree --format='%(objecttype)' "$commit" -- bazel/bazel_patterns.py bazel/test-inventory.sh) &&
+                   [[ "$inventory" == $'blob\nblob' ]]; then
                   tested=$commit
                   break 2
                 fi
@@ -100,11 +100,11 @@ jobs:
             done
             if [[ -n "$tested" ]]; then
               if [[ "$tested" != "$base" ]]; then
-                printf 'The range starts at %s, the newest main commit whose run of this workflow passed, not the push base %s.\n' "$tested" "$base"
+                printf 'The range starts at %s, the newest passed main commit with inventory inputs, not the push base %s.\n' "$tested" "$base"
                 base=$tested
               fi
             elif [[ -z "$select_all" ]]; then
-              select_all="no passed run of this workflow on main in the pages read (1 to $page) is at the push base or a first-parent ancestor of it"
+              select_all="no passed main run in the pages read (1 to $page) has inventory inputs at the push base or a first-parent ancestor"
             fi
             if [[ -n "$select_all" ]]; then
               printf '::warning::Test every target: %s.\n' "$select_all"
