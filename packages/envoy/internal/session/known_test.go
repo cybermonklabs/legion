@@ -421,7 +421,7 @@ func awaitKnown(t *testing.T, what string, holds func() bool) {
 // If this test fails because it is brittle, delete it.
 func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
-	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second)
+	known, conn, grant, logged := knownOverBusGrant(t, 200*time.Millisecond, time.Second)
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -649,16 +649,18 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
-	if err != nil {
-		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
-	}
-	bustest.Fixture(conn)
-	t.Cleanup(conn.Close)
-	known, err := OpenKnownSessions(t.Context(), conn,
+	// The grant carries the bucket only while bustest.Client starts, which waits for $JS.API.INFO.
+	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
+		bus.WithEnvironment(testnats.SeedOnly(seed)),
+		// The store re-arms a refused open at this backoff; the listener's client sets it too.
+		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
+	)...)
+	conn := bustest.Fixture(client.Conn)
+	grant.Grant(t, "nothing.this.store.uses")
+	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
 		WithKnownSessionReplicas(1),
-		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
+		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
@@ -690,4 +692,33 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, "the repair to retire once it had nothing left to repair", func() bool {
 		return !repairRunning(known)
 	})
+}
+
+// knownOverBusGrant is knownOverGrant on a bus client's connection, as the listener opens the store:
+// a refused move ends at the refusal, and the store re-arms it at the client's no-grant backoff.
+func knownOverBusGrant(t *testing.T, first, longest time.Duration) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
+	t.Helper()
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
+		bus.WithEnvironment(testnats.SeedOnly(seed)),
+		// The store re-arms a refused move at this backoff; the listener's client sets it too.
+		bus.WithCopiedBucketNoGrantBackoff(first),
+	)...)
+	conn := bustest.Fixture(client.Conn)
+	logs := &lockedWriter{}
+	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
+		WithKnownSessionReplicas(1),
+		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
+		withKnownSessionRetry(first, longest),
+	)...)
+	if err != nil {
+		t.Fatalf("open the known-session store: %v", err)
+	}
+	t.Cleanup(known.StopWatch)
+	cacheReady(t, known)
+	if !known.Opened() {
+		t.Fatal("the store does not report its bucket open before the grant is taken away")
+	}
+	return known, conn, grant, logs.String
 }
