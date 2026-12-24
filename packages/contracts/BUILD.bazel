@@ -51,6 +51,8 @@ bun_test(
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/role-claim.json",
+        "fixtures/role-notices/session.json",
         "fixtures/subject-project.json",
         "scripts/openapi-files.ts",
         ":srcs",
@@ -117,6 +119,7 @@ bun_script_test(
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
+        "schemas/role-claim.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
