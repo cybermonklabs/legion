@@ -222,6 +222,8 @@ func serveArchitecture(t *testing.T, f *fixture) func() {
 			} else {
 				fmt.Fprintf(w, `{"sha":%q}`, sha)
 			}
+		case "GET " + repo + "/git/trees/" + sha + ":.dispatch":
+			fmt.Fprintf(w, `{"sha":%q,"tree":[{"path":"architecture","mode":"040000","type":"tree","sha":%q}]}`, "dispatch-"+sha, "tree-"+sha)
 		case "GET " + repo + "/git/trees/" + sha + ":" + architecture.SourceDir:
 			fmt.Fprintf(w, `{"sha":%q,"tree":[{"path":"service.md","mode":"100644","type":"blob","sha":%q}]}`, "tree-"+sha, "blob-"+sha)
 		case "GET " + repo + "/git/blobs/blob-" + sha:
