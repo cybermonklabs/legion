@@ -175,8 +175,6 @@ func legacyCall(opts []nats.JSOpt) (ctx context.Context, wait time.Duration) {
 		switch given := opt.(type) {
 		case nats.ContextOpt:
 			ctx = given.Context
-		case nats.MaxWait:
-			wait = time.Duration(given)
 		}
 	}
 	return ctx, wait
