@@ -27,7 +27,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ForwardMergeComputed":      ForwardMergeComputed{Issue: issue},
 		"PullRequestLinkReadDone":   PullRequestLinkReadDone{Issue: issue},
 		"PullRequestBranchReadDone": PullRequestBranchReadDone{Issue: issue},
-		"StackedCarryReadDone":      StackedCarryReadDone{Issue: issue},
 		"PullRequestMissing":        PullRequestMissing{Issue: issue},
 		"HandoffComplete":           HandoffComplete{Issue: issue},
 		"BackwardMove":              BackwardMove{Issue: issue},
@@ -55,9 +54,8 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"RetroReport":               RetroReport{Issue: issue},
 		"RetroBoundEnded":           RetroBoundEnded{Issue: issue},
 		"PodBackstopDue":            PodBackstopDue{Issue: issue},
-		"WorkerSilent":              WorkerSilent{Issue: issue},
-		"WorkerBackgroundStalled":   WorkerBackgroundStalled{Issue: issue},
 		"TaskJoined":                TaskJoined{Issue: issue},
+		"OlderPluginTask":           OlderPluginTask{Issue: issue},
 	}
 	namesNone := map[string]Fact{
 		"ChildAdoption":               ChildAdoption{Tree: issue, Children: []AdoptedChild{{Issue: issue}}},

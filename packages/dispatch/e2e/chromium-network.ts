@@ -56,9 +56,11 @@ export function buildChromiumNetlinkLibrary(): void {
   const source = join(dirname(fileURLToPath(import.meta.url)), "chromium-netlink.c");
   try {
     mkdirSync(dirname(chromiumNetlinkLibrary), { mode: 0o700 });
-    execFileSync("cc", ["-shared", "-fPIC", "-O2", "-o", chromiumNetlinkLibrary, source], {
-      stdio: "pipe",
-    });
+    execFileSync(
+      process.env.CC || "cc",
+      ["-shared", "-fPIC", "-O2", "-o", chromiumNetlinkLibrary, source],
+      { stdio: "pipe" }
+    );
   } catch (error) {
     throw new Error(
       `The browser suite cannot build ${source} with cc into ${chromiumNetlinkLibrary}, the ` +

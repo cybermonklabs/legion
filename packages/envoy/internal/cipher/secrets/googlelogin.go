@@ -64,6 +64,12 @@ func googleSubtype(subtype string) string {
 	return "unknown"
 }
 
+func (m GoogleLogin) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	if _, err := ParseValue(typeGoogleLogin, req.Value); err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{}, nil
+}
 func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	const what = "refresh Google login"
 	parsed, err := ParseValue(typeGoogleLogin, req.Value)

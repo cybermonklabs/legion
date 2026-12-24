@@ -37,6 +37,9 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
+		if migration.Version > workerEventsFenceMigration {
+			continue
+		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,

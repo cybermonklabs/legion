@@ -224,36 +224,10 @@ unset pg database_url
 database_sql "create database \"$database\"" || fail "could not create Stage 1 database $database"
 database_created=1
 
-(umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
-cat >"$work/omp" <<'EOF'
-#!/bin/sh
-# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
-if [ "$1" = --help ]; then
-  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
-  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
-  exit 0
-fi
-if [ "$1" = models ]; then
-  echo LEGION_PLUGIN_LOADED=yes >&2
-  echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2
-  echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2
-  echo LEGION_ENVOY_INTERFACE=1 >&2
-  echo "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && echo LEGION_PROMPT_AGENTS=resolved >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && [ -z "${LEGION_SKIP_AGENT_MODELS:-}" ] && echo LEGION_AGENT_MODELS=resolved >&2
-  [ -n "${LEGION_PROMPT_SKILLS:-}" ] && echo LEGION_PROMPT_SKILLS=resolved >&2
-  exit 0
-fi
-echo "stage 1 launches no agent" >&2
-exit 1
-EOF
-chmod 0755 "$work/omp"
+# shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
+. "$root/scripts/e2e/lib/daemon-rig.sh"
+daemon_rig_plugin "$root" "$work/home" "$work/omp" "$work/operator-token" "$project" "$contract"
 export LEGION_OMP_PATH="$work/omp"
-plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
-mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
-jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
-  "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
-jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
 retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
 second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
@@ -265,8 +239,7 @@ postgres_dsn: '$daemon_dsn'
 state_dir: $work/state
 operator_token_file: $work/operator-token
 admission_p0_bound: 3
-# The wake pacing off (INFRA-976): this proof's waits are bounded, and at the default of 8 wakes a
-# minute every wake after the first would spend those waits queueing for its turn.
+# Keep wake pacing off so a start does not wait for a pacing turn.
 worker_wakes_per_minute: 0
 envoy_url: http://legion:fixture-envoy-password@127.0.0.1:9020
 projects:

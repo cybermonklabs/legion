@@ -20,9 +20,11 @@ import (
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -227,6 +229,7 @@ func relaySocketAnswer(session, jkt string, life time.Duration, projects ...stri
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -278,7 +281,7 @@ func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relayS
 
 func (rig *relaySocketRig) revoke(token string) {
 	rig.broker.Says(token, ciphertoken.Introspection{})
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL + time.Second)
+	rig.clock.advance(oauthwire.MaxValidFor + time.Second)
 }
 
 func describeUpgrade(response *http.Response) string {
@@ -336,6 +339,23 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 		}
 	}()
 	return client
+}
+
+func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
+	t.Helper()
+	if frame.Op != "msg" {
+		t.Fatalf("the socket sent %s, want a msg", frame.raw)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame.data(t), &item); err != nil {
+		t.Fatalf("the frame %s carries no envelope: %v", frame.raw, err)
+	}
+	return item
+}
+
+func answer(client *relaySocketClient, frame relayFrameRead) {
+	client.pub(frame.Reply, bus.RelayReplyReceived)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 }
 
 func (c *relaySocketClient) send(frame map[string]any) {

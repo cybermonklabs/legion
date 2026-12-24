@@ -110,7 +110,7 @@ const multiprocessProjects = [
 const readersPlaceRows =
   /a long message arriving above the reader|a reader who scrolls while a long body|Jump to latest keeps a newest long turn/;
 
-const visualSpecs = /visual\.e2e\.ts$/;
+const visualSpecs = /(?:visual|rewrite-instructions-pictures)\.e2e\.ts$/;
 
 const parallelProjects = [
   {
@@ -161,7 +161,7 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|inbox-phone|inbox|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: [
@@ -183,6 +183,7 @@ const parallelProjects = [
       /on a phone the reading view answers a decision block/,
       /on a phone Skip to the answer slides the strip away/,
       /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
+      /a ready choice pressed (?:as Safari presses it|the Safari way)/,
     ],
     use: { ...devices["iPhone 13"] },
   },
@@ -348,6 +349,13 @@ const stubProjects = [
   },
 ] satisfies Project[];
 
+function shardWeightsFile(): string | undefined {
+  if (harnessProcessCount !== 2) return undefined;
+  if (harnessSignIn === "oidc") return "verified-github-shard-weights.json";
+  if (process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1") return "multiprocess-shard-weights.json";
+  return undefined;
+}
+
 export default defineConfig({
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
@@ -363,9 +371,7 @@ export default defineConfig({
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],
     [
       fileURLToPath(new URL("./shard-reporter.ts", import.meta.url)),
-      harnessProcessCount === 2 && harnessSignIn === "oidc"
-        ? { weightsFile: "verified-github-shard-weights.json" }
-        : {},
+      { weightsFile: shardWeightsFile() },
     ],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]

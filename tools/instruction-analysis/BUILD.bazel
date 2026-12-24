@@ -33,6 +33,7 @@ _TEST_MODULES = {
         "unseen_sessions_test",
         "unseen_windows_test",
     ],
+    "weekly_test": ["weekly_test", "weekly_batches_test"],
 }
 
 _PYTHON_SOURCES = glob(
@@ -55,6 +56,21 @@ _PYTHON_SOURCES = glob(
 test_suite(
     name = "unittest_test",
     tests = [":" + name for name in _TEST_MODULES],
+)
+
+_LEDGER_TEST_MODULES = [
+    "ledger_inputs_test",
+    "ledger_reconstruct_test",
+    "ledger_test",
+    "screens_test",
+]
+
+deadline_test(
+    name = "ledger_unittest_test",
+    size = "medium",
+    src = "//bazel/sh:python-unittest.sh",
+    args = ["tools/instruction-analysis"] + _LEDGER_TEST_MODULES,
+    data = _PYTHON_SOURCES + [module + ".py" for module in _LEDGER_TEST_MODULES] + ["//:bazel_pins"],
 )
 
 filegroup(
