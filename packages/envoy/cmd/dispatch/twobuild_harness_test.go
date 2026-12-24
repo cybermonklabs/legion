@@ -15,12 +15,15 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -260,6 +263,13 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 		} else {
 			kind = "boot"
 			_, nats := multiprocessNATS(t)
+			lane := testnats.Connect(t, nats)
+			js, err := lane.JetStream()
+			if err != nil {
+				t.Fatalf("open JetStream on the lane step's NATS: %v", err)
+			}
+			declareClickHouseDurable(t, js)
+			lane.Close()
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
 			if seed != nil && i == 0 {
@@ -284,6 +294,18 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			releaseProcessExit(t, p.Process, 0)
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, kind)
+	}
+}
+
+// declareClickHouseDurable declares on js's server the durable a deployment's listener declares
+// for ClickHouse (bus.EnsureClickHouseDurable). At its stop a process of any build waits up to
+// githubrateevents.ShutdownGrace for that durable to read its GitHub rate lane, so without it each
+// stop takes that grace.
+func declareClickHouseDurable(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("declare ClickHouse's durable: %v", err)
 	}
 }
 

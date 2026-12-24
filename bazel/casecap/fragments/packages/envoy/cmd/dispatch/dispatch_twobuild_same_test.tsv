@@ -1,15 +1,11 @@
-["TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey"]	120
-["TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce"]	120
 ["TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish"]	120
 ["TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration"]	120
 ["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120
-["TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops"]	120
 ["TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed"]	120
 ["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]	120
 ["TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOther"]	120
 ["TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest"]	120
 ["TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored"]	120
-["TestAKilledHeadsSendsAreFinishedOnceAfterARollback"]	120
 ["TestAMainProcessLoadsWhatTheHeadStoredWithAMarker"]	120
 ["TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal"]	120
 ["TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms"]	120
@@ -23,7 +19,6 @@
 ["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120
 ["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120
 ["TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore"]	120
-["TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt"]	120
 ["TestBothBuildsWriteOneDatabaseAtOnce"]	120
 ["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120
 ["TestEachBuildReadsEveryVersionTheOtherWrites"]	120
@@ -33,8 +28,6 @@
 ["TestIncludeParentPatchAcrossTwoBuilds"]	120
 ["TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback"]	120
 ["TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement"]	120
-["TestReleaseOneHoldsABaseMessageUntilTheBaseEnds"]	120
-["TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes"]	120
 ["TestRoleHoldersAcrossBuilds"]	120
 ["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"]	120
 ["TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"]	120

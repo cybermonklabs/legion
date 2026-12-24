@@ -69,12 +69,13 @@ func (k blockItemKind) write(t *testing.T, p *dispatchProcess, issue, body strin
 }
 
 type markItem struct {
-	kind   blockItemKind
-	stored blockItemKind
-	twin   bool
-	body   int
-	writer *dispatchProcess
-	id     string
+	kind      blockItemKind
+	stored    blockItemKind
+	twin      bool
+	body      int
+	writer    *dispatchProcess
+	id        string
+	writtenAt time.Time
 }
 
 func (item markItem) label(builds *twoBuilds) string {
@@ -82,44 +83,103 @@ func (item markItem) label(builds *twoBuilds) string {
 		item.kind.name, item.id, markBodies[item.body].name, builds.buildName(item.writer))
 }
 
-func waitForItemIndexed(t *testing.T, builds *twoBuilds, item markItem) {
+// blockIndexServedSpan outlasts the row's case cap, so every block-index period the row lives
+// through reads as served.
+const blockIndexServedSpan = 5 * time.Minute
+
+// serveBlockIndexPeriods records every block-index period until until as served, under both
+// records a pass reads (the lease's own and its period's), as a process that came first in each
+// period leaves them, so no process of either build runs a block-index pass before until.
+func serveBlockIndexPeriods(t *testing.T, database *store.Store, until time.Time) {
 	t.Helper()
-	query := `select i.body, st.owed_at is not null, st.body_sha256
-		from ` + item.stored.items + ` i
-		left join ` + item.stored.state + ` st on st.` + item.stored.column + ` = i.id
-		where i.id = $1`
-	testwait.Until(t, item.label(builds)+": its block index to settle at its stored body", func() (withOutput[string], bool) {
-		var body string
-		var owed bool
-		var sum *string
-		if err := builds.database.Pool.QueryRow(context.Background(), query, item.id).Scan(&body, &owed, &sum); err != nil {
-			t.Fatalf("%s: read its block state: %v", item.label(builds), err)
-		}
-		want := itemblocks.BodySHA256(body)
-		if !owed && sum != nil && *sum == want {
-			return withOutput[string]{}, true
-		}
+	period := docs.BlockIndexReconcileInterval.Nanoseconds()
+	leases := []string{docs.BlockIndexLease, fmt.Sprintf("%s/%d", docs.BlockIndexLease, period)}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into duty_passes (lease, boundary, period_ns)
+		select lease, $2, $3 from unnest($1::text[]) as lease
+		on conflict (lease) do update set boundary = excluded.boundary, period_ns = excluded.period_ns`,
+		leases, until, period); err != nil {
+		t.Fatalf("record every block-index period until %s as served: %v", until.Format(time.RFC3339), err)
+	}
+}
+
+// requireIndexedByItsWrite fails t unless item's block state holds the index its write made: not
+// owed, at its stored body's sum. No block-index pass runs in the row, so no later pass makes it.
+func requireIndexedByItsWrite(t *testing.T, builds *twoBuilds, item markItem) {
+	t.Helper()
+	var body string
+	var owed bool
+	var sum *string
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select i.body, st.owed_at is not null, st.body_sha256
+		from `+item.stored.items+` i
+		left join `+item.stored.state+` st on st.`+item.stored.column+` = i.id
+		where i.id = $1`, item.id).Scan(&body, &owed, &sum); err != nil {
+		t.Fatalf("%s: read its block state: %v", item.label(builds), err)
+	}
+	if want := itemblocks.BodySHA256(body); owed || sum == nil || *sum != want {
 		indexedAt := "none"
 		if sum != nil {
 			indexedAt = *sum
 		}
-		return readWith(fmt.Sprintf("owed %t, indexed at body_sha256 %s, want the stored body's %s", owed, indexedAt, want),
-			processOutputs{builds.previous(), builds.current()}), false
+		t.Fatalf("%s: right after its write its block state is owed %t, indexed at body_sha256 %s, want the index its write makes, at the stored body's %s",
+			item.label(builds), owed, indexedAt, want)
+	}
+}
+
+// twinTextsLeft counts the revisions of item's comment twin still queued for release 1's texts
+// arm, and the twin's current blocks with no text recorded at the revision that last changed them:
+// the carried index queues each revision, and only the arm records its texts.
+func twinTextsLeft(t *testing.T, builds *twoBuilds, item markItem) (queued, unrecorded int) {
+	t.Helper()
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from comment_block_texts_owed where comment_id = $1),
+		       (select count(*) from comment_blocks b
+		        where b.comment_id = $1 and b.position is not null
+		          and not exists (select 1 from comment_block_texts x
+		                          where x.comment_id = b.comment_id and x.block_id = b.block_id
+		                            and x.revision = b.changed_revision and x.text is not null))`,
+		item.id).Scan(&queued, &unrecorded); err != nil {
+		t.Fatalf("%s: read its comment twin's queued and recorded block texts: %v", item.label(builds), err)
+	}
+	return queued, unrecorded
+}
+
+// leaseLines are each build's lines of the block-index and moved-posts leases and of their ticks.
+func leaseLines(builds *twoBuilds) string {
+	var out strings.Builder
+	for _, build := range []*dispatchProcess{builds.previous(), builds.current()} {
+		fmt.Fprintf(&out, "the %s:\n%s\n", builds.buildName(build), strings.Join(slices.Concat(
+			build.logLines("lease=block-index"), build.logLines(`msg="dispatch: block index"`),
+			build.logLines("lease=moved-posts"), build.logLines(`msg="dispatch: moved posts"`)), "\n"))
+	}
+	return out.String()
+}
+
+// requireTwinTextsRecordedWithin waits for release 1 to record the block texts of item's comment
+// twin (twinTextsLeft), and fails t, naming the drain and logging both builds' lease lines, once
+// bound has passed since item's write with any of them left.
+func requireTwinTextsRecordedWithin(t *testing.T, builds *twoBuilds, item markItem, bound time.Duration) {
+	t.Helper()
+	testwait.Until(t, item.label(builds)+": release 1 to record its comment twin's block texts", func() (string, bool) {
+		queued, unrecorded := twinTextsLeft(t, builds, item)
+		left := fmt.Sprintf("%d revisions queued, %d current blocks with no text recorded", queued, unrecorded)
+		if since := time.Since(item.writtenAt); (queued > 0 || unrecorded > 0) && since > bound {
+			t.Fatalf("%s: %s after its write its comment twin's block texts are not recorded (%s), with every block-index period served: release 1's moved posts' tick, under a lease only release 1 takes, records them within one interval (%s) and %s of slack\n%s",
+				item.label(builds), since.Round(time.Millisecond), left, docs.BlockIndexReconcileInterval, bound-docs.BlockIndexReconcileInterval, leaseLines(builds))
+		}
+		return left, queued == 0 && unrecorded == 0
 	})
 }
 
 func waitForTwinTextsRecorded(t *testing.T, builds *twoBuilds, item markItem) {
 	t.Helper()
 	testwait.Until(t, item.label(builds)+": release 1 to record its comment twin's block texts", func() (withOutput[string], bool) {
-		var queued int
-		if err := builds.database.Pool.QueryRow(context.Background(),
-			`select count(*) from comment_block_texts_owed where comment_id = $1`, item.id).Scan(&queued); err != nil {
-			t.Fatalf("%s: read its comment twin's queued block texts: %v", item.label(builds), err)
-		}
-		if queued == 0 {
+		queued, unrecorded := twinTextsLeft(t, builds, item)
+		if queued == 0 && unrecorded == 0 {
 			return withOutput[string]{}, true
 		}
-		return readWith(fmt.Sprintf("%d revisions of its comment twin's block texts still queued", queued),
+		return readWith(fmt.Sprintf("%d revisions queued, %d current blocks with no text recorded", queued, unrecorded),
 			processOutputs{builds.previous(), builds.current()}), false
 	})
 }
@@ -319,6 +379,10 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 	previousWritesComments := builds.previousWritesComments(t)
 	dispatchSlots.reserve(t, 2)
 	t.Logf("phase=slots reserved elapsed=%s", time.Since(resumed))
+	// Served before either build starts, so no block-index pass is in flight at the writes: each
+	// item's index is the one its write made, and only release 1's moved posts' tick, under a lease
+	// only release 1 takes, can record a carried twin's block texts.
+	serveBlockIndexPeriods(t, builds.database, time.Now().Add(blockIndexServedSpan))
 	previous := builds.startPrevious(t, referenceEnv())
 	current := builds.startCurrent(t, referenceEnv())
 	t.Logf("phase=both builds started elapsed=%s", time.Since(resumed))
@@ -329,15 +393,17 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 	writers := []*dispatchProcess{previous, current}
 	writesComments := map[*dispatchProcess]bool{previous: previousWritesComments, current: true}
 	written := make([][]markItem, len(writers))
+	var twins []markItem
 	for w, writer := range writers {
 		for _, kind := range blockItemKinds {
 			for index, body := range markBodies {
-				item := markItem{kind: kind, stored: kind, body: index, writer: writer, id: kind.write(t, writer, issue, body.body)}
+				item := markItem{kind: kind, stored: kind, body: index, writer: writer, id: kind.write(t, writer, issue, body.body), writtenAt: time.Now()}
 				if kind == messageItems {
 					if writesComments[writer] {
 						item.stored = commentItems
 					} else {
 						item.twin = true
+						twins = append(twins, item)
 					}
 				}
 				written[w] = append(written[w], item)
@@ -345,31 +411,20 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 		}
 	}
 	t.Logf("phase=items written elapsed=%s", time.Since(resumed))
-	// Release 1's moved posts' tick records a carried twin's block texts under a lease only release
-	// 1 takes, so the twins written above drain within one of its intervals, whichever build's
-	// block-index pass serves each period.
-	writtenAt := time.Now()
-	drainBound := docs.BlockIndexReconcileInterval + 15*time.Second
 	for _, items := range written {
 		for _, item := range items {
-			waitForItemIndexed(t, builds, item)
-			t.Logf("phase=indexed item=%s elapsed=%s", item.label(builds), time.Since(resumed))
-			if item.twin {
-				waitForTwinTextsRecorded(t, builds, item)
-				drained := time.Since(writtenAt)
-				t.Logf("phase=twin texts drained item=%s elapsed=%s", item.label(builds), time.Since(resumed))
-				if drained > drainBound {
-					t.Errorf("%s: release 1 recorded its comment twin's block texts %s after the writes, past one moved posts' tick interval (%s) and %s of slack",
-						item.label(builds), drained, docs.BlockIndexReconcileInterval, drainBound-docs.BlockIndexReconcileInterval)
-				}
-			}
+			requireIndexedByItsWrite(t, builds, item)
 		}
 	}
-	for _, build := range []*dispatchProcess{previous, current} {
-		t.Logf("diag %s lease lines:\n%s", builds.buildName(build), strings.Join(slices.Concat(
-			build.logLines("lease=block-index"), build.logLines(`msg="dispatch: block index"`),
-			build.logLines("lease=moved-posts"), build.logLines(`msg="dispatch: moved posts"`)), "\n"))
+	for index, twin := range twins {
+		if index == 0 {
+			requireTwinTextsRecordedWithin(t, builds, twin, docs.BlockIndexReconcileInterval+15*time.Second)
+		} else {
+			waitForTwinTextsRecorded(t, builds, twin)
+		}
+		t.Logf("phase=twin texts drained item=%s elapsed=%s", twin.label(builds), time.Since(resumed))
 	}
+	t.Logf("lease lines:\n%s", leaseLines(builds))
 
 	for index, ofPrevious := range written[0] {
 		ofCurrent := written[1][index]

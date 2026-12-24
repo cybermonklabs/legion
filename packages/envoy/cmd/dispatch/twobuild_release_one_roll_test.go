@@ -10,9 +10,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -33,7 +37,7 @@ import (
 
 // releaseOneArmMigration is the mirror's arm (f-migrations (M6)): a database migrated through it
 // holds every trigger and function of release 1 and none of the copy's migrations.
-const releaseOneArmMigration = 20261224170056
+const releaseOneArmMigration = 20261224170109
 
 // openReleaseOneBaseBuild reads the base build DISPATCH_RELEASE_ONE_BASE_BUILD names, and fails the
 // test before any server starts when its COMMIT is another commit than RELEASE_ONE_BASE_COMMIT
@@ -43,60 +47,207 @@ func openReleaseOneBaseBuild(t *testing.T) previousBuild {
 	return openPinnedBuild(t, releaseOneBaseBuildVariable, releaseOneRelease, dispatchBuild, "release-one-base", "RELEASE_ONE_BASE_COMMIT")
 }
 
-// releaseOneLane is the database a roll runs on: a clone of a template made once per key in the
-// test binary, which the base build migrated from empty and seeded through its own API
-// (seedThroughTheEarlierBuild, and seedReleaseOnePosts, which leaves deliveries owed), and over
-// which current, this tree's server, then ran its migrate step, as a rollout does (runLaneSteps).
-// The key names current: the step records current's release build, which a step-on process of
-// current needs before it is ready (readiness.Check). Where migrated is false the template stops
-// before that step: the database is the base's alone, for a row that writes through the base
-// before release 1's migrations run.
+// releaseOneTemplateRowsVariable names, comma-separated, the rows a target runs over release one's
+// templates (releaseOneTemplates) made before its tests (makeReleaseOneTemplates), so no row's case
+// pays for the base's migration, first boot and seed or for this tree's migrate step. A target that
+// names none, as each single-row target of release one, makes them in its row's own case, so that
+// case's base migrates and boots on an empty database.
+const releaseOneTemplateRowsVariable = "DISPATCH_RELEASE_ONE_TEMPLATE_ROWS"
+
+// releaseOneTemplates are the databases a roll clones. alone is one the base build migrated from
+// empty, booted on and seeded through its own API (seedThroughTheEarlierBuild, and
+// seedReleaseOnePosts, which leaves deliveries owed), for a row that writes through the base before
+// release 1's migrations run. migrated is alone after current, this tree's server, ran its migrate
+// step over it, as a rollout does. alone's key names the base's pin; migrated's also names current's
+// stamp, which the step records as the release build a step-on process of current needs before it is
+// ready (readiness.Check), and this tree's migration set, so a template is made again when any of
+// them moves.
+func releaseOneTemplates(t *testing.T, build previousBuild, current twoBuildExecutable) (alone, migrated storetest.Built) {
+	t.Helper()
+	migrations, err := store.MigrationsDigest()
+	if err != nil {
+		t.Fatalf("digest this tree's migration set: %v", err)
+	}
+	key := "release one's base alone at " + build.commit
+	alone = storetest.Built{Key: key, From: storetest.Template1, Build: func(ctx context.Context, url string) error {
+		bootAndSeedReleaseOneBase(t, url, build)
+		return forgetReleaseOneTemplateProcesses(ctx, url)
+	}}
+	migrated = storetest.Built{Key: key + ", migrated by " + current.stamp + " over the migration set " + migrations, From: &alone,
+		Build: func(ctx context.Context, url string) error {
+			runReleaseOneMigrateStep(t, url, current)
+			return forgetReleaseOneTemplateProcesses(ctx, url)
+		}}
+	return alone, migrated
+}
+
+// bootAndSeedReleaseOneBase has the base build migrate the empty database url and boot on it, and
+// seeds it through that process.
+func bootAndSeedReleaseOneBase(t *testing.T, url string, build previousBuild) {
+	t.Helper()
+	// The base's broadcast route reads each target from the listener's registry before it writes,
+	// so the seed's boot has a listener that knows every session and refuses every send.
+	seedListener := startReleaseOneListener(t, nil, releaseOneSeedSender)
+	seedListener.failSends(func(string, string) bool { return true })
+	phaseStarted := time.Now()
+	runLaneSteps(t, url, func(t *testing.T, base *dispatchProcess, url string) {
+		t.Logf("phase=base migration and first boot elapsed=%s", time.Since(phaseStarted))
+		seedStarted := time.Now()
+		seedThroughTheEarlierBuild(t, base, url)
+		seedReleaseOnePosts(t, base)
+		t.Logf("phase=base seed elapsed=%s", time.Since(seedStarted))
+		phaseStarted = time.Now()
+	}, map[string]string{"ENVOY_URL": seedListener.fronts[releaseOneSeedSender]}, []laneStep{{build.executable(), "boot"}})
+	t.Logf("phase=base shutdown elapsed=%s", time.Since(phaseStarted))
+}
+
+// runReleaseOneMigrateStep runs current's migrate step on url, which the base alone booted on, and
+// records it as the lane's second step, as runLaneSteps records a step.
+func runReleaseOneMigrateStep(t *testing.T, url string, current twoBuildExecutable) {
+	t.Helper()
+	started := time.Now()
+	database, err := store.Open(testwait.Context(t), url)
+	if err != nil {
+		t.Fatalf("open the template to migrate: %v", err)
+	}
+	defer database.Pool.Close()
+	page := lanePage(t)
+	commit := requireLaneMigrate(t, database, page, startLaneMigrate(t, current, url, page))
+	migrateSQL(t, database, `insert into twobuild_harness.lane_steps values (2, $1, 'migrate')`, commit)
+	t.Logf("phase=head migration elapsed=%s", time.Since(started))
+}
+
+// forgetReleaseOneTemplateProcesses deletes, once no process runs on url, what the template's
+// processes left of themselves: their registrations (server_processes and each table of a
+// process's own, server_process_*), the duties they held (duty_holds), the periods their leased
+// loops served (duty_passes) and the mark of an earlier build's arrival their registrations stamped
+// (owner_lock_legacy_mark). A row's first process of either build then starts as on a database no
+// process has served: no registration is live in its heartbeat window, and each leased loop makes
+// its first pass at its start, where a served period would have it wait a full interval (30 s for
+// the block index).
+func forgetReleaseOneTemplateProcesses(ctx context.Context, url string) error {
+	config, err := store.ConnConfig(url)
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	rows, err := conn.Query(ctx, `select tablename from pg_tables where schemaname = 'public' and tablename like 'server\_process\_%' order by tablename`)
+	if err != nil {
+		return err
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, table := range append(tables, "server_processes", "duty_holds", "duty_passes", "owner_lock_legacy_mark") {
+		if _, err := conn.Exec(ctx, "delete from "+pgx.Identifier{"public", table}.Sanitize()); err != nil {
+			return fmt.Errorf("delete the template processes' rows of %s: %w", table, err)
+		}
+	}
+	return nil
+}
+
+// releaseOneLane is the roll's database: a clone of release one's migrated template, or of alone
+// where migrated is false.
 func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutable, migrated bool) *store.Store {
 	t.Helper()
-	key := "release one's base alone, " + build.dir
-	steps := []laneStep{{build.executable(), "boot"}}
-	if migrated {
-		key = "release one beside " + build.dir + ", migrated by " + current.path
-		steps = append(steps, laneStep{current, "migrate"})
+	alone, onto := releaseOneTemplates(t, build, current)
+	if !migrated {
+		return storetest.OpenBuilt(t, alone)
 	}
-	return storetest.OpenFrom(t, key, func(url string) error {
-		// The base's broadcast route reads each target from the listener's registry before it
-		// writes, so the seed's boot has a listener that knows every session and refuses every send.
-		seedListener := startReleaseOneListener(t, nil, releaseOneSeedSender)
-		seedListener.failSends(func(string, string) bool { return true })
-		phaseStarted := time.Now()
-		phase := "base shutdown"
-		if migrated {
-			phase = "base shutdown and head migration"
+	return storetest.OpenBuilt(t, onto)
+}
+
+// makingReleaseOneTemplates is set while makeReleaseOneTemplates runs TestReleaseOneTemplates.
+var makingReleaseOneTemplates bool
+
+// TestReleaseOneTemplates makes both of release one's templates, migrated from alone, where
+// TestMain runs it (makeReleaseOneTemplates), and skips in every other run.
+func TestReleaseOneTemplates(t *testing.T) {
+	t.Parallel()
+	if !makingReleaseOneTemplates {
+		t.Skip("TestMain runs it before the tests where the run selects a row " + releaseOneTemplateRowsVariable + " names")
+	}
+	_, migrated := releaseOneTemplates(t, openReleaseOneBaseBuild(t), currentTwoBuildExecutable(t))
+	storetest.OpenBuilt(t, migrated)
+}
+
+// makeReleaseOneTemplates makes release one's templates before the tests where
+// releaseOneTemplateRowsVariable names a row the run's -test.run and -test.skip select, and reports
+// whether that failed. Their steps start processes and fail through a *testing.T, which only m.Run
+// gives, so it runs m with TestReleaseOneTemplates alone, writing to a file in place of standard
+// output and error: the case report reads standard output, so that run is no case of this one. The
+// file is then copied to standard error, each line under a heading. testing supports a second
+// m.Run, but writes the profiles of the first alone, so a run that lists tests, runs benchmarks or
+// writes a profile makes no templates here and each row makes them.
+func makeReleaseOneTemplates(m *testing.M) (failed bool) {
+	rows := os.Getenv(releaseOneTemplateRowsVariable)
+	for _, name := range []string{"test.list", "test.bench", "test.coverprofile", "test.cpuprofile", "test.memprofile", "test.blockprofile", "test.mutexprofile", "test.trace"} {
+		if set := flag.Lookup(name); set != nil && set.Value.String() != "" {
+			return false
 		}
-		runLaneSteps(t, url, func(t *testing.T, base *dispatchProcess, url string) {
-			t.Logf("phase=base migration and first boot elapsed=%s", time.Since(phaseStarted))
-			seedStarted := time.Now()
-			seedThroughTheEarlierBuild(t, base, url)
-			seedReleaseOnePosts(t, base)
-			t.Logf("phase=base seed elapsed=%s", time.Since(seedStarted))
-			phaseStarted = time.Now()
-		}, map[string]string{"ENVOY_URL": seedListener.fronts[releaseOneSeedSender]}, steps)
-		t.Logf("phase=%s elapsed=%s", phase, time.Since(phaseStarted))
-		ctx := context.Background()
-		config, err := store.ConnConfig(url)
-		if err != nil {
-			return err
+	}
+	if rows == "" || !releaseOneRunSelects(strings.Split(rows, ",")) {
+		return false
+	}
+	began := time.Now()
+	output, err := os.CreateTemp("", "release-one-templates-*.log")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "release one's templates: not made before the tests, each row makes them: %v\n", err)
+		return false
+	}
+	defer func() { _ = os.Remove(output.Name()) }()
+	previous := map[string]string{}
+	for name, value := range map[string]string{"test.run": "^TestReleaseOneTemplates$", "test.skip": ""} {
+		previous[name] = flag.Lookup(name).Value.String()
+		setReleaseOneFlag(name, value)
+	}
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = output, output
+	makingReleaseOneTemplates = true
+	code := testwait.Run(m)
+	makingReleaseOneTemplates = false
+	os.Stdout, os.Stderr = stdout, stderr
+	for name, value := range previous {
+		setReleaseOneFlag(name, value)
+	}
+	written, err := os.ReadFile(output.Name())
+	_ = output.Close()
+	for line := range strings.Lines(strings.ReplaceAll(string(written), "\x16", "")) {
+		fmt.Fprintf(os.Stderr, "release one's templates: %s", line)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "release one's templates: read their output: %v\n", err)
+	}
+	fmt.Fprintf(os.Stderr, "release one's templates: exit %d in %s\n", code, time.Since(began).Round(time.Millisecond))
+	return code != 0
+}
+
+func setReleaseOneFlag(name, value string) {
+	if err := flag.Set(name, value); err != nil {
+		panic(fmt.Sprintf("set -%s to %q: %v", name, value, err))
+	}
+}
+
+// releaseOneRunSelects reports whether the run's -test.run and -test.skip select any of names as a
+// top-level test.
+func releaseOneRunSelects(names []string) bool {
+	matches := func(flagName, name string) bool {
+		pattern, _, _ := strings.Cut(flag.Lookup(flagName).Value.String(), "/")
+		matched, err := regexp.MatchString(pattern, name)
+		return err == nil && matched
+	}
+	skips := flag.Lookup("test.skip").Value.String() != ""
+	for _, name := range names {
+		if matches("test.run", name) && !(skips && matches("test.skip", name)) {
+			return true
 		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = conn.Close(ctx) }()
-		if _, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark"); err != nil {
-			return err
-		}
-		// A leased loop skips its pass at a process's start where duty_passes holds its period as
-		// served, and waits a full interval (30 s for the block index): a period the template's
-		// processes served would hold back a row's first process of either build that way.
-		_, err = conn.Exec(ctx, "delete from duty_passes")
-		return err
-	})
+	}
+	return false
 }
 
 // releaseOneRoll is one row's roll: the base build beside this tree on one database and one NATS
@@ -132,6 +283,7 @@ func newReleaseOneRoll(t *testing.T, migrated bool) *releaseOneRoll {
 	if err != nil {
 		t.Fatalf("open JetStream on the roll's NATS: %v", err)
 	}
+	declareClickHouseDurable(t, js)
 	return &releaseOneRoll{
 		twoBuilds: builds,
 		listener:  startReleaseOneListener(t, js, releaseOneBaseSender, releaseOneHeadSender),
@@ -155,6 +307,14 @@ func (r *releaseOneRoll) headEnv(more ...map[string]string) map[string]string {
 func (r *releaseOneRoll) logActions(t *testing.T) {
 	t.Helper()
 	t.Logf("phase=row actions elapsed=%s", time.Since(r.actionsAt))
+}
+
+// markPhase logs the row's actions since its last phase line as phase name, so a row's waits read
+// apart in its log.
+func (r *releaseOneRoll) markPhase(t *testing.T, name string) {
+	t.Helper()
+	t.Logf("phase=%s elapsed=%s", name, time.Since(r.actionsAt))
+	r.actionsAt = time.Now()
 }
 
 func (r *releaseOneRoll) startBase(t *testing.T, more ...map[string]string) *dispatchProcess {
@@ -364,6 +524,18 @@ func runReleaseOneCensusTick(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := graphcensus.WriteOwedObjectNodes(testwait.Context(t), database, 8); err != nil {
 		t.Fatalf("the head's census tick: %v", err)
+	}
+}
+
+// copyReleaseOneMovedPosts runs release 1's copy of the moved posts to its end, as the release pass
+// moved-posts-copy does after the migrations, and leaves it unmarked done: the migrate step of the
+// row's first release-1 process then runs the rest of that pass, the drain of the block texts the
+// copy queued and the done mark (cmd/dispatch's copyMovedPosts). storetest.CopyMovedPosts marks it
+// done with no drain, for a row that starts no release-1 process after it.
+func copyReleaseOneMovedPosts(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := store.CopyMovedPosts(testwait.Context(t), database.Pool, store.MovedPostsCopy{}); err != nil {
+		t.Fatalf("copy the moved posts: %v", err)
 	}
 }
 
@@ -690,11 +862,20 @@ func requireReleaseOneDeliveredOnce(t *testing.T, roll *releaseOneRoll, post, se
 	return stored[0]
 }
 
-// awaitReleaseOneClaimsLapsed waits until no attempt or intent of the posts holds a claim younger
-// than model.DeliveryClaimLapse, as the database's clock reads it: from then on a sweep may take an
-// attempt whose claimant went away.
+// awaitReleaseOneClaimsLapsed moves every claim on the posts' attempts and intents younger than
+// model.DeliveryClaimLapse that far back, as the database's clock reads a claim once it lapsed, then
+// waits until none is younger: a claim a process renews meanwhile lapses on the clock. From then on
+// a sweep may take an attempt whose claimant went away.
 func awaitReleaseOneClaimsLapsed(t *testing.T, database *store.Store, what string, posts ...string) {
 	t.Helper()
+	for _, table := range []struct{ name, post string }{
+		{"comment_deliveries", "comment_id"}, {"message_deliveries", "message_id"}, {"delivery_intents", "post_id"},
+	} {
+		releaseOneExec(t, database, what+": lapse the claims of "+table.name, `
+			update `+table.name+` set claimed_at = claimed_at - make_interval(secs => $2)
+			where `+table.post+` = any($1::uuid[]) and claimed_at > now() - make_interval(secs => $2)`,
+			posts, model.DeliveryClaimLapse.Seconds())
+	}
 	testwait.Until(t, what+": the claims on the posts' attempts and intents to lapse", func() (int, bool) {
 		held := releaseOneCount(t, database, "count the claims not lapsed yet", `
 			select (select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and claimed_at > now() - make_interval(secs => $2))
@@ -775,9 +956,31 @@ func strandReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) 
 		return a.sender == releaseOneBaseSender && strings.HasPrefix(a.key, carried.stranded)
 	})
 	killReleaseOneProcess(t, base)
+	lapseReleaseOneHolds(t, roll.database)
 	hold.Release()
 	releaseOneLapseClaims(t, roll.database, carried.pending, carried.stranded)
 	return carried
+}
+
+// lapseReleaseOneRegistrations puts the heartbeat of each registration of a process of commit a
+// live window (processes.LiveWindow) back, as the registry reads a process killed that long ago, so
+// release 1 counts none of them live. A row calls it only once no process of that build serves.
+func lapseReleaseOneRegistrations(t *testing.T, database *store.Store, commit string) {
+	t.Helper()
+	releaseOneExec(t, database, "lapse the registrations of "+commit, `
+		update server_processes set heartbeat_at = now() - make_interval(secs => $2) where commit = $1`,
+		commit, (processes.LiveWindow + time.Second).Seconds())
+}
+
+// lapseReleaseOneHolds ends every duty hold now and wakes each standby, as duty's lapseHold does:
+// the state a killed holder's holds reach once their TTL runs out (6 s for the outbox's
+// publisher), so the next process takes the publisher and each leased duty at its start. A row
+// calls it only once no process serves.
+func lapseReleaseOneHolds(t *testing.T, database *store.Store) {
+	t.Helper()
+	releaseOneExec(t, database, "lapse the duty holds", `
+		with lapsed as (update duty_holds set expires_at = now() where expires_at > now() returning name)
+		select pg_notify('dispatch_duty_holds', name) from lapsed`)
 }
 
 func testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T, baseLive bool) {
@@ -789,6 +992,9 @@ func testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T, baseLiv
 		readings.readRoll(t, roll.database)
 		dispatchSlots.reserve(t, 2)
 		carried := strandReleaseOneCarried(t, roll, "RCP")
+		if !baseLive {
+			lapseReleaseOneRegistrations(t, roll.database, roll.build.commit)
+		}
 		want := map[string]string{carried.pending: carried.sessions[0], carried.stranded: carried.strandedTo}
 		sender := releaseOneHeadSender
 		var base *dispatchProcess

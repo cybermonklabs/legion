@@ -2296,6 +2296,11 @@ It selects either the build tag's tests or one test, whose pass
 When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
 runs on its own shard, and the remaining shards exclude those tests.
 A tagged target's `skip` tests (`--skip`) run on none of its shards; none of them may be dedicated.
+`dispatch_twobuild_same_test` names its release-1 rows in `DISPATCH_RELEASE_ONE_TEMPLATE_ROWS`;
+when a run selects one of them, the inner's TestMain first runs `TestReleaseOneTemplates` alone,
+with its output kept out of the case report, so the base's migration, first boot and seed and this
+tree's migrate step count toward no row's case. Each single-row release-one target names none and
+makes those templates in its own case, from an empty database.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned

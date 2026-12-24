@@ -1066,10 +1066,18 @@ _RELEASE_ONE_MOVED = [
     "TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey",
     "TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce",
     "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops",
+    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives",
+    "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
+    "TestAKeptRoleCopysEndIsSettledByReleaseOne",
     "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
     "TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt",
+    "TestEachWindowOfAMovedPostIsEmbeddedOnce",
     "TestReleaseOneHoldsABaseMessageUntilTheBaseEnds",
     "TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes",
+    "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
+    "TestTheCarriedHistoryReadsOnTheHeadAlone",
+    "TestTheMigrationCarriesTheIndexDebtOfEachMovedPost",
+    "TestTheVectorPassHoldsEachOwnerKeyUntilItCommits",
 ]
 
 # keep
@@ -1172,12 +1180,13 @@ dispatch_build_test(
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
+        DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + _RELEASE_ONE_MOVED),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 27,
+    shard_count = 35,
     tag = "twobuild",
     tags = [
         "cpu:2",
@@ -1200,12 +1209,10 @@ go_tagged_inner(
 
 # keep
 RELEASE_ONE_TWOBUILD = [
-    "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
     "TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback",
     "TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne",
     "TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff",
     "TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce",
-    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives",
     "TestAnIntentPastItsBoundIsFailedAndNeverSent",
     "TestAnAnswerThatMeetsABaseProcessReachesReleaseOne",
     "TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase",
@@ -1222,18 +1229,21 @@ RELEASE_ONE_TWOBUILD = [
     "TestTheOwnerCheckRefusesAnUnmarkedCommentWithNoOwner",
     "TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus",
     "TestTheBaseSearchAndReadsGiveNoTextOfADirectPost",
-    "TestTheCarriedHistoryReadsOnTheHeadAlone",
     "TestTheKeywordFillPausesAtADirectPostOnTheBase",
-    "TestTheVectorPassHoldsEachOwnerKeyUntilItCommits",
     "TestTheVectorPassKeepsTheWindowsTheHeadWrote",
-    "TestTheMigrationCarriesTheIndexDebtOfEachMovedPost",
-    "TestEachWindowOfAMovedPostIsEmbeddedOnce",
     "TestABaseSettleSettlesTheComment",
     "TestTheBaseAloneEmbedsAParkedWindowThroughItsTwin",
-    "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
     "TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent",
-    "TestAKeptRoleCopysEndIsSettledByReleaseOne",
     "TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep",
+    "TestAMovedPostsPersonMentionsAreCarriedToItsComment",
+    "TestABaseProcessCountsNoDirectPostReference",
+    "TestAMovedPostDeletedOnTheBaseGivesNoBlockText",
+    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsEdit",
+    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnAReplyToItsBlock",
+    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsMessagesPass",
+    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsTwinsPass",
+    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsMessagesReindex",
+    "TestTheTextsArmBesideTheBasesIndexOfAMovedPostOnItsTwinsReindex",
 ]
 
 _RELEASE_ONE_TWOBUILD_PARTS = {

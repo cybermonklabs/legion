@@ -1,11 +1,10 @@
-//go:build twobuild_release_one
-
-// The fixtures of the index rows of twobuild_release_one_test.go (rows 28 to 34): both builds run
-// with one embedder fixture (startAzureEmbeddingsFake), each under a key of its own so each call
-// names its build; the test holds the block-index and forms leases (holdWorkerLeases) and frees
-// them with only the build it lets drain running; and a trigger only the test installs counts, per
-// post, the writes that set body_sha256 on a kind's block state with the mirroring guard off, which
-// leaves out the window arm's marker clear and the pair's carried writes.
+// The fixtures of the index rows (rows 28 to 34, in twobuild_release_one_test.go and
+// twobuild_release_one_moved_test.go): both builds run with one embedder fixture
+// (startAzureEmbeddingsFake), each under a key of its own so each call names its build; the test
+// holds the block-index and forms leases (holdWorkerLeases) and frees them with only the build it
+// lets drain running; and a trigger only the test installs counts, per post, the writes that set
+// body_sha256 on a kind's block state with the mirroring guard off, which leaves out the window
+// arm's marker clear and the pair's carried writes. It carries no build tag, so both inners hold it.
 
 package main
 
