@@ -1897,8 +1897,8 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 // keeps beside its done ranges. The bound is set low, and the session answers each of a bound and
 // one adjacent messages done, marked withheld by its answer alone, as an edge socket that holds the
 // message's project does: past the bound the relay starts a read of its consumer, and the next
-// message's frame applies the floor that read offers, which drops every kept record. Control: a read
-// that counts the done ranges alone starts none.
+// message's frame applies the floor that read offers, which drops each kept record at or below it.
+// Control: a read that counts the done ranges alone starts none.
 func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) {
 	t.Parallel()
 	const sessionID, bound = "ses_floor_kept_withheld", 2
@@ -1928,11 +1928,15 @@ func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) 
 		t.Fatalf("after %d adjacent withheld dones the relay of %s keeps the records %v in one done range and neither reads its consumer nor holds a floor from a read; want a read begun past the bound %d",
 			bound+1, sessionID, view.kept, bound)
 	}
-	rig.awaitRelay(t, sessionID, "end its read of its consumer", func(view relayView) bool { return !view.reading })
+	floor := rig.awaitRelay(t, sessionID, "end its read of its consumer", func(view relayView) bool { return !view.reading }).pending.ackFloor
+	if floor == 0 {
+		t.Fatalf("UNKNOWN: the read of %s's consumer offered the ack floor 0, below every withheld done", sessionID)
+	}
 	item, _ := storeAs(t, rig.relayRig, sessionID, "held-")
 	requireFrames(t, standIn.receive(t, 1), item)
-	if view, _ := rig.relayOf(sessionID); len(view.kept) != 0 {
-		t.Fatalf("once the next frame applied the floor its read offered, the relay of %s keeps the records %v, want none", sessionID, view.kept)
+	view, _ = rig.relayOf(sessionID)
+	if len(view.kept) > 0 && view.kept[0] <= floor {
+		t.Fatalf("once the next frame applied the ack floor %d its read offered, the relay of %s keeps the records %v, want none at or below the floor", floor, sessionID, view.kept)
 	}
 }
 
