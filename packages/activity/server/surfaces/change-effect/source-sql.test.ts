@@ -198,7 +198,8 @@ const nativeRows = [
   ...["2026-01-01 05:00:00", "2026-01-01 10:00:00", "2026-01-01 15:00:00"].map((at, index) =>
     run(300 + index, at, at, at, { path: sparse, repository: "example/other" })
   ),
-  // The measured branch has an 8-hour gap that another branch's runs of the same workflow fill.
+  // The measured branch has an 8-hour gap that another branch's push runs, and pull request runs
+  // on main, of the same workflow fill.
   ...[
     "2025-12-31 23:00:00",
     "2026-01-01 02:00:00",
@@ -209,6 +210,14 @@ const nativeRows = [
   ].map((at, index) => run(400 + index, at, at, at, { path: branches, revision: earlier })),
   ...["2026-01-01 05:00:00", "2026-01-01 07:30:00"].map((at, index) =>
     run(410 + index, at, at, at, { path: branches, branch: "release", revision: earlier })
+  ),
+  ...["2026-01-01 04:00:00", "2026-01-01 08:00:00"].map((at, index) =>
+    run(420 + index, at, at, at, {
+      path: branches,
+      event: "pull_request",
+      revision: earlier,
+      pulls: [41],
+    })
   ),
   // Pull request runs around a 00:00 merge into main: #40 was retargeted from release to main
   // before it, #41 always targeted main.

@@ -302,6 +302,39 @@ test(
   gitRowGuardMs
 );
 
+test(
+  "more changes off the default branch than one word of bits are each placed by their own ancestry",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const repo = await origin(await temp());
+    await repo.run("switch", "-q", "-c", "release", repo.first);
+    const changes: string[] = [];
+    for (let index = 0; index < 40; index++) changes.push(await repo.commit(`release ${index}`));
+    await repo.run("switch", "-q", "main");
+    const reach = [9, 33, 39];
+    const heads = [...reach.map((index) => changes[index] ?? ""), repo.merged];
+    const model = await productionRefresh(
+      repo,
+      join(await temp(), "activity.sqlite"),
+      refreshAnswers(heads, changes)
+    );
+    const read = mirrorReader(model.db);
+    const wrong: string[] = [];
+    for (const [index, change] of changes.entries()) {
+      const point: ChangePoint = { revision: change, branch: "release", at: 0, number: null };
+      const view = read("example/project", change, heads);
+      for (const [at, head] of heads.entries()) {
+        const expected = index <= (reach[at] ?? -1) ? "contains" : "lacks";
+        const placed = place(head, point, view);
+        if (placed !== expected) wrong.push(`change ${index}, head ${at}: ${placed}`);
+      }
+    }
+    model.close();
+    expect(wrong).toEqual([]);
+  },
+  gitRowGuardMs
+);
+
 test("the git token is one more config entry after any the host already sets", () => {
   const host = {
     PATH: "/usr/bin",
