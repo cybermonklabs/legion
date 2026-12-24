@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/components/SelectionBar.tsx b/packages/dispatch/web/src/components/SelectionBar.tsx
+index f295ae558ca50..9be95f65ce352 100644
+--- a/packages/dispatch/web/src/components/SelectionBar.tsx
++++ b/packages/dispatch/web/src/components/SelectionBar.tsx
+@@ -1088,7 +1088,7 @@ function markAtPlace(
+     }
+   }
+   const clips = new Map<Element, boolean>();
+-  for (let index = Math.min(place, kept.length - 1); index >= 0; index -= 1) {
++  for (let index = Math.min(place - 1, kept.length - 1); index >= 0; index -= 1) {
+     const mark = control(kept[index]);
+     if (mark !== null && markShown(mark, clips, head, foot)) return kept[index];
+   }

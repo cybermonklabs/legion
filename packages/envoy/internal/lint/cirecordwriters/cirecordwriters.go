@@ -40,7 +40,7 @@ var Analyzer = &analysis.Analyzer{
 }
 
 // Tables is each table of Dispatch's CI record and of its intake, sorted.
-var Tables = []string{"ci_check_runs", "ci_event_gaps", "ci_event_held", "ci_event_parked", "ci_event_positions", "ci_event_projections"}
+var Tables = []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_event_gaps", "ci_event_held", "ci_event_parked", "ci_event_positions", "ci_event_projections", "ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds", "ci_workflow_jobs", "ci_workflow_runs"}
 
 // Writers is each non-test file of the module allowed to write a table of Tables, by its path
 // within packages/envoy, with the tables it writes, sorted. Package cievents applies each copy and
@@ -50,20 +50,23 @@ var Writers = map[string][]string{
 	"cmd/dispatch/ci_purge.go":                           {"ci_event_gaps"},
 	"internal/dispatch/cievents/apply.go":                {"ci_event_held", "ci_event_parked", "ci_event_positions"},
 	"internal/dispatch/cievents/handlers.go":             {"ci_event_parked", "ci_event_projections"},
-	"internal/dispatch/cievents/record.go":               {"ci_check_runs"},
+	"internal/dispatch/cievents/jobs.go":                 {"ci_workflow_jobs"},
+	"internal/dispatch/cievents/lanestart.go":            {"ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds"},
+	"internal/dispatch/cievents/record.go":               {"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_runs"},
 	"internal/dispatch/cievents/runs.go":                 {"ci_check_runs"},
+	"internal/dispatch/cievents/serving.go":              {"ci_lane_controls"},
+	"internal/dispatch/cievents/statuses.go":             {"ci_commit_statuses"},
+	"internal/dispatch/cievents/suites.go":               {"ci_check_suites"},
+	"internal/dispatch/cievents/workflow_runs.go":        {"ci_workflow_runs"},
 	"internal/dispatch/delivery/ci_event_intake.go":      {"ci_event_held"},
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {"ci_event_gaps", "ci_event_positions"},
+
+	"internal/dispatch/cievents/cieventstest/cieventstest.go": {"ci_lane_controls"},
 }
 
-// write finds each write in a statement: an insert, an update, a delete, a merge, a copy or a
-// truncate, with the table it names (a truncate's whole list of them), each name bare or quoted
-// and with or without its schema.
 var write = regexp.MustCompile(`\b(?:insert into|update|delete from|merge into|copy|truncate)\s+(?:(?:table|only)\s+)*` +
 	`(` + tableName + `(?:\s*,\s*` + tableName + `)*)`)
 
-// tableName is one table name as a statement spells it: an identifier, quoted or not, after an
-// optional schema, quoted or not.
 const tableName = `(?:"?public"?\.)?"?[a-z_][a-z0-9_]*"?`
 
 // WritesIn is each table of Tables that statement, lower-cased with its whitespace collapsed,
@@ -81,8 +84,6 @@ func WritesIn(statement string) []string {
 	return tables
 }
 
-// copyTargets is the position of each element of a pgx.Identifier composite literal in file: the
-// table a CopyFrom writes, which the statement there names bare.
 func copyTargets(file *ast.File) map[token.Pos]bool {
 	targets := map[token.Pos]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {

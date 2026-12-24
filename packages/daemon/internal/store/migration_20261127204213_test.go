@@ -13,14 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// hashGateVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const hashGateVersion = 20261127204213
 
-// releaseBeforePutGate is record.Postgres.PutGate's statement in the release before the hash gate
-// (internal/record/store.go at 8d28f3cc), with that commit's column list: the write a daemon rolled
-// back past this migration makes of a gate. It names none of the verdict's columns, so it leaves
-// them as the row holds them. writeAsTheReleaseBefore gives it that commit's arguments.
 const releaseBeforePutGate = `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at,
 		told_changes_version, told_changes_reason, told_changes_seq, told_changes_at, ever_opened,
 		basis_issue, basis_artifact_id, basis_version, basis_approved_seq, basis_approved_at, basis_approver, basis_serves,
@@ -281,33 +275,6 @@ func gateSeeds(t *testing.T, st *Store) int {
 	return count
 }
 
-// The migration of the hash gate (dispatch://INFRA-6065, R2, Departures D1 to D3) adds the verdict's
-// columns to design_gates and the table design_gate_verdict_boots. Every row it finds reads in
-// version mode, the told standing and the basis's root version null, so each gate open before it
-// reads open after it; a copy a hand-over carried at its root's current generation, on a document
-// another issue's row names, is marked carried. The check holds a verdict's version and the verdict
-// together, and digest_owed follows the two versions with no write of its own. The outbox rows of
-// the release before's gate kinds still decode: the hash gate adds no kind and no payload field.
-//
-// The way back, for the rows of one project's issues alone, ends each basis, open or pending, whose
-// root version is below latest_version while a digest is owed, so the step is closed and the
-// earlier release cannot open a pending one at a version nobody approved, and ends no basis whose
-// digest is not owed, at the latest version or below it; then it puts those rows in version mode
-// and clears every column the hash gate adds. It drops nothing: every column, the check, the table
-// and the migration's version row stay, and another project's rows stay as they were. The release
-// before's write still runs after it, and the roll forward applies nothing.
-//
-// Each boot of this release with the workflow records its daemon_boot row and its row of
-// design_gate_verdict_boots, both or neither (RecordWorkflowBoot), and a boot without it its
-// daemon_boot row alone (RecordBoot). A boot after an earlier release's boot of the same project (a
-// daemon_boot row with no such row), in the transaction that records it, puts that project's rows
-// in version mode and clears every column the hash gate adds, so a changes request the earlier
-// release wrote over a verdict closes the gate; it ends no basis and tells nothing; it keeps a
-// carried copy marked and marks one the earlier release carried; it touches no row of another
-// project; and it queues a gate seed for each registered step. A boot after a boot of this release
-// without the workflow does the same. A boot after its own release's boot, a boot after another
-// project's earlier release's boot, and a boot after one that failed after its record reset
-// nothing; and a boot whose transaction fails leaves no daemon_boot row, no marker and no reset.
 func TestHashGateMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -363,8 +330,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 	} {
 		must(t, seed)
 	}
-	// The outbox rows of the gate's kinds, each as the release before encodes it (record.NewOutboxRow
-	// at 8d28f3cc): a gate seed, a merger's start, and a notice of each kind a gate's move tells.
 	releaseBeforeRows := []struct{ kind, payload string }{
 		{"gate_seed", `{"artifactId":"artifact-208","step":"spec","version":4,"generation":1}`},
 		{"supervise", `{"op":"start","tree":"LEGION-208","role":"merger","task":"Merge it.","generation":1,"phase":"merging","entry":3}`},
@@ -546,20 +511,12 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		}
 	})
 
-	// A release before the hash gate boots on this schema after this release wrote rows of LEGION
-	// in hash mode: its daemon_boot row has no row of design_gate_verdict_boots. It applies a
-	// person's changes request over a verdict, which it leaves standing, and carries a gate at a
-	// re-admission, a copy it leaves carried false. Then this release boots.
 	t.Run("a boot after an earlier release's boot puts its own project's rows in version mode in the transaction that records it", func(t *testing.T) {
 		for key, project := range map[string]string{"LEGION-701": "LEGION", "LEGION-702": "LEGION", "LEGION-703": "LEGION",
 			"LEGION-704": "LEGION", "LEGION-705": "LEGION", "LEGION-706": "LEGION", "ACME-801": "ACME"} {
 			issueOf(t, key, project, 1)
 		}
 		putGate(t, st, hashOpen("LEGION-701"))
-		// LEGION-702 stands open on a basis and LEGION-703 waits on a request, each registered at root
-		// version 3 while version 4 owes its digest; LEGION-704 stands open on a basis registered at 4
-		// inside that fill window. LEGION-705 stands open on the person's approval of 6, which Dispatch
-		// reports current for 7, with the approved digest it named.
 		putGate(t, st, onBasis("LEGION-702", 3, 4, 3))
 		putGate(t, st, pending("LEGION-703", 3, 4, 3))
 		putGate(t, st, onBasis("LEGION-704", 4, 4, 3))
@@ -665,9 +622,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		assertToldNothing(t, st, outbox, "the boot's reset")
 	})
 
-	// The boot above recorded itself with its reset and then failed, before it stamped its stop,
-	// once its catch-up had put LEGION-707 in hash mode. The next boot finds that boot's marker.
-	// Then an earlier release boots on ACME, which shares the database, and LEGION boots again.
 	t.Run("a boot after one that failed after its record, after its own release's boot, or after another project's earlier release's boot resets nothing", func(t *testing.T) {
 		issue(t, "LEGION-707", 1)
 		putGate(t, st, hashOpen("LEGION-707"))
@@ -704,8 +658,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		if err := st.Pool().QueryRow(ctx, `select exists (select 1 from design_gate_verdict_boots where boot = $1)`, id).Scan(&marked); err != nil || !marked {
 			t.Fatalf("the boot %d has its row of design_gate_verdict_boots: %t (%v), want it written with the boot", id, marked, err)
 		}
-		// An earlier release boots on LEGION after it, so the next boot of this release resets
-		// where its transaction commits.
 		earlierReleaseBoot(t, st, "LEGION", at.Add(7*time.Hour))
 		boots, markers, seeds := count("daemon_boot"), count("design_gate_verdict_boots"), gateSeeds(t, st)
 		must(t, `create function refuse_verdict_boot() returns trigger language plpgsql as $$ begin raise exception 'the marker refused'; end $$`)
@@ -771,16 +723,11 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		putGate(t, st, pending("LEGION-602", 3, 4, 3))
 		putGate(t, st, onBasis("LEGION-603", 4, 4, 3))
 		putGate(t, st, pending("LEGION-604", 4, 4, 3))
-		// LEGION-605 waits on a request registered before the migration, which recorded no root
-		// version: it entered hash mode at its verdict's version 3, and version 4 owes its digest.
 		beforeMigration := pending("LEGION-605", 3, 4, 3)
 		beforeMigration.Basis = new(*beforeMigration.Basis)
 		beforeMigration.Basis.RootVersion = 0
 		putGate(t, st, beforeMigration)
 		putGate(t, st, onBasis("LEGION-606", 3, 3, 3))
-		// LEGION-607 stands open on a basis and LEGION-608 waits on a request, each registered at root
-		// version 3 below the latest version 4, whose verdict Dispatch gave: neither owes its digest,
-		// so the way back, which ends only what a version owing its digest held back, keeps both.
 		putGate(t, st, onBasis("LEGION-607", 3, 4, 4))
 		putGate(t, st, pending("LEGION-608", 3, 4, 4))
 		issueOf(t, "ACME-802", "ACME", 1)
@@ -817,9 +764,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 			{"LEGION-608", false, false, 2, "its wait at root version 3, below the latest version 4, owes no digest and stands"},
 		} {
 			gate := releaseBeforeGate(t, st, row.key)
-			// The release before answers the ancestor's request with a person's approval: it opens a
-			// step still waiting on it at its own latest version, which nobody approved for a wait
-			// registered at an older one.
 			if answered := record.OpenPendingBasis(gate, m50, "user:bob"); row.ended && record.GateOpen(answered) {
 				t.Fatalf("the step of %s reads open after the release before answers the ancestor's request (%#v, basis %+v): %s",
 					row.key, answered, answered.Basis, row.why)
@@ -853,9 +797,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 					key, after, after.Verdict, after.Basis, before)
 			}
 		}
-		// It drops nothing, so the daemons of this release that serve other projects from the same
-		// database go on: every column the migration adds, its check, design_gate_verdict_boots and
-		// the migration's version row stand.
 		if columns := gateColumns(t, st); len(columns) != 10 {
 			t.Fatalf("the hash gate's columns of design_gates after the way back = %q, want all ten", columns)
 		}
@@ -893,7 +834,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 	})
 }
 
-// jsonEqual says whether a and b are the same JSON value.
 func jsonEqual(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var left, right any

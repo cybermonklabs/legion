@@ -81,7 +81,6 @@ def _anthropic_reply(events, name):
                 raise SourceError(f'{name}: invalid message_start')
             message = start
             usage = _usage(start.get('usage'))
-            # Only message_delta provides final output accounting.
             usage.pop('output_tokens', None)
         elif kind == 'content_block_start':
             index, block = event.get('index'), event.get('content_block')
@@ -272,13 +271,18 @@ class Gateway:
         return read
 
 
-def typesafe_jev(trace, model=JEV):
-    endpoint = os.environ.get('TYPESAFE_BASE_URL', 'https://api.typesafe.ai').rstrip('/') + '/v1/systemone'
-    token = credential('TYPESAFE_API_KEY')
+def typesafe_jev(trace, model=JEV, *, endpoint=None, token=None):
+    if endpoint is None:
+        endpoint = os.environ.get('TYPESAFE_BASE_URL', 'https://api.typesafe.ai').rstrip('/') + '/v1/systemone'
+    if token is None:
+        raw_key = credential('TYPESAFE_API_KEY')
+
+        def token():
+            return raw_key
     ledger = Trace(trace)
 
     def jev(state, questions):
-        reply = request_json(endpoint, token, 'Jev', {'model': model, 'state': redact_credentials(state), 'questions': questions},
+        reply = request_json(endpoint, token(), 'Jev', {'model': model, 'state': redact_credentials(state), 'questions': questions},
                              {'TypeSafe-Danger-Zone-Long-Context': 'true'})
         ledger.record('frozen codebook', model, reply)
         if reply['model'] != model:

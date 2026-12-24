@@ -32,8 +32,10 @@ func testCommand(t *testing.T, args ...string) *exec.Cmd {
 }
 
 func TestCommandRequiresExactlyOneKnownSubcommand(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{nil, {"unknown"}, {"code-survival", "extra"}, {"git-facts", "extra"}} {
 		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			t.Parallel()
 			cmd := testCommand(t, args...)
 			out, err := cmd.CombinedOutput()
 			if cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "usage: event-jobs code-survival|git-facts") ||

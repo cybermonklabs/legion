@@ -1,14 +1,3 @@
-// Command legion-carry takes an open pull request's branch across the structural moves main made,
-// in the branch owner's own git checkout or jj workspace, makes a move's moved files from its
-// map, and prints what the specifier pass reads and resolves in a tree. Exit codes: 0 clean, 1
-// refused or failed before anything was written (a usage error included, and for specifiers a
-// file the specifier pass refuses), 2 conflicts left for the author, 3 failed after writing began.
-// A SIGINT or SIGTERM ends a run's context, so the run stops through its deferred calls, which
-// remove what it made for itself, and exits non-zero.
-//
-//	legion-carry [-C <dir>] [--base <sha>] [--no-commit] [<target>]
-//	legion-carry apply [-C <dir>] [--kind-only] <id> [<onto>]
-//	legion-carry specifiers [-C <dir>] [<revision>] [-- <path>...]
 package main
 
 import (
@@ -26,25 +15,21 @@ import (
 )
 
 func main() {
-	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
-// usageError is a command line the program does not take. It is refused like any refusal (exit
-// 1), never with exit 2, which means conflicts left.
 type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
 
-// exited carries a run's exit code, whose report the run has already printed, out of cobra.
 type exited struct{ code int }
 
 func (exited) Error() string { return "exited" }
 
-func execute(args []string, stdout, stderr io.Writer) int {
-	// Go's own action on SIGINT and SIGTERM ends the process without running a deferred call, which
-	// would leave the bridge's temporary directory and a first install's staging directory behind.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)
@@ -61,7 +46,6 @@ func execute(args []string, stdout, stderr io.Writer) int {
 	return refuse.Print(stderr, err)
 }
 
-// finish turns a run's exit code into cobra's return.
 func finish(code int) error {
 	if code == 0 {
 		return nil
@@ -69,7 +53,6 @@ func finish(code int) error {
 	return exited{code}
 }
 
-// usageArgs makes an argument validator's refusal a usage error.
 func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := check(cmd, args); err != nil {

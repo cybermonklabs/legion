@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# The realhub tests use the infra command in process. Their Go sources belong in
-# this module, while their established Bazel target owns the release binaries.
 # gazelle:exclude commands_test.go
 # gazelle:exclude fixture_test.go
 # gazelle:exclude intake_test.go

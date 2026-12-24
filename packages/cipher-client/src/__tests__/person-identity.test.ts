@@ -1,9 +1,3 @@
-// packages/cipher-client/src/__tests__/person-identity.test.ts
-//
-// A person's own identity token as the subject of a trade: renewed at their issuer from the
-// refresh token their sign-in keeps, at every read, and ended for good once the issuer no longer
-// honours it.
-
 import { afterEach, expect, test } from "bun:test";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -23,14 +17,12 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stub issuer for {@link PERSON}'s sign-in with {@link CLIENT_ID}, stopped after the test. */
 async function issuerFor(answer?: (count: number) => IssuerAnswer | undefined) {
   const issuer = await stubIssuer({ clientId: CLIENT_ID, person: PERSON, answer });
   stops.push(issuer.stop);
   return issuer;
 }
 
-/** The sign-in client the deployment configures, at `issuer`. */
 function flowAt(issuer: string): SignInFlow {
   return { issuer, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET };
 }
@@ -49,7 +41,6 @@ test("each read refreshes once, with the client in the form, and answers the per
     token: issuer.idTokens[1] as string,
     tokenType: SUBJECT_TOKEN_TYPE_PERSON,
   });
-  // The discovery document once per source, then one refresh per read.
   expect(issuer.requests.map((request) => request.path)).toEqual([
     "/.well-known/openid-configuration",
     "/token",
@@ -99,9 +90,6 @@ test("a refresh token the issuer no longer honours ends the sign-in, naming agen
   expect(refusal?.cause).toBeUndefined();
 });
 
-// An issuer, or anything at AGENT_SECRETS_SIGNIN_ISSUER, can put the refresh token and the client
-// secret it was sent in its refusal's text, so the text is withheld and the status and code name
-// the refusal (#4140, S1).
 test("an issuer's refusal prints its status and code, never the text that echoes what it was sent", async () => {
   const record = await signedIn(PERSON);
   const foreignText = "issuer-reply-canary";
@@ -122,10 +110,6 @@ test("an issuer's refusal prints its status and code, never the text that echoes
   expect(Bun.inspect(refusal)).not.toContain(CLIENT_SECRET);
 });
 
-// The issuer is named as every client names a URL (`urlForText`): one that carries user info by
-// its variable's fixed phrase alone, no part of it. No error keeps the library's as its cause:
-// openid-client's error for an issuer that is not the one asked for holds the issuer as it was
-// configured, its user info included.
 test("an issuer with user info is named by its variable alone, in its text and its cause", async () => {
   const issuer = await issuerFor();
   const password = fixtureSecret("pw");
@@ -157,12 +141,6 @@ test("an issuer that is down is an ordinary error, and the next read asks again"
   expect((await source.read()).tokenType).toBe(SUBJECT_TOKEN_TYPE_PERSON);
 });
 
-// Only the issuer's 400 or 401 invalid_grant (RFC 6749 section 5.2) ends a sign-in, the rule the
-// Go client's DeviceFlow.Refresh and Dispatch's own refresh read by: a 429 is the issuer busy, and
-// a 403 no refusal of the grant, whatever the body names, and reading one as the end would drop a
-// live token and stop the client over an outage. The 500 and 503 rows passed before the rule
-// too, since the library reads no error body from a 5xx; they keep a library that starts to from
-// ending a sign-in over an outage.
 test.each([
   [400, true],
   [401, true],
@@ -182,7 +160,6 @@ test.each([
 test("a discovery that failed is not kept: the next read asks the issuer again", async () => {
   const issuer = await issuerFor();
   let calls = 0;
-  // As Bun's fetch fails: a code beside a message, which can repeat the host it was handed.
   const flaky = (async (input: string | URL | Request, init?: RequestInit) => {
     calls += 1;
     if (calls === 1)
@@ -194,7 +171,6 @@ test("a discovery that failed is not kept: the next read asks the issuer again",
   const source = personIdentity(await signedIn(PERSON), flowAt(issuer.url), { fetch: flaky });
   const refusal = await refusalOf(() => source.read());
   expect(refusal?.message).toStartWith(`read the sign-in issuer ${issuer.url}: `);
-  // The reason the request got no answer, which the library hangs off its own error, by its class.
   expect(refusal?.message).toContain("ECONNREFUSED");
   expect(refusal?.message).not.toContain("canary-host");
   expect((await source.read()).tokenType).toBe(SUBJECT_TOKEN_TYPE_PERSON);
@@ -209,7 +185,6 @@ test("a record made with another sign-in client is refused before any request", 
   const record = await signedIn(PERSON, { client_id: "another-device-client" });
   expect(() => personIdentity(record, flowAt(issuer.url))).toThrow("agent-secrets login");
   expect(issuer.requests).toHaveLength(0);
-  // A record that names no client is renewed with the one this machine has, as Go's is.
   const unnamed = personIdentity(await signedIn(PERSON, { client_id: "" }), flowAt(issuer.url));
   expect((await unnamed.read()).tokenType).toBe(SUBJECT_TOKEN_TYPE_PERSON);
 });
