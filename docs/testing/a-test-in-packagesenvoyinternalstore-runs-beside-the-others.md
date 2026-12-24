@@ -15,7 +15,8 @@ It never replaces the default logger.
 An absence check reads a logger that every source of the line it says is absent writes to.
 
 A wait for a fact goes through `internal/testwait` (`Until`, `Receive`, `Context`), whose only bound is the test binary's deadline less its margin, and the package's own waits (`waitFor`, `waitForMatches`, `waitForHeld`) are built on it.
-No test or helper sets a timeout of its own: a request, a flush or a JetStream context the test waits on takes `testwait.Context(t)`, `testnats.Context(t)` or `testnats.MaxWait(t)`, and a seeded connection takes `testnats.AwaitConnectSeed` in place of `ConnectSeed`.
+No test or helper sets a timeout of its own: a request or a JetStream context the test waits on takes `testwait.Context(t)`, `testnats.Context(t)` or `testnats.MaxWait(t)`, and a seeded connection takes `testnats.AwaitConnectSeed` in place of `ConnectSeed`.
+A flush takes `testnats.Context(t)`, because nats.go refuses a flush whose context reports no deadline, as `testwait.Context(t)`'s does under `-timeout 0`.
 A request deadline that is the input of a case, whose end the code under test answers, is made on the test's fake clock (`clocktest.Fake.WithTimeout`), which the test moves past it.
 
 A timer of this module's own code that a test depends on runs on a clock the test moves, and no verdict reads the wall clock:
