@@ -79,10 +79,14 @@ function passages(item: Conversation): readonly Passage[] {
     case "ask": {
       const ask = item.ask;
       const question = loadedText(ask.question, ask.question_tree);
-      const choices =
-        ask.state === "open"
-          ? (ask.options ?? []).map((option) => loadedText(option.label, option.label_tree))
-          : [];
+      const choices = (ask.options ?? []).flatMap((option) =>
+        option.description === undefined
+          ? [loadedText(option.label, option.label_tree)]
+          : [
+              loadedText(option.label, option.label_tree),
+              loadedText(option.description, option.description_tree),
+            ]
+      );
       const shown: Passage[] = [
         {
           id: item.id,
