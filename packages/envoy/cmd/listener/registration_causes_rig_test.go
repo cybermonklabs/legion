@@ -239,6 +239,7 @@ type causeCase struct {
 	a        *causeRig
 	wire     *causeWire
 	lastFrom int
+	heldPull func()
 }
 
 func newCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
@@ -359,6 +360,7 @@ func (c *causeCase) holdBetweenPulls(t *testing.T, s *causeSession) (release fun
 		}
 	})
 	release = func() { released.Do(func() { close(held) }) }
+	c.heldPull = release
 	t.Cleanup(func() {
 		c.a.hooks.beforeNextPull.set(nil)
 		release()
