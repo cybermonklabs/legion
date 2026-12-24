@@ -131,8 +131,6 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	})
 	awaitHealthz(t, cfg, done)
 
-	// Admission is read once it holds this project's issue: another project's slot or waiting root
-	// counted as this daemon's shows beside it.
 	active := testwait.Until(t, "admission to hold "+own, func() ([]string, bool) {
 		var state struct {
 			Admission struct {

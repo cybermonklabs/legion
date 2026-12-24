@@ -620,7 +620,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				case <-time.After(10 * time.Second):
 					return errors.New("the foreign session did not take the key within 10 s of the daemon's session's end")
 				}
-				// The span is the test's subject: no exit may happen over it.
 				clock.Advance(3 * projectLockCheck)
 				if n := exits.Load(); n != 0 {
 					t.Errorf("the daemon called its exit %d times in its stop, want none", n)
@@ -633,7 +632,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
-				// The span is the test's subject: no server session may take the key again over it.
 				clock.Advance(3 * projectLockCheck)
 				pid, _, err := readKeyHolder(observer, project)
 				if err == nil && pid != 0 {
@@ -702,8 +700,6 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				t.Fatalf("no session holds project %s's key while its daemon serves", cfg.Project)
 			}
 			holder.Store(session)
-			// The check's goroutine is read in its loop before the stop, so the read at the stop's
-			// first step can tell a check that left its loop from one it no longer finds.
 			testwait.Until(t, "the hold's check of this boot in its loop", func() (string, bool) {
 				entry, inLoop, found := holdCheckOf(test)
 				return entry, found && inLoop

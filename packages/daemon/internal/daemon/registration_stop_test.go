@@ -152,8 +152,6 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 			renewalArrived.Store(true)
 		}
 	}}
-	// stopEntered closes once the suspend's decision, which holds the machine's lock, stops the
-	// registration (supervise's stopRegistration); suspending keeps an earlier stop from closing it.
 	stopEntered := make(chan struct{})
 	var suspending atomic.Bool
 	var enteredOnce sync.Once

@@ -197,11 +197,6 @@ func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 	return spawns
 }
 
-// awaitOrphanSweeps waits until the orphan sweep (reconcileOrphans) has run n more times than when
-// the wait began, each run one ReconcileOrphans call of rt at orphanGrace, which the boot's own
-// reconciliation does not pass: n runs span at least n-1 of its intervals. Under
-// `controller: operator` no keeper runs and the boot leaves the controller out of its relaunches of
-// unfinished launches, so the sweep is the one pass left that could launch it.
 func awaitOrphanSweeps(t *testing.T, rt *fake.Runtime, n int) {
 	t.Helper()
 	swept := func() int {
