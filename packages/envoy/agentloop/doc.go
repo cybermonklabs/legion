@@ -79,11 +79,11 @@
 // wait. It retries at once, too, on a 401 to the first attempt, with the endpoint's token read
 // again, so a token file rewritten since the first attempt read it is read. A call makes two
 // attempts at most: the retry's own answer, a second 401 or an outage, is the call's. No other
-// status is retried. A stream that breaks after its first byte is FaultProviderError and is never
-// retried, so a caller's OnText never sees the same text twice. A FaultProviderError whose last
-// call was answered with an error status carries that status in Result.Status, read by the
-// transport off the response, so a caller can tell a request the provider refuses outright (a
-// 400) from one it failed to serve. Where that status is an outage whose response named a wait
+// status is retried, and x-should-retry: false suppresses even an otherwise eligible retry.
+// A broken body is never retried on the same route. A response body with five minutes between
+// bytes ends with FaultTime; keep-alive bytes count, and the whole-call deadline still applies.
+// FaultProviderError carries the last HTTP failure in Result.Status, so a caller can tell
+// an outright refusal (400) from a service outage. Where that outage named a wait
 // the run did not wait out - one longer than the run had time for, or one named on the retry's
 // refusal - Result.RetryAfter carries the wait, so a caller that makes the call again waits it
 // first. Each 429 is logged at WARN as the transport reads it, "agentloop: the model service
@@ -142,9 +142,11 @@
 // CallResult.Step, with its raw output items (see "The provider's own chunks") and its
 // CallResult.FinishRaw, the provider's own word for its end, which tells Anthropic's max_tokens
 // from model_context_window_exceeded and its compaction stop from a stream cut short. A stream
-// that broke, before or after its first byte, is FaultProviderError and the CallResult holds no
-// step at all, no block, no output item and no usage, so a caller saves nothing of the reply and
-// runs none of its tools. So is a stream that ends with output but no finish reason, which the
+// that broke, before or after its first byte, holds no step, block or output item. AttemptUsage
+// still reports provider counts received before the failure or cancellation. A missing count
+// is estimated from bytes (four bytes per token) when the provider accepted the request, or the
+// request was written but its HTTP status never arrived. Estimated usage is marked separately.
+// A stream that ends with output but no finish reason also holds no step; the
 // SDK marks Other with no raw reason, as an openai-responses stream that ends before
 // response.completed is: Call decides on the raw reason, not on Other alone.
 //

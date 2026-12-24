@@ -62,6 +62,7 @@ type Usage struct {
 	Reasoning  int     `json:"reasoning"`
 	CostUSD    float64 `json:"cost_usd"`
 	Metered    bool    `json:"metered"`
+	Estimated  bool    `json:"estimated,omitempty"`
 }
 
 // Fault is a provider's failure of a model call.

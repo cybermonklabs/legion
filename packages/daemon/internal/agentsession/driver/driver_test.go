@@ -1617,6 +1617,41 @@ func TestACancelStopsTheModelCall(t *testing.T) {
 	}
 }
 
+func TestCancelledModelAttemptContributesToTurnSpend(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	started := make(chan struct{})
+	r.model.script = func(ctx context.Context, _ request) (agentloop.CallResult, error) {
+		close(started)
+		<-ctx.Done()
+		return agentloop.CallResult{Step: agentloop.Step{Usage: agentloop.Usage{Input: 41, Output: 9, CostUSD: 0.25, Metered: true}}}, ctx.Err()
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "begin", "finish this turn")
+	testwait.Receive(t, "the model call to start", started)
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "stop"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	end := decode[event.TurnEnded](t, r.await(sid, "turn to end", turnEnded(1)))
+	if end.Code != event.CodeCancelled || end.Model != "" || end.Usage.CostUSD != 0.25 || end.Usage.Input != 41 || end.Usage.Output != 9 {
+		t.Fatalf("turn ended %+v, want cancelled with the usage and no model", end)
+	}
+	attempts := 0
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindModelReply {
+			attempts++
+			a := decode[event.ModelReply](t, ev)
+			if a.Fault == nil || len(a.Items) != 0 || a.Usage != end.Usage {
+				t.Fatalf("cancelled attempt %+v, want a fault with its usage and no items", a)
+			}
+		}
+	}
+	if attempts != 1 {
+		t.Fatalf("model attempt count %d, want 1", attempts)
+	}
+}
+
 func TestReplyFreeTurnHasNoModel(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{})

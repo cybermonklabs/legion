@@ -777,6 +777,8 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 		return end, fmt.Errorf("agentloop: %w", ctx.Err())
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
 		end.fault, end.detail = FaultTime, fmt.Sprintf("the %s went past %s", what, bound)
+	case c.transport.idled.Load() && c.transport.failedStatus() == 0:
+		end.fault, end.detail = FaultTime, fmt.Sprintf("the model stream sent no bytes for %s", streamIdleLimit)
 	case c.transport.contentFiltered() && (stream.Err() != nil || !replied):
 		end.fault, end.status = FaultContentFilter, c.transport.failedStatus()
 		end.detail = fmt.Sprintf("the provider's content filter refused the call with %d", end.status)
@@ -1045,8 +1047,9 @@ func SumUsage(a, b Usage) Usage {
 		Input: a.Input + b.Input, Output: a.Output + b.Output,
 		CacheWrite: a.CacheWrite + b.CacheWrite, CacheRead: a.CacheRead + b.CacheRead,
 		Reasoning: a.Reasoning + b.Reasoning, ReasoningReported: a.ReasoningReported || b.ReasoningReported,
-		CostUSD: a.CostUSD + b.CostUSD,
-		Metered: a.Metered || b.Metered,
+		CostUSD:   a.CostUSD + b.CostUSD,
+		Metered:   a.Metered || b.Metered,
+		Estimated: a.Estimated || b.Estimated,
 	}
 }
 

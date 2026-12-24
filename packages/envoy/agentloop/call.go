@@ -118,17 +118,26 @@ type CallResult struct {
 	// Fault is why the call ended short of a reply, Detail what happened, Status the HTTP error
 	// status of the call's final attempt, and RetryAfter the wait the provider named before the
 	// call is made again, each as on a Run's Result. A call whose reply calls a tool has no fault.
-	Fault      Fault
-	Detail     string
-	Status     int
-	RetryAfter time.Duration
+	Fault           Fault
+	Detail          string
+	Status          int
+	RetryAfter      time.Duration
+	unansweredUsage Usage
+}
+
+// AttemptUsage reports priced usage even when no complete reply is safe to return.
+func (r CallResult) AttemptUsage() Usage {
+	if r.unansweredUsage != (Usage{}) {
+		return r.unansweredUsage
+	}
+	return r.Step.Usage
 }
 
 // Call makes one model call and runs no tool: the model is offered Tools, and every tool call it
 // makes comes back in the Step unrun (doc.go, "One call"). Every outcome of the call is a
 // CallResult: the reply, or a Fault saying why the call ended short of one. The error is for a
 // request Call cannot make at all, for the caller's context ending, and for an OnText that
-// returned an error or panicked; the CallResult is then zero.
+// returned an error or panicked. On error, only AttemptUsage may be set.
 func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err := req.validate(); err != nil {
 		return CallResult{}, err
@@ -178,6 +187,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		}
 	}
 	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))
+	c.transport.meter = new(attemptMeter)
 
 	callCtx, cancel := c.clock.WithTimeout(ctx, req.Time)
 	defer cancel()
@@ -187,12 +197,19 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	result := c.result()
 	end, err := c.ended(ctx, callCtx, stream, len(result.Steps) > 0, "call", req.Time)
 	if err != nil {
-		return CallResult{}, err
+		return CallResult{unansweredUsage: c.transport.attemptUsage(c.price, c.replied, Usage{})}, err
 	}
 	if end.fault != "" {
-		return CallResult{Fault: end.fault, Detail: end.detail, Status: end.status, RetryAfter: end.retryAfter}, nil
+		return CallResult{Fault: end.fault, Detail: end.detail, Status: end.status, RetryAfter: end.retryAfter,
+			unansweredUsage: c.transport.attemptUsage(c.price, c.replied, Usage{})}, nil
 	}
-	return c.callResult(result, stream, req), nil
+	out := c.callResult(result, stream, req)
+	if out.Fault == FaultProviderError {
+		out.unansweredUsage = c.transport.attemptUsage(c.price, c.replied, Usage{})
+	} else {
+		out.Step.Usage = c.transport.attemptUsage(c.price, c.replied, out.Step.Usage)
+	}
+	return out, nil
 }
 
 // callOptions adds options for one call without writing into the caller's shared options.

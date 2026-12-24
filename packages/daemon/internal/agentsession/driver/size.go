@@ -24,7 +24,7 @@ func (s *session) requestTokens() int {
 			continue
 		}
 		r, err := event.Decode[event.ModelReply](evs[i].Body)
-		if err != nil || !r.Usage.Metered {
+		if err != nil || !r.Usage.Metered || r.Usage.Estimated {
 			continue
 		}
 		n, from, metered = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1, i

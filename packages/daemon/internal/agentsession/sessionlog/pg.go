@@ -227,6 +227,9 @@ func (l *PG) CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int
 	return l.create(ctx, event.SessionActor(*s.Parent), s, &parentEpoch, task)
 }
 
+// maxActiveDescendants is one root's shared budget, including detached descendants and every depth.
+const maxActiveDescendants = 6
+
 func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, parentEpoch *int64, task string) (uuid.UUID, error) {
 	if !creator.CanAct() {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
@@ -300,6 +303,15 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			if !parentOpen || parentEpoch != nil && closePending {
 				return ErrEnded
 			}
+			if s.Root != uuid.Nil && s.Root != parentRoot {
+				return fmt.Errorf("a child must use its parent's root %s: %w", parentRoot, ErrForbidden)
+			}
+			root = parentRoot
+			// Serialize admission across all parents in the same tree. The separate read below
+			// sees admissions committed while waiting at Read Committed.
+			if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionDescendants, root.String())); err != nil {
+				return err
+			}
 			if parentEpoch != nil {
 				// Check after locking: the parent may have been busy while we waited for it.
 				var live bool
@@ -314,8 +326,17 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
 				(s.Workspace.Dir == parentDir || path.Clean(s.Workspace.Dir) == path.Clean(parentDir))
 			ancestors = append(ancestors, *s.Parent)
-			if s.Root == uuid.Nil {
-				root = parentRoot
+			var noSlot bool
+			// A retry of an admitted child consumes no new slot, even at capacity.
+			if err := tx.QueryRow(ctx, pg.Read(`select exists (
+				select 1 from sessions where root_id = $1 and parent_id is not null and state = 'open' offset $2
+			) and not exists (
+				select 1 from sessions where parent_id = $3 and create_key = $4
+			)`, root, maxActiveDescendants-1, *s.Parent, key)).Scan(&noSlot); err != nil {
+				return err
+			}
+			if noSlot {
+				return fmt.Errorf("the session tree has reached its active descendant limit (%d): %w", maxActiveDescendants, ErrForbidden)
 			}
 		}
 		if s.Workspace != nil && !inheritedWorkspace {

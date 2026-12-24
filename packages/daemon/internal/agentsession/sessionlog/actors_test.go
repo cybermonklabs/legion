@@ -83,6 +83,56 @@ func TestCannotCreateUnderEndedParent(t *testing.T) {
 	}
 }
 
+func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	owner := event.Person("owner@example.com")
+	root := createAs(t, l, owner, SessionSpec{})
+	other := createAs(t, l, owner, SessionSpec{})
+	left := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "left"})
+	right := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "right", Detached: true})
+
+	parents := []uuid.UUID{left, right}
+	epochs := []int64{acquire(t, l, left, "left-driver"), acquire(t, l, right, "right-driver")}
+	type result struct {
+		id  uuid.UUID
+		err error
+	}
+	const tries = 16
+	start, results := make(chan struct{}), make(chan result, tries)
+	for i := range tries {
+		go func() {
+			<-start
+			j := i % len(parents)
+			id, err := l.CreateTaskChild(ctx, SessionSpec{Parent: &parents[j], Key: fmt.Sprint(i), Detached: i%2 == 0}, epochs[j], "work")
+			results <- result{id, err}
+		}()
+	}
+	close(start)
+	var admitted []uuid.UUID
+	denied := 0
+	for range tries {
+		r := <-results
+		switch {
+		case r.err == nil:
+			admitted = append(admitted, r.id)
+		case strings.Contains(r.err.Error(), "active descendant limit"):
+			denied++
+		default:
+			t.Fatalf("unexpected child creation failure: %v", r.err)
+		}
+	}
+	if len(admitted) != 4 || denied != 12 {
+		t.Fatalf("admitted %d grandchildren, denied %d; want four slots left in the shared six-child budget", len(admitted), denied)
+	}
+	if id, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "left"}); err != nil || id != left {
+		t.Fatalf("replaying a creation with a full budget = %s, %v; want %s", id, err, left)
+	}
+	createAs(t, l, owner, SessionSpec{Parent: &other, Key: "different-root"})
+	mustEnd(t, l, admitted[0])
+	createAs(t, l, owner, SessionSpec{Parent: &root, Key: "freed-slot"})
+}
+
 func TestTaskChildAndFirstInputCommitTogetherUnderParentsLease(t *testing.T) {
 	l := migratedActorLog(t)
 	ctx := testwait.Context(t)

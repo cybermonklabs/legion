@@ -41,7 +41,7 @@ type modelResult struct {
 }
 
 // callModel starts the model call of a turn's step. Each attempt is written as a model_reply,
-// fenced, before the next route is tried; an attempt a cancel request stopped is not written.
+// fenced, before the next route is tried. A cancellation keeps spend but not a partial reply.
 func (s *session) callModel(e core.CallModel) error {
 	if !s.stillCalling(e) {
 		return nil
@@ -118,7 +118,10 @@ func (s *session) callModel(e core.CallModel) error {
 		var pending event.Event
 		out, err := client.Call(ctx, routes, size, request, func(a modelcall.Attempt) error {
 			if ctx.Err() != nil {
-				return nil
+				if !run.cancelled.Load() || a.Result.AttemptUsage() == (agentloop.Usage{}) {
+					return nil
+				}
+				a.Err, a.Code = ctx.Err(), event.CodeCancelled
 			}
 			a.Result.Step.Blocks = sessionCallIDs(a.Result.Step.Blocks, e.Turn, e.Step)
 			ev, err := modelcall.ReplyEvent(turn, step, requestSeq, a)
@@ -137,7 +140,7 @@ func (s *session) callModel(e core.CallModel) error {
 				return err
 			}
 			written = append(written, seq)
-			if !a.Answered() && len(written) < len(routes) && a.Code != event.CodeContextOverflow {
+			if !a.Answered() && len(written) < len(routes) && a.Code != event.CodeContextOverflow && a.Code != event.CodeCancelled {
 				live.AttemptFailed(sid, turn, step, fmt.Sprintf("%s failed (%s); the next model is tried", a.Route.Route, a.Code))
 			}
 			return nil
@@ -251,7 +254,7 @@ func (s *session) failReply(e core.CallModel, code event.TurnCode, cause error) 
 }
 
 func (s *session) client() modelcall.Client {
-	c := modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer,
+	c := modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer, RequirePrice: s.d.cfg.CostLimit > 0,
 		Session: modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent}}
 	// A pending cancellation runs ahead of queued work. After that stop is recorded, a
 	// compaction can still answer the session's request, outside the stopped turn's budget.
@@ -424,9 +427,7 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 	out, err := s.client().Call(ctx, s.routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
 	var spent event.Usage
 	for _, a := range out.Attempts {
-		u := a.Result.Step.Usage
-		spent = addUsage(spent, event.Usage{Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
-			Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered})
+		spent = addUsage(spent, modelcall.Usage(a.Result.AttemptUsage()))
 	}
 	if err != nil {
 		return "", spent, err

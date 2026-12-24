@@ -363,7 +363,8 @@ func addUsage(a, b event.Usage) event.Usage {
 	return event.Usage{
 		Input: a.Input + b.Input, Output: a.Output + b.Output, CacheWrite: a.CacheWrite + b.CacheWrite,
 		CacheRead: a.CacheRead + b.CacheRead, Reasoning: a.Reasoning + b.Reasoning, CostUSD: a.CostUSD + b.CostUSD,
-		Metered: a.Metered || b.Metered,
+		Metered:   a.Metered || b.Metered,
+		Estimated: a.Estimated || b.Estimated,
 	}
 }
 

@@ -1,0 +1,104 @@
+package agentloop
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+type spendTransport func(*http.Request) (*http.Response, error)
+
+func (f spendTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type spendReader func([]byte) (int, error)
+
+func (f spendReader) Read(p []byte) (int, error) { return f(p) }
+
+func TestCallStreamIdleCountsKeepAlives(t *testing.T) {
+	for _, keepAlive := range []bool{false, true} {
+		t.Run(map[bool]string{false: "silent", true: "SSE comment"}[keepAlive], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const idle = 5 * time.Minute
+				got := &memoryReply{}
+				base := spendTransport(func(r *http.Request) (*http.Response, error) {
+					res, err := got.RoundTrip(r)
+					first := true
+					res.Body = io.NopCloser(spendReader(func(p []byte) (int, error) {
+						if keepAlive && first {
+							first = false
+							time.Sleep(idle - time.Second)
+							return copy(p, ": keep-alive\n\n"), nil
+						}
+						<-r.Context().Done()
+						return 0, r.Context().Err()
+					}))
+					return res, err
+				})
+				m := memoryRequest(OpenAIChat, base)
+				start := time.Now()
+				result, err := Call(t.Context(), CallRequest{Model: m.Model, Input: m.Input, OutputTokens: 5, Time: 12 * time.Minute, base: base})
+				want := idle
+				if keepAlive {
+					want += idle - time.Second
+				}
+				if elapsed := time.Since(start); elapsed != want || err != nil || result.Fault != FaultTime || got.calls != 1 {
+					t.Fatalf("elapsed %s (want %s), calls %d, result %+v, error %v", elapsed, want, got.calls, result, err)
+				}
+			})
+		})
+	}
+}
+
+func TestAnthropicDoNotRetryOverridesStatus(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := &memoryReply{reply: reply{status: http.StatusServiceUnavailable, headers: map[string]string{
+			"Retry-After": "3", "x-should-retry": "false",
+		}, body: []byte(`{"type":"error","error":{"type":"overloaded_error","message":"do not retry"}}`)}}
+		m := memoryRequest(AnthropicMessages, base)
+		start := time.Now()
+		result, err := Call(t.Context(), CallRequest{Model: m.Model, Input: m.Input, OutputTokens: 5, Time: time.Minute, base: base})
+		if err != nil || base.calls != 1 || time.Since(start) != 0 || result.RetryAfter != 3*time.Second {
+			t.Fatalf("calls %d, elapsed %s, result %+v, error %v", base.calls, time.Since(start), result, err)
+		}
+	})
+}
+
+const billedStart = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"usage\":{\"input_tokens\":41,\"cache_read_input_tokens\":7,\"cache_creation_input_tokens\":3,\"output_tokens\":2}}}\n\n"
+const billedDelta = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n"
+
+func TestBrokenOrCancelledCallKeepsReportedSpend(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "broken", true: "cancelled"}[cancelled], func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reader := bytes.NewBufferString(billedStart + billedDelta)
+			base := spendTransport(func(r *http.Request) (*http.Response, error) {
+				res, err := new(memoryReply).RoundTrip(r)
+				res.Body = io.NopCloser(spendReader(func(p []byte) (int, error) {
+					n, err := reader.Read(p)
+					if cancelled && errors.Is(err, io.EOF) {
+						cancel()
+						return 0, context.Canceled
+					}
+					return n, err
+				}))
+				return res, err
+			})
+			m := memoryRequest(AnthropicMessages, base)
+			m.Model.Price = Price{Input: 1e6, Output: 2e6, CacheRead: 3e6, CacheWrite: 4e6}
+			out, err := Call(ctx, CallRequest{Model: m.Model, Input: m.Input, OutputTokens: 10, Time: time.Minute, base: base})
+			if cancelled != errors.Is(err, context.Canceled) || !cancelled && out.Fault != FaultProviderError {
+				t.Fatalf("result %+v, error %v, cancelled %v", out, err, cancelled)
+			}
+			u := out.AttemptUsage()
+			if u.Input != 41 || u.Output != 9 || u.CacheRead != 7 || u.CacheWrite != 3 || u.CostUSD != 92 || !u.Metered || u.Estimated || len(out.Step.Blocks) != 0 {
+				t.Fatalf("usage %+v, want 41/9/7/3 reported tokens, cost 92 and no reply", u)
+			}
+		})
+	}
+}
