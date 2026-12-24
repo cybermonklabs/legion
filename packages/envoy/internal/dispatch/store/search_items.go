@@ -301,21 +301,35 @@ func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 
 var ErrSearchItemsFillGone = errors.New("the search items fill has no progress row to read")
 
+// SearchItemsFillBatch is the most items one transaction of FillSearchItems reads and writes. A
+// pass starts at one item, and each kind at one item again, and climbs to it while its batches
+// run short of SearchItemsFillBatchTarget (NextTimedBatch).
+//
+// What a batch costs a person is nothing: it reads the live tables and takes no lock of theirs,
+// and the rows it writes are search_items' alone, which no person's write touches. What it costs
+// is the worker's latency, which SearchItemsFillBatchTarget bounds. 200 is the batch
+// EmbeddingProjectKeyBatch settled on for a pass of the same shape, small enough that the worker
+// waits for one batch rather than for a stretch of the pass, while each batch's fixed costs - its
+// commit, the `for update` of the cursor, one descent of the kind's primary key - are paid once
+// for 200 items. It is a bound and not a measured optimum for this table.
 const SearchItemsFillBatch = 200
 
+// SearchItemsFillBatchTarget is how long one batch of the fill may hold the search items lock
+// before the next batch reads fewer items (NextTimedBatch).
+//
+// Why a time and not a count. The worker and the fill take one lock (lockSearchItemsQuery), so a
+// worker batch that comes while a fill batch holds it waits for that batch's commit: the fill
+// batch's length is added to the way to the table of every write whose queue row that worker
+// batch takes. That way, from a person's commit to the item's row, is bounded at two seconds at
+// p95, and the worker's one-second tick takes up to half of it before any batch runs. How long a
+// batch holds the lock is set by the size of its items, not by their count - a document's text is
+// its whole markdown, read and normalized again - and a count that is short for issues and
+// comments is long for documents of hundreds of KB: on a seeded database whose documents run to
+// that size, a fill that read 200 items in every batch put the writes' p95 at 1.949 s while it
+// ran. 250 ms, an eighth of the two seconds, leaves the tick, the worker's own batch and the one
+// fill batch it can wait behind well inside them, and is still long beside the fixed costs each
+// batch pays, which a shorter target would pay for fewer items.
 const SearchItemsFillBatchTarget = 250 * time.Millisecond
-
-func nextSearchItemsFillBatch(size, most int, held time.Duration, newKind bool) int {
-	switch {
-	case newKind:
-		return 1
-	case held > SearchItemsFillBatchTarget:
-		return max(int(time.Duration(size)*SearchItemsFillBatchTarget/held), 1)
-	case held < SearchItemsFillBatchTarget/2:
-		return min(size*2, most)
-	}
-	return size
-}
 
 const searchItemsFillProgressEvery = 30 * time.Second
 
@@ -334,6 +348,22 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 	return done, nil
 }
 
+// FillSearchItems writes the row of every item stored before 20261201082432's triggers went
+// live, and answers how many rows it inserted or changed. The server runs it in the background
+// under a lease, so one process of a roll fills and the server serves while it runs; a search of
+// the present reads the table and refuses until the fill has recorded done (api's searchItemsReady).
+//
+// A pass already finished costs one row: the record 20261201082431 creates says so, and this
+// reads nothing else. Otherwise it loops, each iteration one short transaction
+// (fillSearchItemsBatch), so the worker waits for one batch at most. Each batch reads up to the
+// size the last one's time left (NextTimedBatch), from one item at the pass's start and
+// at each kind's, and at most SearchItemsFillBatch. A process that stops mid-pass leaves the
+// cursor at its last committed batch, and the next pass resumes from it, at one item again.
+//
+// What it logs, in the shape FillEmbeddingProjectKeys logs: one line that it began and the cursor
+// it begins from, one every searchItemsFillProgressEvery while it runs with the rows and batches
+// so far and the size of the next batch, and one that it finished with the rows, the batches and
+// how long it took; a pass with nothing to do says so in the one line it costs.
 func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 	var fromKind, fromID string
 	var done bool
@@ -345,6 +375,8 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 		slog.Info(searchItemsFillNothingLine)
 		return 0, nil
 	}
+	// One item, not most: the pass cannot tell what its first batch's items cost until it has
+	// read some, and a worker batch waits behind the whole of it (NextTimedBatch).
 	size := 1
 	started := time.Now()
 	slog.Info(searchItemsFillBeganLine, "from_kind", fromKind, "from_id", fromID, "batch", size)
@@ -361,7 +393,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 			slog.Info(searchItemsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
 			return written, nil
 		}
-		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, batch.held, batch.newKind)
+		size = NextTimedBatch(size, SearchItemsFillBatch, batch.held, SearchItemsFillBatchTarget, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
 			slog.Info(searchItemsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
@@ -386,6 +418,18 @@ type searchItemsFillBatchResult struct {
 	held time.Duration
 }
 
+// fillSearchItemsBatch runs one batch of the fill in a transaction of its own and commits it,
+// answering the rows it inserted or changed, whether the pass is finished, whether it moved the
+// cursor to the next kind, and how long it held the shared lock on the store's clock (clk), from
+// the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
+// it. The last two size the next batch (NextTimedBatch).
+//
+// It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
+// then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
+// source: the very read the worker makes, by keyset rather than by id. It writes them and moves
+// the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
+// end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
+// records the pass done and when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -554,7 +598,7 @@ func nextBM25CountsFillBatch(size int, batch searchItemsFillBatchResult) int {
 	if batch.newKind || batch.written == 0 {
 		return 1
 	}
-	return nextSearchItemsFillBatch(min(size, int(batch.written)), SearchItemsFillBatch, batch.held, false)
+	return NextTimedBatch(min(size, int(batch.written)), SearchItemsFillBatch, batch.held, SearchItemsFillBatchTarget, false)
 }
 
 const bm25CountsFillScanQuery = `

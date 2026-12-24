@@ -9,6 +9,14 @@ const (
 	RevisionsSubjectPrefix = "envoy.ci.revisions."
 	RevisionsSubjects      = RevisionsSubjectPrefix + ">"
 	DispatchDurable        = "dispatch-ci-revisions"
+	CopiesStream           = "ENVOY_CI_COPIES"
+	CopiesSubjectPrefix    = "envoy.ci.copies."
+	CopiesSubjects         = CopiesSubjectPrefix + ">"
+	CopiesDurable          = "dispatch-ci"
+	ReceiptsStream         = "ENVOY_CI_RECEIPTS"
+	ReceiptsSubjectPrefix  = "envoy.ci.receipts."
+	ReceiptsSubjects       = ReceiptsSubjectPrefix + ">"
+	ReceiptsDurable        = "dispatch-ci-receipts"
 )
 
 const askKeyPrefix = "ci.ask."
