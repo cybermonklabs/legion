@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/body-checks", Auth: authAny, Versions: onlyV2,
+		Sight: sightDeployment,
 		Description: "Check {body} before recording a delayed comment or message. Writes nothing and reads no row. " +
 			"Answers 200 {} when itemblocks.Check accepts the body, including an empty body; otherwise answers " +
 			"the same 400 CAP_EXCEEDED or DECISION_BLOCK_IN_BODY, with the same wording and field name body, " +
