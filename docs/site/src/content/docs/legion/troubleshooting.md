@@ -1918,6 +1918,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   call; the task waits for the process the refresh lane's relaunch starts`** (INFO) names, once per
   held task, a delivery the stale-plugin gate holds until the refresh lane relaunches the process
   onto this daemon's contract.
+- **`supervise: a plugin floor holds the pending task back from this session's older plugin; it goes
+  with the relaunch that brings a plugin at the floor`** (INFO) names, once per held task, a
+  delivery whose plugin floor (`required`) is above the contract the session registered
+  (`pluginContract`), held until a relaunch brings this daemon's plugin. Where no relaunch can bring
+  one, the WARN line `supervise: the pending task needs a newer plugin than this session
+  registered, and no relaunch of this daemon can bring one` says why instead.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
   not answer a reviewer's pull request read, or answered it at another head than the record's, or
