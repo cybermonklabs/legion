@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
@@ -42,13 +41,19 @@ type taskStarts map[string]int
 // block of another type under it) ends the run. So the identities follow from the starts of the
 // version below selected (versionTaskStarts).
 func AddVersionTaskIdentities(ctx context.Context, q TaskStartsStore, artifactID, refKey string, selected int, blocks []model.ArtifactBlock) error {
-	if !slices.ContainsFunc(blocks, func(block model.ArtifactBlock) bool { return block.Type == planTaskBlockType }) {
+	tasks := map[string]bool{}
+	for _, block := range blocks {
+		if block.Type == planTaskBlockType {
+			tasks[block.ID] = true
+		}
+	}
+	if len(tasks) == 0 {
 		return nil
 	}
 	var below taskStarts
 	if selected > 1 {
 		var err error
-		if below, err = versionTaskStarts(ctx, q, artifactID, selected-1); err != nil {
+		if below, err = versionTaskStarts(ctx, q, artifactID, selected-1, tasks); err != nil {
 			return fmt.Errorf("read task identities for document %s at version %d: %w", artifactID, selected, err)
 		}
 	}
@@ -75,22 +80,28 @@ const firstHistoryPage = 8
 // about 60 ms on one processor, so its 287 earlier versions take about 17 s one after another.
 var taskStartsParsers = max(1, runtime.GOMAXPROCS(0)/2)
 
-// versionTaskStarts answers the starts of the version numbered number: nil where the document has
-// no such version, and none where it holds no text. At the present it answers what an earlier read
-// stored for that version (artifact_version_task_starts); otherwise it walks down from number,
-// newest first, while a run of number's plan tasks goes on, and stops at the newest version below
-// whose starts are stored, whose starts carry on every run that reaches it. It then stores number's
-// starts, so a read of a later version walks down only to number (INFRA-9925). The walk parses a
-// version only when a run reaches the page that holds it, and answers a version's parse error only
-// when a run reaches that version, so history below where every run ends is never needed. Two reads
-// at once may walk the same versions; they store the same starts.
+// versionTaskStarts answers the starts that the version numbered number gives tasks, those of its
+// plan tasks that tasks names: nil where the document has no such version, and none where it holds
+// no text. At the present it answers them from what an earlier read stored for that version
+// (artifact_version_task_starts); otherwise it walks down from number, newest first, while a run of
+// one of those tasks goes on, and stops at the newest version below whose starts are stored, whose
+// starts carry on every run that reaches it. The walk follows the runs of tasks alone, as the walk
+// before stored starts did, so a run of a task the read does not ask for, and the history it alone
+// reaches, never stops the read. It parses a version only when a run reaches the page that holds it,
+// and answers a version's parse error only when a run reaches that version.
+//
+// Where every plan task of number is one of tasks, which is so unless the version read dropped a
+// task, the walk has followed all of number's runs, and it stores number's starts, so a read of a
+// later version walks down only to number (INFRA-9925). Otherwise it stores nothing: starts that
+// leave out a task of the version would read, to a later walk, as that task's absence. Two reads at
+// once may walk the same versions; they store the same starts.
 //
 // At a cut the walk reads and stores no starts. A cut shows the versions created by then, and a
 // version's number need not follow its creation time (docs' version write numbers it under the
 // owner's lock, after its transaction began), so a cut can hide a version below one it shows; starts
 // stored at the present read through that hidden version, while the walk at the cut ends the run
 // there, as a missing version does.
-func versionTaskStarts(ctx context.Context, q TaskStartsStore, artifactID string, number int) (taskStarts, error) {
+func versionTaskStarts(ctx context.Context, q TaskStartsStore, artifactID string, number int, tasks map[string]bool) (taskStarts, error) {
 	_, atCut := asof.CutFrom(ctx)
 	floor, floorStarts := 0, taskStarts(nil)
 	if !atCut {
@@ -104,6 +115,7 @@ func versionTaskStarts(ctx context.Context, q TaskStartsStore, artifactID string
 	}
 	var starts taskStarts
 	var id string
+	complete := true
 	reached, ended := number+1, false
 	for highest, page := number, firstHistoryPage; !ended && highest > floor; page *= 2 {
 		lowest := max(highest-page+1, floor+1)
@@ -124,7 +136,11 @@ func versionTaskStarts(ctx context.Context, q TaskStartsStore, artifactID string
 			if starts == nil {
 				id, starts = version.id, make(taskStarts, len(parsed[i].ids))
 				for _, task := range parsed[i].ids {
-					starts[task] = number
+					if tasks[task] {
+						starts[task] = number
+					} else {
+						complete = false
+					}
 				}
 				if len(starts) == 0 {
 					ended = true
@@ -159,7 +175,7 @@ func versionTaskStarts(ctx context.Context, q TaskStartsStore, artifactID string
 			}
 		}
 	}
-	if atCut {
+	if atCut || !complete {
 		return starts, nil
 	}
 	row, err := json.Marshal(starts)

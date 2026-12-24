@@ -6,8 +6,9 @@ body: |-
   register_plan the issue and the time the read took. Before, the answer gave no cause and the daemon
   logged nothing, so a read that ran out of time could not be told from a refused connection. The
   plan read's version request now waits a minute, where every other Dispatch request waits 10
-  seconds: the first read of a long plan after Dispatch stores task starts parses its whole history
-  once (8.3 s for 288 versions of 720 KB on 16 processors).
+  seconds: the first read of a long plan after Dispatch stores task starts walks its oldest task's
+  whole run and stores nothing until the walk ends (3.1 s for 288 versions of 720 KB with 8 parsers on
+  16 processors, so 10 seconds covers only about 800 such versions).
 time: 2026-12-24T13:32:06Z
 custom:
   Issue: INFRA-9925

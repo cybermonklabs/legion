@@ -7,9 +7,10 @@
 -- stood since its first version parsed all of its versions on each read (INFRA-9925: 287 parses
 -- and 19.6 s at version 288 of a production plan). A row here holds, for one version, each plan
 -- task's id and the first version of its run up to that version. A read stores the row of the
--- version below the one it reads, and a later read walks down only to the newest version whose row
--- is stored, where that row carries on every run that reaches it. A read at an as-of cut neither
--- reads nor stores a row: a cut can hide a version below one it shows, which ends a run there.
+-- version below the one it reads when it followed every task of that version, and a later read
+-- walks down only to the newest version whose row is stored, where that row carries on every run
+-- that reaches it. A read at an as-of cut neither reads nor stores a row: a cut can hide a version
+-- below one it shows, which ends a run there.
 --
 -- A version's text never changes once it is written (a later write that turns it into a delta of
 -- the version after it keeps its text), and neither does the text of any version below it, so a

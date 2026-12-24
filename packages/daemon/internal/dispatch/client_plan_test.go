@@ -341,11 +341,11 @@ func TestThePlanReadAsksForTaskIdentities(t *testing.T) {
 }
 
 // The plan read's version request waits planReadTimeout, where every other request waits
-// requestTimeout (INFRA-9925). Dispatch stores the task starts of each version it parses for this
-// read, so the first read of a long plan after it starts storing them parses the whole history once:
-// 8.3 s for 288 versions of 720 KB on 16 processors, against the 10 s of requestTimeout. The read of
-// the plan's artifact and the gate's version read keep requestTimeout, and the shared client's
-// timeout stays as it was.
+// requestTimeout (INFRA-9925). Dispatch stores the task starts of the version below each one this
+// read asks for, but the first read of a long plan after it starts storing them walks the whole run
+// and stores nothing until the walk ends: 3.1 s for 288 versions of 720 KB with 8 parsers on 16
+// processors, so requestTimeout covers only about 800 such versions. The read of the plan's artifact
+// and the gate's version read keep requestTimeout, and the shared client's timeout stays as it was.
 func TestThePlanReadWaitsLongerThanAnyOtherRead(t *testing.T) {
 	const markdown = ":::plan_task{#a steps=\"implementer\"}\nDo the change.\n:::\n"
 	deadlines := map[string]time.Duration{}

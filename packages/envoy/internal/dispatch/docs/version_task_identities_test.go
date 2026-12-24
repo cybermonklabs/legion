@@ -130,11 +130,13 @@ func TestATaskIdentityReadWalksOnlyTheVersionsNoReadStored(t *testing.T) {
 	identify(43, map[string]string{"steady": "@2", "fresh": "@38", "late": "@43"}, 3)
 }
 
-// The walk stops where every run ends, as the walk before stored starts did, and needs nothing of
-// the history below. A task that began at version 38 reads one page of 8 versions at version 40,
-// not all 39. And where version 1 declares a schema version this build cannot read, a read of
-// version 3, whose task begins at 3 after a version 2 with no task, answers the task's identity: the
-// page it reads holds version 1, but no run reaches it.
+// The walk stops where every run of the tasks the read asks for ends, as the walk before stored
+// starts did, and needs nothing of the history below. A task that began at version 38 reads one
+// page of 8 versions at version 40, not all 39. And where version 1 declares a schema version this
+// build cannot read, and version 2 holds only old, which version 1 holds too, a read of version 3,
+// which holds only fresh, answers fresh's identity: the page it reads holds version 1, but no run of
+// fresh reaches it, and old's run, which does, is no run the read follows. Since the read did not
+// follow old, it stores no starts for version 2.
 func TestATaskIdentityReadStopsWhereEveryRunEnds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -169,7 +171,8 @@ func TestATaskIdentityReadStopsWhereEveryRunEnds(t *testing.T) {
 		t.Errorf("identifying the recent task read %d stored versions, want the first page of 8", moved)
 	}
 
-	unreadable := createDocument(t, database, "# Plan\n")
+	const old = ":::plan_task{#old steps=\"tester\"}\nKeep the old part.\n:::\n"
+	unreadable := createDocument(t, database, old)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_version_forms (version_id, schema_version)
 		select id, $2 from artifact_versions where artifact_id = $1 and number = 1
@@ -177,7 +180,7 @@ func TestATaskIdentityReadStopsWhereEveryRunEnds(t *testing.T) {
 		unreadable, pmdoc.SchemaVersion()+1); err != nil {
 		t.Fatalf("make version 1 declare a schema version this build cannot read: %v", err)
 	}
-	seed(unreadable, 2, 2, "# Plan\n\nNo task yet.\n")
+	seed(unreadable, 2, 2, old)
 	seed(unreadable, 3, 3, fresh)
 	if err := AddVersionTaskIdentities(ctx, traced, unreadable, "DOC-2/plan", 3, blocks); err != nil {
 		t.Fatalf("identify version 3 above an unreadable version 1: %v", err)
@@ -185,9 +188,23 @@ func TestATaskIdentityReadStopsWhereEveryRunEnds(t *testing.T) {
 	if want := refs.BlockAddress("DOC-2/plan", "fresh") + "@3"; blocks[0].BlockID != want {
 		t.Errorf("the task above an unreadable version 1 has block ID %q, want %q", blocks[0].BlockID, want)
 	}
-	// The control: a read of version 2, whose walk takes version 1 itself, answers its error.
-	if err := AddVersionTaskIdentities(ctx, traced, unreadable, "DOC-2/plan", 2, blocks); err == nil {
-		t.Error("a read that takes the unreadable version 1 answered no error, so version 1 is readable and the case above shows nothing")
+	var stored int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from artifact_version_task_starts s join artifact_versions v on v.id = s.version_id
+		where v.artifact_id = $1`, unreadable).Scan(&stored); err != nil {
+		t.Fatalf("count the stored starts: %v", err)
+	}
+	if stored != 0 {
+		t.Errorf("a read that did not follow old stored the starts of %d versions, want none", stored)
+	}
+	// The control: a read of version 2, which asks for old, follows old's run to version 1 and
+	// answers its error.
+	_, oldBlocks, err := VersionBlocks(versions.Stored{Text: old})
+	if err != nil {
+		t.Fatalf("list old's blocks: %v", err)
+	}
+	if err := AddVersionTaskIdentities(ctx, traced, unreadable, "DOC-2/plan", 2, oldBlocks); err == nil {
+		t.Error("a read whose run reaches the unreadable version 1 answered no error, so version 1 is readable and the case above shows nothing")
 	}
 }
 
