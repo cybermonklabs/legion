@@ -154,32 +154,26 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		unknown = run("runme", "completed", "success", "")
 	)
 	for _, tc := range []struct {
-		name   string
-		state  cistore.State
-		held   bool
-		err    error
-		status int
+		name  string
+		state cistore.State
+		held  bool
+		err   error
 	}{
-		{"no record", cistore.State{}, false, nil, http.StatusServiceUnavailable},
-		{"read failure", cistore.State{}, false, errors.New("listener read interrupted"), http.StatusServiceUnavailable},
-		{"overflow", cistore.State{}, false, &cistore.OverflowError{}, http.StatusServiceUnavailable},
-		{"not settled", record(nil, false), true, nil, http.StatusServiceUnavailable},
-		{"another raw key not settled", cistore.State{HeadRecords: []cistore.State{record(nil, true), record(nil, false)}}, true, nil, http.StatusServiceUnavailable},
-		{"pending", record(&waiting, false), true, nil, http.StatusServiceUnavailable},
-		{"failed", record(&failed, true), true, nil, http.StatusConflict},
-		{"neutral", record(&neutral, true), true, nil, http.StatusConflict},
-		{"wrong app", record(&foreign, true), true, nil, http.StatusServiceUnavailable},
-		{"unknown app", record(&unknown, true), true, nil, http.StatusServiceUnavailable},
+		{"no record", cistore.State{}, false, nil},
+		{"read failure", cistore.State{}, false, errors.New("listener read interrupted")},
+		{"overflow", cistore.State{}, false, &cistore.OverflowError{}},
+		{"not settled", record(nil, false), true, nil},
+		{"another raw key not settled", cistore.State{HeadRecords: []cistore.State{record(nil, true), record(nil, false)}}, true, nil},
+		{"pending", record(&waiting, false), true, nil},
+		{"failed", record(&failed, true), true, nil},
+		{"neutral", record(&neutral, true), true, nil},
+		{"wrong app", record(&foreign, true), true, nil},
+		{"unknown app", record(&unknown, true), true, nil},
 	} {
 		f.set(tc.state, tc.held, tc.err)
 		response := post()
-		if response.Code != tc.status {
-			t.Errorf("%s: returned %d, want %d", tc.name, response.Code, tc.status)
-		} else if tc.status == http.StatusServiceUnavailable {
-			code, detail := refusalOf(t, response)
-			if code != "CHECK_CI_UNDECIDED" || !strings.Contains(detail, "record the result again") {
-				t.Errorf("%s: got %q %q; want an undecided refusal with retry advice", tc.name, code, detail)
-			}
+		if code, detail := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" || detail == "" {
+			t.Errorf("%s: %d %s; want 409 CHECK_PROVED_BY_CI with a reason", tc.name, response.Code, response.Body.String())
 		}
 	}
 	f.set(record(nil, true), true, nil)
@@ -187,7 +181,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response := post(); response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "another Dispatch build still serves") {
+	if response := post(); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "another Dispatch build") {
 		t.Errorf("fallback with an older build serving: %d %s", response.Code, response.Body.String())
 	}
 	if err := older.Deregister(t.Context()); err != nil {
@@ -374,8 +368,6 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 	for _, row := range []struct{ source, conclusion, live, evicted string }{
 		{"readers", "failure", model.PassStandsNo, model.PassStandsNo},
 		{"settler", "failure", model.PassStandsNo, model.PassStandsNo},
-		{"write", "failure", "", model.PassStandsNo},
-		{"keyed_write", "failure", "", model.PassStandsNo},
 		{"dry_run", "failure", "", model.PassStandsYes},
 		{"settler", "success", model.PassStandsYes, model.PassStandsYes},
 		{"rerun", "success", model.PassStandsYes, model.PassStandsNo},
@@ -446,23 +438,6 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 					got = settlerAt()
 				case "settler", "rerun":
 					got = settlerAt()
-				case "write":
-					if response := post(); response.Code != http.StatusConflict {
-						t.Fatalf("write over a live Actions failure: %d %s", response.Code, response.Body.String())
-					}
-				case "keyed_write":
-					const key = "ci-supersession-refusal"
-					request := newDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results",
-						resultBody("fixture", "pass", headCommit, nil), "alice")
-					request.Header.Set(contracts.IdempotencyKeyHeader, key)
-					response := httptest.NewRecorder()
-					handler.ServeHTTP(response, request)
-					if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
-						t.Fatalf("keyed write over a live Actions failure: %d %s", response.Code, response.Body.String())
-					}
-					if committedAt(t, database, key) {
-						t.Fatal("recording CI evidence marked the refused agent write committed")
-					}
 				case "dry_run":
 					response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results/dry-run",
 						resultBody("fixture", "pass", headCommit, nil), "alice")
@@ -519,63 +494,54 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 
 func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 	t.Parallel()
-	for _, writer := range []string{"settler", "recorder"} {
-		t.Run(writer, func(t *testing.T) {
-			t.Parallel()
-			const repo = "acme/widgets"
-			const attrs = `negative_control="Make the fixture fail." ci_check="runme"`
-			f := &listenerBridgeFixture{}
-			absent := settledBridgeFixture("")
-			f.set(absent, true, nil)
-			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
-			issue := issueInRepository(t, handler, "CIWORDS", repo, "Keep CI authority through a branch-only edit")
-			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
-				Repo: repo, Number: 70, HeadRef: partRef, HeadSHA: headCommit, BaseRef: "main",
-				IssueKey: &issue.Key, AttributionSource: "title", AttributionComplete: true, State: "open",
-				URL: "https://github.com/acme/widgets/pull/70",
-			}); err != nil {
-				t.Fatal(err)
-			}
-			owner := "/api/v1/issues/" + issue.Key
-			uploadDocument(t, handler, owner, "verification.md", ciCheckBlock("fixture", attrs))
-			post := func() *httptest.ResponseRecorder {
-				return recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil))
-			}
-			response := post()
-			if response.Code != http.StatusCreated {
-				t.Fatalf("record before the branch edit: %d %s", response.Code, response.Body.String())
-			}
-			result := decodeBody[recordedResult](t, response).Result
-			uploadDocument(t, handler, owner, "verification.md", ciCheckBlock("fixture", attrs+wordsMovedBranch))
-			check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
-			if check.Version == result.CheckVersion || check.SHA256 == result.CheckSHA256 || check.PassStands.Answer != model.PassStandsYes {
-				t.Errorf("the fallback did not stand across the branch-only edit: %+v", check)
-			}
-			f.set(settledBridgeFixture("failure"), true, nil)
-			if writer == "settler" {
-				settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: f, stagedCI: true}
-				if _, err := settler.compute(t.Context(), issue.Key); err != nil {
-					t.Fatal(err)
-				}
-			} else if response := post(); response.Code != http.StatusConflict {
-				t.Fatalf("record against a counted run: %d %s", response.Code, response.Body.String())
-			}
-			var outcome int16
-			var run int64
-			if err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid`,
-				result.ID).Scan(&outcome, &run); err != nil || outcome != int16(ciSupersededFailure) || run != 23 {
-				t.Errorf("%s did not preserve the newer CI result across the branch edit: outcome=%d run=%d err=%v", writer, outcome, run, err)
-			}
-			f.set(absent, true, nil)
-			if response := post(); response.Code != http.StatusConflict {
-				t.Errorf("a sparse listener record must not hide the older wording-equivalent marker: %d %s", response.Code, response.Body.String())
-			}
-			uploadDocument(t, handler, owner, "verification.md",
-				strings.Replace(ciCheckBlock("fixture", attrs+wordsMovedBranch), "builds", "starts", 1))
-			if response := post(); response.Code != http.StatusCreated {
-				t.Errorf("CI authority pinned to the previous wording must not refuse a result for new words: %d %s", response.Code, response.Body.String())
-			}
-		})
+	const repo = "acme/widgets"
+	const attrs = `negative_control="Make the fixture fail." ci_check="runme"`
+	f := &listenerBridgeFixture{}
+	absent := settledBridgeFixture("")
+	f.set(absent, true, nil)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
+	issue := issueInRepository(t, handler, "CIWORDS", repo, "Keep CI authority through a branch-only edit")
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: repo, Number: 70, HeadRef: partRef, HeadSHA: headCommit, BaseRef: "main",
+		IssueKey: &issue.Key, AttributionSource: "title", AttributionComplete: true, State: "open",
+		URL: "https://github.com/acme/widgets/pull/70",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", ciCheckBlock("fixture", attrs))
+	post := func() *httptest.ResponseRecorder {
+		return recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil))
+	}
+	response := post()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record before the branch edit: %d %s", response.Code, response.Body.String())
+	}
+	result := decodeBody[recordedResult](t, response).Result
+	uploadDocument(t, handler, owner, "verification.md", ciCheckBlock("fixture", attrs+wordsMovedBranch))
+	check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
+	if check.Version == result.CheckVersion || check.SHA256 == result.CheckSHA256 || check.PassStands.Answer != model.PassStandsYes {
+		t.Errorf("the fallback did not stand across the branch-only edit: %+v", check)
+	}
+	f.set(settledBridgeFixture("failure"), true, nil)
+	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, legacyCI: f, stagedCI: true}
+	if _, err := settler.compute(t.Context(), issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	var outcome int16
+	var run int64
+	if err := database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid`,
+		result.ID).Scan(&outcome, &run); err != nil || outcome != int16(ciSupersededFailure) || run != 23 {
+		t.Errorf("the settler did not preserve the newer CI result across the branch edit: outcome=%d run=%d err=%v", outcome, run, err)
+	}
+	f.set(absent, true, nil)
+	if response := post(); response.Code != http.StatusConflict {
+		t.Errorf("a sparse listener record must not hide the older wording-equivalent marker: %d %s", response.Code, response.Body.String())
+	}
+	uploadDocument(t, handler, owner, "verification.md",
+		strings.Replace(ciCheckBlock("fixture", attrs+wordsMovedBranch), "builds", "starts", 1))
+	if response := post(); response.Code != http.StatusCreated {
+		t.Errorf("CI authority pinned to the previous wording must not refuse a result for new words: %d %s", response.Code, response.Body.String())
 	}
 }
 
@@ -667,7 +633,7 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	}
 	state := stateFor(run)
 	f.set(state, true, nil)
-	if response := post(); response.Code != http.StatusServiceUnavailable {
+	if response := post(); response.Code != http.StatusConflict {
 		t.Fatalf("record before listener settlement: %d %s", response.Code, response.Body.String())
 	}
 	state.SettledHash = state.Hash()

@@ -64,8 +64,8 @@ func TestTheCIRollbackArchivesTheEvidenceAndOwesCheckStates(t *testing.T) {
 	}
 	listener.set(settledBridgeFixture(""), true, nil)
 	response := recordResult(t, handler, issue.Key, resultBody("fallback", "pass", headCommit, nil))
-	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "CHECK_CI_UNDECIDED" {
-		t.Fatalf("write during rollback quarantine: %d %s, want 503 CHECK_CI_UNDECIDED", response.Code, response.Body.String())
+	if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+		t.Fatalf("write during rollback quarantine: %d %s, want 409 CHECK_PROVED_BY_CI", response.Code, response.Body.String())
 	}
 	var anyFallback bool
 	if err := pool.QueryRow(t.Context(), `select exists(select 1 from check_results where issue_key = $1 and ci_absent)`, issue.Key).Scan(&anyFallback); err != nil || anyFallback {

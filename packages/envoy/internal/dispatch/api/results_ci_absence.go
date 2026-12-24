@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, checkRepo *string, sha string, rememberCI bool) (checkResolution, error) {
+func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, checkRepo *string, sha string) (checkResolution, error) {
 	resolution := check.checkResolution
 	ci, err := isCIResultCheck(ctx, s.deps.Store.Pool, check)
 	if err != nil {
@@ -28,11 +28,9 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 		resolution.commitRepo, err = s.refuseUnknownCommit(ctx, s.deps.Store.Pool, check.IssueKey, checkRepo, sha)
 		return resolution, err
 	}
-	undecided := func(detail string) error {
-		return ciResultUndecided(check.BlockID, check.Attributes.CICheck, detail)
+	refused := func(detail string) error {
+		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
 	}
-	ctx, cancel := s.ciReadBound(ctx)
-	defer cancel()
 	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, check.IssueKey, delivery.HeadAnswers{})
 	if err != nil {
 		return resolution, err
@@ -49,14 +47,14 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 			continue
 		}
 		if tested != nil && tested.repo != subject.repo {
-			return resolution, undecided(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.repo, subject.repo))
+			return resolution, refused(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.repo, subject.repo))
 		}
 		tested = subject
 	}
 	if tested == nil {
-		return resolution, undecided(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
+		return resolution, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
 	}
-	if err := s.requireCIAbsence(ctx, check, *tested, rememberCI); err != nil {
+	if err := s.requireCIAbsence(ctx, check, *tested); err != nil {
 		return resolution, err
 	}
 	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
@@ -68,7 +66,7 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	}
 	for _, process := range live {
 		if process.Commit != s.deps.BuildCommit {
-			return resolution, undecided("another Dispatch build still serves; wait for the rollout")
+			return resolution, refused("another Dispatch build that may not read this kind of result still serves")
 		}
 	}
 	resolution.commitRepo = &tested.repo
@@ -76,9 +74,9 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	return resolution, nil
 }
 
-func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject, rememberCI bool) error {
+func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject) error {
 	name, sha := check.Attributes.CICheck, tested.head
-	undecided := func(detail string) error { return ciResultUndecided(check.BlockID, name, detail) }
+	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	event, err := s.deps.eventCIServing(ctx)
 	if err != nil {
 		return err
@@ -86,7 +84,7 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 	if event {
 		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, sha)
 		if err != nil {
-			return undecided(ciRecordUnreadDetail(tested.repo, sha, err))
+			return refused(ciRecordUnreadDetail(tested.repo, sha, err))
 		}
 		maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
 		if err != nil {
@@ -96,39 +94,21 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 		answers, runs := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
 		selected := answers[name]
 		ignored := isLegionSuiteJob(tested.repo, name)
-		if !ignored {
-			marker := eventBridgeMarker(selected)
-			if marker.id != 0 {
-				if rememberCI {
-					words := resultCheckWords(check)
-					if err := markCISupersession(ctx, s.deps.Store.Pool, &words, tested.repo, sha, marker); err != nil {
-						return err
-					}
-				}
-				return ciResultRefusal(check.BlockID, name, fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
-			}
+		if !ignored && eventBridgeMarker(selected).id != 0 {
+			return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
 		}
 		if !eventAbsenceVerified(recorded) || !ignored && !eventJobAbsent(name, selected, runs) {
-			return undecided(eventAbsenceDetail(selected))
+			return refused(eventAbsenceDetail(selected))
 		}
 		return nil
 	}
 	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
 	decision := bucket.job(name, isLegionSuiteJob(tested.repo, name))
-	if run := decision.run; rememberCI && run != nil {
-		marker := supersessionOf(run)
-		if decision.problem == "" || marker.outcome == ciSupersededFailure {
-			words := resultCheckWords(check)
-			if err := markCISupersession(ctx, s.deps.Store.Pool, &words, tested.repo, sha, marker); err != nil {
-				return err
-			}
-		}
-	}
 	if decision.problem != "" {
-		return undecided(decision.problem)
+		return refused(decision.problem)
 	}
 	if decision.run != nil {
-		return ciResultRefusal(check.BlockID, name, fmt.Sprintf("the listener records an Actions run at %s in %s", sha, tested.repo))
+		return refused(fmt.Sprintf("the listener records an Actions run at %s in %s", sha, tested.repo))
 	}
 	return nil
 }
@@ -411,9 +391,7 @@ func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIR
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	bucket, held := cache[key]
 	if !held {
-		readContext, cancel := s.ciReadBound(ctx)
-		bucket = readHeadCIRecords(readContext, s.deps.CIRecords, subject)
-		cancel()
+		bucket = readHeadCIRecords(ctx, s.deps.CIRecords, subject)
 		if subject.merged && bucket.expired {
 			retained, held, err := delivery.MergedHeadCI(ctx, s.deps.Store.Pool, head.Repo, head.HeadSHA)
 			if err != nil {

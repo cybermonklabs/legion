@@ -3177,8 +3177,8 @@ func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
 
 	for _, role := range []string{"tester", "implementer"} {
 		refused := recordResult(t, handler, issue.Key, resultBody("c1", "pass", nearHeadCommit, map[string]any{"role": role}))
-		if code, _ := refusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "CHECK_CI_UNDECIDED" {
-			t.Fatalf("the %s's result against c1: status=%d body=%s, want 503 CHECK_CI_UNDECIDED", role, refused.Code, refused.Body.String())
+		if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+			t.Fatalf("the %s's result against c1: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", role, refused.Code, refused.Body.String())
 		}
 	}
 	if results := checkOf(t, readResults(t, handler, issue.Key), "c1").Results; len(results) != 0 {
@@ -3224,8 +3224,8 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	}
 
 	refused := recordResult(t, handler, issue.Key, resultBody("c2", "pass", headCommit, nil))
-	if code, _ := refusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "CHECK_CI_UNDECIDED" {
-		t.Fatalf("a result against c2: status=%d body=%s, want 503 CHECK_CI_UNDECIDED", refused.Code, refused.Body.String())
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+		t.Fatalf("a result against c2: status=%d body=%s, want 409 CHECK_PROVED_BY_CI", refused.Code, refused.Body.String())
 	}
 
 	if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {

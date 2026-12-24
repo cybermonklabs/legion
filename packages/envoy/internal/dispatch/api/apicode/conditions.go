@@ -596,7 +596,6 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	ResultCIUndecided      = Condition{"whether the named CI job runs could not be decided"}
 	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}

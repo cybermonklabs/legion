@@ -1,6 +1,5 @@
 -- Run before starting a Dispatch build that does not know about ci_absent.
 BEGIN;
-SET LOCAL lock_timeout = '5s';
 
 -- Keep this guard installed until all older Dispatch builds have stopped serving again.
 ALTER TABLE check_results DROP CONSTRAINT IF EXISTS check_results_ci_absence_rollback;

@@ -116,7 +116,7 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
-	request, ok := s.readResultRequest(w, r, input, true)
+	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
 	}
@@ -190,7 +190,7 @@ func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkResultInput) {
-	request, ok := s.readResultRequest(w, r, input, false)
+	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
 	}
@@ -234,7 +234,7 @@ func refuseMissingNegativeControl(blockID, when string, input checkResultInput) 
 	return nil
 }
 
-func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput, rememberCI bool) (resultRequest, bool) {
+func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkResultInput) (resultRequest, bool) {
 	refused := func(err error) (resultRequest, bool) {
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
@@ -278,7 +278,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
 		repo: checkRepo, waitedForIndex: waitedForIndex,
 	}
-	request.check.checkResolution, err = s.resolveResultRequestCommit(r.Context(), &request, check.checkResolution, rememberCI)
+	request.check.checkResolution, err = s.resolveResultRequestCommit(r.Context(), &request, check.checkResolution)
 	if err != nil {
 		return refused(err)
 	}
@@ -290,10 +290,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	return request, true
 }
 
-func (s *server) resolveResultRequestCommit(ctx context.Context, request *resultRequest, resolution checkResolution, rememberCI bool) (checkResolution, error) {
+func (s *server) resolveResultRequestCommit(ctx context.Context, request *resultRequest, resolution checkResolution) (checkResolution, error) {
 	check := request.check
 	check.checkResolution = resolution
-	resolved, err := s.resolveResultCommit(ctx, check, request.repo, request.input.Commit, rememberCI)
+	resolved, err := s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
 	if err != nil {
 		if accessErr := refuseHiddenResultCheck(ctx, s.deps.Store.Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
 			return checkResolution{}, accessErr
@@ -376,7 +376,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 				if err != nil {
 					return checkResolution{}, err
 				}
-				return s.resolveResultRequestCommit(ctx, request, resolution, true)
+				return s.resolveResultRequestCommit(ctx, request, resolution)
 			}
 			pool, check := s.deps.Store.Pool, request.check.checkBlockRef
 			if err := refuseHiddenResultCheck(ctx, pool, request.callerProject, check.IssueKey, request.input.Check); err != nil {
@@ -392,7 +392,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 					return checkResolution{}, err
 				}
 				if found {
-					return s.resolveResultRequestCommit(ctx, request, approved, true)
+					return s.resolveResultRequestCommit(ctx, request, approved)
 				}
 			}
 			if basis.Version == 0 {
@@ -402,7 +402,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 			if err != nil {
 				return checkResolution{}, err
 			}
-			return s.resolveResultRequestCommit(ctx, request, checkResolution{indexedCheck: basis, Attributes: attributes}, true)
+			return s.resolveResultRequestCommit(ctx, request, checkResolution{indexedCheck: basis, Attributes: attributes})
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			return s.recordResultUnderOwnerLocks(
@@ -454,7 +454,7 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest, p
 		if err != nil || !preview {
 			return resolution, err
 		}
-		return s.resolveResultRequestCommit(ctx, request, resolution, false)
+		return s.resolveResultRequestCommit(ctx, request, resolution)
 	})
 }
 
@@ -545,7 +545,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	result.EventSeq = &seq
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		if failure := store.ReadSQLState(err).PgError(); failure != nil && failure.ConstraintName == "check_results_ci_absence_rollback" {
-			return recordedCheckResult{}, errorf(apicode.CheckCIUndecided, "Dispatch CI absence results are quarantined for rollback. Nothing was recorded: retry after the rollback quarantine is removed")
+			return recordedCheckResult{}, ciResultRefusal(check.BlockID, resolved.Attributes.CICheck, "a rollback to a build that cannot read this kind of result is in progress")
 		}
 		return recordedCheckResult{}, err
 	}
@@ -877,15 +877,11 @@ func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck, 
 	if ci, err := isCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err
 	}
-	return ciResultUndecided(check.BlockID, check.Attributes.CICheck, "the check's CI eligibility changed during the write")
+	return ciResultRefusal(check.BlockID, check.Attributes.CICheck, "the check's CI eligibility changed during the write")
 }
 
 func ciResultRefusal(block, job, detail string) error {
 	return errorf(apicode.CheckProvedByCI, "check %s uses CI job %q: %s. No agent result was recorded", block, job, detail)
-}
-
-func ciResultUndecided(block, job, detail string) error {
-	return errorf(apicode.CheckCIUndecided, "check %s: Dispatch cannot decide whether CI job %q runs: %s. Nothing was recorded: record the result again when this is resolved", block, job, detail)
 }
 
 func addressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {

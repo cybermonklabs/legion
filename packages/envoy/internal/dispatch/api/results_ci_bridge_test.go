@@ -253,8 +253,8 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 	requireRefusedWithoutWriting := func(when string) {
 		t.Helper()
 		response := post()
-		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "CHECK_CI_UNDECIDED" {
-			t.Fatalf("%s: %d %s; want 503 CHECK_CI_UNDECIDED", when, response.Code, response.Body.String())
+		if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+			t.Fatalf("%s: %d %s; want 409 CHECK_PROVED_BY_CI", when, response.Code, response.Body.String())
 		}
 		var count int
 		if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&count); err != nil || count != 0 {

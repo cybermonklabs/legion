@@ -2418,7 +2418,7 @@ export const dispatchToolSpecs = [
       "version does not hold the check's current words. If the words match but the index still " +
       "cannot stamp them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
       `${CHECK_PROVED_BY_CI}. ` +
-      "A counted run is 409 CHECK_PROVED_BY_CI; absence that Dispatch cannot verify is 503 CHECK_CI_UNDECIDED. " +
+      "For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
       "A pass that counts a failed, a skipped or an excluded case contradicts itself, and is " +
       "400 RESULT_CONTRADICTS. " +
       "Dispatch asks GitHub whether the repository of the check's issue holds the commit. If " +
