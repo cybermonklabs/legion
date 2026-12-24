@@ -1178,6 +1178,10 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.workingCopyChanged"}: "the checkout flag was optional",
 	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.asked"}: "no-sandbox-check (20261224003906): a project release asks no role; " +
 		"every reader since project-release (20261221094715) takes the list as optional (asked: z.array(...).optional())",
+	{answer: AnswerState, path: "issues.*.workers.*.claim.updateHead"}: updateHeadNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.claims.*.claim.updateHead"}:  updateHeadNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "workers.*.claim.updateHead"}:    updateHeadNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "claims.*.claim.updateHead"}:     updateHeadNoLongerWritten,
 }
 
 func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
@@ -1198,6 +1202,10 @@ const heldPodsNoLongerWritten = "idle-release-removed (20261223233346): no pause
 	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
 	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
 	"reads a refusal's code and sentence alone)"
+
+const updateHeadNoLongerWritten = "no-sandbox-check (20261224003906): the daemon keeps no head of a ready_for_update answer; " +
+	"every claim view since supervise.PodUpdateContract wrote updateHead only for a worker that reported one " +
+	"(ClaimView's `updateHead,omitempty`), and every reader takes it as optional (updateHead: nonEmptyString.optional())"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
 	records := shapeRecordsOfBuild(t)

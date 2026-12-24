@@ -157,12 +157,12 @@ func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times before any role answered", len(calls))
 	}
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.tick()
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times while the tester had not answered", len(calls))
 	}
-	rig.signal(claim.RoleTester, "")
+	rig.signal(claim.RoleTester)
 
 	calls := rig.awaitReplacement(1, "once every role answered the round the controller asked for over a pod that never drifted")
 	if calls[0].Pod.Locator == nil || calls[0].Pod.Locator.Sandbox.PodUID != podUpdatePod {
@@ -340,7 +340,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 
 	release := rig.holdRelaunch(claim.RoleImplementer, false, podUpdateReplacementPod)
@@ -395,7 +395,7 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnDoesNotEndTheOl
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
@@ -621,7 +621,7 @@ func TestAnExplicitUpdateRequestReplacesAPodWhoseDriftAloneOpensNoRound(t *testi
 		}
 	}
 	for _, role := range roles {
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.settleAll()
 

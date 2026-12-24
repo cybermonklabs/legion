@@ -61,7 +61,7 @@ func TestARetryWhosePhaseRestartWasRefusedPrintsTheRefusalUnderTheClaim(t *testi
 	const implementerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
 	retried := api.OperatorClaim{Token: implementerClaim, Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: "implementer", Generation: 3, State: "launching", PluginContract: api.DaemonAPIVersion()}
-	line := string(implementerClaim) + " implementer LEGION-209 launching - 3 " + thisBinarysContract + " - - - -\n"
+	line := string(implementerClaim) + " implementer LEGION-209 launching - 3 " + thisBinarysContract + " - - -\n"
 	refusal := "the tree LEGION-208 is lingering after it left the workflow, so the operator's restart of the implementer of " +
 		"LEGION-209 changed nothing"
 	for _, tc := range []struct {

@@ -44,7 +44,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 		t.Fatalf("the pod was replaced %d times before either worker answered", len(calls))
 	}
 	for _, role := range passedOverWorkers {
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 	rig.settleAll()
 	replaced := rig.awaitReplacement(1, "once both workers answered")
@@ -136,7 +136,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		rig.tick()
 		for _, role := range passedOverWorkers {
 			rig.awaitAsked(role, podUpdateRound)
-			rig.signal(role, "a1b2c3d")
+			rig.signal(role)
 		}
 		rig.awaitReplacement(1, "once both workers answered")
 
@@ -162,7 +162,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		}
 
 		token := rig.tokens[claim.RoleImplementer]
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		for refused := 1; refused <= 3; refused++ {
 			rig.rt.HoldReplacePod(func() {
 				rig.rt.HoldReplacePod(nil)
@@ -198,7 +198,7 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 			rig.awaitAsked(role, podUpdateRound)
 		}
 		rig.awaitRound(claim.RolePlanner, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		rig.tick()
 		rig.tick()
 		if calls := rig.replacements(); len(calls) != 0 {

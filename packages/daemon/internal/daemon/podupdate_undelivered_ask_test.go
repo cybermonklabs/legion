@@ -145,8 +145,8 @@ func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBo
 		}
 	}
 
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "")
+	rig.signal(claim.RoleImplementer)
+	rig.signal(claim.RoleTester)
 	rig.awaitReplacement(1, "once both roles answered")
 	at := clocks()
 	if len(at) != 1 || !at[0].Before(podUpdateStart.Add(10*time.Minute)) {
@@ -431,11 +431,11 @@ func TestPodUpdateAskReachesNoRoleThatAnsweredBeforeItsPublish(t *testing.T) {
 			rig.tick()
 			row := rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
 			if tc.answerFirst {
-				rig.signal(claim.RoleImplementer, "a1b2c3d")
+				rig.signal(claim.RoleImplementer)
 			}
 			rig.runAsk(row)
 			if !tc.answerFirst {
-				rig.signal(claim.RoleImplementer, "a1b2c3d")
+				rig.signal(claim.RoleImplementer)
 			}
 			if n := rig.deliveredTo(claim.RoleImplementer); n != tc.want {
 				t.Fatalf("the implementer's topic was delivered %d asks of the round, want %d", n, tc.want)

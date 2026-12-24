@@ -71,7 +71,7 @@ func TestAPodDisappearanceRecordsTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))
 	rig.restated()
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.tickBackIn(podUpdateReplacementPod)
 	ended := loggedLines(t, rig.logs.String(), podWentOverLine)
 	if len(ended) != 1 || ended[0]["reasons"] != termsRestated {

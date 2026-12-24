@@ -848,7 +848,7 @@ func mixedPodClaims(low, high int) []supervise.Claim {
 }
 
 var keysAddedAfterTheFloor = []string{
-	`"updateRound"`, `"updateHead"`, `"memoryGroup"`, `"memoryDrawMode"`, `"memoryDrawnAt"`,
+	`"updateRound"`, `"memoryGroup"`, `"memoryDrawMode"`, `"memoryDrawnAt"`,
 	`"trees"`, `"tree"`, `"wakesWaiting"`, `"gatedSteps"`, `"step"`, `"` + WaitingLineField + `"`,
 	`"backwardMoves"`, `"claimsToRefresh"`,
 }

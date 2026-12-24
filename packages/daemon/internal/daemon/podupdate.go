@@ -1264,7 +1264,7 @@ func masked(read []supervise.Claim, deciding []int) []supervise.Claim {
 	}
 	live := slices.Clone(read)
 	for _, i := range deciding {
-		live[i].UpdateSignalledAt, live[i].UpdateHead = nil, ""
+		live[i].UpdateSignalledAt = nil
 	}
 	return live
 }

@@ -78,8 +78,8 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		rig.tick()
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 		rig.awaitRound(claim.RoleTester, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
-		rig.signal(claim.RoleTester, "e4f5a6b")
+		rig.signal(claim.RoleImplementer)
+		rig.signal(claim.RoleTester)
 		snapshot, err := rig.sup.EveryClaimOfProject(rig.ctx)
 		if err != nil {
 			t.Fatal(err)

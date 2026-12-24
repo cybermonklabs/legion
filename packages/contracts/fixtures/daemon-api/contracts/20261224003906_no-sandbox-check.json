@@ -3,6 +3,7 @@
     {
       "answer": "issue-record",
       "removeKeyPaths": [
+        "claims.*.claim.updateHead",
         "podReleaseRecords",
         "podReleaseRecords.confirmations",
         "podReleaseRecords.confirmations.*",
@@ -44,7 +45,8 @@
         "podReleaseRecords.observations.*.lastReadAt",
         "podReleaseRecords.observations.*.observedAt",
         "podReleaseRecords.observations.*.operation",
-        "podReleaseRecords.observations.*.podUid"
+        "podReleaseRecords.observations.*.podUid",
+        "workers.*.claim.updateHead"
       ]
     },
     {
@@ -54,6 +56,7 @@
     {
       "answer": "state",
       "removeKeyPaths": [
+        "issues.*.claims.*.claim.updateHead",
         "issues.*.podReleaseRecords",
         "issues.*.podReleaseRecords.confirmations",
         "issues.*.podReleaseRecords.confirmations.*",
@@ -96,6 +99,7 @@
         "issues.*.podReleaseRecords.observations.*.observedAt",
         "issues.*.podReleaseRecords.observations.*.operation",
         "issues.*.podReleaseRecords.observations.*.podUid",
+        "issues.*.workers.*.claim.updateHead",
         "projectRelease.result.sandboxes.*.asked",
         "projectRelease.result.sandboxes.*.asked.*",
         "projectRelease.result.sandboxes.*.asked.*.answeredAt",
@@ -117,6 +121,12 @@
     }
   ],
   "routes": [
+    {
+      "route": "POST /legion/v1/claims/ready-for-update",
+      "removeFieldPaths": [
+        "head"
+      ]
+    },
     {
       "route": "POST /legion/v1/issues/pod-release-confirmation",
       "change": "remove"

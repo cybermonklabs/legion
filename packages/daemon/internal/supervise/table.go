@@ -211,7 +211,6 @@ type PodUpdateSignalled struct {
 	Generation uint64
 	Session    string
 	Round      string
-	Head       string
 }
 
 type RequestSpawn struct {
@@ -2217,7 +2216,7 @@ func (m *Machine) endCurrentPluginRound(ctx context.Context) error {
 }
 
 func (m *Machine) clearUpdate() {
-	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateHead = "", "", ""
+	m.claim.UpdateRound, m.claim.UpdateReasons = "", ""
 	m.claim.UpdateRepository = ghrepo.Repository{}
 	m.claim.UpdateOpenedAt, m.claim.UpdateTaskedAt = nil, nil
 	m.claim.UpdateSignalledAt, m.claim.UpdateToldAt = nil, nil
@@ -2228,19 +2227,18 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	signal := ev.(PodUpdateSignalled)
 	if signal.Round != m.claim.UpdateRound {
 		m.log.Warn("supervise: the worker answered an update round this claim is not in; the answer is refused",
-			"answered", signal.Round, "round", m.claim.UpdateRound, "head", signal.Head)
+			"answered", signal.Round, "round", m.claim.UpdateRound)
 		return foreignRoundRefusal(m.claim, signal.Round)
 	}
 	if m.claim.LeftPodRound(m.claim.UpdateRound) {
 		m.log.Warn("supervise: this claim left its update round when the daemon started it again in another pod; the answer is refused",
-			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
+			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil)
 		return leftPodRoundRefusal(m.claim)
 	}
 	at := m.deps.Clock.Now()
 	m.claim.UpdateSignalledAt = &at
-	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
-		"round", m.claim.UpdateRound, "head", signal.Head)
+		"round", m.claim.UpdateRound)
 	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
 		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
 	}

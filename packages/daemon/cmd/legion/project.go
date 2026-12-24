@@ -205,7 +205,7 @@ func pauseActorWords(by api.PauseActorView) string {
 func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "release",
-		Short: "release the project's pods for a move to another cluster once each pod's role turns and background work end; it asks no role to push",
+		Short: "release the project's pods for a move to another cluster: each pod's roles are stopped and the pod deleted once its role turns and background work end or the --bound wait runs out, whichever comes first; no role is asked to push",
 		Args:  clicmd.NoArguments,
 	}
 	c := newProjectCall(cmd, stdout, stderr)

@@ -489,7 +489,6 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 		Secret:     "U3VwZXJ2aXNlZEJ5TGVnaW9u",
 		Generation: 5,
 		Round:      "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
-		Head:       "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
 	})
 }
 
@@ -618,7 +617,6 @@ func operatorClaim() OperatorClaim {
 			LastSendError:     "prompt the agent: context deadline exceeded",
 		},
 		UpdateRound:   "plugin:43",
-		UpdateHead:    "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
 		LaunchProfile: "rebuilt",
 		Step: StepViewOf(supervise.StepRecord{
 			At:            time.Date(2026, 9, 22, 9, 31, 22, 0, time.UTC),

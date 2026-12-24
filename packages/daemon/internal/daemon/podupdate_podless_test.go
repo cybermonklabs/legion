@@ -550,7 +550,7 @@ func (r *podUpdateRig) wantPodKept(waitsFor string) {
 func (r *podUpdateRig) answersInATurn(role claim.Role) {
 	r.t.Helper()
 	r.handle(role, supervise.StreamTurnStart{Claim: r.tokens[role]})
-	r.signal(role, "a1b2c3d")
+	r.signal(role)
 }
 
 func (r *podUpdateRig) launchedAgain(role claim.Role) {

@@ -275,7 +275,7 @@ func TestReadyForUpdateOfAProjectReleaseRoundReachesTheMachine(t *testing.T) {
 	if recorder := h.readyForUpdate(answer); recorder.Code != http.StatusConflict {
 		t.Fatalf("an answer to the running release's round = %d, want the machine's 409; body %s", recorder.Code, recorder.Body)
 	}
-	if c := machine.Claim(); c.UpdateSignalledAt != nil || c.UpdateHead != "" || c.UpdateRound != "" {
+	if c := machine.Claim(); c.UpdateSignalledAt != nil || c.UpdateRound != "" {
 		t.Fatalf("the claim after the answer = %+v, want no round column written", c)
 	}
 }

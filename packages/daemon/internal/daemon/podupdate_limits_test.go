@@ -107,7 +107,7 @@ func (r *fleetRig) answer(issue string) {
 	r.t.Helper()
 	for _, role := range r.rolesOf(issue) {
 		r.sent(issue, role)
-		r.signal(issue, role, "head-"+string(role))
+		r.signal(issue, role)
 	}
 }
 

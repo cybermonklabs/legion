@@ -89,7 +89,7 @@ func TestPodUpdateBoundEveryAnswerEndsTheRoundBeforeTheBound(t *testing.T) {
 	rig.tick()
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
-		rig.signal(role, "a1b2c3d")
+		rig.signal(role)
 	}
 
 	rig.awaitReplacement(1, "once every claim answered")
@@ -122,7 +122,7 @@ func TestPodUpdateBoundReplacesThePodOfAClaimThatNeverAnswers(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 
 	for _, at := range []time.Duration{0, 10 * time.Minute, 20 * time.Minute, podUpdateGrace - time.Minute} {
 		rig.clockAt(podUpdateStart.Add(at))
@@ -176,8 +176,8 @@ func TestPodUpdateBoundCutsTheTurnOfAnAnsweredClaim(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleTester, "a1b2c3d")
-	rig.signal(claim.RoleImplementer, "e4f5a6b")
+	rig.signal(claim.RoleTester)
+	rig.signal(claim.RoleImplementer)
 
 	rig.clockAt(podUpdateBound.Add(-time.Minute))
 	rig.tick()
@@ -205,7 +205,7 @@ func TestPodUpdateBoundIsReadByTheLastWordBeforeTheReplacement(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	rig.clockAt(podUpdateBound)
 	rig.settleAll()
 
@@ -411,7 +411,7 @@ func TestAnUnreadablePodIsToldOncePastItsBound(t *testing.T) {
 		rig.tick()
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 		rig.awaitRound(claim.RoleTester, podUpdateRound)
-		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.signal(claim.RoleImplementer)
 		rig.settleAll()
 		return rig
 	}
@@ -568,7 +568,7 @@ func TestPodUpdateRoundOpenAtTheDeployKeepsItsAnswerAndAsksOnlyTheUnanswered(t *
 		t.Fatalf("the pod was replaced %d times while the implementer had not answered, want none before the new bound %s", len(calls), deploy.Add(podUpdateGrace))
 	}
 
-	next.signal(claim.RoleImplementer, "a1b2c3d")
+	next.signal(claim.RoleImplementer)
 	next.awaitReplacement(1, "once the one role the deploy asked has answered")
 	for _, at := range clocks() {
 		if !at.Before(deploy.Add(podUpdateGrace)) {
@@ -660,8 +660,8 @@ func answeredBeforeTheBound(t *testing.T, roles ...podUpdateRole) *podUpdateRig 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 	return rig
 }

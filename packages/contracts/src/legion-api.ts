@@ -1381,7 +1381,6 @@ export const LegionReadyForUpdateRequest = z.strictObject({
   secret: nonEmptyString,
   generation: z.number().int().positive(),
   round: nonEmptyString,
-  head: z.string().optional(),
 });
 
 export type LegionReadyForUpdateRequestBody = z.output<typeof LegionReadyForUpdateRequest>;

@@ -367,7 +367,7 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	}
 	if kind == answeredInPod {
 		rig.awaitAsked(implementer, podUpdateRound)
-		rig.signal(implementer, "c0ffee")
+		rig.signal(implementer)
 	}
 
 	switch kind {
@@ -396,7 +396,7 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 			rig.goneRefused(refusals, implementer, podUpdatePod, false)
 		}
 		if end == endThroughAProcess {
-			rig.signal(tester, "c0ffee")
+			rig.signal(tester)
 		}
 		rig.awaitReplacement(1, "by the sweep")
 		rig.awaitClaim(implementer, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -463,7 +463,7 @@ func firstOfVolumeTo(t *testing.T, end roundPodEnd) *podUpdateRig {
 	rig.tick()
 	rig.awaitRound(implementer, podUpdateRound)
 	rig.awaitAsked(tester, podUpdateRound)
-	rig.signal(tester, "c0ffee")
+	rig.signal(tester)
 	switch end {
 	case endRecreated:
 		rig.displacedInto(tester, podUpdateReplacementPod)
@@ -899,7 +899,7 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		}
 		rig.settleAll()
 	}
-	rig.signal(tester, "c0ffee")
+	rig.signal(tester)
 
 	switch end {
 	case endThroughAProcess:

@@ -63,7 +63,7 @@ func TestPodUpdateWaitsForTheReplacementRepositoryCache(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(role, podUpdateRound)
 	rig.awaitAsked(role, podUpdateRound)
-	rig.signal(role, "")
+	rig.signal(role)
 	rig.awaitClaim(role, "the update round was answered", func(c supervise.Claim) bool {
 		return c.UpdateSignalledAt != nil
 	})
@@ -143,7 +143,7 @@ func TestAnUnreadRepositoryDoesNotSpendTheRoundsLateCacheNotice(t *testing.T) {
 	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt, ready: ready}
 	rig.tick()
 	rig.awaitAsked(role, podUpdateRound)
-	rig.signal(role, "")
+	rig.signal(role)
 	rig.settleAll()
 
 	readRepository := rig.s.plan.recordedRepository

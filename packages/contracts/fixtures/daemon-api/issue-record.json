@@ -117,7 +117,6 @@
         "inTurn": false,
         "pluginContract": 46,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
-        "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "answered",
         "wake": {
@@ -241,7 +240,6 @@
         "inTurn": false,
         "pluginContract": 46,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
-        "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "answered",
         "wake": {

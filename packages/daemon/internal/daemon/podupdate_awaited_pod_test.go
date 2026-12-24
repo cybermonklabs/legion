@@ -182,7 +182,7 @@ func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *tes
 		t.Fatalf("the pod was replaced %d times before the tester answered, want none", n)
 	}
 
-	rig.signal(claim.RoleTester, "c0ffee")
+	rig.signal(claim.RoleTester)
 	replaced := rig.awaitReplacement(1, "once the tester answered")
 	if got := replaced[0].Pod; got.Claim != tester || got.Locator == nil || !reflect.DeepEqual(*got.Locator, *podUpdateLocator(tester, podUpdateIssue, podUpdatePod)) {
 		t.Fatalf("ReplacePod was asked %+v, want the tester's process in pod %s", got, podUpdatePod)
@@ -207,7 +207,7 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, drift string, wait
 	rig.tick()
 	rig.awaitAsked(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(waiting, podUpdateRound)
-	rig.signal(claim.RoleTester, "c0ffee")
+	rig.signal(claim.RoleTester)
 	replaced := rig.awaitReplacement(1, "once the tester answered")
 	if got := replaced[0].Pod; got.Claim != tester || podOf(got.Locator) != podUpdatePod {
 		t.Fatalf("ReplacePod was asked %+v, want the tester's process in pod %s", got, podUpdatePod)
@@ -247,13 +247,13 @@ func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *test
 	rig.tick()
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	rig.awaitAsked(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "c0ffee")
+	rig.signal(claim.RoleImplementer)
 	rig.refuseUntilReplaced(claim.RoleImplementer)
 	rig.diesRefused(claim.RoleImplementer)
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateSignalledAt == nil {
 		t.Fatalf("the refused implementer is %+v, want its answer to the round standing", c)
 	}
-	rig.signal(claim.RoleTester, "c0ffee")
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 	if n := len(rig.replacements()); n != 0 {
 		t.Fatalf("the pod was replaced %d times before the sweep the test holds the implementer's retry at, want none", n)

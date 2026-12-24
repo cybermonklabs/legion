@@ -1534,6 +1534,19 @@ func (r *upgradeRun) requireKubeReplacement(s *upgradeStep, first int, pod upgra
 	s.fail("Kubernetes did not accept a round suspension of %s (UID %s): %+v", pod.Sandbox, pod.UID, ops)
 }
 
+func (r *upgradeRun) roundSuspensionsSince(first int, sandbox string) []string {
+	r.kubeMu.Lock()
+	defer r.kubeMu.Unlock()
+	var displaced []string
+	for _, op := range r.kubeOperations[first:] {
+		if op.Status >= 200 && op.Status < 300 && op.Action == "suspend" &&
+			strings.HasSuffix(op.Path, "/sandboxes/"+sandbox) && op.RoundPodUID != "" {
+			displaced = append(displaced, op.RoundPodUID)
+		}
+	}
+	return displaced
+}
+
 type upgradeKubeAuditKey struct{}
 
 func upgradeLifecycleRequest(req *http.Request, data []byte) (action, uid, roundPod string) {

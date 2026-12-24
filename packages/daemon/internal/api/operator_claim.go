@@ -32,7 +32,6 @@ type OperatorClaim struct {
 	ProcessGone        bool              `json:"processGone,omitempty"`
 	PluginContract     int               `json:"pluginContract"`
 	UpdateRound        string            `json:"updateRound,omitempty"`
-	UpdateHead         string            `json:"updateHead,omitempty"`
 	LastTurnStart      *time.Time        `json:"lastTurnStart,omitempty"`
 	LastTurnEnd        *time.Time        `json:"lastTurnEnd,omitempty"`
 	LastDeathCause     string            `json:"lastDeathCause,omitempty"`
@@ -131,7 +130,6 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		ProcessGone:        c.ProcessGone,
 		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,
-		UpdateHead:         c.UpdateHead,
 		LastTurnStart:      instant(c.LastTurnStart),
 		LastTurnEnd:        instant(c.LastTurnEnd),
 		LastDeathCause:     c.LastDeathCause,

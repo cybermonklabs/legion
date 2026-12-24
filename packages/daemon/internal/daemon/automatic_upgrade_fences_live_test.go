@@ -135,9 +135,8 @@ func (r *upgradeRun) requireStaleTargetStayed(s *upgradeStep) {
 		s.fail("the fixture could not recreate the pod at the runtime boundary: %v", attempt.err)
 	}
 	s.note("fixture recreated %s as %s under Sandbox %s immediately before the original UID reached the replacement", r.pod1.UID, attempt.newPod.UID, attempt.newPod.Sandbox)
-	if r.podGone(s, attempt.newPod) {
-		r.requireKubeReplacement(s, attempt.firstOperation, attempt.newPod)
-		s.fail("the stale replacement deleted the newer pod %s", attempt.newPod.UID)
+	if displaced := r.roundSuspensionsSince(attempt.firstOperation, attempt.newPod.Sandbox); len(displaced) > 0 {
+		s.fail("the stale replacement deleted the newer pod %s", displaced[0])
 	}
 	if attempt.err != nil || attempt.dueCalled {
 		s.fail("the stale target reached the final lifecycle callback instead of stopping at the UID fence: callback=%t err=%v", attempt.dueCalled, attempt.err)

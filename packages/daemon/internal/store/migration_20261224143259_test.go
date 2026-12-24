@@ -102,7 +102,7 @@ func TestTheSandboxCheckCutoverSettlesEveryQueuedRow(t *testing.T) {
 			where (kind = 'supervise' and issue = 'LEGION-104')
 				or (kind in ('notice', 'controller_notice') and payload->>'kind' in ('pod-wait-held', 'held'))
 			order by id`, 3},
-		{"recovered claim", `select to_jsonb(c)::text from claims c
+		{"recovered claim", `select (to_jsonb(c) - 'update_head')::text from claims c
 			where issue = 'LEGION-104' and role = 'implementer' and state = 'queued' and locator is null`, 1},
 		{"explicit update", `select update_round || '/' || update_reasons || '/' || update_opened_at::text
 			from claims where issue = 'LEGION-104' and update_round = 'pod:pending-pod'`, 1},

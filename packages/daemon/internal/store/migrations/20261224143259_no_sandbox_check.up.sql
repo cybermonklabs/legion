@@ -1,6 +1,6 @@
 -- A queued check can be the only record of an authorized close. Keep its lifecycle work.
--- Run the way back with every daemon stopped. It restores the empty inspection tables and
--- the earlier index predicate. It does not restore retired rows or reopen hold streaks.
+-- Run the way back with every daemon stopped. It restores the empty inspection tables, an empty
+-- claims.update_head and the earlier index predicate; it restores no retired row or hold streak.
 -- See docs/rollbacks/20261224143259_no_sandbox_check.md.
 --
 -- begin;
@@ -93,6 +93,7 @@
 --     end loop;
 --   end if;
 -- end $restore_tree_fence$;
+-- alter table claims add column if not exists update_head text not null default '';
 -- delete from schema_version where version = 20261224143259;
 -- commit;
 
@@ -192,6 +193,8 @@ drop table idle_release_declines;
 drop table issue_pod_disks;
 drop table workspace_no_reader_observations;
 drop table workspace_release_confirmations;
+
+alter table claims drop column update_head;
 
 drop index outbox_project_kind_due;
 create index outbox_project_kind_due on outbox (project, kind, next_at)

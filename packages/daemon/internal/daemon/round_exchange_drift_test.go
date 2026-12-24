@@ -203,7 +203,7 @@ func TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused(t *t
 					rig.awaitAsked(role, podUpdateRound)
 				}
 				for _, role := range roles {
-					rig.signal(role, "a1b2c3d")
+					rig.signal(role)
 				}
 				rig.settleAll()
 				for _, role := range roles {
