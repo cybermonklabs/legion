@@ -491,6 +491,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",

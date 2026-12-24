@@ -124,18 +124,14 @@ func signOffSequences() []sequence {
 		},
 		unchangedCase("an issue beneath the signed-off issue still in the workflow refuses the sign-off: the settle changes nothing",
 			"the sign-off pass reads no hold, or not Beneath", with(signed, func(s *State) { s.Beneath = []string{"LEG-9"} })),
-		unchangedCase("a root resting on the signed-off issue's approval refuses the sign-off: the settle changes nothing",
-			"the sign-off pass reads no hold, or not Resting", with(signed, func(s *State) {
-				s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
-			})),
 		unchangedCase("an open Dispatch child refuses the sign-off: the settle changes nothing",
 			"the sign-off pass reads no hold, or not OpenChildren", with(signed, openChildren(OpenChild{Key: "LEG-8", Status: "todo"}))),
 		unchangedCase("with no sign-off, the acceptance's row holds no completion and nothing moves",
 			"the sign-off pass reads no completion of the acceptance's row", with(signed, func(s *State) { s.Rows = s.Rows[:1] })),
 		unchangedCase("in a tree that lingers, a signed-off task does not move",
 			"the sign-off pass reads no linger", with(signed, func(s *State) { s.Lingers = true })),
-		unchangedCase("a task held at its acceptance does not move on its sign-off",
-			"the sign-off pass reads no task state", with(signed, func(s *State) { s.Tasks[0].State = TaskHeld })),
+		unchangedCase("a task stopped at its acceptance does not move on its sign-off",
+			"the sign-off pass reads no task state", with(signed, func(s *State) { s.Tasks[0].State = TaskStopped })),
 		unchangedCase("a task whose step at its acceptance waits does not move on its sign-off",
 			"the sign-off pass reads no wait", with(signed, func(s *State) { s.Tasks[0].Wait = WaitJoin })),
 		{

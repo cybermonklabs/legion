@@ -824,6 +824,13 @@ export function xhrUpload(
   };
 }
 
+function uploadFor(
+  init: RequestInit,
+  upload: UploadImplementation | undefined
+): UploadImplementation | undefined {
+  return init.body instanceof FormData ? upload : undefined;
+}
+
 const BODY_BYTES_PER_TASK = 512 * 1024;
 
 function yieldBodyTask(page: Document | undefined): Promise<void> {
@@ -999,20 +1006,31 @@ export class DispatchApiClient {
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
     const quiet = () => clearTimeout(timer);
-    const arrived = () => {
+    let movedAt = performance.now();
+    const moved = (at?: number) => {
+      const now = performance.now();
+      const when = at ?? now;
+      if (when < movedAt) return;
+      movedAt = when;
       quiet();
       if (!deadline.signal.aborted && caller?.aborted !== true) {
-        timer = setTimeout(() => deadline.abort(), limit);
+        timer = setTimeout(() => deadline.abort(), Math.max(0, when + limit - now));
       }
     };
+    const signal =
+      caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
+    const key =
+      uploadFor(init, this.upload) === undefined
+        ? null
+        : new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER);
+    const asking =
+      key === null ? undefined : this.askReceived(key, limit, signal, () => movedAt, moved);
     try {
-      const signal =
-        caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
       return await readAnswer(
         await this.answered(
           path,
           { ...init, signal },
-          arrived,
+          moved,
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
@@ -1028,7 +1046,53 @@ export class DispatchApiClient {
       throw error;
     } finally {
       quiet();
+      asking?.abort();
     }
+  }
+
+  private askReceived(
+    key: string,
+    limit: number,
+    request: AbortSignal,
+    movedAt: () => number,
+    moved: (at: number) => void
+  ): AbortController {
+    const stop = new AbortController();
+    const asking = AbortSignal.any([request, stop.signal]);
+    const everyMs = limit / 4;
+    const path = routeUrl("/api/v1/request-keys/{key}/received", { key });
+    void (async () => {
+      let earlier: { readonly received: number; readonly at: number } | undefined;
+      for (;;) {
+        try {
+          await sleep(everyMs, asking);
+        } catch {
+          return;
+        }
+        if (performance.now() - movedAt() < everyMs) continue;
+        const at = performance.now();
+        let received: number | undefined;
+        try {
+          const response = await this.fetchImpl(path, {
+            credentials: "same-origin",
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
+          });
+          if (response.ok) {
+            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
+              await response.json();
+            received = answer.received;
+          }
+        } catch {
+          received = undefined;
+        }
+        if (asking.aborted) return;
+        if (received === undefined) continue;
+        if (earlier !== undefined && received > earlier.received) moved(earlier.at);
+        earlier = { received, at };
+      }
+    })();
+    return stop;
   }
 
   private answered(
@@ -1062,10 +1126,11 @@ export class DispatchApiClient {
         const header = timing?.attempt();
         const outgoing: RequestInit =
           header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
+        const upload = uploadFor(outgoing, this.upload);
         answer =
-          outgoing.body instanceof FormData && this.upload !== undefined
-            ? await this.upload(path, outgoing, progress)
-            : await this.fetchImpl(path, outgoing);
+          upload === undefined
+            ? await this.fetchImpl(path, outgoing)
+            : await upload(path, outgoing, progress);
       } catch (error) {
         endRead(observed, 0);
         if (init.signal?.aborted === true) throw error;
