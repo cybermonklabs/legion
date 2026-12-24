@@ -13,6 +13,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -97,6 +98,11 @@ function renderPage(
 
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const board = answerBoardReads([]);
+  board.list.mockImplementation((options = {}) =>
+    listIssues({ ...options, label: [...(options.label ?? [])] })
+  );
+  const restoreViewport = installBoardViewport();
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
@@ -125,6 +131,7 @@ function renderPage(
   );
   const restore = () => {
     view.unmount();
+    restoreViewport();
     getArchitecture.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getProjectAsksWaitingCount.mockRestore();
