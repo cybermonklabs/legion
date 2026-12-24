@@ -8,6 +8,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import type { CellContext } from "@tanstack/react-table";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
@@ -16,9 +17,15 @@ import {
   DataTable,
   type DataTableNames,
   type DataTableState,
+  flexRender,
   useDataTable,
 } from "../../components/DataTable";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import {
+  InheritedRank,
+  type RankExplanation,
+  type RankStackLoan,
+} from "../../components/list/inherited-rank";
 import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
@@ -30,10 +37,12 @@ import {
   ISSUE_GROUP_ATTRIBUTE,
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
+  type Item,
 } from "../project/issues-table-model";
 import { type RankDestination, useRankMove } from "../rank-move/useRankMove";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { useIssuesAcrossRank } from "./issues-across-rank";
 import {
   distinctIssues,
   type IssuesAcrossPageData,
@@ -43,7 +52,16 @@ import {
 import { RankedIssueRow } from "./RankedIssueRow";
 
 const PAGE_SIZE = 100;
-const COLUMNS = ["status", "key", "title", "project", "labels", "claim", "created"] as const;
+const COLUMNS = [
+  "status",
+  "key",
+  "title",
+  "project",
+  "priority",
+  "labels",
+  "claim",
+  "created",
+] as const;
 const COLUMN_LAYOUT = issueTableLayout(["project"], COLUMNS, {}, 0, ["key"]);
 const TABLE_NAMES: DataTableNames = {
   groupAttribute: ISSUE_GROUP_ATTRIBUTE,
@@ -77,6 +95,8 @@ function IssuesAcrossTable({
   loadingMore,
   moreError,
   onLoadMore,
+  rankEntries,
+  rankLoans,
   total,
 }: {
   move: (intent: { key: string; destination: RankDestination }) => void;
@@ -86,6 +106,8 @@ function IssuesAcrossTable({
   loadingMore: boolean;
   moreError: Error | undefined;
   onLoadMore: () => void;
+  rankEntries: ReadonlyMap<string, RankExplanation>;
+  rankLoans: ReadonlyMap<string, readonly RankStackLoan[]>;
   total: number;
 }): ReactNode {
   useKeymapScope("project");
@@ -103,11 +125,22 @@ function IssuesAcrossTable({
         .filter(({ id }) => id !== undefined && SHOWN_COLUMNS.has(id))
         .map((column) => ({
           ...column,
+          ...(column.id === "title" && {
+            cell: (cell: CellContext<Item, unknown>) => (
+              <>
+                {flexRender(column.cell, cell)}
+                <InheritedRank
+                  entry={rankEntries.get(cell.row.id)}
+                  loans={rankLoans.get(cell.row.id) ?? []}
+                />
+              </>
+            ),
+          }),
           enableColumnFilter: false,
           enableGrouping: false,
           enableSorting: false,
         })),
-    [allColumns]
+    [allColumns, rankEntries, rankLoans]
   );
   const rows = useMemo(() => buildItems(issues, (actor) => actor.id), [issues]);
   const model = useDataTable({
@@ -269,6 +302,18 @@ export function IssuesAcrossPage(): ReactNode {
     if (!pending) void fetchNextPage({ cancelRefetch: false });
   }, [fetchNextPage, pending]);
   const rows = useMemo(() => distinctIssues(issues.data), [issues.data]);
+  const rankReads = useIssuesAcrossRank(issues.data?.pages ?? []);
+  const rankEntries = new Map<string, RankExplanation>();
+  const rankLoans = new Map<string, RankStackLoan[]>();
+  for (const read of rankReads) {
+    for (const entry of read.data?.order ?? []) rankEntries.set(entry.issue, entry);
+    for (const loan of read.data?.stack_lending ?? []) {
+      const held = rankLoans.get(loan.issue);
+      if (held === undefined) rankLoans.set(loan.issue, [loan]);
+      else held.push(loan);
+    }
+  }
+  const rankError = rankReads.find((read) => read.isError);
   const total = issues.data?.pages.at(-1)?.total;
 
   return (
@@ -278,6 +323,15 @@ export function IssuesAcrossPage(): ReactNode {
           Issues
         </h1>
       </header>
+      {rankError === undefined ? null : (
+        <QueryError
+          error={rankError.error}
+          message="Could not read delivery rank."
+          onRetry={() => {
+            for (const read of rankReads) if (read.isError) void read.refetch();
+          }}
+        />
+      )}
       {issues.isError && total === undefined ? (
         <QueryError
           error={issues.error}
@@ -296,6 +350,8 @@ export function IssuesAcrossPage(): ReactNode {
           move={move}
           moveError={moveError}
           onLoadMore={loadMore}
+          rankEntries={rankEntries}
+          rankLoans={rankLoans}
           total={total}
         />
       )}

@@ -1976,6 +1976,15 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/summary", { key });
   }
 
+  readDeliveryRank(issues: Body<"/api/v2/delivery-rank", "post">["issues"], signal?: AbortSignal) {
+    return this.json<Json200<Op<"/api/v2/delivery-rank", "post">>>("/api/v2/delivery-rank", {
+      body: JSON.stringify({ issues }),
+      headers: { "Content-Type": "application/json" },
+      method: "POST",
+      signal,
+    });
+  }
+
   async patchIssue(key: string, input: Body<"/api/v1/issues/{key}", "patch">, bounds: WriteBounds) {
     return this.send(issuePatchRequest(key, input), bounds);
   }

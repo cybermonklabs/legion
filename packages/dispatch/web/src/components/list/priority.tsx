@@ -124,8 +124,7 @@ export function PriorityEditor({
         : pageLabelChip;
   const label = priority === null ? (page?.PROPERTY_LABELS.priority ?? "Priority") : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
-  // The list's value is the issue's own priority, so an inherited one needs words of its own.
-  // An own priority or none draws no hidden line, and its trigger keeps no description.
+  // A numeric level needs a classification description even when it is the issue's own.
   const sourceId = useId();
   const inheritedWords =
     from === null || priority === null
@@ -168,7 +167,7 @@ export function PriorityEditor({
                 ? badgeSelectTrigger
                 : badgeSelectPageTrigger
           }
-          triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerDescribedBy={priority === null ? undefined : sourceId}
           value={value}
         >
           {variant === "header" ? (
@@ -194,9 +193,13 @@ export function PriorityEditor({
           className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "text-sm leading-5" : "text-xs"}`}
           from={from}
         />
-        {inheritedWords === null ? null : (
+        {priority === null ? null : (
           <span className="sr-only" id={sourceId}>
             {inheritedWords}
+            {inheritedWords === null ? null : " "}
+            The level does not order delivery rank. Admission and the merge window follow board
+            rank. P0 can start outside the normal admission cap and measured-signal limits, has a
+            separate bound, and determines which cap counts a held slot.
           </span>
         )}
       </span>

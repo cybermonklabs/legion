@@ -17,14 +17,17 @@ test("an issue keeps its board place and links to the issue that lends it delive
   await patchIssue(lender.key, { blocked_by: [blocker.key] });
 
   await page.goto("/issues");
-  const response = await page.evaluate(async (issues) => {
-    const answer = await fetch("/api/v2/delivery-rank", {
-      body: JSON.stringify({ issues }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    });
-    return { status: answer.status, body: await answer.json() };
-  }, [lender.key, middle.key, blocker.key]);
+  const response = await page.evaluate(
+    async (issues) => {
+      const answer = await fetch("/api/v2/delivery-rank", {
+        body: JSON.stringify({ issues }),
+        headers: { "Content-Type": "application/json" },
+        method: "POST",
+      });
+      return { status: answer.status, body: await answer.json() };
+    },
+    [lender.key, middle.key, blocker.key]
+  );
   expect(response.status, JSON.stringify(response.body)).toBe(200);
   const rank = response.body;
   expect(rank.order).toContainEqual(
@@ -44,4 +47,7 @@ test("an issue keeps its board place and links to the issue that lends it delive
   await expect(rows.nth(2).getByText(/ranked by/i)).toBeVisible();
   const rankSource = rows.nth(2).getByRole("link", { name: lender.key, exact: true });
   await expect(rankSource).toHaveAttribute("href", `/issues/${lender.key}`);
+  await expect(
+    rows.nth(2).getByRole("button", { name: /^Priority of / })
+  ).toHaveAccessibleDescription(/does not order delivery rank/);
 });

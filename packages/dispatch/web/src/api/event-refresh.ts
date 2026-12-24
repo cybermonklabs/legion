@@ -4,6 +4,7 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
+import { deliveryRankTarget } from "../features/issues-across/issues-across-rank";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
@@ -1095,6 +1096,13 @@ function issueWriteTargets(
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
   const targets: RefreshTarget[] = [];
+  const rankTarget = deliveryRankTarget(
+    key,
+    changes,
+    payloadString(event, "status"),
+    payloadStrings(event, "blocked_by") ?? []
+  );
+  if (rankTarget !== undefined) targets.push(rankTarget);
 
   // Issue details, and the maps the write shows in (`issueMapTargets`). Components, the
   // repository and the parent chain are resolved on read and inherited downward, so moving one
