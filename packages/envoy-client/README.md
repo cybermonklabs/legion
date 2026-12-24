@@ -56,6 +56,12 @@ Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
 For the whole local suite, run `bun run test`.
+The bundle case of `src/__tests__/dispatch-cli.test.ts` runs the `dispatch.js` that
+`//packages/envoy-client:dispatch_cli_bundle` builds, which `:bun_test_dispatch_cli` gives it as
+`BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE`; outside Bazel, run
+`bazel build //packages/envoy-client:dispatch_cli_bundle` and set that variable to
+`$(bazel info bazel-bin)/packages/envoy-client/dispatch_cli_bundle`, or the case fails, naming that
+build.
 
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
 API over HTTP and the command's subprocess cases. `:bun_test_dispatch_subcommands`
@@ -454,10 +460,14 @@ start, each built from this checkout as a regular file named as `go build` names
 stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-proxy-stands` and
 `agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
 suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
-that lacks what it starts or holds it as no regular file. Build them from this checkout in
-`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`. The first build has
-`-tags testhooks`, which the stacks' Dispatch server needs for the `DISPATCH_TEST_*` settings they
-start it with; that one `go build` gives the tag to every command it builds:
+that lacks what it starts or holds it as no regular file. Outside Bazel nothing else gives a test
+them: a test that starts a stack or runs one of them fails at once, naming
+`bazel build //packages/envoy:envoy_stack_binaries`. To run the commands above, run that build and
+set `LEGION_ENVOY_STACK_BIN` to the directory it writes,
+`$(bazel info bazel-bin)/packages/envoy/envoy_stack_binaries`, or to a directory built from this
+checkout in `packages/envoy` with the commands below. Their first `go build` has `-tags testhooks`,
+which the stacks' Dispatch server needs for the `DISPATCH_TEST_*` settings they start it with; that
+one `go build` gives the tag to every command it builds:
 
 ```bash
 go build -tags testhooks -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
@@ -470,9 +480,8 @@ The Bazel targets start their own `//packages/envoy:envoy_stack_binaries` runfil
 They do not inherit a path from the CI job or build binaries during the test.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
-a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
-else one it builds with `go build` from `packages/envoy` into its
-own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
+a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names
+(above), makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
 answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
@@ -493,12 +502,12 @@ and the issue and document a row writes about; each file keeps the constants and
 that are its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built
 `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a
 negative control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it
-needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than
-skips. So, to run them here:
+needs `DISPATCH_TEST_DATABASE_URL` and `LEGION_ENVOY_STACK_BIN`; with `LEGION_E2E_DISPATCH_STACK=1`
+it fails without them rather than skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
-LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
+LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" LEGION_ENVOY_STACK_BIN=<dir> \
   bun test src/__tests__/design-gate-advice.live.test.ts \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
   src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts \
@@ -508,7 +517,7 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
 The launcher's default is trusted `X-Dispatch-User` header identity.
 `identity: "cookie-dev-signin"` instead enables real cookies, loopback-only dev sign-in and insecure cookies for its plain HTTP origin, as the count-filters HTTP driver needs.
 Use its `readDatabase` method to read the isolated database without exposing its DSN.
-`binary` runs an existing Dispatch binary instead of building this checkout, for a negative control; the launcher still owns its database, port, readiness and cleanup.
+`binary` runs an existing Dispatch binary in place of the one in `LEGION_ENVOY_STACK_BIN`, for a negative control; the launcher still owns its database, port, readiness and cleanup.
 
 Each Bazel Dispatch test starts a declared PostgreSQL server, then creates and
 drops its database on that server. It does not use the CI job's database.

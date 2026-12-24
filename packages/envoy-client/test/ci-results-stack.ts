@@ -11,19 +11,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
-import {
-  awaitReady,
-  checkoutBinaries,
-  ENVOY_MODULE,
-  prebuiltStackBin,
-  type ReadyBudget,
-  stopProcess,
-} from "./envoy-stack";
+import { awaitReady, prebuiltStackBin, type ReadyBudget, stopProcess } from "./envoy-stack";
 import {
   type FakeGitHubActions,
   GITHUB_ACTIONS_ISSUER,
@@ -249,14 +241,6 @@ function spawnLogged(
   }
 }
 
-async function buildAgentSecrets(bin: string): Promise<string> {
-  const prebuilt = prebuiltStackBin(["agent-secrets"]);
-  if (prebuilt !== undefined) return path.join(prebuilt, "agent-secrets");
-  const binary = path.join(bin, "agent-secrets");
-  await goOutput(["build", "-o", binary, "./cmd/cipher"], { cwd: ENVOY_MODULE });
-  return binary;
-}
-
 function wholeLinesEnd(file: string): number {
   let text: Buffer;
   try {
@@ -311,13 +295,13 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     await admin.close();
   };
   try {
-    const bin = await checkoutBinaries({
-      bin: path.join(work, "bin"),
-      packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],
-      stack: "CI results",
-      binaries: "./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands and ./cmd/cipher",
-    });
-    const agentSecrets = await buildAgentSecrets(path.join(work, "bin"));
+    const bin = prebuiltStackBin([
+      "cipherd",
+      "dev-oidc-issuer",
+      "dev-proxy-stands",
+      "agent-secrets",
+    ]);
+    const agentSecrets = path.join(bin, "agent-secrets");
     const stands = path.join(bin, "dev-proxy-stands");
 
     const accountToken = path.join(work, "dispatch-account-token");

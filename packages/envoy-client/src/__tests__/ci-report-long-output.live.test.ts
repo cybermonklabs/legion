@@ -10,7 +10,7 @@ import {
   useCIResultsStackDirectory,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
-import { checkoutBinaries } from "../../test/envoy-stack";
+import { prebuiltStackBin } from "../../test/envoy-stack";
 
 const FIXTURES = join(import.meta.dir, "..", "..", "test", "fixtures", "ci-report-long-output");
 const stackDirectory = useCIResultsStackDirectory();
@@ -29,13 +29,7 @@ describe.skipIf(!dispatchStackEnabled)("a long output of a test, as Dispatch kee
 
   beforeAll(async () => {
     mkdirSync(cliState, { recursive: true });
-    const bin = await checkoutBinaries({
-      bin: join(work, "bin"),
-      packages: ["./cmd/ci-report"],
-      stack: "long output of a test",
-      binaries: "./cmd/ci-report",
-    });
-    ciReport = join(bin, "ci-report");
+    ciReport = join(prebuiltStackBin(["ci-report"]), "ci-report");
     stack = await startCIResultsStack({ work: stackDirectory });
   }, 600_000);
   afterAll(async () => {

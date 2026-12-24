@@ -9,8 +9,16 @@ import {
   test,
 } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ArtifactBlock } from "@legion/contracts";
 import {
@@ -3683,18 +3691,20 @@ describe("the dispatch entry as its own process", () => {
   });
 
   test("a host plugin's bundle names the plugin and its release in every request's User-Agent", async () => {
+    const { TEST_SRCDIR = "", BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE: built } = process.env;
+    if (!built) {
+      throw new Error(
+        "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE names no directory of the bundle this case runs: run `bazel build //packages/envoy-client:dispatch_cli_bundle` and set it to the directory that build writes, $(bazel info bazel-bin)/packages/envoy-client/dispatch_cli_bundle"
+      );
+    }
     const plugin = makeDirectory();
     writeFileSync(
       join(plugin, "package.json"),
       JSON.stringify({ name: "@example/host-plugin", version: "9.8.7" })
     );
-    const build = Bun.spawnSync([
-      "bash",
-      join(import.meta.dir, "..", "..", "scripts", "build-dispatch-cli.sh"),
-      join(plugin, "dist"),
-    ]);
-    expect(build.exitCode, build.stderr.toString()).toBe(0);
     const bundle = join(plugin, "dist", "dispatch.js");
+    mkdirSync(dirname(bundle));
+    copyFileSync(join(resolve(TEST_SRCDIR, built), "dispatch.js"), bundle);
 
     for (const argv of [
       ["message", "--issue", "DSP-1", "--body", "hi"],

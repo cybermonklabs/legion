@@ -9,9 +9,9 @@ import type { Subprocess } from "bun";
 import { connect, Events, type NatsConnection } from "nats";
 import {
   awaitReady,
-  checkoutBinaries,
   envoyStackEnabled,
   natsdAddresses,
+  prebuiltStackBin,
   STOP_GRACE_MS,
   stopProcess,
   useEnvoyStackDirectory,
@@ -415,14 +415,9 @@ async function closeWithin(connection: NatsConnection | undefined): Promise<void
 describe.skipIf(!envoyStackEnabled)(
   "a session's connection to a hub behind the auth service",
   () => {
-    beforeAll(async () => {
-      stackBin = await checkoutBinaries({
-        bin: path.join(stackDirectory, "bin"),
-        packages: ["./internal/testnats/cmd/natsd", "./internal/testnats/cmd/calloutd"],
-        stack: "auth callout",
-        binaries: "natsd and calloutd",
-      });
-    }, 300_000);
+    beforeAll(() => {
+      stackBin = prebuiltStackBin(["natsd", "calloutd"]);
+    });
 
     const RECONNECT_ROW_MS = 180_000;
 

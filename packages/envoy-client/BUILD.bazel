@@ -47,7 +47,6 @@ _RUNTIME_READS = {
         "test/ci-results-stack.ts",
         "test/dispatch-cli-live.ts",
     ]),
-    "scripts/build-dispatch-cli.sh": "src/__tests__/dispatch-cli.test.ts",
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
@@ -192,12 +191,28 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_delivery", _DELIVERY_TESTS, _CONTRACT_FIXTURES),
         ("bun_test_device_login", _DEVICE_LOGIN, []),
         ("bun_test_dispatch", _DISPATCH_TESTS, _CONTRACT_FIXTURES),
-        ("bun_test_dispatch_cli", _DISPATCH_CLI, []),
         ("bun_test_dispatch_io", _DISPATCH_IO, []),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY, []),
         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS, []),
     ]
 ]
+
+envoy_bun_test(
+    name = "bun_test_dispatch_cli",
+    size = "small",
+    srcs = _DISPATCH_CLI,
+    api = True,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _DISPATCH_CLI],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + [":dispatch_cli_bundle"],
+    env = {"BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
 
 envoy_bun_test(
     name = "bun_test_nats_auth",

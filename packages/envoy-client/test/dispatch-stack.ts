@@ -8,8 +8,8 @@ import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-chi
 import {
   awaitReady,
   buildGoBinaries,
-  checkoutBinaries,
   type PortChosen,
+  prebuiltStackBin,
   type ReadyBudget,
   startOnHeldPort,
   stopProcess,
@@ -36,12 +36,7 @@ export function useDispatchStackDirectory(): string {
 }
 
 export function useDispatchServerBuild(): () => Promise<string> {
-  const bin = temporaryDirectory("dispatch-server");
-  let built: Promise<string> | undefined;
-  return () => {
-    built ??= buildDispatchServer({ bin });
-    return built;
-  };
+  return async () => path.join(prebuiltStackBin(["dispatch"]), "dispatch");
 }
 
 export interface DispatchStackOptions {
@@ -67,33 +62,6 @@ export function testDatabaseServer(): string {
   return DISPATCH_TEST_DATABASE_URL;
 }
 
-export interface DispatchServerBuild {
-  readonly bin: string;
-  readonly checkout?: string;
-  readonly buildEnv?: Readonly<Record<string, string>>;
-  readonly signal?: AbortSignal;
-}
-
-export async function buildDispatchServer(build: DispatchServerBuild): Promise<string> {
-  const named = {
-    bin: build.bin,
-    packages: ["./cmd/dispatch"],
-    stack: "Dispatch",
-    binaries: "./cmd/dispatch",
-    ...(build.signal === undefined ? {} : { signal: build.signal }),
-  };
-  if (build.checkout === undefined && build.buildEnv === undefined) {
-    return path.join(await checkoutBinaries(named), "dispatch");
-  }
-  const root = build.checkout ?? path.resolve(import.meta.dir, "../../..");
-  await buildGoBinaries({
-    ...named,
-    module: path.join(root, "packages", "envoy"),
-    ...(build.buildEnv === undefined ? {} : { env: build.buildEnv }),
-  });
-  return path.join(build.bin, "dispatch");
-}
-
 function prebuiltServer(server: string): string {
   const named = `the Dispatch stack's prebuilt server ${JSON.stringify(server)}`;
   if (!path.isAbsolute(server)) throw new Error(`${named} is no absolute path`);
@@ -108,6 +76,23 @@ function prebuiltServer(server: string): string {
   return server;
 }
 
+async function buildDispatchServer(
+  bin: string,
+  module: string,
+  options: DispatchStackOptions
+): Promise<string> {
+  await buildGoBinaries({
+    bin,
+    packages: ["./cmd/dispatch"],
+    stack: "Dispatch",
+    binaries: "./cmd/dispatch",
+    module,
+    ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
+  return path.join(bin, "dispatch");
+}
+
 export async function startDispatchStack(options: DispatchStackOptions): Promise<DispatchStack> {
   const work = options.work;
   const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
@@ -119,6 +104,12 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
   }
   const prebuilt = options.server === undefined ? undefined : prebuiltServer(options.server);
+  const given =
+    prebuilt ??
+    options.binary ??
+    (options.checkout === undefined && options.buildEnv === undefined
+      ? path.join(prebuiltStackBin(["dispatch"]), "dispatch")
+      : undefined);
   options.signal?.throwIfAborted();
   const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
   let database: Awaited<typeof acquiring>;
@@ -143,15 +134,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     }
   };
   try {
-    const server =
-      prebuilt ??
-      options.binary ??
-      (await buildDispatchServer({
-        bin: path.join(work, "bin"),
-        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
-        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      }));
+    const server = given ?? (await buildDispatchServer(path.join(work, "bin"), module, options));
     options.signal?.throwIfAborted();
     const token = fixtureSecret("dsp");
     const home = path.join(work, "home");

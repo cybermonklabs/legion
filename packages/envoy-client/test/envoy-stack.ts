@@ -48,7 +48,9 @@ export const ENVOY_MODULE = path.resolve(import.meta.dir, "../../envoy");
 const TAIL_LINES = 10;
 export const STOP_GRACE_MS = 10_000;
 
-const STACK_COMMANDS: Readonly<Record<string, string>> = {
+const STACK_BINARIES = "//packages/envoy:envoy_stack_binaries";
+
+export const STACK_COMMANDS: Readonly<Record<string, string>> = {
   natsd: "./internal/testnats/cmd/natsd",
   fixturebuckets: "./internal/testnats/cmd/fixturebuckets",
   listener: "./cmd/listener",
@@ -68,7 +70,7 @@ function refuseUnlisted(entries: readonly (readonly [string, string])[]): void {
     .map(([, pkg]) => pkg);
   if (unlisted.length > 0) {
     throw new Error(
-      `STACK_COMMANDS (packages/envoy-client/test/envoy-stack.ts) names no ${unlisted.join(" and no ")}: add each there and to //packages/envoy:envoy_stack_binaries`
+      `STACK_COMMANDS (packages/envoy-client/test/envoy-stack.ts) names no ${unlisted.join(" and no ")}: add each there and to ${STACK_BINARIES}`
     );
   }
 }
@@ -105,9 +107,13 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
   if (failure !== undefined) throw failure;
 }
 
-export function prebuiltStackBin(names: readonly string[]): string | undefined {
+export function prebuiltStackBin(names: readonly string[]): string {
   refuseUnlisted(names.map((name) => [name, STACK_COMMANDS[name] ?? name] as const));
-  if (!LEGION_ENVOY_STACK_BIN) return undefined;
+  if (!LEGION_ENVOY_STACK_BIN) {
+    throw new Error(
+      `neither LEGION_ENVOY_STACK_BIN nor a Bazel runfile names the directory that holds ${names.join(" and ")}: run \`bazel build ${STACK_BINARIES}\` and set LEGION_ENVOY_STACK_BIN to the directory it writes, $(bazel info bazel-bin)/packages/envoy/envoy_stack_binaries`
+    );
+  }
   const bin = LEGION_ENVOY_STACK_BIN;
   const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
   if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
@@ -120,10 +126,12 @@ export function prebuiltStackBin(names: readonly string[]): string | undefined {
   return bin;
 }
 
+/**
+ * Builds `build.packages` of this checkout into `build.bin` with `go build`, for a script that runs
+ * the stacks outside Bazel and hands that directory to its tests as LEGION_ENVOY_STACK_BIN.
+ */
 export async function checkoutBinaries(build: Omit<GoBuild, "module" | "env">): Promise<string> {
   refuseUnlisted(build.packages.map((pkg) => [path.basename(pkg), pkg] as const));
-  const prebuilt = prebuiltStackBin(build.packages.map((pkg) => path.basename(pkg)));
-  if (prebuilt !== undefined) return prebuilt;
   await buildGoBinaries(build);
   return build.bin;
 }
@@ -328,17 +336,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   };
   const stopping = options.signal === undefined ? {} : { signal: options.signal };
   try {
-    const bin = await checkoutBinaries({
-      bin: path.join(work, "bin"),
-      packages: [
-        "./internal/testnats/cmd/natsd",
-        "./internal/testnats/cmd/fixturebuckets",
-        "./cmd/listener",
-      ],
-      stack: "Envoy",
-      binaries: "natsd, fixturebuckets and the listener",
-      ...stopping,
-    });
+    const bin = prebuiltStackBin(["natsd", "fixturebuckets", "listener"]);
     const natsHome = path.join(work, "nats-home");
     const listenerHome = path.join(work, "listener-home");
     mkdirSync(natsHome);

@@ -24,7 +24,7 @@ import {
   WORKFLOW,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
-import { checkoutBinaries } from "../../test/envoy-stack";
+import { prebuiltStackBin } from "../../test/envoy-stack";
 import { gatedStepOf } from "../../test/gated-step";
 import { routeAnswer } from "../../test/route-answers";
 import { probeStatesOf } from "../../test/spec-check-scenario";
@@ -190,12 +190,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
     beforeAll(async () => {
       mkdirSync(cliState, { recursive: true });
-      const bin = await checkoutBinaries({
-        bin: join(work, "bin"),
-        packages: ["./cmd/ci-report", "./cmd/spec-check"],
-        stack: "fixture CI job",
-        binaries: "./cmd/ci-report and ./cmd/spec-check",
-      });
+      const bin = prebuiltStackBin(["ci-report", "spec-check"]);
       ciReport = join(bin, "ci-report");
       specCheck = join(bin, "spec-check");
       stack = await startCIResultsStack({ work: stackDirectory });
