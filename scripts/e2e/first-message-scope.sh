@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prove that kept messages for an unassigned role and an unknown issue do not launch workers.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"

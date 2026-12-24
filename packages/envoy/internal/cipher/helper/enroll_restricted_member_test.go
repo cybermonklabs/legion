@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/enroll_restricted_member_test.go
 //go:build linux
 
 package helper
@@ -19,21 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARestrictedMembersEnrollmentIsAskedOnce: the broker refuses every enrollment under a machine
-// login whose person Dispatch calls a restricted member, 403 RESTRICTED_MEMBER_ENROLLS_NOTHING,
-// and that answer is about the person, so no retry mends it. The helper's enroll loop makes ONE
-// call for the session and returns: the session reads "refused" with the broker's refusal as its
-// last error, a sign answers NOT_ENROLLED naming it, and a `register --wait` is answered at the
-// refusal rather than when its wait runs out. Once the helper holds no launcher credential, the
-// register and the sign still name the refusal, never the missing login: no login mends it.
-//
-// No clock decides it. The session's wake is set before the loop starts, so a loop that went on
-// retrying after the refusal would read that wake at once and make its second call without
-// waiting out any backoff; the test waits for whichever comes first, the loop returning or that
-// second call, and then requires the first with exactly one call. A loop that retries never
-// returns, so it can only fail. The register is given an hour's wait, which only the refusal can
-// end. The Server's timers run on a fake clock that nothing in the row moves, so the register's
-// hour never runs out. A refusal that does not wake the register leaves it unanswered.
 func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -56,14 +40,11 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// No peer: this drives the enrollment loop alone, which needs the session's identity and
-	// nothing of the process behind it.
 	sess, err := newSession(os.Getpid(), 1, "testhost:1:1", "", key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.Registry.Add(sess)
-	// The wake a retrying loop would read after its first failure, at once.
 	sess.wakeEnroll()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -113,8 +94,6 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 		t.Fatalf("register --wait of the refused session: %+v; want state refused naming RESTRICTED_MEMBER_ENROLLS_NOTHING", reg)
 	}
 
-	// The credential the refusal came under goes (the broker refuses it, say). The session stays
-	// refused, so both answers still name the refusal rather than the login it lacks.
 	if !srv.Broker.drop(srv.Broker.cred.Load(), dropRefused, "code", "LAUNCHER_INVALID") {
 		t.Fatal("drop the helper's launcher credential")
 	}

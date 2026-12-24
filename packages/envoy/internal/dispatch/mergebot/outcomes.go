@@ -347,10 +347,7 @@ func (b *Bot) groupRuns(ctx context.Context, repo, group string, members []Queue
 	return read.runs, read.err
 }
 
-// cause is the cause of run's failure among members: FindCause over the run's failed-target files
-// and each member's change, with whether a job of the run was cancelled beside the failures
-// (Cause.Cancelled). Where the run has no file, or a failed job wrote none, the cause is unknown
-// whatever the members changed, so their changes are not read.
+// An unexplained job can never establish why a member left the queue.
 func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []QueueEntry, state *outcomeState) (Cause, error) {
 	key := runKey{run.ID, max(run.Attempt, 1)}
 	failures, held := state.failures[key]
@@ -363,14 +360,10 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 			state.failures[key] = failures
 		}
 	}
-	artifacts := failures.Jobs
-	if err != nil || len(artifacts) == 0 || slices.ContainsFunc(artifacts, func(job FailedJob) bool { return job.TargetsFile == nil }) {
-		cause := FindCause(artifacts, nil)
-		cause.Cancelled = failures.Cancelled
-		return cause, err
+	if err != nil || !failures.usesMemberChanges() || slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return !job.Evidence.Present() }) {
+		return failures.cause(nil), err
 	}
 	cache := causeCache{
-		failures: map[runKey]RunFailures{key: failures},
 		change: func(ctx context.Context, m QueueEntry) (MemberChange, error) {
 			head := headKey{m.Number, m.Head}
 			cached, held := state.changes[head]
@@ -388,7 +381,7 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 			return cached.change, nil
 		},
 	}
-	cause, err := causeOf(ctx, b.GitHub, repo, run, members, &cache)
+	cause, err := causeFromFailures(ctx, b.GitHub, repo, failures, members, &cache)
 	if !cause.Complete && cause.Unknown == "" {
 		cause.Unknown = "the failed jobs do not explain their complete work"
 	}
@@ -405,10 +398,16 @@ func FailedConclusion(conclusion string) bool {
 
 // namingTest is the label of the first failed target of cause that number's change alone reaches.
 func namingTest(cause Cause, number int) string {
+	return namingTarget(cause, number).Label
+}
+
+// namingTarget is the first failed target of cause that number's change alone reaches, the zero
+// CauseTarget for none.
+func namingTarget(cause Cause, number int) CauseTarget {
 	for _, t := range cause.Targets {
 		if len(t.Members) == 1 && t.Members[0] == number {
-			return t.Label
+			return t
 		}
 	}
-	return ""
+	return CauseTarget{}
 }

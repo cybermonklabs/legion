@@ -10,17 +10,14 @@ import (
 	"time"
 )
 
-// judgeRecreateLive judges a bucket recreated under a live watcher well before the self-health
-// monitor's next tick, so that tick's Check cannot be what reads it: the watcher must find the
-// recreate itself (its stream probe) and complete its read of the new bucket before that tick, with
-// no self-health failure or rebuild on the way. Every 200 must list each record of the old copy
-// until that read completes, the renewed session's included, whose old record would have expired
-// inside the re-read: after the finding, which stops the copy following, and before the read's
-// completion. A 200 answered while the listener still claimed its copy follows the bucket
-// (before any line says it stopped) must not list records only the new bucket has while it lacks
-// others the new bucket held: that is a consumer nats.go moved onto the new stream, resuming past
-// the records its old sequence covers. After the read a 200 lists every record the read could have
-// delivered, and once the read and the fill are both done, exactly the new bucket.
+func earliestNextTick(ready, monitor, origin, interval int64) (int64, bool) {
+	if interval <= 0 || ready == 0 || monitor < ready || monitor-ready >= interval || origin < monitor {
+		return 0, false
+	}
+	tick := ready + ((origin-monitor)/interval+1)*interval
+	return tick, tick > origin
+}
+
 func judgeRecreateLive(args []string) (verdict, error) {
 	flags := flag.NewFlagSet("judge recreate-live", flag.ContinueOnError)
 	path := flags.String("log", "", "listener log")
@@ -30,7 +27,8 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	before := flags.String("before", "", "sets the old bucket held")
 	after := flags.String("after", "", "sets the new bucket holds")
 	fillPath := flags.String("fill-log", "", "the fill log recreate wrote")
-	ready := flags.Int64("ready-ns", 0, "the listener's ready line, from which its self-health monitor ticks")
+	ready := flags.Int64("ready-ns", 0, "the listener's ready line, before the monitor's ticker is armed")
+	monitor := flags.Int64("monitor-ns", 0, "the monitor started line, after its ticker is armed")
 	interval := flags.Duration("tick", 30*time.Second, "the self-health monitor's interval")
 	renewed := flags.String("renewed", "", "the set whose old record would expire inside the read and which the new bucket renews")
 	renewedFrom := flags.Int64("renewed-from-ns", 0, "when the rig began writing the renewed set's old record")
@@ -43,8 +41,8 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	if err := flags.Parse(args); err != nil {
 		return v, err
 	}
-	if *ready == 0 || *ttl <= 0 || *renewed == "" || *renewedFrom == 0 || *renewedTo == 0 {
-		return v, errors.New("-ready-ns, -ttl, -renewed, -renewed-from-ns and -renewed-to-ns are required")
+	if *ready == 0 || *interval <= 0 || *monitor < *ready || *monitor-*ready >= int64(*interval) || *ttl <= 0 || *renewed == "" || *renewedFrom == 0 || *renewedTo == 0 {
+		return v, errors.New("ordered -ready-ns and -monitor-ns less than one tick apart, -ttl, -renewed, -renewed-from-ns and -renewed-to-ns are required")
 	}
 	e, err := newExpectation(*before, *after)
 	if err != nil {
@@ -69,7 +67,10 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	}
 	origin := fill.Deleted
 	since := func(t int64) string { return fmt.Sprintf("%+.3fs", float64(t-origin)/float64(time.Second)) }
-	tick := *ready + ((origin-*ready)/int64(*interval)+1)*int64(*interval)
+	tick, tickKnown := earliestNextTick(*ready, *monitor, origin, int64(*interval))
+	if !tickKnown {
+		invalid("the recreate fell inside a possible self-health tick")
+	}
 	if (*shape == "shorter" && fill.OldLastSeq >= fill.NewLastSeq) || (*shape == "longer" && fill.OldLastSeq <= fill.NewLastSeq) {
 		invalid("the old stream ended at sequence %d and the new one at %d: not the %s old stream this shape needs", fill.OldLastSeq, fill.NewLastSeq, *shape)
 	}
@@ -92,8 +93,6 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	if hasHealth {
 		healthText = fmt.Sprintf(" (the self-health monitor's %q at %s)", health.msg, since(health.at))
 	}
-	// stopped is when a line first said the copy no longer follows its bucket: until then the
-	// listener claims its copy is the bucket.
 	stopped := int64(math.MaxInt64)
 	if line, ok := firstLine(lines, origin, func(l logLine) bool {
 		return foundLine(*registry)(l) || installLine(*registry)(l) ||
@@ -106,24 +105,22 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	switch {
 	case !hasFound:
 		v.fail("the watcher never found the bucket recreated under it: no %q line", *registry+" bucket was recreated under its watcher")
-	case found.at >= tick:
+	case tickKnown && found.at >= tick:
 		v.fail("the watcher found the recreated bucket only at %s, after the self-health tick at %s", since(found.at), since(tick))
 	}
 	switch {
 	case !hasInstall:
 		v.fail("no read of the new bucket began: no %q line", installText(*registry))
-	case install.at >= tick:
+	case tickKnown && install.at >= tick:
 		v.fail("the read of the new bucket began only at %s, after the self-health tick at %s%s", since(install.at), since(tick), healthText)
 	case !hasCompleted:
 		v.fail("the read of the new bucket that began at %s never completed", since(install.at))
-	case completed.at >= tick:
+	case tickKnown && completed.at >= tick:
 		invalid("the self-health tick at %s fell inside the read of the new bucket, from %s to %s: the run missed its window", since(tick), since(install.at), since(completed.at))
 	case hasHealth:
 		v.fail("the self-health monitor took part before the read of the new bucket completed: %q at %s", health.msg, since(health.at))
 	}
 
-	// The copy must keep the renewed session's old record past its expiry only when it had stopped
-	// following its bucket by then: a copy still following prunes it, as the old bucket would have.
 	expiresFrom, expiresBy := *renewedFrom+int64(*ttl), *renewedTo+int64(*ttl)
 	renewedKept := stopped < expiresFrom
 	if !renewedKept {
@@ -164,8 +161,6 @@ func judgeRecreateLive(args []string) (verdict, error) {
 				if inAfter {
 					acked = fill.acked(name, index)
 				}
-				// held: the new bucket held the record long enough before o for a copy following
-				// it to list it; scanned: it held it when the read of the new bucket began.
 				held, scanned := acked < o.Start-settleNs, acked < scanBy
 				if present && inAfter && c == av && !(inBefore && bv == av) {
 					r.fresh[name]++
@@ -174,10 +169,6 @@ func judgeRecreateLive(args []string) (verdict, error) {
 					r.lacking[name]++
 				}
 				oldCopy := inBefore && (name != *renewed || renewedKept || o.End < expiresFrom)
-				// required: o must list the record. Until the read completed the copy kept every
-				// record of the old copy; a poll that may have been answered on either side of the
-				// sweep holds the ones the read scanned; after it, every record the read scanned or
-				// the bucket held long enough to arrive as a live update.
 				var required bool
 				switch {
 				case o.End < readEnd:
@@ -198,9 +189,6 @@ func judgeRecreateLive(args []string) (verdict, error) {
 				if required && !present {
 					r.missing[name]++
 				}
-				// A record listed at its new value never goes back to its old one, nor away while o
-				// must list it. (A record of the old copy the read did not scan is swept when the
-				// read completes and comes back with its live update.)
 				if previous != nil && inAfter && charAt(previous.decoded[name], index) == av && c != av && (present || required) {
 					r.back[name]++
 				}
@@ -256,9 +244,6 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	return v, nil
 }
 
-// liveRows is what one 200 got wrong under judgeRecreateLive's rules, and what it shows of the new
-// bucket: fresh counts the records listed at a value only the new bucket has, lacking the records
-// the new bucket held by the poll that it does not list at their new value.
 type liveRows struct {
 	missing, stale, kept, wrong, back, fresh, lacking counts
 }
@@ -293,7 +278,6 @@ func (r liveRows) problem(o observation) string {
 	return fmt.Sprintf("a 200 of %d rows %s", o.Rows, strings.Join(parts, "; "))
 }
 
-// pollRun gathers the polls one rule found wrong, so a verdict names their span and the first.
 type pollRun struct {
 	n           int
 	first, last observation
@@ -308,7 +292,6 @@ func (p *pollRun) add(o observation, what string) {
 	p.n++
 }
 
-// charAt is a poll's character for the record at index, '.' past the end.
 func charAt(chars []byte, index int) byte {
 	if index < len(chars) {
 		return chars[index]

@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The operator's grant while a hold is prepared raises a session consumer's threshold on
-// ENVOY_NOTIFICATIONS with an update, which the grant outside a hold refuses; it still deletes no
-// protected stream and no consumer, and lists no stream. The hold's cohort is a record of the
-// broker's Postgres, written through the routes (its half of this row is the routes' test).
-//
-// It fails when prepare's grant loses the consumer update, or released's admits it (the
-// control, the first update, made under released before the row turns prepare), or when prepare's
-// admits a delete or the stream list.
 func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 	t.Parallel()
 	r := newOperatorRig(t, nil)
@@ -40,7 +32,6 @@ func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 	info.Config["inactive_threshold"] = (2 * time.Hour).Nanoseconds()
 	raise := map[string]any{"stream_name": bus.Stream, "config": info.Config, "action": "update"}
 	subject := "$JS.API.CONSUMER.CREATE." + bus.Stream + ".session-a"
-	// The control: the same update under released is refused.
 	operator.refused(t, subject, raise)
 
 	r.setPhase(t, natsgrant.OperatorPhasePrepare)
@@ -57,12 +48,6 @@ func TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort(t *testing.T) {
 	operator.refused(t, "$JS.API.STREAM.LIST", nil)
 }
 
-// The infos of the protected buckets that are not copied, KV_legion_agents, KV_envoy_dpop_proofs
-// and KV_envoy_webhook_redelivery, which the hold's preflight reads before the row turns held, are
-// answered under prepare and under held, and refused under released.
-//
-// Run by hand, the control is prepare's grant without them, as it was before they were added: the
-// info of KV_legion_agents is refused under prepare, and the test fails naming the stream.
 func TestThePrepareOperatorReadsEveryProtectedStream(t *testing.T) {
 	t.Parallel()
 	r := newOperatorRig(t, nil)

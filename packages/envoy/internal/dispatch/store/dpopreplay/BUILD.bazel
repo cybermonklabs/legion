@@ -16,13 +16,20 @@ go_test(
     srcs = [
         "dpop_proofs_test.go",
         "main_test.go",
-        "parallel_rule_test.go",
     ],
     embed = [":dpopreplay"],
+    race = "on",  # keep
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# keep
+exports_files(
+    ["dpop_proofs.go"],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )

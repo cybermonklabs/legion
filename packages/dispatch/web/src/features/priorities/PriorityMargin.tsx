@@ -9,10 +9,6 @@ import { dateKey, dayLabel } from "../activity/activity-model";
 import { AgentName } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
 
-/** One act of the history in the words a person reads, with no field name and no value a
- *  reader cannot use: a write names what it wrote, a description names itself rather than
- *  quoting a markdown body, and an `advances` act names the issue at its other end. An act of
- *  a field written after this was (`prioritystore`'s attributes) still reads as a write of it. */
 function actWords(act: PriorityAct): string {
   switch (act.field) {
     case "advances":
@@ -34,16 +30,8 @@ function actWords(act: PriorityAct): string {
   }
 }
 
-/** The field of the act that writes who may see a priority. The server writes it with the
- *  priority, and no control of these pages writes it, so it is a part of "wrote this priority"
- *  and the margin draws no entry of its own for it; the history keeps it. */
 const VISIBILITY = "visibility";
 
-/** The history as the margin lists it, newest first: a run of consecutive writes of one field by
- *  one actor - every save of a field while it is being written, half a second apart - is one
- *  entry, the newest of the run, at its time. A write of another field, or by another actor,
- *  between two writes breaks the run, and an `advances` act names an issue of its own, so it
- *  folds into nothing. The history itself keeps every act; only this list folds them. */
 function foldRuns(acts: readonly PriorityAct[]): PriorityAct[] {
   const folded: PriorityAct[] = [];
   for (const act of acts) {
@@ -59,12 +47,6 @@ function foldRuns(acts: readonly PriorityAct[]): PriorityAct[] {
   return folded;
 }
 
-/** Everything that happened to the priority, newest first, as the server answers it
- *  (`GET /api/v1/priorities/{id}/history`): each write of its title, description, owner and
- *  order, and each `advances` relation an issue asserted or retracted on it, each naming who
- *  stated it and when, under the day it happened on, consecutive writes of one field by one
- *  actor read as one (`foldRuns`). The visibility the priority was written with is no entry
- *  (`VISIBILITY`). */
 function PriorityHistory({ id }: { id: string }): ReactNode {
   const history = useQuery(priorityHistoryQuery(id));
   if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
@@ -74,8 +56,6 @@ function PriorityHistory({ id }: { id: string }): ReactNode {
         Could not load what happened to this priority.
       </p>
     );
-  // The day a reading stands on, read once for the whole list: a reading that crossed midnight
-  // part way down it would head two entries of the same day differently.
   const today = dateKey(new Date().toISOString());
   let day = "";
   return (
@@ -106,16 +86,6 @@ function PriorityHistory({ id }: { id: string }): ReactNode {
   );
 }
 
-/**
- * The margin of a priority: the list of what happened to it, beside the page, newest first,
- * each act naming who made it and when. That history is the whole margin, with no control and
- * no view of its own: a priority carries no comments, questions or pins until
- * dispatch://INFRA-1098 makes its description a document, so a choice of what the margin
- * shows would only offer views that are always empty.
- *
- * Its acts are short lines, so it is 280 px wide beside the page, which leaves the work under
- * the priority a 768 px box in a 1440 px window.
- */
 export function PriorityMargin({ id }: { id: string }): ReactNode {
   return (
     <aside

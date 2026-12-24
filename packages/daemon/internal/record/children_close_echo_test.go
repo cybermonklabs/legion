@@ -6,12 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The close is committed before its Dispatch echo, and the record's last applied Dispatch status
-// is still testing. Until the record applies Dispatch's close, no newer mirrored phase status, and
-// no status that is not newer, proves a reopen: a newer status can be the echo of a status the
-// daemon wrote before the close. A newer todo is no such echo
-// (TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt).
 func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-720", "LEGION-721"
 	for _, tree := range []string{parent, child} {
 		for _, tc := range []struct {
@@ -36,7 +32,7 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 					t.Errorf("ChildOpen(%+v, %+v) = true, want false before the record applies Dispatch's close", row, recorded)
 				}
 				pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
-				waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded})
+				waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded}, nil)
 				if _, held := waits[parent]; held {
 					t.Errorf("childWaits = %+v, want %s held on no child", waits, parent)
 				}
@@ -45,16 +41,8 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 	}
 }
 
-// A newer mirrored todo is no phase echo. The controller uses the issue's event log to distinguish
-// a stale marked next-change todo from a genuine newer todo (workflow's keepStaleTodo).
-// A consumed source or an exact write identity proving the next change ended before the close
-// lets it record the reading with committed done kept, so the row is no longer newer than the record.
-// A daemon actor alone proves nothing: rerun_child also writes an unmarked todo.
-// Until the record takes it, a newer todo holds a member's parent whatever Dispatch status the
-// record last applied: before the close echo, after it, and over a todo the record already applied,
-// which the record alone would close as no newer status (closedByRecord). A child that is a tree
-// of its own is read by its own record, and a todo at or below the record's sequence holds nothing.
 func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-770", "LEGION-771"
 	for _, tc := range []struct {
 		name, tree, applied string
@@ -77,7 +65,7 @@ func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing
 				t.Errorf("ChildOpen(%+v, %+v) = %t, want %t", row, recorded, got, tc.open)
 			}
 			pass := &passChain{issues: []Issue{{Key: parent, Tree: parent, Phase: phase.Implementing, Status: "in_progress"}}}
-			waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded})
+			waits := childWaits(pass, map[string][]DispatchIssueRow{parent: {row}}, map[string]Issue{child: recorded}, nil)
 			if _, held := waits[parent]; held != tc.open {
 				t.Errorf("childWaits = %+v, want %s held %t", waits, parent, tc.open)
 			}
@@ -85,11 +73,8 @@ func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing
 	}
 }
 
-// After the record applies Dispatch's close, a newer status in the workflow is a reopen of a
-// member of the parent's tree. It holds the parent before its event reaches the record. A child
-// that is a tree of its own is read by its own record instead
-// (TestAClosedChildReadsTheSameBeforeAndAfterAMoveReachesItsRecord).
 func TestANewerMirrorReopenAfterTheCloseEchoHoldsItsParent(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-750", "LEGION-751"
 	for _, tc := range []struct {
 		name   string
@@ -116,10 +101,8 @@ func TestANewerMirrorReopenAfterTheCloseEchoHoldsItsParent(t *testing.T) {
 	}
 }
 
-// A fresh close read lists children without sequences. It cannot prove a reopen older than the
-// committed close, so the sequenced mirror's close-echo judgement does not apply: ordinary members
-// keep the status rules, and roots keep their own record's authority.
 func TestAnUnsequencedChildReadKeepsTheStatusAndTreeRules(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-760", "LEGION-761"
 	for _, tc := range []struct {
 		name, tree, handedOver string
@@ -144,6 +127,7 @@ func TestAnUnsequencedChildReadKeepsTheStatusAndTreeRules(t *testing.T) {
 }
 
 func TestAReopenedChildHoldsItsParentAfterTheRecordAppliesIt(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-730", "LEGION-731"
 	for _, tree := range []string{parent, child} {
 		t.Run(tree, func(t *testing.T) {
@@ -158,6 +142,7 @@ func TestAReopenedChildHoldsItsParentAfterTheRecordAppliesIt(t *testing.T) {
 }
 
 func TestAnUnrecordedChildStillHoldsItsParentBeforeRelease(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"backlog", "triage", "todo", "testing", "future_status", "done", "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			row := DispatchIssueRow{Key: "LEGION-741", Status: status, Seq: 42}

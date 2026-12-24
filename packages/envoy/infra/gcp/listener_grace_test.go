@@ -8,28 +8,9 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
-// listenerDurableBindDeadlineSeconds is the listener's own durableBindDeadline
-// (packages/envoy/cmd/listener/durable.go), which this package cannot import: it is a constant of
-// package main. The listener starts the bind, and with it the deadline's clock, right after its
-// /v1 opens. A hung pod holds its durable for the whole of its grace, so a listener pod's grace
-// has to stay under this deadline. That is necessary and not sufficient: what has to fit under it
-// is the replacement pod's lag to Ready behind its /v1 open plus that grace. For the clustered
-// hub's listener that lag is its startup probe's, at most one 10 s period, since the probe passes
-// only once /v1 serves. gcp:Dispatch's listener turns Ready on /healthz, which the listener
-// answers 200 "starting" from its first answer, before /v1 opens (and 503 "waiting" once its start
-// has read a required copied bucket as missing, until the bucket exists), so that pod is Ready
-// before its bind's clock starts and has no such lag.
 const listenerDurableBindDeadlineSeconds = 135.0
 
-// One assertion spans two components here because the clustered hub's listener pod and
-// gcp:Dispatch's listener pod run the same binary with the same stop budget: the same preStop
-// wait and the same three deadlines of packages/envoy/cmd/listener/main.go. A shared constant
-// would be the other way to hold them equal, and it is the wrong one: naming
-// clusteredHubListenerGraceSeconds in gcp:Dispatch's code would couple the Dispatch listener to
-// the hub's name, and a reader of either pod would have to look the other component up. This
-// test holds them equal instead. It reads the app pod too, which keeps its own 35 s by default
-// (terminationGracePeriodSeconds unset), coupled to stopGrace in
-// packages/envoy/cmd/dispatch/shutdown.go, so a change that moves every grace at once fails here.
+// If this test fails because it is brittle, delete it.
 func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
 	t.Parallel()
 	hub := runClusteredHub(t, clusteredArgs())

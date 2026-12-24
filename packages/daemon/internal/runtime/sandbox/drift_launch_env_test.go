@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A launch that keeps a drifted pod leaves out the shim's agent-secrets flags when the pod carries
-// neither the broker's token volume nor the role's key directory (launcherCommand, launch.enrolls),
-// so the role starts and runs without the broker until the update round replaces its pod. Its
-// environment must say the same thing. AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR are how the
-// agent-secrets client finds a broker and the session's key — `skill://agent-secrets` has an agent
-// run the call through that client before it reports a resource unreachable — and
-// AGENT_SECRETS_KEY_DIR names /var/run/legion/agent-secrets, a directory the kept pod does
-// not mount.
-//
-// A role told it has a broker it has not, in a pod it cannot see is pending replacement, reads its
-// own failure as a missing grant and reports a secrets problem. The two variables belong with the
-// flags: a launch that enrols its role sets them, and one that does not, does not.
 func TestAKeptPodWithoutTheEnrollmentTellsItsRoleOfNoBroker(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -55,29 +43,17 @@ func TestAKeptPodWithoutTheEnrollmentTellsItsRoleOfNoBroker(t *testing.T) {
 	}
 }
 
-// keptBrokerURL is the secrets broker a deployment enrols with after its pods were made, and
-// movedBrokerURL where an operator moves that broker afterwards.
 const (
 	keptBrokerURL  = "https://secrets.internal.example"
 	movedBrokerURL = "https://secrets-next.internal.example"
 )
 
-// enrolledWith enrols the runtime's pods with the secrets broker at url
-// (runtime.kubernetes.agent_secrets): the deployment change no pod created before it carries, so
-// a launch into such a pod keeps it and starts its role without the broker.
 func enrolledWith(url string) func(*Options) {
 	return func(o *Options) {
 		o.AgentSecrets = &AgentSecrets{URL: url, Audience: "agent-secrets", TokenExpiry: time.Hour}
 	}
 }
 
-// The record of a generation says what that generation was handed, never what the configuration
-// reads: the launch writes it on the issue Sandbox before the start (recordAddresses), and it is
-// the only account of the running process a later daemon has (movedEnvironment). A role started
-// in a kept pod that carries no enrollment is handed no broker at all — no agent-secrets flag, no
-// AGENT_SECRETS_URL — so its record must name that variable unset. A record claiming a broker for
-// it would describe a process that does not exist, and the variable left out of the record
-// entirely reads as moved ("(unrecorded)") the first time anything is compared.
 func TestAKeptPodWithoutTheEnrollmentRecordsNoBrokerForItsGeneration(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -108,13 +84,6 @@ func TestAKeptPodWithoutTheEnrollmentRecordsNoBrokerForItsGeneration(t *testing.
 	}
 }
 
-// Moving a broker a generation never held moves nothing of that generation. An observation
-// compares the record with what a generation started now in that same pod would be handed
-// (movedEnvironment), and that pod carries no enrollment, so both sides hold no broker URL and
-// the role reads Alive. Reading it StaleAddress instead would have the supervisor repoint the
-// role mid-turn, which the update round exists to prevent before its bound: the pod is replaced
-// once every worker in it has answered the update message, no turn runs and no claim's activity
-// report holds it (internal/daemon's roundEnd.holding), or at the round's bound.
 func TestAKeptPodsGenerationIsNotStaleWhenTheBrokerItNeverHeldMoves(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

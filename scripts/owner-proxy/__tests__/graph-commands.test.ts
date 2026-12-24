@@ -48,24 +48,59 @@ test("a gh api run that exited non-zero is never a 2xx answer, whatever status l
     expect(ghAnswer('HTTP/2.0 200 OK\n\n{"state":"open"}', code).status).toBe(500);
     expect(ghAnswer("HTTP/2.0 204 No Content\n\n", code).status).toBe(500);
   }
-  // Control: the same output from a run that exited 0 is read as its 2xx answer.
   expect(ghAnswer('HTTP/2.0 200 OK\n\n{"state":"open"}', 0)).toEqual({
     status: 200,
     body: { state: "open" },
   });
 });
 
-test("a hanging read command times out even while a descendant holds its pipes open", async () => {
-  // The OS pipe must outlive its parent process, so this exercises the real deadline. The
-  // descendant holds the pipes for 10 s, well past the 6 s bound, so a reader that waited for
-  // them fails; the 3 s deadline leaves a loaded shell time to print its line first.
-  const bin = join(dir, "hanging-reader");
-  writeFileSync(bin, "#!/bin/sh\nprintf 'partial output\\n'\nsleep 10 &\nwait\n");
-  chmodSync(bin, 0o755);
-  const started = Date.now();
-  const result = await captureCommand([bin], { timeoutMs: 3_000 });
-  expect(result).toMatchObject({ code: null, timedOut: true, stdout: "partial output\n" });
-  expect(Date.now() - started).toBeLessThan(6_000);
+test("a read times out while an acknowledged descendant still holds its output open", async () => {
+  const connected = Promise.withResolvers<void>();
+  const gate = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open() {
+        connected.resolve();
+      },
+      data() {},
+    },
+  });
+  const stalled = Promise.withResolvers<never>();
+  const watchdog = setTimeout(
+    () => stalled.reject(new Error("capture or descendant did not complete")),
+    12_000
+  );
+  try {
+    const bin = join(dir, "hanging-reader");
+    writeFileSync(
+      bin,
+      `#!/bin/sh
+"$1" -e "$2" &
+printf 'partial output\\n'
+wait
+`
+    );
+    chmodSync(bin, 0o755);
+    const holder = `
+      const closed = Promise.withResolvers();
+      await Bun.connect({
+        hostname: "127.0.0.1",
+        port: ${gate.port},
+        socket: { data() {}, close() { closed.resolve(); } },
+      });
+      await closed.promise;
+    `;
+    const capture = captureCommand([bin, process.execPath, holder], { timeoutMs: 3_000 });
+    const [result] = await Promise.race([
+      Promise.all([capture, connected.promise]),
+      stalled.promise,
+    ]);
+    expect(result).toMatchObject({ code: null, timedOut: true, stdout: "partial output\n" });
+  } finally {
+    clearTimeout(watchdog);
+    gate.stop(true);
+  }
 }, 15_000);
 
 test("a command that is not installed is a failed read, never a crash", async () => {
@@ -74,7 +109,6 @@ test("a command that is not installed is a failed read, never a crash", async ()
   expect(result.stderr).toContain("could not start");
 });
 
-/** A stand-in `dispatch` that prints `out` on stdout and `err` on stderr and exits `code`. */
 function dispatchThat(name: string, out: string, err: string, code: number): string {
   const bin = join(dir, name);
   writeFileSync(

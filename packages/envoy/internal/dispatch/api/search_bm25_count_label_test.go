@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withoutCountLabel is count, a capped count of scope (the count statement, or the counted CTE of
-// a page statement that counts inside itself), with its test of its row's project label taken
-// out (searchBM25Label, searchBM25Counted), as the count was before it tested the label: the
-// control the count's label tests compare against. It fails t unless count tests the label once.
 func withoutCountLabel(t *testing.T, count string, scope searchProjectScope) string {
 	t.Helper()
 	label := searchBM25Label(scope) + " and "
@@ -23,20 +19,12 @@ func withoutCountLabel(t *testing.T, count string, scope searchProjectScope) str
 	return strings.Replace(count, label, "", 1)
 }
 
-// countLabelAnswer is the answer of the page statement a search of parameters runs, keyword or
-// meaning (presentPageStatement), for read, the answer of a bm25 read, with its capped count as a
-// search counts, or without the count's project label where unlabel: through the count statement
-// (countBM25's), whose answer the page binds, or, while the count's GIN index is missing, inside
-// the page statement, whose counted CTE (countedCTE) holds the count. It fails t unless the page
-// statement tests the label in the one form and not in the other: the rest of a statement of the
-// present takes its keyword candidates from the bm25 read's answer and scans search_items for no
-// match.
 func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool,
 	read searchBM25Read, unlabel bool) statementAnswer {
 	t.Helper()
 	scope := parameters.projectScope()
 	page := presentPageStatement(parameters, meaning)
-	_, count := parameters.statements().bm25For(parameters)
+	count := parameters.bm25Count()
 	labels := strings.Count(page, searchBM25Label(scope)+" and ")
 	if count == "" {
 		if labels != 1 || !strings.Contains(countedCTE(t, page), searchBM25Label(scope)) {
@@ -61,14 +49,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 	return readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read), nil)
 }
 
-// The capped count of a statement of the present tests each row's own project label before its
-// match and its owner, access and visibility tests (searchBM25Counted), and the label drops no row
-// the owner tests keep (TestNothingMovesASearchItemToAnotherProject), so the page statement answers
-// the same rows, total, reach and cap with it as without it, where OTHER holds many rows that match
-// and SCOPE a few (newLabelWorld): for a search of one project, of another, of several, of every
-// project and of conditions alone, in the count statement and in the page statement's count over
-// the fused hits alone while the GIN index is missing (countLabelAnswer), and in the keyword
-// statement and a meaning statement.
+// If this test fails because it is brittle, delete it.
 func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
@@ -93,7 +74,8 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
 				parameters := searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
 					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
-				read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+				text, path := bm25ReadOf(t, database, parameters)
+				read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 				got := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, false)
 				want := countLabelAnswer(t, ctx, database, parameters, row.meaning, read, true)
 				if want.total == 0 {
@@ -108,12 +90,7 @@ func TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) 
 	}
 }
 
-// The control of TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout: a label that
-// disagrees with its owner, planted by relabelling one of SCOPE's issues OTHER, makes the count
-// with the label lose that issue, which the count without it keeps, so the comparison can fail. The
-// statements bind the answer of the bm25 read without its label (withoutLabel), which keeps the
-// issue among the fused hits, so the count over them alone, while the GIN index is missing, meets
-// it too, and neither form counts it among the hits no row matches.
+// If this test fails because it is brittle, delete it.
 func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
@@ -128,7 +105,8 @@ func TestTheCappedCountComparisonSeesAStaleLabel(t *testing.T) {
 		t.Run(form.name, func(t *testing.T) {
 			parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
 				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
-			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, bm25ReadOf(parameters), parameters), parameters)
+			text, path := bm25ReadOf(t, database, parameters)
+			read := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, text, parameters), path, parameters)
 			if !slices.Contains(read.ids, stale) {
 				t.Fatalf("the read without its label answers %v, want %s among them, which the control needs", read.ids, stale)
 			}

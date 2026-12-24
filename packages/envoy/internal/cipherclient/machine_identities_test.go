@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipherclient/machine_identities_test.go
-//
-// The Go half of the one list of machine identities: testdata/machine-identities.json names each
-// kind AGENT_SECRETS_MACHINE_IDENTITY takes and the variables it needs, in the order a client reads
-// them, and packages/cipher-client's suite holds the TypeScript client to the same file.
-
 package cipherclient
 
 import (
@@ -14,7 +8,6 @@ import (
 	"testing"
 )
 
-// machineIdentities is testdata/machine-identities.json.
 type machineIdentities struct {
 	Identities []struct {
 		Kind      string   `json:"kind"`
@@ -26,10 +19,6 @@ type machineIdentities struct {
 	} `json:"identities"`
 }
 
-// TestEveryMachineIdentityReadsTheCorpusVariablesInOrder: for each kind the corpus says this
-// client takes, MachineIdentity given none of its variables refuses the first, given that one
-// refuses the next, and given all of them builds the identity; and the refusal of a kind it does
-// not know lists exactly the corpus's kinds.
 func TestEveryMachineIdentityReadsTheCorpusVariablesInOrder(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/machine-identities.json")

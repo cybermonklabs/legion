@@ -1,14 +1,3 @@
-// packages/envoy-client/src/__tests__/credential-deadline.test.ts
-//
-// A request's credential waits on the request's time less a reserve for the request itself,
-// `min(1 s, deadlineMs / 2)` (`credentialDeadline`): a broker credential that hands over its live
-// token when its wait ends leaves the request that reserve to be sent and answered, and the
-// credential's wait ends no later than the request's.
-//
-// The clock is Bun's fake one, which `AbortSignal.timeout` keeps time by too: each row moves it to
-// the millisecond before the credential's wait ends and then onto it, so the row reads the wait's
-// length to the millisecond however loaded the machine is.
-
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { credentialDeadline } from "../bearer";
 
@@ -16,7 +5,6 @@ beforeEach(() => {
   jest.useFakeTimers();
 });
 
-// A fake clock left behind stops the timers of every file the same worker runs after this one.
 afterEach(() => {
   jest.useRealTimers();
 });

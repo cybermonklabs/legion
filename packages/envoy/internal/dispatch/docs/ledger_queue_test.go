@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -14,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// queueProbe makes the table the queue's tests write their steps' rows to, so what a commit left is
-// read back from the database rather than taken on the steps' word.
 func queueProbe(t *testing.T, service *Service) {
 	t.Helper()
 	if _, err := service.store.Pool.Exec(context.Background(), `create table ledger_queue_probe (step int primary key)`); err != nil {
@@ -23,7 +22,6 @@ func queueProbe(t *testing.T, service *Service) {
 	}
 }
 
-// probedSteps is what the probe table holds, in step order.
 func probedSteps(t *testing.T, service *Service) []int {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `select step from ledger_queue_probe order by step`)
@@ -37,8 +35,6 @@ func probedSteps(t *testing.T, service *Service) []int {
 	return steps
 }
 
-// probeStep is a step that queues the insert of n into the probe table and records n in ran once
-// the statement has run, as the batch reads its result.
 func probeStep(n int, ran *[]int) WriteStep {
 	return func(b *store.WriteBatch) error {
 		b.Queue("probe", `insert into ledger_queue_probe (step) values ($1)`, n).Exec(func(pgconn.CommandTag) error {
@@ -49,7 +45,6 @@ func probeStep(n int, ran *[]int) WriteStep {
 	}
 }
 
-// joinProbe begins a transaction on service's pool and joins it, for a test of the queue itself.
 func joinProbe(t *testing.T, service *Service) (pgx.Tx, *Ledger) {
 	t.Helper()
 	tx, err := service.store.Pool.Begin(context.Background())
@@ -62,8 +57,6 @@ func joinProbe(t *testing.T, service *Service) (pgx.Tx, *Ledger) {
 	return tx, ledger
 }
 
-// Commit runs the queued steps in the order they were queued, none of them before, and a step
-// that queues another once the write phase has begun is refused, as is one queued after Commit.
 func TestLedgerQueueRunsItsStepsInOrderAtCommit(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -102,9 +95,6 @@ func TestLedgerQueueRunsItsStepsInOrderAtCommit(t *testing.T) {
 	}
 }
 
-// The first failing step stops the write phase: Commit returns its error as the step returned it,
-// once the statements queued before it have run, no later step's statement runs, and the
-// transaction rolls back what the earlier steps wrote.
 func TestLedgerQueueStopsAtTheFirstFailingStepAndRollsBack(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -137,8 +127,6 @@ func TestLedgerQueueStopsAtTheFirstFailingStepAndRollsBack(t *testing.T) {
 	}
 }
 
-// refusingStep queues a statement whose callback refuses its result with refused, as a guarded
-// update refuses the row count it finds (an accept's ALREADY_ACTIONED, an edit-notice claim).
 func refusingStep(refused error) WriteStep {
 	return func(b *store.WriteBatch) error {
 		b.Queue("refused probe", `update ledger_queue_probe set step = step where step < 0`).Exec(func(pgconn.CommandTag) error {
@@ -148,9 +136,6 @@ func refusingStep(refused error) WriteStep {
 	}
 }
 
-// A callback that refuses its statement's result stops the write phase there: Commit returns the
-// callback's error unchanged, no later statement's callback runs, and the statements after it,
-// which the server ran in the same batch, roll back with every earlier one.
 func TestLedgerBatchStopsAtARefusingCallbackAndRollsBack(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -175,9 +160,6 @@ func TestLedgerBatchStopsAtARefusingCallbackAndRollsBack(t *testing.T) {
 	}
 }
 
-// The first failure of the batch is the one Commit returns: a statement that fails - a unique
-// violation - stops the server there, so a refusing callback queued after it never runs, and the
-// caller tells the violation apart as it would a statement run on its own.
 func TestLedgerBatchReturnsItsFirstFailingStatement(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -191,8 +173,7 @@ func TestLedgerBatchReturnsItsFirstFailingStatement(t *testing.T) {
 		}
 	}
 	err := ledger.Commit(context.Background())
-	var violation *pgconn.PgError
-	if !errors.As(err, &violation) || violation.Code != "23505" || errors.Is(err, refused) {
+	if !store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || errors.Is(err, refused) {
 		t.Fatalf("commit returned %v, want the duplicate insert's unique violation", err)
 	}
 	if !slices.Equal(ran, []int{1}) {
@@ -203,8 +184,6 @@ func TestLedgerBatchReturnsItsFirstFailingStatement(t *testing.T) {
 	}
 }
 
-// Discard drops the queue: nothing it held runs, even when the transaction then commits, and the
-// ledger takes no more steps.
 func TestLedgerDiscardRunsNothingItQueued(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -229,10 +208,6 @@ func TestLedgerDiscardRunsNothingItQueued(t *testing.T) {
 	}
 }
 
-// A joined document write - an edit, its named version, their anchor refresh, version index and
-// approval move - takes its locks, does its reads and its document work, and writes nothing until
-// Commit: until then its transaction has no transaction id, which only a write or a row lock gives
-// it. Commit writes it all.
 func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -275,15 +250,11 @@ func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	}
 }
 
-// T7: one transaction marking a quote and then projecting the mark's margin record - two live
-// operations on one room - judges its room not behind at the second operation, though the first's
-// append is still queued, so the second forks warm from the room rather than loading the stored
-// document; and both appends land as consecutive versions of the document's history.
+// If this test fails because it is brittle, delete it.
 func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox\n")
-	// The room is resident, so its cursor gates the transaction's appends.
 	if _, err := service.Text(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}

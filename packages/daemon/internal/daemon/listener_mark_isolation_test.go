@@ -11,19 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The fact transaction of a listener's report runs at read committed, whatever level the database
-// gives a transaction that names none (intake.ApplyFact): the report's mark of its claim
-// (store.MarkClaimMessageTx) that waits on another transaction's write of the claim reads the claim
-// again once that write commits, and at repeatable read it fails to serialize instead. Here every
-// transaction that names no level runs at repeatable read, and the report's mark waits on a write
-// of its claim, which then commits: the report applies, and the claim holds the report's mark.
-//
-// The negative control is a fact transaction that names no level: the mark fails with SQLSTATE
-// 40001, and the report does not apply.
 func TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDatabasesDefault(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -41,12 +34,12 @@ func TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDataba
 	if err := raw.QueryRow(ctx, `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {
 		t.Fatalf("the pool's transactions run at %q, %v; want repeatable read, or this test proves nothing", level, err)
 	}
-	repeatable := store.NewPool(raw)
+	repeatable := testpg.ForProject(raw).(*store.Pool)
 	podRecords, err := r.st.PodRecordsOf("LEGION")
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: podRecords, Clock: r.clock.Now}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: podRecords, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 
 	holding, release, ended := make(chan int32, 1), make(chan struct{}), make(chan error, 1)
 	go func() {
@@ -83,7 +76,6 @@ func TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDataba
 		}, engine)
 		applied <- err
 	}()
-	// The report's own backend is the one whose mark of the claim waits on the held write.
 	testwait.Eventually(t, "the report's mark to wait on the held write of its claim", func() bool {
 		var waiting bool
 		err := r.pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity

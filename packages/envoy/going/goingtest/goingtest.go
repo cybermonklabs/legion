@@ -1,13 +1,12 @@
-// Package goingtest holds the fake text model shared by this module's own tests and its callers'
-// tests, kept out of the going package proper so no test-only type ships in the production
-// binary. It serves the chat-completions shape over httptest, so a test drives the real HTTP
-// client - its route, its sign-in and its reading of the stream - rather than a stub of it.
 package goingtest
 
 import (
+	"cmp"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,53 +14,78 @@ import (
 	"github.com/sjawhar/envoy/going"
 )
 
-// defaultChunk is how many runes a frame carries when a Reply names no size: small enough that
-// any reply of a few words arrives in several frames, as a real completion does.
 const defaultChunk = 8
 
-// Reply is what the model answers one call with.
 type Reply struct {
-	// Text is streamed as the turn's content.
-	Text string
-	// ToolCalls is a turn that ends in tool calls instead of an answer.
-	ToolCalls []going.ToolCall
-	// Chunk is how many runes each frame carries; zero picks a small default.
-	Chunk int
-	// Pause is how long the model waits between frames, so a test can assert the first byte
-	// arrives early.
-	Pause time.Duration
-	// Silent never answers: the response is held open until the caller's context ends.
-	Silent bool
-	// Status, when non-zero, is answered with an error body instead of a completion.
-	Status int
+	Text         string
+	Final        *Final
+	RefuseFormat bool
+	ToolCalls    []ToolCall
+	Chunk        int
+	Pause        time.Duration
+	Hold         <-chan struct{}
+	HoldAfter    int
+	Silent       bool
+	Status       int
+	Message      string
+	RetryAfter   string
+	Usage        json.RawMessage
 }
 
-// ReceivedRequest is one call as the model received it, decoded.
+type Final struct {
+	Answer string
+	Block  Block
+}
+
+type Block struct {
+	Kind  string
+	Title string
+	Spec  string
+}
+
+type ToolCall struct {
+	ID        string
+	Name      string
+	Arguments string
+}
+
+type Message struct {
+	Role       string
+	Content    string
+	ToolCalls  []ToolCall
+	ToolCallID string
+}
+
+type Tool struct {
+	Name        string
+	Description string
+	Parameters  map[string]any
+}
+
 type ReceivedRequest struct {
-	Model         string
-	Messages      []going.Message
-	Tools         []going.Tool
-	Authorization string
-	Path          string
-	RawQuery      string
+	Model          string
+	Messages       []Message
+	Tools          []Tool
+	ResponseFormat json.RawMessage
+	MaxTokens      int
+	Authorization  string
+	Path           string
+	RawQuery       string
+	Body           json.RawMessage
 }
 
-// Model is a chat-completions service a test configures a client against: it answers each call
-// with the reply the test named, streams it frame by frame as a real completion does, and counts
-// what it served. It calls nothing and holds no credential.
+func (r ReceivedRequest) Structured() bool { return len(r.ResponseFormat) > 0 }
+
 type Model struct {
-	// URL is the base URL to configure a client's endpoint with; the client appends the route.
 	URL string
 
 	replies []Reply
 
-	mu       sync.Mutex
-	requests []ReceivedRequest
+	mu        sync.Mutex
+	requests  []ReceivedRequest
+	abandoned int
 }
 
-// NewModel starts a model that serves reply i to call i, the last reply serving every call after
-// it, and closes with the test. A model with no replies answers every call with an empty
-// completion.
 func NewModel(t testing.TB, replies ...Reply) *Model {
 	t.Helper()
 	model := &Model{replies: replies}
@@ -71,31 +95,59 @@ func NewModel(t testing.TB, replies ...Reply) *Model {
 	return model
 }
 
-// Calls reports how many calls the model has served.
+func NewInProcessModel(replies ...Reply) (*Model, http.RoundTripper) {
+	model := &Model{URL: "http://model.invalid", replies: replies}
+	return model, modelTransport{model: model}
+}
+
+type modelTransport struct{ model *Model }
+
+func (m modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	recorder := httptest.NewRecorder()
+	m.model.serve(recorder, req)
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	resp := recorder.Result()
+	resp.Request = req
+	return resp, nil
+}
+
 func (m *Model) Calls() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.requests)
 }
 
-// Requests reports the decoded bodies the model received, in order.
 func (m *Model) Requests() []ReceivedRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]ReceivedRequest(nil), m.requests...)
 }
 
-// serve records one call and answers it with the reply that call's turn names.
+func (m *Model) Abandoned() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.abandoned
+}
+
 func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
 	var body wireRequest
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = json.Unmarshal(raw, &body)
 	received := ReceivedRequest{
-		Model:         body.Model,
-		Messages:      body.messages(),
-		Tools:         body.tools(),
-		Authorization: r.Header.Get("Authorization"),
-		Path:          r.URL.Path,
-		RawQuery:      r.URL.RawQuery,
+		Model:          body.Model,
+		Messages:       body.messages(),
+		Tools:          body.tools(),
+		ResponseFormat: body.ResponseFormat,
+		MaxTokens:      body.MaxTokens,
+		Authorization:  r.Header.Get("Authorization"),
+		Path:           r.URL.Path,
+		RawQuery:       r.URL.RawQuery,
+		Body:           raw,
 	}
 	m.mu.Lock()
 	m.requests = append(m.requests, received)
@@ -108,19 +160,57 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case reply.Status != 0:
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(reply.Status)
-		_, _ = w.Write([]byte(`{"error":{"code":"simulated_failure","message":"the model service refused this call"}}`))
+		if reply.RetryAfter != "" {
+			w.Header().Set("Retry-After", reply.RetryAfter)
+		}
+		refuse(w, reply.Status, cmp.Or(reply.Message, "the model service refused this call"))
+	case reply.RefuseFormat && received.Structured():
+		refuse(w, http.StatusBadRequest, "response_format is not supported by this model")
 	case reply.Silent:
 		<-r.Context().Done()
 	default:
-		stream(w, reply)
+		if !stream(r, w, reply, reply.content(received.Structured())) {
+			m.mu.Lock()
+			m.abandoned++
+			m.mu.Unlock()
+		}
 	}
 }
 
-// stream writes the reply as a real completion does: the content in frames of Chunk runes, then
-// each tool call, its arguments spread over frames too, then the turn's finish_reason and [DONE].
-func stream(w http.ResponseWriter, reply Reply) {
+func refuse(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	body, _ := json.Marshal(map[string]any{"error": map[string]any{
+		"code": "simulated_failure", "type": "invalid_request_error", "message": message,
+	}})
+	_, _ = w.Write(body)
+}
+
+func (r Reply) content(structured bool) string {
+	if r.Final == nil {
+		return r.Text
+	}
+	if !structured {
+		return r.Final.Answer
+	}
+	kind := r.Final.Block.Kind
+	if kind == "" {
+		kind = going.BlockNone
+	}
+	final := struct {
+		Answer string `json:"answer"`
+		Block  struct {
+			Kind  string `json:"kind"`
+			Title string `json:"title"`
+			Spec  string `json:"spec"`
+		} `json:"block"`
+	}{Answer: r.Final.Answer}
+	final.Block.Kind, final.Block.Title, final.Block.Spec = kind, r.Final.Block.Title, r.Final.Block.Spec
+	out, _ := json.Marshal(final)
+	return string(out)
+}
+
+func stream(r *http.Request, w http.ResponseWriter, reply Reply, content string) bool {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	control := http.NewResponseController(w)
@@ -130,17 +220,38 @@ func stream(w http.ResponseWriter, reply Reply) {
 		chunk = defaultChunk
 	}
 	wrote := false
-	write := func(delta wireDelta) {
+	gone := false
+	write := func(choice wireChoice) {
+		if gone {
+			return
+		}
 		if wrote && reply.Pause > 0 {
-			time.Sleep(reply.Pause)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(reply.Pause):
+			}
+		}
+		if r.Context().Err() != nil {
+			gone = true
+			return
 		}
 		wrote = true
-		frame, _ := json.Marshal(wireFrame{Choices: []wireChoice{{Delta: delta}}})
+		frame, _ := json.Marshal(wireFrame{
+			ID: "chatcmpl-goingtest", Object: "chat.completion.chunk", Created: 1, Model: "goingtest",
+			Choices: []wireChoice{choice},
+		})
 		_, _ = w.Write([]byte("data: " + string(frame) + "\n\n"))
 		_ = control.Flush()
 	}
-	for _, piece := range pieces(reply.Text, chunk) {
-		write(wireDelta{Content: piece})
+	write(wireChoice{Delta: wireDelta{Role: "assistant"}})
+	for index, piece := range pieces(content, chunk) {
+		write(wireChoice{Delta: wireDelta{Content: piece}})
+		if reply.Hold != nil && index+1 == reply.HoldAfter && !gone {
+			select {
+			case <-reply.Hold:
+			case <-r.Context().Done():
+			}
+		}
 	}
 	for index, call := range reply.ToolCalls {
 		arguments := pieces(call.Arguments, chunk)
@@ -149,26 +260,33 @@ func stream(w http.ResponseWriter, reply Reply) {
 		if len(arguments) > 0 {
 			head.Function.Arguments = arguments[0]
 		}
-		write(wireDelta{ToolCalls: []wireToolCallDelta{head}})
+		write(wireChoice{Delta: wireDelta{ToolCalls: []wireToolCallDelta{head}}})
 		for _, piece := range arguments[min(1, len(arguments)):] {
 			tail := wireToolCallDelta{Index: index}
 			tail.Function.Arguments = piece
-			write(wireDelta{ToolCalls: []wireToolCallDelta{tail}})
+			write(wireChoice{Delta: wireDelta{ToolCalls: []wireToolCallDelta{tail}}})
 		}
 	}
 	finish := "stop"
 	if len(reply.ToolCalls) > 0 {
 		finish = "tool_calls"
 	}
-	if wrote && reply.Pause > 0 {
-		time.Sleep(reply.Pause)
+	write(wireChoice{FinishReason: &finish})
+	if len(reply.Usage) > 0 && !gone && r.Context().Err() == nil {
+		frame, _ := json.Marshal(wireFrame{
+			ID: "chatcmpl-goingtest", Object: "chat.completion.chunk", Created: 1, Model: "goingtest",
+			Choices: []wireChoice{}, Usage: reply.Usage,
+		})
+		_, _ = w.Write([]byte("data: " + string(frame) + "\n\n"))
 	}
-	final, _ := json.Marshal(wireFrame{Choices: []wireChoice{{FinishReason: finish}}})
-	_, _ = w.Write([]byte("data: " + string(final) + "\n\ndata: [DONE]\n\n"))
+	if gone {
+		return false
+	}
+	_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	_ = control.Flush()
+	return true
 }
 
-// pieces cuts text into runs of at most size runes, so a frame never splits a rune.
 func pieces(text string, size int) []string {
 	runes := []rune(text)
 	var out []string
@@ -178,21 +296,39 @@ func pieces(text string, size int) []string {
 	return out
 }
 
-// The chat-completions shapes the model speaks. They are declared here rather than taken from
-// going, which keeps its own unexported, because a fake that speaks the protocol is what proves
-// the client speaks it too.
 type wireRequest struct {
-	Model    string        `json:"model"`
-	Stream   bool          `json:"stream"`
-	Messages []wireMessage `json:"messages"`
-	Tools    []wireTool    `json:"tools"`
+	Model          string          `json:"model"`
+	Stream         bool            `json:"stream"`
+	Messages       []wireMessage   `json:"messages"`
+	Tools          []wireTool      `json:"tools"`
+	ResponseFormat json.RawMessage `json:"response_format"`
+	MaxTokens      int             `json:"max_tokens"`
 }
 
 type wireMessage struct {
-	Role       string         `json:"role"`
-	Content    string         `json:"content"`
-	ToolCalls  []wireToolCall `json:"tool_calls"`
-	ToolCallID string         `json:"tool_call_id"`
+	Role       string          `json:"role"`
+	Content    json.RawMessage `json:"content"`
+	ToolCalls  []wireToolCall  `json:"tool_calls"`
+	ToolCallID string          `json:"tool_call_id"`
+}
+
+func (m wireMessage) text() string {
+	var whole string
+	if json.Unmarshal(m.Content, &whole) == nil {
+		return whole
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(m.Content, &parts)
+	var out strings.Builder
+	for _, part := range parts {
+		if part.Type == "text" {
+			out.WriteString(part.Text)
+		}
+	}
+	return out.String()
 }
 
 type wireToolCall struct {
@@ -211,13 +347,12 @@ type wireTool struct {
 	} `json:"function"`
 }
 
-// messages is the request's conversation as a caller of going states it.
-func (r wireRequest) messages() []going.Message {
-	var messages []going.Message
+func (r wireRequest) messages() []Message {
+	var messages []Message
 	for _, message := range r.Messages {
-		converted := going.Message{Role: message.Role, Content: message.Content, ToolCallID: message.ToolCallID}
+		converted := Message{Role: message.Role, Content: message.text(), ToolCallID: message.ToolCallID}
 		for _, call := range message.ToolCalls {
-			converted.ToolCalls = append(converted.ToolCalls, going.ToolCall{
+			converted.ToolCalls = append(converted.ToolCalls, ToolCall{
 				ID:        call.ID,
 				Name:      call.Function.Name,
 				Arguments: call.Function.Arguments,
@@ -228,11 +363,10 @@ func (r wireRequest) messages() []going.Message {
 	return messages
 }
 
-// tools is the request's tools as a caller of going declares them.
-func (r wireRequest) tools() []going.Tool {
-	var tools []going.Tool
+func (r wireRequest) tools() []Tool {
+	var tools []Tool
 	for _, tool := range r.Tools {
-		tools = append(tools, going.Tool{
+		tools = append(tools, Tool{
 			Name:        tool.Function.Name,
 			Description: tool.Function.Description,
 			Parameters:  tool.Function.Parameters,
@@ -242,16 +376,22 @@ func (r wireRequest) tools() []going.Tool {
 }
 
 type wireFrame struct {
-	Choices []wireChoice `json:"choices"`
+	ID      string          `json:"id"`
+	Object  string          `json:"object"`
+	Created int64           `json:"created"`
+	Model   string          `json:"model"`
+	Choices []wireChoice    `json:"choices"`
+	Usage   json.RawMessage `json:"usage,omitempty"`
 }
 
 type wireChoice struct {
 	Index        int       `json:"index"`
 	Delta        wireDelta `json:"delta"`
-	FinishReason string    `json:"finish_reason,omitempty"`
+	FinishReason *string   `json:"finish_reason"`
 }
 
 type wireDelta struct {
+	Role      string              `json:"role,omitempty"`
 	Content   string              `json:"content,omitempty"`
 	ToolCalls []wireToolCallDelta `json:"tool_calls,omitempty"`
 }

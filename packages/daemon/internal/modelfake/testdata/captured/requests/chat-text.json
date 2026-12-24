@@ -1,0 +1,1 @@
+{"model":"gemini-4-neon","stream":true,"stream_options":{"include_usage":true},"max_tokens":1024,"messages":[{"role":"user","content":"Reply with the one word plum."}]}

@@ -8,19 +8,6 @@ import (
 	"testing"
 )
 
-// A task-form comment is an inline HTML atom of value `<!-- -->` that is all a task's first
-// paragraph holds: under a checked, an unchecked or an upper-case box, in a bullet or an ordered
-// list, in a quote and nested in another item. The reading places each atom at its bytes in the text
-// with line feeds alone, and says the paragraph is closed where a whole line, its line feed
-// included, stands after it: a heading, a quote or a blank line. A paragraph that runs to the end of
-// the text, one whose last line ends the text with its line feed, and one whose next line is cut
-// short are not closed. An atom with words before or after it, or on the next line, a second atom,
-// an atom in an item with no box, in a later paragraph of a task or in a plain paragraph is read
-// and is no task's empty paragraph, and a comment of another value, or the comment alone on its
-// line, which is a block of HTML and no inline atom, is not read at all. A byte order mark the text
-// starts with is dropped, as the display read drops it, so a task on the first line after it is read
-// and each place is in the text without the mark; a second mark is text, which leaves the line a
-// plain paragraph.
 func TestATaskFormCommentIsAllATasksFirstParagraphHolds(t *testing.T) {
 	t.Parallel()
 	form := func(start int, closed bool) []TaskFormPlace {
@@ -70,12 +57,6 @@ func TestATaskFormCommentIsAllATasksFirstParagraphHolds(t *testing.T) {
 	}
 }
 
-// Both ways a cut's comment is decided read the complete parse of a text, not its display read's
-// fallbacks. A text whose complete parse the weighed element limit refuses, and one whose list holds
-// a table row wider than its header, are each shown by the display read with the list as literal
-// text, and each is read here as goldmark parsed it: its comment is a task's empty first paragraph,
-// closed by the heading under it. A text whose parse the element guard stopped part-way is Stopped,
-// and its reading holds no comment, though the comment stands in the part the guard let through.
 func TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped(t *testing.T) {
 	t.Parallel()
 	head := "- [x] <!-- -->\n  # KEEP\n\n"
@@ -104,10 +85,6 @@ func TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped(t *testing.
 	})
 }
 
-// A link reference definition of the box after a task leaves the box a task's: Go's display read
-// keeps the task's checked state and the empty comment that is all its first paragraph holds, holds
-// no link, and the reading takes that comment as the form's. Each row logs Go's reading, which the
-// drawing record sets beside the browser parser's reading of the same text.
 func TestADefinitionOfTheBoxAfterATaskReadsAsNoLink(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -155,7 +132,6 @@ func TestADefinitionOfTheBoxAfterATaskReadsAsNoLink(t *testing.T) {
 	}
 }
 
-// shorten is an encoded tree cut to its first 300 bytes, for a failure to show.
 func shorten(encoded []byte) string {
 	if len(encoded) > 300 {
 		return string(encoded[:300]) + "…"
@@ -163,12 +139,6 @@ func shorten(encoded []byte) string {
 	return string(encoded)
 }
 
-// A tree drawn without a task-form comment is the display tree of the same text with that one html
-// node taken out and nothing else changed: the list item keeps its box and its checked state, its
-// paragraph stays, empty, and its blocks follow it, in the latest and the version mode, in a text
-// the display read takes block by block because a later table is wider than its header, and in a
-// text read with a stand-in footnote definition after it. A Start that names no atom, and no Start
-// at all, draw the display tree itself.
 func TestATreeWithoutATaskFormCommentIsTheDisplayTreeLessThatNode(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -207,9 +177,6 @@ func TestATreeWithoutATaskFormCommentIsTheDisplayTreeLessThatNode(t *testing.T) 
 	}
 }
 
-// takeTaskFormAtom takes the html node out of the first list item of doc whose box is read and
-// whose first paragraph holds that node alone, of value TaskFormComment, and says whether it found
-// one.
 func takeTaskFormAtom(doc *Node) bool {
 	if _, boxed := attrsOf[ListItemAttrs](doc.Attrs.Core).Checked.Get(); doc.Type == "list_item" && boxed && len(doc.Children) > 0 {
 		paragraph := doc.Children[0]

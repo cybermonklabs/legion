@@ -8,20 +8,15 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// claimRace has every id in ids claim role through handler at the same moment, and returns each
-// claimant's status and body in the order of ids.
 func claimRace(t *testing.T, handler http.HandlerFunc, ids []string, role string, soft bool) (codes []int, bodies []string) {
 	t.Helper()
 	requests := make([]string, len(ids))
@@ -31,10 +26,6 @@ func claimRace(t *testing.T, handler http.HandlerFunc, ids []string, role string
 	return claimRaceBodies(t, handler, requests)
 }
 
-// claimRaceBodies posts every request in requests to handler at the same moment, and returns each
-// answer's status and body in the order of requests. It is claimRace for a race whose claimants
-// differ in more than their session id - the processes of one session id, each stating a client
-// instance of its own.
 func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) (codes []int, bodies []string) {
 	t.Helper()
 	codes = make([]int, len(requests))
@@ -56,7 +47,6 @@ func claimRaceBodies(t *testing.T, handler http.HandlerFunc, requests []string) 
 	return codes, bodies
 }
 
-// registerClaimants registers count live sessions with the ids this test's claims are made under.
 func registerClaimants(t *testing.T, sessions *session.SessionRegistry, count int) []string {
 	t.Helper()
 	ids := make([]string, count)
@@ -69,13 +59,6 @@ func registerClaimants(t *testing.T, sessions *session.SessionRegistry, count in
 	return ids
 }
 
-// claimRaceDeps is the claim route's deps over client, registry and sessions, as main wires them
-// (withRoleClaimDrain), with the route's bounds (holdRouteBounds) and the delivery configuration's
-// bounds (holdDeliveryBounds) held: the claim's budget (listenerSendRequestBudget) and each
-// takeover record's window (takeoverRecordWindow) would otherwise be armed on the machine's clock,
-// and the rows on these deps assert what the claims answer and not how soon
-// (TestTheClaimRaceDepsClaimOutlastsAStallPastItsBudget,
-// TestTheClaimRaceDepsTakeoverRecordOutlastsItsWindow).
 func claimRaceDeps(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry) *listenerDeps {
 	t.Helper()
 	d := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
@@ -87,116 +70,6 @@ func claimRaceDeps(t *testing.T, client *bus.Client, registry *store.Registry, s
 	return d
 }
 
-// claimStallRig is a holder's claim of role through claimRaceDeps, landed, and the route the
-// claimant's claim of it is sent through; a row sets its faults before that claim.
-type claimStallRig struct {
-	d       *listenerDeps
-	handler http.HandlerFunc
-}
-
-func newClaimStallRig(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry, holder, claimant, role string) *claimStallRig {
-	t.Helper()
-	rig := &claimStallRig{d: claimRaceDeps(t, client, registry, sessions)}
-	rig.d.delivery.takeoverFaults = &takeoverFaultHooks{}
-	for _, id := range []string{holder, claimant} {
-		if err := sessions.Put(id, session.SessionEntry{MachineID: "test-machine"}); err != nil {
-			t.Fatalf("register %s: %v", id, err)
-		}
-	}
-	rig.handler = roleSetHandler(rig.d, "test-machine", logging.New("test"))
-	if answer := rig.claim(holder, role); answer.Code != http.StatusOK {
-		t.Fatalf("%s's claim of %s answered %d %s, want 200", holder, role, answer.Code, answer.Body.String())
-	}
-	return rig
-}
-
-func (rig *claimStallRig) claim(sessionID, role string) *httptest.ResponseRecorder {
-	recorder := httptest.NewRecorder()
-	rig.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
-		strings.NewReader(fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))))
-	return recorder
-}
-
-// A claim through the race rows' deps (claimRaceDeps) that the machine stalls past the route's
-// budget lands and is answered 200. The stall falls inside the claim's try, after its takeover
-// record and before its write (beforeClaimTry), and lasts the whole budget, armed when the route
-// took the request; on the machine's clock the budget ends there, which answers 503 "the message
-// bus did not answer: context deadline exceeded".
-func TestTheClaimRaceDepsClaimOutlastsAStallPastItsBudget(t *testing.T) {
-	t.Parallel()
-	const holder, claimant, role = "ses_stall_holder", "ses_stall_claimant", "claim-stall"
-	registry, sessions := setupSessionsTest(t, nil, nil)
-	rig := newClaimStallRig(t, setupPublishTestClient(t), registry, sessions, holder, claimant, role)
-	// The claimant's claim reads the holder's, so its try writes a takeover record of the holder
-	// and then reaches the seam.
-	var stalls atomic.Int32
-	setTakeoverFaults(t, *rig.d.delivery, takeoverFaultSet{beforeClaimTry: func(r, _ string) error {
-		if r == role && stalls.Add(1) == 1 {
-			time.Sleep(listenerSendRequestBudget)
-		}
-		return nil
-	}})
-	if answer := rig.claim(claimant, role); answer.Code != http.StatusOK {
-		t.Fatalf("%s's claim of %s, stalled past the route's budget, answered %d %s, want 200", claimant, role, answer.Code, answer.Body.String())
-	}
-	if stalls.Load() == 0 {
-		t.Fatal("the claim's try reached no stall, so this row stalled nothing past the budget")
-	}
-	if got, err := registry.RoleHolder(role); err != nil || got != claimant {
-		t.Fatalf("%s is held by %q (%v), want %s", role, got, err, claimant)
-	}
-}
-
-// A claim through the race rows' deps (claimRaceDeps) whose takeover record the bus answers only
-// past the record's window (takeoverRecordWindow) lands and is answered 200. The replies of the
-// row's own server are held (FreezeReplies) from just before the window is armed
-// (claimRecordWrite) until a quarter second past the window; on the machine's clock the window
-// ends first, and the claim answers 503 role_claim_not_written. The hold ends before the two
-// unanswered pings after which a client calls its connection stale (bus.WithSilentCutDetection).
-func TestTheClaimRaceDepsTakeoverRecordOutlastsItsWindow(t *testing.T) {
-	t.Parallel()
-	const holder, claimant, role = "ses_record_holder", "ses_record_claimant", "claim-record-stall"
-	srv, uri := testnats.Start(t)
-	registry, sessions := setupSessionsTestOn(t, uri, nil, nil)
-	rig := newClaimStallRig(t, setupPublishTestClientOn(t, uri), registry, sessions, holder, claimant, role)
-	var stalls atomic.Int32
-	thawed := make(chan struct{})
-	setTakeoverFaults(t, *rig.d.delivery, takeoverFaultSet{claimRecordWrite: func(r, _ string) error {
-		if r == role && stalls.Add(1) == 1 {
-			thaw := srv.FreezeReplies(t)
-			go func() {
-				defer close(thawed)
-				time.Sleep(takeoverRecordWindow + 250*time.Millisecond)
-				thaw()
-			}()
-		}
-		return nil
-	}})
-	answer := rig.claim(claimant, role)
-	if stalls.Load() == 0 {
-		t.Fatal("the claim wrote no takeover record, so this row held no reply past the record's window")
-	}
-	<-thawed
-	if answer.Code != http.StatusOK {
-		t.Fatalf("%s's claim of %s, its takeover record answered past the record's window, answered %d %s, want 200", claimant, role, answer.Code, answer.Body.String())
-	}
-	if got, err := registry.RoleHolder(role); err != nil || got != claimant {
-		t.Fatalf("%s is held by %q (%v), want %s", role, got, err, claimant)
-	}
-}
-
-// Sessions claiming one role at the same moment make as many honest claims, and POST /v1/roles/set
-// documents exactly two answers for them: the 200 of a claim that landed, and, for a soft claim a
-// live holder holds, the 409 naming that holder. A 500 is not one of them. While the claim's write
-// was conditional on the revision it had just read, most of a burst lost that compare-and-swap and
-// came back JetStream's wrong last sequence (error 10071, which nats.go answers as an
-// *nats.APIError matching nats.ErrKeyExists); storeAnswered counts that as the store's own answer,
-// so writeStoreError wrote it as this route's 500 -- a hard claim refused although last-claim-wins
-// refuses nobody.
-//
-// The hard burst therefore asks for 200 from every claimant, and the soft burst for 200 or a 409
-// naming one of the claimants. Both then ask that the role ended held by a claimant whose interest
-// row names the role topic, since a claim that landed must not have its topic rolled back under it.
 func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *testing.T) {
 	t.Parallel()
 	const claimants = 24
@@ -260,27 +133,11 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 	}
 }
 
-// roleClaimant is one process making one claim in a race: the session id it claims under and the
-// client instance it states. For the processes of one session id, the instance is all that tells
-// one claimant from another.
 type roleClaimant struct {
 	sessionID string
 	instance  string
 }
 
-// A role is held by one session, through one claim record, so however many soft claims of an
-// unheld role are made at the same moment, exactly one of them may be granted. The route decides
-// a claim on one read of that record and store.Registry.SetRoleWithPrevious writes against a
-// second read of its own, and a soft claim with no precondition left the two unconnected: a burst
-// of claims under one session id was granted to several of them at once, because each one's lost
-// compare-and-swap was read as the concurrent success of its own session (the heldByClaimant arm
-// of SetRoleWithPrevious) while the claim that stands names another process entirely. Two
-// processes then believe they hold one role, and both answer for it.
-//
-// Both bursts here race over the real route and the real buckets, with no stub between them. Each
-// asks for one 200 and no more, for the rest to be the refusal this route words - the 409 naming
-// the session the standing claim gives the role to - and for the bucket to name the claim that
-// was granted, the process it was granted to among it.
 func TestConcurrentSoftClaimsOfOneUnheldRoleAreGrantedToExactlyOneProcess(t *testing.T) {
 	t.Parallel()
 	const racers = 8

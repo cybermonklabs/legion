@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TimeoutsAtGiveUp keeps c's timestamps, timers, sleeps and backoffs, but arms WithTimeout
-// contexts at the test's absolute wall-clock give-up. The parent context can still end them
-// sooner.
 func TimeoutsAtGiveUp(t testing.TB, c clock.Clock) clock.Clock {
 	return timeoutsAtGiveUp{Clock: c, arm: testwait.BoundArm(t)}
 }

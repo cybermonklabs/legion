@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// allowedCommands are the tool's commands by first word, each with the second words it allows:
-// nil for every one but those deniedSubcommands names. Cobra's `ls` alias of list is listed where
-// list is. Everything else is refused before anything runs: extension, alias, config, auth,
-// codespace, browse, gist, secret, ssh-key, gpg-key, every repo command but view, every release
-// command but view and list, every issue command but view, list and comment, and the rest.
 var allowedCommands = map[string]map[string]bool{
 	"api":      nil,
 	"pr":       nil,
@@ -33,34 +28,18 @@ var allowedCommands = map[string]map[string]bool{
 	"cache":    {"list": true, "ls": true},
 }
 
-// deniedSubcommands are the subcommands of an allowed group the tool refuses: `pr checkout`
-// (`pr co`), which runs git into the working directory, and `run download`, which writes
-// artifacts to the daemon's disk.
 var deniedSubcommands = map[string]map[string]bool{
 	"pr":  {"checkout": true, "co": true},
 	"run": {"download": true},
 }
 
-// allowedList is the allow list as a refusal and the tool's usage name it.
 const allowedList = "api, pr (not pr checkout), run (not run download), workflow, repo view, release view|list, search, issue view|list|comment, label list, cache list"
 
-// Usage is how a call of the gh tool is made for one agent, in the words the tool's description,
-// the answer's system prompt and a refusal of a call naming no command of the tool's (allowed)
-// share, so the three never disagree: where gh runs and so what every call names, the agent's
-// repository and its issue's pull request, the commands the tool takes, and one call that runs
-// as written. A model told only that a call was refused, or what gh said of a call that named no
-// repository, calls again much the same way; told how to call the tool, it calls it right.
 type Usage struct {
-	// Repository is the repository the agent's issue works, and PullRequest the number of the
-	// issue's pull request the daemon's record holds, 0 where it holds none.
 	Repository  ghrepo.Repository
 	PullRequest int
 }
 
-// Checkout says where gh runs and so what every call names, then the agent's repository and,
-// where the record holds one, its issue's pull request. gh runs in the answer's empty working
-// directory, where no checkout has a git remote to read a repository from, so a call naming none
-// fails (noRepository).
 func (u Usage) Checkout() string {
 	var b strings.Builder
 	b.WriteString("gh runs in an empty directory with no checkout of any repository, so every call names its repository: " +
@@ -73,9 +52,6 @@ func (u Usage) Checkout() string {
 	return b.String()
 }
 
-// Example is one call that runs as written against the repository, gh's arguments without gh:
-// a read of the issue's pull request where the record holds one, and otherwise of the
-// repository's newest pull requests.
 func (u Usage) Example() []string {
 	if u.PullRequest > 0 {
 		return []string{"pr", "view", strconv.Itoa(u.PullRequest), "-R", u.Repository.String(), "--json", "state,headRefOid,reviews"}
@@ -83,8 +59,6 @@ func (u Usage) Example() []string {
 	return []string{"pr", "list", "-R", u.Repository.String(), "--limit", "5"}
 }
 
-// String is the whole usage: Checkout, the commands the tool takes (allowedList) and Example as
-// the tool's input.
 func (u Usage) String() string {
 	input, _ := json.Marshal(struct {
 		Args []string `json:"args"`
@@ -92,9 +66,6 @@ func (u Usage) String() string {
 	return fmt.Sprintf("%s The gh tool takes only these commands: %s. For example: %s.", u.Checkout(), allowedList, input)
 }
 
-// commandWords are the first two words of argv that name its command, as gh reads them: past the
-// -R/--repo and --help gh lets come before the command's name. It stops at any other option, which
-// it answers as a word, so the allow list refuses it by name.
 func commandWords(argv []string) []string {
 	var words []string
 	for i := 0; i < len(argv) && len(words) < 2; i++ {
@@ -116,11 +87,6 @@ func commandWords(argv []string) []string {
 	return words
 }
 
-// allowed refuses a command whose words are none of the tool's, naming the refused word, and
-// ends the refusal with usage, the agent's Usage as the tool's description gives it: a call with
-// no command at all, which is what gh's own --help or -h alone reads as, and one naming gh's
-// --version, a command gh has and the tool does not, or one the allow list refuses, is a model
-// that does not know how the tool is called, and one told only what it did wrong guesses again.
 func allowed(words []string, usage string) string {
 	if len(words) == 0 {
 		return "a call names no gh command. " + usage
@@ -141,22 +107,6 @@ func allowed(words []string, usage string) string {
 	return fmt.Sprintf("`gh %s` is not one of the gh tool's commands (%q is refused). %s", strings.Join(words, " "), refused, usage)
 }
 
-// refusal is the reason argv, whose command is words, is refused before anything runs, "" for
-// none: a command the allow list does not hold (allowed, ending with usage), an option opening a
-// browser (--web or -w, anywhere), `gh api --hostname`, which reaches another host, and an option
-// reading a file or standard input on the daemon's host (--body-file, a pr or issue command's -F,
-// pr create's --recover, a typed field's @<path> for workflow run) — gh api's own options are
-// read with its footer (withFooter).
-//
-// A command whose options the tool holds (specOf: every command the allow list holds) is read
-// as pflag reads it (parseArgs) and refused by the long name of an option it gave, never by the
-// value an option was given: a body, a title, a merge subject, a search query or a jq
-// expression is text, `--body "-worker.Stop() is gone, so the leak is fixed"` among it, and a
-// body quoting a removed line of a diff is ordinary. A write form parseArgs cannot read is left
-// to withFooter, which reads the same arguments and names what it cannot read; any other form
-// it cannot read, one a later gh's new option spells among them, falls back to reading every
-// argument, as a command the tool holds no options of does: without the command's options a
-// value cannot be told from an option, and a browser the model opens is never worth the doubt.
 func refusal(argv, words []string, usage string) string {
 	if why := allowed(words, usage); why != "" {
 		return why
@@ -168,7 +118,6 @@ func refusal(argv, words []string, usage string) string {
 			return optionRefusal(parsed, write)
 		}
 		if write {
-			// withFooter reads the same arguments and names what it cannot read.
 			return ""
 		}
 	}
@@ -191,13 +140,6 @@ func refusal(argv, words []string, usage string) string {
 	return ""
 }
 
-// optionRefusal is the reason the options of a command, read against the command's own
-// (parseArgs), refuse it before anything runs, "" for none: one opening a browser, one reading
-// the text from a file, in either spelling, pr create's --recover, which reads a file an
-// earlier run left on the daemon's host, and, for a command that is no write form (write), a
-// typed field reading a file (`workflow run -F key=@<path>`). A write form's own fields and the
-// forms its footer cannot be added to are withFooter's, which reads the text it posts (gh api's
-// -F key=@<path>, --input and --hostname, --editor, a GraphQL mutation).
 func optionRefusal(parsed parsedArgs, write bool) string {
 	for _, o := range parsed.options {
 		switch o.name {
@@ -216,10 +158,6 @@ func optionRefusal(parsed parsedArgs, write bool) string {
 	return ""
 }
 
-// shortRun is the letters of a single-dash option word up to its first other character: the
-// shorthands it may stand for, -cw for -c and -w, or a shorthand and the start of its value, -Ffile.
-// A word that is no single-dash option has none, and neither does -R, whose value the rest of the
-// word is (-Rowner/repo).
 func shortRun(arg string) string {
 	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' || arg[1] == 'R' {
 		return ""
@@ -231,8 +169,6 @@ func shortRun(arg string) string {
 	return arg[1:end]
 }
 
-// typedField is the key=value a typed field option (-F, --field) at argv[i] gives, and whether
-// argv[i] is one.
 func typedField(argv []string, i int) (string, bool) {
 	arg := argv[i]
 	switch {
@@ -246,17 +182,11 @@ func typedField(argv []string, i int) (string, bool) {
 	return "", false
 }
 
-// fieldReadsFile says whether a typed field's key=value reads its value from a file or standard
-// input, as gh reads `@<path>` and `@-`.
 func fieldReadsFile(field string) bool {
 	_, value, _ := strings.Cut(field, "=")
 	return strings.HasPrefix(value, "@")
 }
 
-// canonicalRefusal refuses a command gh's own help names otherwise than its words do, when that
-// changes what the tool allows or adds a footer to: a cobra alias of a refused command (`pr co`
-// for pr checkout), refused as allowed refuses the command itself, usage and all, or an alias of
-// a command whose footer the tool adds by its words.
 func canonicalRefusal(words, command []string, usage string) string {
 	if command == nil {
 		return ""
@@ -270,13 +200,6 @@ func canonicalRefusal(words, command []string, usage string) string {
 	return ""
 }
 
-// footer is the Legion footer of a comment or review the agent posts in answer to question with
-// call seq: the agent's session and phase, which the daemon's review intake reads
-// (intake.PullRequestReview.LegionSession); for a review, head, the head the agent's recorded
-// round read (Agent.Head), which a review App's review decides a round by
-// (intake.PullRequestReview.LegionHead), and "" for a comment, whose footer names none; and the
-// answer key, <question>.<seq>, by which a restart finds it (Lookup). json.Marshal escapes `>`,
-// so nothing in it ends the comment early.
 func footer(agent Agent, question string, seq int, head string) string {
 	encoded, err := json.Marshal(struct {
 		Session string `json:"session"`
@@ -285,23 +208,18 @@ func footer(agent Agent, question string, seq int, head string) string {
 		Answer  string `json:"answer"`
 	}{agent.Session, agent.Phase, head, question + "." + strconv.Itoa(seq)})
 	if err != nil {
-		panic(err) // four strings always encode
+		panic(err)
 	}
 	return footerMarker + " " + string(encoded) + " -->"
 }
 
-// footerMarker opens a Legion footer (intake's legionFooterMarker), which the tool appends to a
-// write's body (withFooter).
 const footerMarker = "<!-- legion:"
 
-// flagSpec is one option of a command the tool reads argv against: its shorthand (0 for none)
-// and whether it takes a value.
 type flagSpec struct {
 	short byte
 	value bool
 }
 
-// commandSpec is a command's options by long name, from gh 2.98.0's help.
 type commandSpec map[string]flagSpec
 
 var (
@@ -325,7 +243,6 @@ var (
 	}
 )
 
-// writes are the commands that post a comment or a review, by their words, and their options.
 var writes = map[string]commandSpec{
 	"pr comment":    commentSpec,
 	"issue comment": commentSpec,
@@ -335,13 +252,6 @@ var writes = map[string]commandSpec{
 	"api":           apiSpec,
 }
 
-// optionSpecs are the options of every command the allow list holds, by the words that name it,
-// from gh 2.98.0's own help (the reference `legion gh`'s tests keep,
-// cmd/legion/testdata/gh-help/reference.txt, which TestEveryAllowedCommandsOptionsAreGhsOwn
-// reads this against, and the CI check ties to the worker image's gh). The tool reads a call's
-// arguments against them so that it never reads a value as an option: a body, a title, a merge
-// subject, a search query or a jq expression beginning with a hyphen is text (refusal). The
-// inherited --help and -R/--repo are listed where gh's help lists them for the command.
 var optionSpecs = map[string]commandSpec{
 	"pr checks": {
 		"fail-fast": {}, "interval": {'i', true}, "jq": {'q', true}, "json": {value: true}, "required": {},
@@ -502,8 +412,6 @@ var optionSpecs = map[string]commandSpec{
 	},
 }
 
-// ghAliases are the cobra aliases gh's help lists for a command of optionSpecs, each with the
-// words that command is held under: `gh pr ls` runs `gh pr list`, whose options it is given.
 var ghAliases = map[string]string{
 	"pr new":      "pr create",
 	"pr ls":       "pr list",
@@ -515,9 +423,6 @@ var ghAliases = map[string]string{
 	"cache ls":    "cache list",
 }
 
-// specOf is the options of the command words name, by the key they are held under, nil for a
-// command the tool holds none of: `gh api`, whose second word is its endpoint, by its first word
-// alone, and every other by its two, a cobra alias read as the command it runs (ghAliases).
 func specOf(words []string) (commandSpec, string) {
 	if len(words) == 0 {
 		return nil, ""
@@ -535,7 +440,6 @@ func specOf(words []string) (commandSpec, string) {
 	return optionSpecs[key], key
 }
 
-// writeOf is the key of writes a command's words name, "" for none.
 func writeOf(words []string) string {
 	if len(words) > 0 && words[0] == "api" {
 		return "api"
@@ -548,10 +452,6 @@ func writeOf(words []string) string {
 	return ""
 }
 
-// reads are the commands of the allow list that send GitHub no write, by the words optionSpecs
-// holds them under; so is every search. Every other command the tool runs writes, or may
-// (Writes): a comment or review it adds the footer to (writes), and every write that posts none,
-// pr merge, pr edit, run rerun and workflow run among them, which run as they are (withFooter).
 var reads = map[string]bool{
 	"pr checks": true, "pr diff": true, "pr list": true, "pr status": true, "pr view": true,
 	"run list": true, "run view": true, "run watch": true, "workflow list": true, "workflow view": true,
@@ -559,17 +459,6 @@ var reads = map[string]bool{
 	"label list": true, "cache list": true,
 }
 
-// Writes are the gh calls of calls (store.ToolGH), as answer_tool_calls records them, that write
-// and that the tool let gh run, in their order: every one but a read (reads, and a gh api GET,
-// HEAD or GraphQL query), a call asking for help, and one the tool refused, which it records with
-// no owner (Answer.refuse) and gh never started (dispatchtool.Writes names a dispatch call's). A
-// call the daemon stopped during is one, since gh may have made its write. Each is the one type
-// every record of a gh write carries, the reply the loop posts, the controller's notice and the
-// questions `legion state` lists alike (record.AgentQuestionWrite): its seq among the question's
-// calls; its command words as gh reads them (`pr merge`), for gh api its method and endpoint (`api
-// PUT repos/acme/widgets/pulls/7/merge`); the repository its arguments name, "<owner>/<name>", or
-// "" where they name none; and gh's exit status, nil where gh answered none. Writes reads a call's
-// tool, seq, arguments, owner and exit, and nothing else of it.
 func Writes(calls []store.AnswerToolCall) []record.AgentQuestionWrite {
 	var written []record.AgentQuestionWrite
 	for _, call := range calls {
@@ -583,13 +472,6 @@ func Writes(calls []store.AnswerToolCall) []record.AgentQuestionWrite {
 	return written
 }
 
-// CallWrites says whether a call the model asks for, by args, its arguments as Call carries them
-// (a JSON array of strings), writes as Writes reads a recorded call (writeCommand): every command
-// but a read (reads, every search, a gh api GET, HEAD or GraphQL query) and a call asking for
-// help, a command the allow list refuses among them. Arguments that are no such array, or that
-// name no command and subcommand, write nothing: Run refuses them, or gh answers with its help.
-// The answer refuses each call that writes while the project is paused (internal/answer's
-// run.startTool).
 func CallWrites(args string) bool {
 	argv, err := DecodeArgs(args, "gh")
 	if err != nil {
@@ -599,11 +481,6 @@ func CallWrites(args string) bool {
 	return writes
 }
 
-// writeCommand is the command words and repository of argv, a call the tool ran, and whether it
-// writes (Writes). A call whose arguments parseArgs cannot read is judged by its words alone: it
-// writes unless they name a read, and it names no repository, so no write is left out for want of
-// a reading. A gh api POST to graphql, in any spelling apiPath reads as it, is a query, since the
-// tool refuses a mutation before it runs (apiWithFooter).
 func writeCommand(argv []string) (string, string, bool) {
 	words := commandWords(argv)
 	spec, key := specOf(words)
@@ -641,13 +518,8 @@ func writeCommand(argv []string) (string, string, bool) {
 	return key, repository, true
 }
 
-// apiRepository is the repository a gh api REST endpoint names, $1, `<owner>/<name>`.
 var apiRepository = regexp.MustCompile(`^repos/([^/]+/[^/]+)(?:/|$)`)
 
-// occurrence is one option given: its long name, the argument that spelled it (a shorthand run's
-// whole word, `-ew`, for each option of the run), and for one taking a value the value and the
-// index of the argument whose suffix the value is (the next argument, or the rest of the option's
-// own word); for a boolean, its value and index -1.
 type occurrence struct {
 	name  string
 	arg   string
@@ -655,16 +527,12 @@ type occurrence struct {
 	index int
 }
 
-// parsedArgs is a command's arguments as pflag reads them against its spec. end is the index of
-// the `--` that ends its options, len(argv) where none does: where an option added to the call
-// goes, since pflag reads every argument after that `--` as a positional.
 type parsedArgs struct {
 	options     []occurrence
 	positionals []string
 	end         int
 }
 
-// given are the values of the options named name, in order.
 func (p parsedArgs) given(name string) []occurrence {
 	var given []occurrence
 	for _, o := range p.options {
@@ -675,7 +543,6 @@ func (p parsedArgs) given(name string) []occurrence {
 	return given
 }
 
-// set says whether the boolean option name was given true, its last value deciding.
 func (p parsedArgs) set(name string) bool {
 	given := p.given(name)
 	if len(given) == 0 {
@@ -685,10 +552,6 @@ func (p parsedArgs) set(name string) bool {
 	return err == nil && on
 }
 
-// parseArgs reads argv, a whole command's arguments, as pflag reads them against spec: long
-// options with = or the next argument, shorthand runs, `--` ending the options. An option spec
-// does not hold is refused, since the tool cannot then be certain where the text it adds the
-// footer to is.
 func parseArgs(argv []string, spec commandSpec, command string) (parsedArgs, error) {
 	shorts := map[byte]string{}
 	for name, flag := range spec {
@@ -757,19 +620,6 @@ func parseArgs(argv []string, spec commandSpec, command string) (parsedArgs, err
 	return parsed, nil
 }
 
-// withFooter is argv with the agent's footer added to every comment or review it posts, or the
-// reason it is refused: a comment command's --body (pr comment, issue comment) and a closing or
-// reopening --comment get the footer after their text; a review's --body too, and a bare
-// --approve, --request-changes or --comment gets --body with the footer alone; a gh api write (any
-// method but GET and HEAD) gets it after every literal body field (-f body=…, -F body=…), and a
-// POST creating or submitting a review, whose body is optional, gets `-f body=<footer>` when it
-// has none. An option it adds goes before a `--` ending the call's options (parsedArgs.end),
-// where gh reads it as the option it is and not as a positional, so the call with its footer
-// routes as argv does. A form whose text the tool cannot read is refused: --editor, gh api's
-// --input and a typed field's @<path>, and a GraphQL mutation, which has a REST endpoint to use
-// instead; so is gh api's --hostname (--body-file and a pr or issue command's -F are refused
-// before, by refusal). Every other command, and a write that posts no comment or review (pr
-// merge, run rerun, workflow run), runs as it is.
 func withFooter(argv, words []string, foot string) ([]string, string) {
 	key := writeOf(words)
 	spec, ok := writes[key]
@@ -804,31 +654,12 @@ func withFooter(argv, words []string, foot string) ([]string, string) {
 	return run, ""
 }
 
-// pullRequest is the pull request a review is submitted on, as its call names it: its
-// repository, `<owner>/<name>`, and its number.
 type pullRequest struct {
 	repo, number string
 }
 
-// reviewNamesNoPullRequest opens the refusal of a review whose pull request its arguments do not
-// name by repository and number, whose head the tool reads before it runs (Answer.headRefusal).
 const reviewNamesNoPullRequest = "the gh tool reads the head of the pull request a review is on before it submits the review, and this one names no pull request it can read: "
 
-// reviewOf reads argv, whose command is words, for the review it submits: the pull request it is
-// on, whether it submits one at all, and the reason it is refused before anything runs, "" for
-// none. A review is any `pr review` (--approve, --request-changes or --comment, bare or with a
-// body), a gh api POST creating or submitting one (apiReviewCreate), and a gh api PUT replacing a
-// submitted one's body (apiReviewBody), whose last footer is the one the review intake reads; a
-// call asking for help submits nothing, and neither does a form parseArgs cannot read, which
-// withFooter refuses. A review's dismissal and every comment are no review.
-//
-// A review App's review decides a round only when its footer names the pull request's current
-// head (workflow's refusesRound), and the head the footer names is head, the one the agent's
-// recorded round read (Agent.Head). So a review is refused when the record names no head, since
-// it would decide nothing; when its arguments do not name its pull request by repository and
-// number (a URL, or a number or #number with -R), since the tool reads that pull request's head
-// before it runs (Answer.headRefusal); and when it is a gh api review whose commit_id field names
-// another commit than head, the commit GitHub would hold the review to.
 func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 	key := writeOf(words)
 	if key != "pr review" && key != "api" {
@@ -854,7 +685,6 @@ func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 	}
 	if head == "" {
 		return pullRequest{}, true, "your record names no head your round read (your role's phases row records no commit it completed against), " +
-			"and a review decides a round only when its footer names the head it read and that head is the pull request's current one, " +
 			"so a review from here would decide nothing and is not submitted. The round waits for the reviewer itself; answer with that."
 	}
 	if key == "pr review" {
@@ -884,21 +714,12 @@ func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 	return pullRequest{repo: repo.String(), number: endpoint[2]}, true, ""
 }
 
-// apiReviewCreate is a gh api endpoint that creates or submits a pull request review, whose body
-// is optional: a POST to it posts a review with no text unless it is given one. $1 is the pull
-// request's repository, $2 its number.
 var apiReviewCreate = regexp.MustCompile(`^repos/([^/]+/[^/]+)/pulls/([^/]+)/reviews(?:/[^/]+/events)?$`)
 
-// apiReviewBody is a gh api endpoint that replaces a submitted review's body with a PUT: the body
-// the review intake reads the review's last Legion footer from, so the head its earlier footer
-// named is lost unless the new body names one. $1 is the pull request's repository, $2 its number.
 var apiReviewBody = regexp.MustCompile(`^repos/([^/]+/[^/]+)/pulls/([^/]+)/reviews/[^/]+$`)
 
-// graphQLMutation finds a mutation operation in a GraphQL document.
 var graphQLMutation = regexp.MustCompile(`\bmutation\b`)
 
-// apiMethod is the HTTP method a gh api call makes: GET, POST once it passes any field, and the
-// last --method it names, upper-cased.
 func apiMethod(parsed parsedArgs) string {
 	method := "GET"
 	if len(parsed.given("field"))+len(parsed.given("raw-field")) > 0 {
@@ -910,7 +731,6 @@ func apiMethod(parsed parsedArgs) string {
 	return method
 }
 
-// apiWithFooter is withFooter's gh api: run the call's arguments, parsed as gh api reads them.
 func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, string) {
 	if len(parsed.given("hostname")) > 0 {
 		return nil, "--hostname sends the request to another host than github.com, which the gh tool never reaches"
@@ -952,15 +772,6 @@ func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, stri
 	return run, ""
 }
 
-// apiPath is a gh api endpoint as the path GitHub serves it, for matching: no API host, query or
-// fragment, its percent-escapes decoded and its `.` and `..` segments resolved, and no leading or
-// trailing slash. https://api.github.com/ and https://uploads.github.com/ are the host forms a
-// call that runs can carry, since the routing refuses every other absolute endpoint before gh
-// starts (ghroute's selectors.endpoint). A path whose escapes do not decode is kept as written,
-// which gh cannot send. So `graphql#x`, `/graphql?x=1` and `%67raphql` are `graphql`, which names
-// GitHub's GraphQL endpoint in any case, and `repos/o/r/pulls/7%2Freviews` is
-// `repos/o/r/pulls/7/reviews`, as leakguard's ghAPIEndpoint and ghroute's apiRESTEndpoint read the
-// same endpoint.
 func apiPath(endpoint string) string {
 	served := endpoint
 	for _, host := range []string{"https://api.github.com/", "https://uploads.github.com/"} {

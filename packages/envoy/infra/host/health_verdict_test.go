@@ -1,0 +1,127 @@
+package host_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type healthResult struct {
+	code    int
+	status  string
+	errText string
+	err     error
+}
+
+func healthAnswer(url string) healthResult {
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return healthResult{err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body listenerwire.Health
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return healthResult{code: resp.StatusCode, err: err}
+	}
+	return healthResult{code: resp.StatusCode, status: body.Status, errText: body.Error}
+}
+
+type healthVerdict int
+
+const (
+	verdictWait healthVerdict = iota
+	verdictRefused
+	verdictHealthy
+)
+
+func (v healthVerdict) String() string {
+	switch v {
+	case verdictWait:
+		return "verdictWait"
+	case verdictRefused:
+		return "verdictRefused"
+	case verdictHealthy:
+		return "verdictHealthy"
+	}
+	return "healthVerdict(" + strconv.Itoa(int(v)) + ")"
+}
+
+const natsCredentialRefused = "nats credential refused: "
+
+func refusalVerdict(r healthResult) healthVerdict {
+	switch {
+	case r.err != nil:
+		return verdictWait
+	case r.status == listenerwire.HealthHealthy:
+		return verdictHealthy
+	case r.code == http.StatusServiceUnavailable && r.status == listenerwire.HealthUnhealthy &&
+		strings.HasPrefix(r.errText, natsCredentialRefused):
+		return verdictRefused
+	}
+	return verdictWait
+}
+
+func readHealthz(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "healthz", name))
+	if err != nil {
+		t.Fatalf("read the captured /healthz body %s: %v", name, err)
+	}
+	return string(b)
+}
+
+func TestRefusalVerdict(t *testing.T) {
+	t.Parallel()
+	refused := readHealthz(t, "refused.json")
+	rows := []struct {
+		name   string
+		code   int
+		body   string
+		status string
+		want   healthVerdict
+	}{
+		{"transport_error", 0, "", "", verdictWait},
+		{"starting_200", http.StatusOK, readHealthz(t, "starting.json"), listenerwire.HealthStarting, verdictWait},
+		{"refused_503", http.StatusServiceUnavailable, refused, listenerwire.HealthUnhealthy, verdictRefused},
+		{"healthy_200", http.StatusOK, readHealthz(t, "healthy.json"), listenerwire.HealthHealthy, verdictHealthy},
+		{"healthy_503", http.StatusServiceUnavailable,
+			strings.Replace(refused, `"status":"unhealthy"`, `"status":"healthy"`, 1), listenerwire.HealthHealthy, verdictHealthy},
+		{"degraded_200", http.StatusOK, readHealthz(t, "degraded.json"), listenerwire.HealthDegraded, verdictWait},
+		{"other_unhealthy_503", http.StatusServiceUnavailable, readHealthz(t, "other-unhealthy.json"), listenerwire.HealthUnhealthy, verdictWait},
+		{"undecodable_503", http.StatusServiceUnavailable, "not json", "", verdictWait},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var url string
+			if row.code == 0 {
+				url = "http://" + testport.Refused(t) + "/healthz"
+			} else {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(row.code)
+					_, _ = w.Write([]byte(row.body))
+				}))
+				t.Cleanup(server.Close)
+				url = server.URL + "/healthz"
+			}
+			r := healthAnswer(url)
+			if r.code != row.code || r.status != row.status || (r.err == nil) != (row.status != "") {
+				t.Fatalf("healthAnswer read %+v, want code %d and status %q", r, row.code, row.status)
+			}
+			if got := refusalVerdict(r); got != row.want {
+				t.Fatalf("refusalVerdict(%+v) = %s, want %s", r, got, row.want)
+			}
+		})
+	}
+}

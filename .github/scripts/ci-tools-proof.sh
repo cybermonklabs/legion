@@ -140,7 +140,7 @@
 #       Bun's npm package holds the binary alone, so a Bun that second source served leaves no
 #       bunx behind and .github/actions/setup-bun links one again; an install that left none
 #       answers every version reading of `bun` and fails at the first `bunx` of a later job,
-#       which is the test legs of ci.yaml, the jobs of ci-caches.yaml and docs-site.yaml, and
+#       which is the test legs of ci.yaml, the jobs of ci-caches.yaml, and
 #       .github/workflows/dispatch-browser.yaml.
 #       `installed-bun` takes the same reading, so the arm64 job takes it from there; the x64
 #       job, which reads its faulted head installs tool by tool with `version-answers`,
@@ -867,9 +867,8 @@ write_stand_in() {
 #!/usr/bin/env bash
 # Written by the shorten-ladder verb of .github/scripts/ci-tools-proof.sh, which states what
 # this claims and what it leaves untouched.
-# It is deliberately not the two-line stand-in .github/scripts/ci-tools.test.sh and
-# .github/scripts/mirror-ci-tools.test.sh each write. Those two shorten every fetch, because no
-# case of theirs needs a real ladder. This one shortens only a fetch the job arranged to fail,
+# The stand-in in .github/scripts/ci-tools.test.sh shortens every fetch.
+# This one shortens only a fetch the job arranged to fail,
 # so that the pinned ladder still rides out a flap of npm, PyPI, get.pulumi.com or the local
 # origin, each of which this job reaches through the fault proxy and none of which it faults.
 #
@@ -1005,11 +1004,12 @@ shorten_ladder() {
   echo "  what it measures goes to $curl_log, which the ladder-report verb reads"
 }
 
-# fault_env <proxy>: every variable a client reads before it decides where to send a request,
-# written to $GITHUB_ENV and printed as it was written.
-# The four spellings are the whole of what a client reads, and the two bypass lists are emptied
-# with a proxy set because either one holding a star sends every host past it. A cleared proxy
-# leaves those two alone: with nothing to go around, nothing reads them.
+# fault_env <proxy>: the four proxy names, http_proxy, https_proxy, HTTP_PROXY and HTTPS_PROXY,
+# written to $GITHUB_ENV and printed as it was written. Which client reads which of them, and how
+# an inherited ALL_PROXY and NODE_USE_ENV_PROXY bear on them, is in .github/scripts/ci-fault-proxy.py's
+# header. The two bypass lists are emptied with a proxy set because either one holding a star
+# sends every host past it. A cleared proxy leaves those two alone: with nothing to go around,
+# nothing reads them.
 # It goes through $GITHUB_ENV rather than a step `env:` map because GitHub refuses a map that
 # holds two spellings of one name, and the workflow would then not start at all.
 # Off a runner there is no $GITHUB_ENV, and the lines are printed and written nowhere.
@@ -1300,7 +1300,7 @@ installed_bun() {
 # Bun's npm package holds the binary alone, so a Bun its second source served arrives with no
 # bunx beside it and .github/actions/setup-bun links one again after the fetch; an install that
 # left none is a job whose every reading of bun passes and whose first bunx fails, which is the
-# test legs of .github/workflows/ci.yaml, the jobs of ci-caches.yaml and docs-site.yaml, and the merge-reports
+# test legs of .github/workflows/ci.yaml, the jobs of ci-caches.yaml, and the merge-reports
 # step of .github/workflows/dispatch-browser.yaml — during the very outage this proof exists to
 # survive.
 # A version alone would catch neither half of it: a bunx that is not there answers no version

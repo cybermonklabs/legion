@@ -10,7 +10,8 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/asks/{id}/resolve",
 	Auth:    authAny,
-	Description: "Retract or resolve an ask without answering it (kind retracted or resolved; withdrawn is written only by an issue's close, and an ask on a closed issue is 409 ISSUE_CLOSED); a block ask's block records it too. An approval request is closed only by the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), and any other ask by any caller, a bearer naming its session in actor. A person who will not answer declines instead, on a route of their own, POST /api/v1/asks/{id}/decline." +
+	Sight:   sightPath,
+	Description: "Retract or resolve an ask without answering it (kind retracted or resolved; withdrawn is written only by an issue's close, and an ask on a closed issue is 409 ISSUE_CLOSED); a block ask's block records it too. An approval request is closed only by the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), and any other ask by any caller, a bearer naming its session in actor. A token the secrets broker minted for a person's pod holds the person scope but is not the person: its close of an approval request another session asked for is 403 PERSON_POD_TOKEN. A person who will not answer declines instead, on a route of their own, POST /api/v1/asks/{id}/decline." +
 		" Supply kind and a nonempty reason to retract or resolve an open ask. For a block ask, the write " +
 		"updates the stored block state without applying the document growth limits. An oversized document " +
 		"does not prevent resolution. A reason that starts with removed from the document in version returns " +

@@ -56,7 +56,7 @@ func TestRunningLanesStayWithinTheirBound(t *testing.T) {
 	client := &boundedPostingDispatch{postingDispatch: &postingDispatch{}, release: make(chan struct{}), exceeded: make(chan struct{}), bound: bound}
 	var once sync.Once
 	open := func() { once.Do(func() { close(client.release) }) }
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", project: "legion", records: record.NewStore(), dispatch: client, supervisor: supervisor, hold: client.hold, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", project: "legion", records: record.NewStore(), dispatch: client, supervisor: supervisor, hold: client.hold, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock, open)
 	rows := make([]record.OutboxRow, 0, 2000)
 	for i := 1; i <= 1000; i++ {
@@ -88,7 +88,7 @@ func TestEachLaneKeepsItsOrderUnderTheBound(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &postingDispatch{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 	var rows []record.OutboxRow
 	for i := 1; i <= 50; i++ {
@@ -121,7 +121,7 @@ type retryPostingDispatch struct {
 	failed bool
 }
 
-func (d *retryPostingDispatch) PostMessage(ctx context.Context, issue, body, idempotencyKey string) error {
+func (d *retryPostingDispatch) PostComment(ctx context.Context, issue, body, idempotencyKey string) error {
 	d.mu.Lock()
 	if issue == "LEGION-1" && !d.failed {
 		d.failed = true
@@ -129,7 +129,7 @@ func (d *retryPostingDispatch) PostMessage(ctx context.Context, issue, body, ide
 		return errors.New("temporary failure")
 	}
 	d.mu.Unlock()
-	return d.postingDispatch.PostMessage(ctx, issue, body, idempotencyKey)
+	return d.postingDispatch.PostComment(ctx, issue, body, idempotencyKey)
 }
 
 func TestALaneThatWaitsHoldsNoPermit(t *testing.T) {
@@ -137,7 +137,7 @@ func TestALaneThatWaitsHoldsNoPermit(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &retryPostingDispatch{postingDispatch: &postingDispatch{}}
-	runner := &outbox{pool: pool, permits: newLanePermits(1), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, permits: newLanePermits(1), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 	commitRows(t, pool, wakingRecords(runner), "retry", mustOutboxRow(t, "LEGION-1", record.MessagePost{Body: "retry"}, clock.Now()))
 	testwait.Eventually(t, "retry timer armed", func() bool {
@@ -189,7 +189,7 @@ func TestRunReturnsWhileLanesWaitForAPermit(t *testing.T) {
 	client := &boundedPostingDispatch{postingDispatch: &postingDispatch{}, release: make(chan struct{}), exceeded: make(chan struct{}), bound: 1}
 	var once sync.Once
 	open := func() { once.Do(func() { close(client.release) }) }
-	runner := &outbox{pool: pool, permits: newLanePermits(1), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, hold: client.hold, log: quietLogger()}
+	runner := &outbox{pool: pool, permits: newLanePermits(1), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, hold: client.hold, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	stop := runLanes(t, runner, clock, open)
 	rows := make([]record.OutboxRow, 21)
 	for i := range rows {
@@ -241,7 +241,7 @@ func TestParkedLanesQueueInWakeOrder(t *testing.T) {
 	t.Parallel()
 	permits := newLanePermits(1)
 	first := permits.ask()
-	runner := &outbox{running: true, permits: permits, lanes: make(map[record.LaneKey]*outboxLane)}
+	runner := &outbox{running: true, permits: permits, lanes: make(map[record.LaneKey]*outboxLane), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	lanes := make([]*outboxLane, 50)
 	for i := range lanes {
 		key := record.LaneKey{Issue: fmt.Sprintf("LEGION-%d", i+1), Lane: record.LaneBoard}
@@ -272,17 +272,12 @@ func TestParkedLanesQueueInWakeOrder(t *testing.T) {
 	}
 }
 
-// TestRunGrantedReleasesItsPermitOnEveryExit drives the granted segment's early exit (ctx ended
-// before the drain) and checks the permit returns. runGranted releases through one deferred owner,
-// so this covers the path a hand-written release is most likely to miss; the Postgres lane suite
-// (TestRunningLanesStayWithinTheirBound, TestRunReturnsWhileLanesWaitForAPermit) covers the normal
-// and waiting exits.
 func TestRunGrantedReleasesItsPermitOnEveryExit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	permits := newLanePermits(1)
-	r := &outbox{permits: permits, log: quietLogger()}
+	r := &outbox{permits: permits, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	lane := &outboxLane{key: record.LaneKey{Issue: "LEGION-1", Lane: record.LaneBoard}, wake: make(chan struct{}, 1), permit: permits.ask()}
 	<-lane.permit
 	var next supervise.Cancel

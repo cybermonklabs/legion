@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The `rank:` line names the last decision read and, while a fresh read is due, why: that decision
-// still orders the line and starts the issues it ranks, so its setting and read time stay on the
-// line beside the unread reason. A decision never read says so.
 func TestTheRankLineKeepsTheLastDecisionBesideItsUnreadReason(t *testing.T) {
 	t.Parallel()
 	readAt := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
