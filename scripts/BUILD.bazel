@@ -260,7 +260,10 @@ exports_files(
 )
 
 exports_files(
-    ["e2e/daemon-go-job.yaml"],
+    [
+        "e2e/daemon-go-job.sh",
+        "e2e/daemon-go-job.yaml",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

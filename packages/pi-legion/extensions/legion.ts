@@ -221,10 +221,8 @@ export default function legionExtension(pi: PiApi): void {
   const checkSubagentSession = subagentSessionCheck();
 
   let paneContext: SessionContext | undefined;
-  const phaseWorkerSession = (context: SessionContext): boolean => {
-    const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
-    return role !== undefined && role !== "architect";
-  };
+  const reminderSession = (context: SessionContext): boolean =>
+    claimSession.capability(context.sessionManager.getSessionId()) !== undefined;
   const legionClaimSession = (context: CommandContext | SessionContext): boolean => {
     const sessionID = context.sessionManager.getSessionId();
     return (
@@ -259,10 +257,14 @@ export default function legionExtension(pi: PiApi): void {
   };
   const phaseReminder = createPhaseReminder({
     sendReminder: ompReminderSender(pi),
+    turnPending: () =>
+      paneContext?.isIdle?.() === false || paneContext?.hasPendingMessages?.() === true,
+    retainsCards: true,
     armTimer: (callback, delayMs) => paneContext?.setTimeout(callback, delayMs),
     saveEntry: (entry) => pi.appendEntry(PHASE_STALL_ENTRY, entry),
     claim: paneClaim,
     readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
+    readTask: (input, signal) => roleDaemon().task(input, { signal }),
     reportNews: (input, signal) => roleDaemon().waitNews(input, { signal }),
     wakeChanged: () => {
       if (paneContext !== undefined) void reportActivity(paneContext, { turnEnd: false });
@@ -291,7 +293,7 @@ export default function legionExtension(pi: PiApi): void {
     if (claim === undefined) return;
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
-      phaseWorkerSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
+      phaseReminder.phaseWake()
     );
     if (
       !options.turnEnd &&
@@ -326,7 +328,7 @@ export default function legionExtension(pi: PiApi): void {
     context: SessionContext,
     settle: () => Promise<Settled>
   ): Promise<Settled | undefined> => {
-    const settled = phaseWorkerSession(context) ? await settle() : undefined;
+    const settled = reminderSession(context) ? await settle() : undefined;
     await reportActivity(context, { turnEnd: true });
     return settled;
   };
@@ -353,6 +355,7 @@ export default function legionExtension(pi: PiApi): void {
     claim: (sessionID) => claimSession.capability(sessionID),
     log: logger,
     cyberPolicyRefusal,
+    carried: () => phaseReminder.turnCarried(),
   });
 
   const claimSession = createClaimSession({
@@ -579,7 +582,7 @@ export default function legionExtension(pi: PiApi): void {
           logger.warn("legion: could not read the system prompt arm manifest");
         }
       }
-      if (phaseWorkerSession(context)) await phaseReminder.armResumeReminder();
+      if (reminderSession(context)) await phaseReminder.armResumeReminder();
       context.setInterval(() => {
         if (paneContext !== undefined) {
           void reportActivity(paneContext, { turnEnd: false });
@@ -696,7 +699,7 @@ export default function legionExtension(pi: PiApi): void {
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
     controllerSession.handleAgentStart(context);
     if (!subagentEvent(context)) {
-      if (phaseWorkerSession(context)) phaseReminder.turnStarted();
+      if (reminderSession(context)) phaseReminder.turnStarted();
       sessionRuns.set(context.sessionManager.getSessionId(), {});
     }
     if (await modelFallbackSession(context)) modelFallback.runStarted();
@@ -783,7 +786,7 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("session_tree", (_event, context) => afterSessionChange(context));
 
   pi.on("message_start", async (event, context) => {
-    if (!phaseWorkerSession(context)) return;
+    if (!reminderSession(context)) return;
     const injected =
       matchInjectedUserTurn(context.sessionManager.getSessionId(), event.message) !== undefined;
     const message = event.message;
@@ -805,11 +808,15 @@ export default function legionExtension(pi: PiApi): void {
           : undefined;
       await phaseReminder.news(key);
     } else if (isInbound(message)) phaseReminder.apply({ kind: "inbound" });
+    else {
+      const own = reminderCardText(message);
+      if (own !== undefined) await phaseReminder.inputStarted(own);
+    }
   });
 
   pi.on("message_end", async (event, context) => {
     if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
-    if (!phaseWorkerSession(context)) return;
+    if (!reminderSession(context)) return;
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });
 
@@ -828,7 +835,7 @@ export default function legionExtension(pi: PiApi): void {
     const reminderDue = await endTurn(context, () => phaseReminder.settleClosed(turnEndOf(reply)));
     if (reminderDue !== true) return;
     logger.warn(
-      "legion: no session_stop pass continued this turn (none ran, it was aborted, or the runner stopped waiting for it), so the phase reminder it earned is not sent",
+      "legion: no session_stop pass continued this turn (none ran, it was aborted, or the runner stopped waiting for it), so the phase reminder it earned comes from a timer instead",
       { issue: claimSession.capability(context.sessionManager.getSessionId())?.issue }
     );
   };
@@ -887,13 +894,13 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   pi.on("agent_end", async (event, context) => {
-    if (event.willContinue || subagentEvent(context) || !phaseWorkerSession(context)) return;
+    if (event.willContinue || subagentEvent(context) || !reminderSession(context)) return;
     if (phaseReminder.continuationDropped()) await reportActivity(context, { turnEnd: true });
   });
 
   const onUpdateAnswered = (context: SessionContext): void => {
     markUpdateAnswered(context.sessionManager.getSessionId());
-    if (phaseWorkerSession(context)) phaseReminder.apply({ kind: "update-answered" });
+    if (reminderSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
   const activateLegionTool = async (): Promise<void> => {
@@ -950,4 +957,25 @@ export default function legionExtension(pi: PiApi): void {
       await controllerSession.startCommand(context);
     },
   });
+}
+
+function reminderCardText(message: unknown): string | undefined {
+  if (typeof message !== "object" || message === null) return undefined;
+  if (!("role" in message) || message.role !== "custom") return undefined;
+  if (!("customType" in message) || message.customType !== "legion-phase-reminder")
+    return undefined;
+  if (!("content" in message)) return undefined;
+  const content = message.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  return content
+    .map((block: unknown) =>
+      typeof block === "object" &&
+      block !== null &&
+      "text" in block &&
+      typeof block.text === "string"
+        ? block.text
+        : ""
+    )
+    .join("");
 }

@@ -61,11 +61,13 @@ type delivery struct {
 	message string
 	content string
 	blocks  []json.RawMessage
+	carried string
 	answer  chan<- InboxAnswer
 }
 
 type nativeStep struct {
 	uuid                               string
+	carried                            string
 	initModel                          string
 	started, initialized, ended, taken bool
 	deferred                           resultLine
@@ -75,6 +77,7 @@ type nativeStep struct {
 type ownResult struct {
 	res      resultLine
 	refusal  string
+	carried  string
 	sequence uint64
 }
 
@@ -423,11 +426,11 @@ func (b *bridge) sendQueued() {
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.taking = append(b.taking, d)
-	if b.turn != "" {
-		b.step(d.content, d.blocks, d.uuid)
-		return
+	if b.turn == "" {
+		b.beginRun()
 	}
-	b.startRun(d.content, d.blocks, d.uuid)
+	b.native = nativeStep{uuid: d.uuid, carried: d.carried}
+	b.writeUser(d.content, d.blocks, d.uuid)
 }
 
 func (b *bridge) beginRun() {
@@ -436,16 +439,6 @@ func (b *bridge) beginRun() {
 	b.turn, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), ownResult{}, false
 	b.emit(shimwire.AgentStart{})
 	b.publishTurn()
-}
-
-func (b *bridge) startRun(message string, blocks []json.RawMessage, input string) {
-	b.beginRun()
-	b.step(message, blocks, input)
-}
-
-func (b *bridge) step(message string, blocks []json.RawMessage, input string) {
-	b.native = nativeStep{uuid: input}
-	b.writeUser(message, blocks, input)
 }
 
 func (b *bridge) stepping() bool { return b.native.uuid != "" }
@@ -553,7 +546,7 @@ func (b *bridge) commandLifecycle(command, state string) {
 			b.native.ended = true
 			if b.native.hasDeferred && !b.native.taken {
 				running := b.foreignTurn
-				b.finishStep(b.native.deferred, true)
+				b.finishStep(b.native.deferred, true, "")
 				if running && b.turn == "" {
 					b.log.Printf("Claude Code's turn of its own runs on after the step it ended")
 					b.beginRun()
@@ -710,7 +703,11 @@ func (b *bridge) result(res resultLine) {
 	if res.takes(b.native.uuid) {
 		b.echoed(b.native.uuid)
 	}
-	b.finishStep(res, false)
+	carried := ""
+	if matches || b.native.taken && res.user == "" && len(res.users) == 0 {
+		carried = b.native.carried
+	}
+	b.finishStep(res, false, carried)
 }
 
 func (b *bridge) anotherTurnsResult(res resultLine) {
@@ -725,7 +722,7 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 	if b.hasTurnOwn && b.turnOwn.sequence == 0 {
 		b.turnOwn.sequence = b.reports.reserve()
 	}
-	b.reports.turnEnded(0, refusal, res.httpStatus)
+	b.reports.turnEnded(0, refusal, res.httpStatus, "")
 	b.foreignTurn = false
 	if !b.native.hasDeferred {
 		b.native.deferred, b.native.hasDeferred = res, true
@@ -745,7 +742,7 @@ func (b *bridge) showFailure(res resultLine, message map[string]any) (failure, r
 	return failure, refusal
 }
 
-func (b *bridge) finishStep(res resultLine, reported bool) {
+func (b *bridge) finishStep(res resultLine, reported bool, carried string) {
 	stepped, initModel := b.stepping(), b.native.initModel
 	b.native = nativeStep{}
 	b.foreignTurn = false
@@ -763,7 +760,7 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 		b.emitRaw(map[string]any{"type": "message_end", "message": b.ownEnd("aborted", initModel)})
 	}
 	if !reported {
-		own := ownResult{res: res}
+		own := ownResult{res: res, carried: carried}
 		if !aborted && res.isError {
 			_, own.refusal = b.showFailure(res, b.ownEnd("error", initModel))
 		}
@@ -777,7 +774,7 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	b.turnOwn, b.hasTurnOwn = ownResult{}, false
 	b.emit(shimwire.AgentEnd{})
 	if ran {
-		b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus)
+		b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, own.carried)
 	}
 	b.answerStop(stopOutcome, withdrawn, nil)
 	b.turn = ""

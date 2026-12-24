@@ -442,6 +442,10 @@ func (c Claim) openRoundHoldsTask() bool {
 }
 
 func (m *Machine) sendPending(ctx context.Context) error {
+	return m.sendPendingBy(ctx, m.startSend, false)
+}
+
+func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Context) error, asking bool) error {
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
@@ -459,6 +463,12 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || m.send != nil {
+		return nil
+	}
+	if !asking && m.asked.delivery == p.ID {
+		return nil
+	}
+	if asking && (m.recoverable != p.ID || m.asked.carried) {
 		return nil
 	}
 	if m.staleRefusesClaim() {
@@ -491,7 +501,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return m.takeTask(ctx, card)
 		}
 	}
-	if m.publicationStands(p) {
+	if !asking && m.publicationStands(p) {
 		drop, err := m.pendingDrop(ctx, *p)
 		if err != nil {
 			return err
@@ -557,7 +567,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		if !sends {
 			return m.relaunchAfterDrop(ctx)
 		}
-		return m.startSend(ctx)
+		return deliver(ctx)
 	}
 	if len(p.Resume) > 0 {
 		sends, err := m.currentRootTask(ctx)
@@ -571,7 +581,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return err
 		}
 	}
-	return m.startSend(ctx)
+	return deliver(ctx)
 }
 
 func (m *Machine) dropPendingFor(ctx context.Context, drop taskDrop) error {
@@ -1008,6 +1018,10 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
+	if p.ID == m.askConfirmed {
+		kept := *p
+		m.askRetired, m.askConfirmed = &kept, ""
+	}
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
 		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
@@ -1129,6 +1143,13 @@ func (m *Machine) startSend(ctx context.Context) error {
 	return nil
 }
 
+func (m *Machine) composeAskedTask(d Delivery) string {
+	prefix, body, carried := d.message(m.claim)
+	m.carried.abandoned = m.carried.abandoned || carried.abandoned
+	m.carried.ended = m.carried.ended || carried.ended
+	return prefix + body
+}
+
 func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	p := m.claim.Pending
 	if m.deps.WorkingCopy == nil || (p.Phase == "" && p.RetroRun == 0) || p.NewsOnly {
@@ -1189,6 +1210,7 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	p := m.claim.Pending
 	p.ConfirmedAt = m.deps.Clock.Now()
+	m.recoverable, m.asked = "", askedTask{}
 	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
 	m.disarm(TimerTurn)
@@ -1336,7 +1358,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	if p == nil || p.ConfirmedAt.IsZero() {
 		return "", nil
 	}
-	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "delivery", p.ID)
+	m.log.Warn("supervise: "+why+"; the task is taken back from that turn", "delivery", p.ID)
 	next := *p
 	next.ConfirmedAt, next.Interrupted, next.OutOfMemory = time.Time{}, true, outOfMemory
 	next.renewPublishKey()

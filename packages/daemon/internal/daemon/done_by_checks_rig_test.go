@@ -1198,7 +1198,6 @@ type doneByChecksGitHub struct {
 	options      doneByChecksGitHubOptions
 	pulls        map[int]*doneByChecksPullRequest
 	opened       []int
-	runs         map[string][]map[string]any
 	seenRequests []string
 	pullReviews  githubReviews
 }
@@ -1208,7 +1207,7 @@ type doneByChecksGitHubOptions struct {
 	repository                    string
 	pullLabels                    []any
 	pullAge                       time.Duration
-	checkRunsAndTimeline          bool
+	timeline                      bool
 }
 
 type doneByChecksPullRequest struct {
@@ -1254,7 +1253,6 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 		rigGitHubCore: newRigGitHubCore(t, options.base),
 		options:       options,
 		pulls:         map[int]*doneByChecksPullRequest{},
-		runs:          map[string][]map[string]any{},
 	}
 	repo := "/repos/" + options.repository
 	routes := http.NewServeMux()
@@ -1268,8 +1266,12 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	handle := routes.ServeHTTP
-	if options.checkRunsAndTimeline {
-		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", g.checkRuns)
+	if options.timeline {
+		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("github stand-in: %s %s %s: Dispatch takes CI only from its own CI record, and asks GitHub for no check runs",
+				standInCaller(r), r.Method, r.URL.RequestURI())
+			g.write(w, http.StatusGone, map[string]string{"message": "the stand-in serves no check runs"})
+		})
 		routes.HandleFunc("POST /graphql", g.timeline)
 	} else {
 		routes.HandleFunc("POST /graphql", g.graphql)
@@ -1493,22 +1495,6 @@ func (g *doneByChecksGitHub) commitPulls(w http.ResponseWriter, r *http.Request)
 	g.write(w, http.StatusOK, listed)
 }
 
-func (g *doneByChecksGitHub) setCheckRun(head, name string, passed bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	conclusion := "failure"
-	if passed {
-		conclusion = "success"
-	}
-	g.runs[head] = []map[string]any{{
-		"id": 9001, "name": name, "status": "completed", "conclusion": conclusion,
-		"completed_at": time.Now().UTC().Format(time.RFC3339),
-		"html_url":     "https://github.com/" + liveRepo + "/runs/9001",
-		"output":       map[string]any{"title": nil, "summary": nil},
-		"app":          map[string]any{"slug": "github-actions"},
-	}}
-}
-
 func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
 	sha := r.PathValue("sha")
 	g.mu.Lock()
@@ -1519,13 +1505,6 @@ func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.write(w, http.StatusOK, map[string]any{"sha": sha, "tree": []any{}, "truncated": false})
-}
-
-func (g *doneByChecksGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	runs := g.runs[r.PathValue("sha")]
-	g.mu.Unlock()
-	g.write(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
 }
 
 func (g *doneByChecksGitHub) addRemoval(number int, head string, at time.Time) {

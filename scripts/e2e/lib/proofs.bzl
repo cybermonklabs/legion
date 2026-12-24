@@ -184,7 +184,7 @@ def live_proofs():
     )
     dispatch_release_source(
         name = "owner_previous_source",
-        commit = "d5d91a3cc2dd059da513c8d08888d2a74ce8a457",
+        commit = "278819222ed235d50d43111bb5c9085935f38617",
         floor = PINS["FLOOR_COMMIT"],
         include_pi_shared = True,
         remote = "https://github.com/cybermonklabs/legion.git",

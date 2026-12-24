@@ -11,6 +11,7 @@ go_library(
     name = "supervise",
     srcs = [
         "answer.go",
+        "asked.go",
         "budgets.go",
         "compact.go",
         "delivery.go",
@@ -81,6 +82,7 @@ go_test(
         "abandonedsession_test.go",
         "agedsession_test.go",
         "answer_test.go",
+        "asked_test.go",
         "backgroundturn_test.go",
         "boundwrite_test.go",
         "budgets_test.go",
@@ -90,6 +92,7 @@ go_test(
         "compact_test.go",
         "completion_interleaving_test.go",
         "controller_hold_test.go",
+        "credential_retry_test.go",
         "credit_paths_test.go",
         "cyberpolicy_test.go",
         "deadprocess_test.go",

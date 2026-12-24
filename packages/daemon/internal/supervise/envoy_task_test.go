@@ -426,6 +426,167 @@ func publishedTask(h *harness, id string) string {
 	return event
 }
 
+func TestAnAskWhileTheEnvoyCardIsInFlightGetsNoTask(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(askedDelivery)
+	publication := h.tasks.all()
+	if len(publication) != 1 || publication[0].EventID == "" || publication[0].Payload["delivery_id"] != askedDelivery.ID {
+		t.Fatalf("no stored card for the pending delivery %s: %+v", askedDelivery.ID, publication)
+	}
+	asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || asked != (AskedTask{}) {
+		t.Fatalf("an ask while the Envoy card can still arrive returned %+v, %v; want no task", asked, err)
+	}
+	h.must(StreamCardTaken{Claim: h.token, EventID: publication[0].EventID})
+	wantTaskUnsettled(h, askedDelivery.ID, true, "the Envoy card was taken")
+	asked, err = h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || asked != (AskedTask{}) {
+		t.Fatalf("an ask after the Envoy card was taken returned %+v, %v; want no task", asked, err)
+	}
+	h.wantPrompts(1)
+}
+
+func TestAnUnknownEnvoyPublishOutcomeIsNotAnAvailableTask(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.tasks.loseNextStoredAnswer(notify.ErrUnreadAnswer)
+	h.must(askedDelivery)
+	if h.tasks.eventOf(askedDelivery.ID) == "" {
+		t.Fatal("control: the listener must store the card before the daemon loses its answer")
+	}
+	if got, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || got.DeliveryID != "" || got.Task != "" {
+		t.Fatalf("an ask after losing the answer to a stored card returned %+v, %v; want no task", got, err)
+	}
+}
+
+func TestARecoveryOfAnUntakenEnvoyTaskKeepsItsDeliveryID(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(askedDelivery)
+	first := h.tasks.all()[0]
+	h.advance(testRPC)
+	afterBound := h.tasks.all()
+	if len(afterBound) != 2 || !afterBound[1].Answer.Duplicate || afterBound[1].Answer.EventID != first.EventID {
+		t.Fatalf("after the take wait, Envoy did not answer with the same stored card: %+v", afterBound)
+	}
+	got, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || got.DeliveryID != askedDelivery.ID || got.Task != first.Message {
+		t.Fatalf("recovery of card %s returned %+v, %v; want task %s and the original text", first.EventID, got, err, askedDelivery.ID)
+	}
+	h.observe(runtime.Alive)
+	h.m.Wait()
+	h.wantPrompts(2)
+	if err := h.m.AskCarried(h.ctx, h.claim(), got.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	wantTaskUnsettled(h, got.DeliveryID, true, "the plugin started the recovered task")
+	h.must(StreamCardTaken{Claim: h.token, EventID: first.EventID})
+	h.must(StreamTurnEnd{Claim: h.token})
+	wantTaskSettled(h, got.DeliveryID, "the recovered turn ended")
+	h.wantPrompts(2)
+}
+
+func TestAForgetOfARecoveredTaskReopensOneEnvoySend(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(askedDelivery)
+	first := h.tasks.all()[0]
+	h.advance(testRPC)
+	before := h.budgets()
+	got, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || got.DeliveryID != askedDelivery.ID {
+		t.Fatalf("recovery of the lapsed publication returned %+v, %v; want task %s", got, err, askedDelivery.ID)
+	}
+	if err := h.m.ForgetAsk(h.ctx, h.claim(), got.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	h.m.Wait()
+	if err := h.m.ForgetAsk(h.ctx, h.claim(), got.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	h.observe(runtime.Alive)
+	h.m.Wait()
+	sent := h.tasks.all()
+	if len(sent) != 3 || sent[2].DedupeKey != got.DeliveryID+"."+first.EventID || sent[2].EventID == "" ||
+		sent[2].Answer.Duplicate || sent[2].Payload["delivery_id"] != got.DeliveryID {
+		t.Fatalf("after the forget sent %+v; want one new Envoy card under %s, with a fresh key", sent, got.DeliveryID)
+	}
+	if h.budgets() != before {
+		t.Fatalf("forget charged the worker: before %+v, after %+v", before, h.budgets())
+	}
+}
+
+func TestARefusedRecoveredTaskReopensOneEnvoySendWithAFreshKey(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(askedDelivery)
+	first := h.tasks.all()[0]
+	h.advance(testRPC)
+	got, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || got.DeliveryID != askedDelivery.ID {
+		t.Fatalf("recovery returned %+v, %v; want task %s", got, err, askedDelivery.ID)
+	}
+	if err := h.m.AskCarried(h.ctx, h.claim(), got.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	before := h.budgets()
+	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 1, Refused: true,
+		HTTPStatus: 429, Message: "rate limited", Unprompted: true, Carried: got.DeliveryID})
+	h.must(StreamTurnEnd{Claim: h.token})
+	if err := h.fireNow(TimerPromptRetry); err != nil {
+		t.Fatal(err)
+	}
+	h.m.Wait()
+	sent := h.tasks.all()
+	if len(sent) != 3 || sent[2].DedupeKey != got.DeliveryID+"."+first.EventID || sent[2].EventID == "" ||
+		sent[2].Answer.Duplicate || sent[2].Payload["delivery_id"] != got.DeliveryID {
+		t.Fatalf("after the refused turn sent %+v; want one new Envoy card under %s, with a fresh key", sent, got.DeliveryID)
+	}
+	if h.budgets() != before {
+		t.Fatalf("republishing charged the worker: before %+v, after %+v", before, h.budgets())
+	}
+}
+
+func TestAnUntakenCardWaitsForThePluginsReportedFirstAsk(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	publishedAt := h.clock.Now()
+	firstAsk := publishedAt.Add(120 * time.Second)
+	h.must(askedDelivery)
+	sent := h.tasks.all()
+	if len(sent) != 1 || sent[0].EventID == "" {
+		t.Fatalf("control: no initial Envoy card was stored: %+v", sent)
+	}
+
+	h.store.mu.Lock()
+	c := h.store.claims[h.token]
+	c.ActivityAt, c.ActivityNextReminderAt = publishedAt, firstAsk
+	h.store.claims[h.token] = c
+	h.store.mu.Unlock()
+
+	for h.clock.Now().Before(firstAsk) {
+		h.advance(testRPC)
+	}
+	pending := h.claim().Pending
+	if pending == nil || pending.ID != askedDelivery.ID || h.claim().Generation != c.Generation {
+		t.Fatalf("before the plugin's first ask the daemon retired the pending task or relaunched its worker: %+v", h.claim())
+	}
+	got, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil)
+	if err != nil || got.DeliveryID != askedDelivery.ID || got.Task != sent[0].Message {
+		t.Fatalf("the plugin's first ask returned %+v, %v; want the one pending task %s", got, err, askedDelivery.ID)
+	}
+	if err := h.m.AskCarried(h.ctx, h.claim(), got.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	wantTaskSettled(h, got.DeliveryID, "the recovered turn ended")
+	h.wantPrompts(1)
+}
+
 func wantTaskUnsettled(h *harness, id string, taken bool, after string) {
 	h.t.Helper()
 	p := h.claim().Pending

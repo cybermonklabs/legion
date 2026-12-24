@@ -270,6 +270,7 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
+import { forgetTaskInputs, takeTaskInput, taskCardDeliveryID } from "@legion/pi-shared/task-input";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import * as omp from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -1075,6 +1076,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     markPicturesShown(shownPictures(sessionID), transcriptPictures(live));
     if (previousSessionID !== sessionID) {
       forgetShownPictures(previousSessionID);
+      forgetTaskInputs(previousSessionID);
       if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
       typedPictures.dropOtherSessions(sessionID);
       unwritten.releaseOtherSessions(sessionID);
@@ -2791,16 +2793,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             relayed.nak("shutdown");
             return;
           }
+          const taskID = envelope === undefined ? undefined : taskCardDeliveryID(envelope);
+          if (taskID !== undefined && !relayOpen(owner)) {
+            goBack();
+            return;
+          }
           const destination = cardSession();
-          const outcome = unwritten.sendCard(
-            destination,
-            card.content,
-            rendered.delivery?.mode === "aside" ? "aside" : "card",
-            identity,
-            claim,
-            deliveredMessage
-          );
-          if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
+          const releaseTask =
+            taskID === undefined ? undefined : takeTaskInput(destination, taskID, "envoy");
+          if (taskID !== undefined && releaseTask === undefined) {
+            await taken();
+            return;
+          }
+          let acceptedByHost: boolean;
+          try {
+            acceptedByHost =
+              unwritten.sendCard(
+                destination,
+                card.content,
+                rendered.delivery?.mode === "aside" ? "aside" : "card",
+                identity,
+                claim,
+                deliveredMessage
+              ) !== "closed";
+          } catch (error) {
+            releaseTask?.();
+            throw error;
+          }
+          if (acceptedByHost) markPicturesShown(shownPictures(destination), card.shown);
+          else releaseTask?.();
         } else {
           const { turn } = accepted;
           if (input?.cancellation.signal.aborted) return;
@@ -6353,7 +6374,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       agentStreams.clear();
       restoredAgentStreams.clear();
       forgetShownPictures(sessionID);
-      if (liveSessionID !== sessionID) forgetShownPictures(liveSessionID);
+      forgetTaskInputs(sessionID);
+      if (liveSessionID !== sessionID) {
+        forgetShownPictures(liveSessionID);
+        forgetTaskInputs(liveSessionID);
+      }
       if (publishedInterface !== undefined && hostSessionID() === "") {
         const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
         if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);

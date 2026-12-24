@@ -202,6 +202,8 @@ func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 	p := m.claim.Pending
 	switch {
 	case p == nil || !p.ConfirmedAt.IsZero():
+	case m.asked.delivery == p.ID && m.asked.carried:
+		return nil
 	case p.cardNamesIt(c.EventID):
 		return m.takeTask(ctx, seenCard{eventID: c.EventID})
 	case p.Prompted && p.EventID == "", m.send != nil && m.send.id == p.ID:
@@ -282,6 +284,9 @@ func (m *Machine) taskErrored(ctx context.Context) error {
 
 func noTake(m *Machine, ctx context.Context, _ Event) error {
 	p := m.claim.Pending
+	if m.asked.delivery == p.ID {
+		return nil
+	}
 	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
 		if state, answered := m.readAgentState(ctx, conn); answered {
 			switch {
@@ -291,6 +296,22 @@ func noTake(m *Machine, ctx context.Context, _ Event) error {
 				m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 				return nil
 			}
+		}
+	}
+	m.recoverable = p.ID
+	reading, cancel := m.bounded(ctx)
+	stored, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
+	cancel()
+	if err != nil {
+		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
+		return err
+	}
+	now := m.deps.Clock.Now()
+	if found && stored.Generation == m.claim.Generation && stored.Session == m.claim.Session &&
+		!stored.ActivityAt.IsZero() && !stored.ActivityNextReminderAt.IsZero() {
+		if delay := stored.ActivityNextReminderAt.Add(m.deps.Timeouts.RPC).Sub(now); delay > 0 {
+			m.arm(TimerTurn, delay, p.ID)
+			return nil
 		}
 	}
 	m.log.Warn("supervise: the agent took no card of the published task within the wait; it is charged as a missed turn and published again",

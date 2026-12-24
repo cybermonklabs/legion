@@ -9,6 +9,10 @@
       "types": "./src/interface.ts",
       "bun": "./src/interface.ts"
     },
+    "./task-input": {
+      "types": "./src/task-input.ts",
+      "bun": "./src/task-input.ts"
+    },
     "./custom-entry": {
       "types": "./src/custom-entry.ts",
       "bun": "./src/custom-entry.ts"

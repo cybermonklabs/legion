@@ -65,6 +65,7 @@ type supervision struct {
 	podUpdateEndedMu        sync.Mutex
 	podUpdateEnded          map[string]string
 	podWaitHeldTold         map[string]podWaitHeld
+	podOpeningHolds         map[string]*podOpeningHold
 	podUpdateBootMu         sync.Mutex
 	podUpdateBootSwept      bool
 	podUpdateBootRounds     map[string]bool
@@ -185,6 +186,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RetroWakeHolds:          p.retroWakeHolds,
 		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
 		PhaseRole:               p.phaseRole,
+		WaitsOnChildren:         p.waitsOnChildren,
 		RootHears:               p.rootHears,
 		RootTask:                p.rootTask,
 		DesignNews:              p.designNews,
@@ -409,7 +411,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	deaths := recordedDeaths(s.claims)
 	s.refreshStalePlugins(s.supervisor.ctx, slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), "boot")
 	if len(deaths) > 0 {
-		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
+		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, or retires a claim whose issue now waits on its open children and that works none of its running steps",
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {

@@ -26,6 +26,15 @@ export type BridgeStopOutcome =
   | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
   | { readonly outcome: "nothing" | "not_taken" }
 
+export class InboxDeliveryRefused extends Error {
+  constructor(
+    readonly deliveryId: string,
+    reason: string,
+  ) {
+    super(`the Legion inbox refused delivery ${deliveryId}: ${reason}`)
+  }
+}
+
 export type BridgeTurn =
   | { readonly running: false }
   | { readonly running: true; readonly turn: string }
@@ -111,11 +120,11 @@ export function createInboxNotifier(socketPath: string): {
                 ? reason
                 : "the bridge gave no reason",
           })
-        } else {
+        } else if (answer["ok"] === false) {
           const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
-          pending.settle.reject(
-            new Error(`the Legion inbox refused delivery ${pending.id}: ${reason}`),
-          )
+          pending.settle.reject(new InboxDeliveryRefused(pending.id, reason))
+        } else {
+          pending.settle.reject(new Error(`the Legion inbox answered delivery ${pending.id} without an outcome`))
         }
       },
       (error) => {
@@ -139,6 +148,7 @@ export function createInboxNotifier(socketPath: string): {
           content: notification.content,
           blocks: notification.blocks,
           message: notification.messageId,
+          carried: notification.carried,
         })}\n`,
       )
       return settle.promise

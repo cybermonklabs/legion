@@ -107,8 +107,20 @@ func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) 
 	return r.refuse("suite")
 }
 
+func (r refusingRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+	return r.refuse("suite event")
+}
+
+func (r refusingRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, r.refuse("suite event")
+}
+
 func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, r.refuse("held")
+}
+
+func (r refusingRecorder) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, r.refuse("status")
 }
 
 func postGitHub(t *testing.T, handler http.Handler, event, delivery, body string) {

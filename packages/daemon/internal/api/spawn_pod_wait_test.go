@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -87,5 +88,75 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 	settled(h, token)
 	if published := h.tasks.to(token); len(published) != 1 || !strings.Contains(published[0].Message, task) {
 		t.Fatalf("the %s's agent was published %#v at its ready, want the one task the spawn carried", role, published)
+	}
+}
+
+// An operator's spawn of the implementer whose launch GitHub refuses the role's token for
+// (runtime.CredentialRefused) or cannot mint it for yet (runtime.CredentialWaits, here a rate limit
+// that asks for a minute). The machine holds or waits the launch, charging nothing, and its decision
+// answers no error, so the route answers a start that waits: 201 with the claim launching, holding
+// the spawn's task. The minute's retry launches the claim once GitHub mints the token, and its
+// agent, at its ready, is sent the task the spawn carried. The control is the decision that
+// answered GitHub's answer as its error: the route answered 500 and returned before the task.
+func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T) {
+	for name, refusal := range map[string]error{
+		"refused": &runtime.CredentialRefused{Err: errors.New("the implement App's github_apps.implement.token_command released no installation on acme")},
+		"waits":   &runtime.CredentialWaits{Err: errors.New("you have exceeded a secondary rate limit"), RetryAfter: time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const (
+				task = "Implement the change and open its pull request."
+				role = claim.RoleImplementer
+			)
+			h := newHarness(t)
+			clock := &turnClock{}
+			h.supervisor.deps.Clock = clock
+			body := spawnBody()
+			body.Role, body.Task = role, task
+			noDraw := func(context.Context, pgx.Tx) error { return nil }
+			if _, err := h.store.OpenOperatorTreeLifecycle(t.Context(), testProject, body.Tree, noDraw); err != nil {
+				t.Fatalf("open the tree for the %s: %v", role, err)
+			}
+			var minted atomic.Bool
+			h.runtime.OnSpawn = func(context.Context) error {
+				if minted.Load() {
+					return nil
+				}
+				spawns := h.runtime.CallsOf("Spawn")
+				return fmt.Errorf("spawn %s: write the github credential: %w", spawns[len(spawns)-1].Spec.Claim, refusal)
+			}
+
+			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
+			if recorder.Code != http.StatusCreated {
+				t.Fatalf("the spawn whose GitHub token is %s = %d, want 201: the launch waits; body %s", name, recorder.Code, recorder.Body)
+			}
+			var answered OperatorClaim
+			decodeInto(t, recorder, &answered)
+			if answered.State != string(supervise.StateLaunching) || answered.Pending == nil || answered.Pending.Task != task {
+				t.Fatalf("the spawn answered the %s %s holding %+v, want it launching and holding the spawn's task", role, answered.State, answered.Pending)
+			}
+			m, ok := h.supervisor.Machine(answered.Token)
+			if !ok {
+				t.Fatalf("the spawn left no machine of %s", answered.Token)
+			}
+			if waiting := m.View().Claim; waiting.Budgets.LaunchFailures != 0 || waiting.Locator != nil {
+				t.Fatalf("the claim whose GitHub token is %s has %d launch failures and process %v, want none charged and no process", name, waiting.Budgets.LaunchFailures, waiting.Locator)
+			}
+
+			minted.Store(true)
+			if fired := clock.fire(time.Minute); fired == 0 {
+				t.Fatal("no minute's retry of the launch was armed")
+			}
+			launched := m.View().Claim
+			if launched.Locator == nil || launched.Budgets.LaunchFailures != 0 {
+				t.Fatalf("the minute's retry left the claim with process %v and %d launch failures, want it launched, charged nothing", launched.Locator, launched.Budgets.LaunchFailures)
+			}
+			hasConnection(h, answered.Token)
+			h.ready(answered.Token, "ses_"+string(role), launched.Generation)
+			settled(h, answered.Token)
+			if published := h.tasks.to(answered.Token); len(published) != 1 || !strings.Contains(published[0].Message, task) {
+				t.Fatalf("the %s's agent was published %#v at its ready, want the one task the spawn carried", role, published)
+			}
+		})
 	}
 }

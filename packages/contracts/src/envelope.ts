@@ -26,6 +26,8 @@ export function dedupeKeyNamesItsEvent(envelope: {
   if (key === undefined) return false;
   if (envelope.source === "dispatch" || mintedDedupeKey.test(key)) return true;
   switch (envelope.source) {
+    case "legion-task":
+      return /^(?:envoy\.role\.forward\.)?legion-task:.+$/.test(key);
     case "github":
       return (
         envelope.source_event_id !== undefined &&
