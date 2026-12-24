@@ -27,7 +27,7 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
-import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
+import { buildIssuePath, routeProjectOf } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -39,11 +39,9 @@ const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issu
 export function CreateIssueDialog({
   onClose,
   createIssue: create = createIssue,
-  newPage = false,
 }: {
   onClose: () => void;
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
-  newPage?: boolean;
 }): ReactNode {
   const location = useLocation();
   const navigate = useNavigate();
@@ -52,9 +50,7 @@ export function CreateIssueDialog({
   const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
   const projects = useQuery(projectsQuery());
-  const routeProject = unknownToShell(location.pathname, newPage)
-    ? undefined
-    : routeProjectOf(location.pathname);
+  const routeProject = routeProjectOf(location.pathname);
   const [project, setProject] = useState<string | undefined>(undefined);
   const [projectListOpen, setProjectListOpen] = useState(false);
   const [title, setTitle] = useState("");

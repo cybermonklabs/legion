@@ -5,14 +5,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { usePageAddress } from "../../lib/page-address";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
-import { useIssuePageChoice } from "../issue-page/choice";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  documentRouteOf,
-  parseIssuePath,
-  unknownToShell,
-} from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, documentRouteOf, parseIssuePath } from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 
 export const RECENT_LIMIT = 8;
@@ -72,10 +65,7 @@ const nameOf = (artifact: Artifact): string => artifact.name;
 export function useRecordRecents(): void {
   const login = useQuery(whoAmIQuery()).data?.login;
   const address = usePageAddress();
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(address.pathname, newPage)
-    ? undefined
-    : parseIssuePath(address.pathname, address.search);
+  const issueRoute = parseIssuePath(address.pathname, address.search);
   const issueKey = issueRoute?.key;
   const documentRoute = documentRouteOf(address.pathname, address.search);
   const issueTitle = useQuery({

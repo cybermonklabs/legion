@@ -35,7 +35,6 @@ import {
   buildIssuePath,
   buildProjectPath,
   parseIssuePath,
-  unknownToShell,
 } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
@@ -436,7 +435,7 @@ const UPLOAD_LABEL = "Upload";
 
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   const { pathname } = usePageAddress();
-  const route = unknownToShell(pathname) ? undefined : parseIssuePath(pathname);
+  const route = parseIssuePath(pathname);
   const issueKey = route?.key;
   const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();

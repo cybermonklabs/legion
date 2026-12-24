@@ -24,6 +24,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { issueProject } from "../../lib/issue-key";
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -36,14 +37,17 @@ import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
-import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
+import {
+  ContinuedRedirect,
+  FollowingReaderActsProvider,
+  useFollowingReaderActs,
+} from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
-  unknownToShell,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
@@ -51,7 +55,9 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
+import { LazyThreadsView } from "../threads/lazy-view";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { useWaitingCount } from "../threads/waiting-rows";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
@@ -75,7 +81,6 @@ export function IssuePage(): ReactNode {
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  if (unknownToShell(pathname)) return <NotFoundPage />;
   return (
     <FollowingReaderActsProvider>
       <IssueDetail key={route.key} route={route} />
@@ -152,6 +157,7 @@ const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
   { keys: "t p", label: "Plan tab", tab: "plan" },
   { keys: "t e", label: "Steps tab", tab: "steps" },
   { keys: "t c", label: "Conversation tab", tab: "conversation" },
+  { keys: "t t", label: "Threads tab", tab: "threads" },
   { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
   { keys: "t v", label: "Activity tab", tab: "activity" },
@@ -278,6 +284,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
+  const waitingCount = useWaitingCount(route.key, issueProject(route.key));
+  const addressActs = useFollowingReaderActs();
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
@@ -433,6 +441,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     plan: activeTab === "plan",
     spec: activeTab === "spec",
     steps: activeTab === "steps",
+    threads: activeTab === "threads",
     verification: activeTab === "verification",
   }));
   if (!activatedTabs[activeTab]) {
@@ -539,6 +548,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             />
           ) : undefined
         }
+        waitingCount={waitingCount ?? 0}
       />
       <div
         aria-hidden={activeTab !== "dashboard"}
@@ -628,6 +638,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             state={state.data}
             visible={activeTab === "conversation"}
           />
+        ) : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "threads"}
+        aria-labelledby="issue-threads-tab"
+        hidden={activeTab !== "threads"}
+        id="issue-threads-panel"
+        role="tabpanel"
+      >
+        {route.kind === "threads" ? (
+          <React.Suspense fallback={null}>
+            <LazyThreadsView addressActs={addressActs} issue={issue.data} route={route} />
+          </React.Suspense>
         ) : null}
       </div>
       <div
