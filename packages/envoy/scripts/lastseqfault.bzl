@@ -38,14 +38,13 @@ def _fault_test(name, binaries, package, data, tests, env):
         ],
     )
 
-def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
+def lastseqfault_tests(name, binaries, package, data, cases):
     """One target per slice of a case's trials, and `<name>_census_test`.
 
     A slice target runs `forced-order.sh -tests <case>/<slice>`; it is named for the case, without
     its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_test`.
-    The census target runs every case with LASTSEQFAULT_SLICES naming every slice and
-    LASTSEQFAULT_OUTSIDE naming lastseqfault-outside.txt, the trials lastseqfault-outside.sh runs,
-    so a trial that none of them holds, or two hold, fails it.
+    The census target runs every case with LASTSEQFAULT_SLICES naming every slice, so a trial that
+    no slice holds, or two hold, fails it.
 
     Args:
       name: the prefix of the targets' names.
@@ -54,15 +53,10 @@ def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
       data: the files the trials read beside the binaries and this package's files.
       cases: each TestLastSeqFault test of the package mapped to its slices, each the path of a
         fault, a fault and placement, or a trial under it (leader-copy/before-reads/envoy).
-      outside: the trials, as <case>/<trial>, of lastseqfault-outside.txt, which
-        lastseqfault-outside.sh runs in place of a target, since one alone takes longer than a
-        small target allows; a slice of cases that names one makes no target.
     """
     slices = {}
     for case, paths in cases.items():
         for path in paths:
-            if case + "/" + path in outside:
-                continue
             target = "%s_%s_%s_test" % (
                 name,
                 _words(case.removeprefix("TestLastSeqFault").removeprefix("The")),
@@ -73,12 +67,9 @@ def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
         name + "_census_test",
         binaries,
         package,
-        data + [":lastseqfault-outside.txt"],
+        data,
         "TestLastSeqFault",
-        {
-            "LASTSEQFAULT_OUTSIDE": "$(rootpath :lastseqfault-outside.txt)",
-            "LASTSEQFAULT_SLICES": " ".join(slices.values()),
-        },
+        {"LASTSEQFAULT_SLICES": " ".join(slices.values())},
     )
     for target, tests in slices.items():
         _fault_test(target, binaries, package, data, tests, {"LASTSEQFAULT_REQUIRE": "1"})
