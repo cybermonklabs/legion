@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -201,6 +202,11 @@ func TestNoTaskStartsOverUnnamedRowsWhoseSinkMoved(t *testing.T) {
 	asTheReleaseBefore(t, rig, false)
 	if got := verifyingOverOf(t, rig, waitChild, changeGeneration); len(got) != 0 {
 		t.Fatalf("setup: the rows name %v, want none", got)
+	}
+	for _, task := range committedCoreState(t, rig.pool, rig.engine, waitChild).Tasks {
+		if task.ID == "a" && task.State != coreworkflow.TaskVerifying {
+			t.Errorf("the workflow core loads a, the done task no other done task needs, as %s over the unnamed rows; want it verifying", task.State)
+		}
 	}
 	issue := rig.issue(waitChild)
 	if err := store.TransactScoped(rig.engine.OpenFact(t.Context()), testpg.ForProject(rig.pool), "the test's fact", treelock.Exclusive(),

@@ -5,10 +5,11 @@ body: >-
   entry into verifying of a run with plan rows now names the task the verifying stands over (`plan_tasks.verifying_over`):
   a merge names the merging task even if a different task finishes last, and the end of a next
   change with no pull request names the change's task. Where rows an earlier release wrote name
-  none, the engine names the task before it writes a version, and no task starts while one done
-  task of the plan is needed by no other. The workflow core reads that task as verifying while the
-  issue's close waits, also once a version makes another task the plan's sink, so the hold on
-  returns and rejoins and the version's guard both see the issue verifying. A version that adds a
+  none, the workflow core reads as verifying the done task that no other done task needs, and the
+  engine names it before it writes a version. The workflow core reads that task as verifying while
+  the issue's close waits, also once a version makes another task the plan's sink, so the hold on
+  returns and rejoins, the hold on starts and the version's guard all see the issue verifying. A
+  version that adds a
   task starts one next change of the issue, and the plan goes on in it with its run state; where
   the issue's tree is not live, or a run of the issue is still open, the request is kept, and the
   change that starts later carries the plan the same way, whether the judge of the close or a

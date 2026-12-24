@@ -618,16 +618,17 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 }
 
 func (e Events) TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	stood, lines, tasks, err := e.loadedTasks(ctx, tx, issue)
+	_, _, tasks, err := e.loadedTasks(ctx, tx, issue)
 	if err != nil {
 		return false, err
 	}
-	return workflow.ATaskVerifies(tasks) || unnamedVerifying(stood, lines) && len(doneSinks(lines)) > 0, nil
+	return workflow.ATaskVerifies(tasks), nil
 }
 
 func (e Events) NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error {
 	stood, lines, tasks, err := e.loadedTasks(ctx, tx, issue)
-	if err != nil || !unnamedVerifying(stood, lines) {
+	if err != nil || stood == nil || stood.OwnState != record.IssueVerifying || len(lines) == 0 || !lines[0].planned ||
+		lines[0].overNamed {
 		return err
 	}
 	var over []string
@@ -636,17 +637,22 @@ func (e Events) NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) 
 			over = append(over, lines[i].task.Task)
 		}
 	}
-	if len(over) == 0 {
-		over = doneSinks(lines)
-	}
 	if len(over) != 1 {
 		return nil
 	}
 	return e.core.store.MarkVerifyingOver(ctx, tx, issue, stood.Generation, over[0])
 }
 
-func unnamedVerifying(stood *record.Issue, lines []line) bool {
-	return stood != nil && stood.OwnState == record.IssueVerifying && len(lines) > 0 && lines[0].planned && !lines[0].overNamed
+func verifyUnnamedSinks(issue record.Issue, lines []line, tasks []workflow.Task) {
+	if issue.OwnState != record.IssueVerifying || len(lines) == 0 || !lines[0].planned || lines[0].overNamed || workflow.ATaskVerifies(tasks) {
+		return
+	}
+	sinks := doneSinks(lines)
+	for i := range tasks {
+		if slices.Contains(sinks, lines[i].task.Task) {
+			tasks[i].State = workflow.TaskVerifying
+		}
+	}
 }
 
 func doneSinks(lines []line) []string {
@@ -688,6 +694,7 @@ func (e Events) loadedTasks(ctx context.Context, tx pgx.Tx, issue string) (*reco
 		}
 		tasks = append(tasks, task)
 	}
+	verifyUnnamedSinks(*stood, lines, tasks)
 	return stood, lines, tasks, nil
 }
 

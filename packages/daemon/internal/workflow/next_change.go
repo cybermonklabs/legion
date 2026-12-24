@@ -37,6 +37,20 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return nil, err
 	}
+	if carry != nil {
+		open, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return nil, err
+		}
+		if len(open) > 0 {
+			e.logOnCommit(ctx, "workflow: the next change that carries the plan waits for the issue's open runs", "issue", issue.Key,
+				"generation", issue.Generation, "runs", len(open))
+			if place.Request != nil {
+				return nil, e.KeepRequest(ctx, tx, issue, *place.Request)
+			}
+			return nil, nil
+		}
+	}
 	now := e.now()
 	next := nextGeneration(issue)
 	if err := e.closeOpenChecksBefore(ctx, tx, issue.Key, next, ""); err != nil {

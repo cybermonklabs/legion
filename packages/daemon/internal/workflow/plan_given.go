@@ -59,18 +59,11 @@ func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanG
 	}
 	request := Request{Requester: claim.RoleArchitect,
 		Text: fmt.Sprintf("Version %d of the plan adds task %s.", fact.Plan.Version, strings.Join(added, ", "))}
-	startsNow, err := e.RequestInPlace(ctx, tx, issue)
+	inPlace, err := e.RequestInPlace(ctx, tx, issue)
 	if err != nil {
 		return false, err
 	}
-	if startsNow {
-		open, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return false, err
-		}
-		startsNow = len(open) == 0
-	}
-	if !startsNow {
+	if !inPlace {
 		return true, e.KeepRequest(ctx, tx, issue, request)
 	}
 	started, err := e.StartRequestedChange(ctx, tx, issue.Key, request, ChangeInPlace(issue))
@@ -83,6 +76,9 @@ type versionCarry struct {
 }
 
 func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Issue) (*versionCarry, error) {
+	if issue.OwnState != record.IssueVerifying {
+		return nil, nil
+	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return nil, err

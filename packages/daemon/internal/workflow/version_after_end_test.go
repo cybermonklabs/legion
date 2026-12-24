@@ -436,28 +436,52 @@ func TestAVersionThatAddsATaskWhileARunIsOpenKeepsItsRequest(t *testing.T) {
 
 func TestAPersonsTodoOverAKeptVersionRequestCarriesThePlan(t *testing.T) {
 	t.Parallel()
-	rig, root := keptVersionRig(t)
-	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Implementing, "in_progress", "in_progress", nil
-	seedIssue(t, rig.pool, root)
-	rig.now = waitMergedAt.Add(2 * time.Hour)
-	result := rig.fact(todoBy("person", rig.issue(waitChild).LastDispatchSeq+1))
-	changed := rig.issue(waitChild)
-	t.Logf("after the todo: refusal %+v; %s in %s at generation %d, change %d", result.Refusal, waitChild, changed.Phase, changed.Generation,
-		changed.NextChange)
-	if result.Refusal != nil || changed.Generation != waitGeneration+1 || changed.NextChange != waitGeneration+1 {
-		t.Fatalf("UNKNOWN: the todo = %+v left %s at generation %d with change %d; want one change at %d", result.Refusal, waitChild,
-			changed.Generation, changed.NextChange, waitGeneration+1)
-	}
-	var carried *record.StoredPlan
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		carried, err = record.NewStore().Plan(t.Context(), tx, waitChild, waitGeneration+1)
-		return err
-	})
-	a, _ := carried.TaskOf("a")
-	x, ok := carried.TaskOf("x")
-	if !ok || x.State != record.TaskWaiting || a.State != record.TaskDone {
-		t.Errorf("the change the todo started holds a %s and x %s (held %t); want the plan in force carried: a done, x waiting", a.State, x.State, ok)
+	for _, open := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a run open %t", open), func(t *testing.T) {
+			t.Parallel()
+			rig, _ := keptVersionRig(t)
+			rig.seedRoot(phase.Implementing, "in_progress")
+			rig.now = waitMergedAt.Add(2 * time.Hour)
+			if open {
+				run := seedRunAt(t, rig.pool, waitChild, waitGeneration, stepPlace(1).StepPlace("a"), agentClaim(t, waitChild, "impl-a"),
+					record.RunEntry{Entry: 9, Task: "Fix the widget."}, rig.now, true)
+				if run.Mark != record.RunOpen {
+					t.Fatalf("setup: the run of a is %q, want open", run.Mark)
+				}
+			}
+			result := rig.fact(todoBy("person", rig.issue(waitChild).LastDispatchSeq+1))
+			changed := rig.issue(waitChild)
+			requests := rig.requests(waitChild)
+			t.Logf("after the todo: refusal %+v; %s in %s at generation %d, change %d; requests %+v", result.Refusal, waitChild, changed.Phase,
+				changed.Generation, changed.NextChange, requests)
+			if result.Refusal != nil {
+				t.Fatalf("the todo was refused: %+v", result.Refusal)
+			}
+			if open {
+				waiting, _ := planOf(t, rig, waitChild, waitGeneration).TaskOf("x")
+				if changed.Generation != waitGeneration || changed.NextChange != 0 || waiting.State != record.TaskWaiting || len(requests) == 0 ||
+					requests[0].carriedBy != 0 {
+					t.Errorf("the todo over an open run left %s at generation %d with change %d, x %s, requests %+v; want no change, x waiting and the version's request kept",
+						waitChild, changed.Generation, changed.NextChange, waiting.State, requests)
+				}
+				return
+			}
+			if changed.Generation != waitGeneration+1 || changed.NextChange != waitGeneration+1 {
+				t.Fatalf("the todo left %s at generation %d with change %d; want one change at %d", waitChild, changed.Generation,
+					changed.NextChange, waitGeneration+1)
+			}
+			var carried *record.StoredPlan
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				var err error
+				carried, err = record.NewStore().Plan(t.Context(), tx, waitChild, waitGeneration+1)
+				return err
+			})
+			a, _ := carried.TaskOf("a")
+			x, ok := carried.TaskOf("x")
+			if !ok || x.State != record.TaskWaiting || a.State != record.TaskDone {
+				t.Errorf("the change the todo started holds a %s and x %s (held %t); want the plan in force carried: a done, x waiting", a.State, x.State, ok)
+			}
+		})
 	}
 }
 
