@@ -266,6 +266,7 @@ go_test(
     tools = [
         "git",
         "jj",
+        "node",
         "omp",
         "uv",
     ],  # keep

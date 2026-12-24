@@ -432,6 +432,63 @@ func TestARetroStartCreatesTheImplementerThatNeverLaunched(t *testing.T) {
 	heldRetroTask(t, machine, 73, closed, run)
 }
 
+// An owed retro of a member runs while the root of its tree waits in the line for the promotion
+// that opens the tree (record.QueuedRoot, under the design-gate steps the project gates): the
+// start of the member's retro phase creates and spawns its implementer, as it does in a tree that
+// runs.
+func TestPromotionCannotDelayAnOwedRetro(t *testing.T) {
+	t.Parallel()
+	queued := retroRunningTree()
+	queued.Phase, queued.Status, queued.HandedOver = phase.Admitted, "todo", true
+	owedRetroLaunches(t, queued, false)
+}
+
+// The control: the same owed retro in a tree whose root was promoted and runs.
+func TestAnOwedRetroLaunchesInARunningTree(t *testing.T) {
+	t.Parallel()
+	owedRetroLaunches(t, retroRunningTree(), true)
+}
+
+func owedRetroLaunches(t *testing.T, root record.Issue, running bool) {
+	t.Helper()
+	member := retroClosedChild()
+	member.Phase, member.Status = phase.Retro, "in_progress"
+	r := newRetroOutboxRig(t, []record.Issue{root, member})
+	r.runner.gatedSteps = config.DesignGateRootIssues.Steps()
+	r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
+	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := r.records.Issue(ctx, tx, root.Key)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read the root %s: %v", root.Key, err)
+		}
+		runs, err := record.TreeRunning(ctx, r.records, tx, *stored, r.runner.gatedSteps)
+		if err == nil && runs != running {
+			return fmt.Errorf("the tree of %s runs: %t; want %t", root.Key, runs, running)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("the fixture's tree: %v", err)
+	}
+	token := mustClaimToken(t, member.Key, claim.RoleImplementer)
+	row := mustOutboxRow(t, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: claim.RoleImplementer,
+		Generation: member.Generation, Phase: phase.Retro, Task: retroTaskLine(member)}, time.Now())
+	row.ID = 91
+
+	if err := r.runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("the owed retro start of %s = %v; want the implementer created and spawned", member.Key, err)
+	}
+	machine, found := r.sup.Machine(token)
+	if !found {
+		t.Fatalf("the owed retro start of %s created no claim of its implementer", member.Key)
+	}
+	if spawns := r.rt.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != token {
+		t.Fatalf("spawns = %+v; want the implementer of %s spawned once", spawns, member.Key)
+	}
+	if p := machine.Claim().Pending; p == nil || p.ID != "outbox:91" || p.Phase != phase.Retro || p.Generation != member.Generation {
+		t.Fatalf("the implementer holds %+v; want the retro phase's task of row 91 at generation %d", p, member.Generation)
+	}
+}
+
 func TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

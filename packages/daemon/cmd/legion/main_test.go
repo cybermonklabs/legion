@@ -2860,15 +2860,13 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			name:   "the two holds of a plan, in the ladder's order",
-			active: `["LEGION-217"]`,
-			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
+			name:   "the hold of a plan, in the ladder's order",
+			active: `[]`,
+			trees:  `["LEGION-214","LEGION-215"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-215","reason":"task_stopped"},` +
-				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]}]`,
-			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
-				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress")),
-			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
+				`{"issue":"LEGION-215","reason":"task_stopped"}]`,
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215")),
+			want:   "admission.held: 2 issues — task_stopped 1, unclassified 1\n",
 		},
 		{
 			name:   "other reasons follow the current ladder in lexical order",

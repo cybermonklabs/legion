@@ -325,9 +325,7 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof 
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
-	if _, err := p.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, p.st)
 	return p
 }
 
