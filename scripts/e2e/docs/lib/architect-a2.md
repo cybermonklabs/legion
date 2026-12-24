@@ -1,6 +1,14 @@
 # Architect A2 fixture and judge
 
-Run `bash scripts/e2e/engine-cases.sh architect-a2 --source CHECKOUT` with the inputs the [single-node rig](../single-node-acceptance.md) takes.
+Run `bash scripts/e2e/engine-cases.sh architect-a2 --source CHECKOUT` with the inputs the [single-node rig](../single-node-acceptance.md#inputs) takes.
+These two are required, and the run fails without them:
+
+- The review App, another App than the implement App: `SINGLE_NODE_REVIEW_APP_ID=<review-app-id>` and `SINGLE_NODE_REVIEW_APP_SECRET=<broker-secret-name>`, the name of the App's `github-app` secret in the secrets broker.
+
+- The Bun release `.bun-version` pins, both first on `PATH` and as `MISE_BUN_VERSION=<pinned-bun-version>`.
+  [`lib/subreaper.sh`](subreaper.md) runs the script again through `python3`, and where that `python3` is mise's shim, mise puts its global Bun first on `PATH` unless `MISE_BUN_VERSION` names another.
+  The run refuses that Bun by name.
+
 Use a short private `TMPDIR`: the daemon binds `state/worker-stream.sock` inside a run directory below it, and the full Unix socket path must fit in 107 bytes on Linux.
 Use `SINGLE_NODE_EVIDENCE_DIR` for a longer evidence path.
 [`lib/architect-a2.sh`](../../lib/architect-a2.sh) holds the fixture's steps; [`single-node-acceptance.sh`](../single-node-acceptance.md) runs them for the `architect-a2` scenario.

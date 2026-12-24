@@ -75,6 +75,7 @@ When the plan registers, that scenario requires `done` within 90 minutes and at 
   Without it the run builds them from `--source`.
 
 - The `bun` first on `PATH`, which must be the Bun release this checkout's `.bun-version` pins: the run starts the fake secrets broker on it, and refuses another release by name ([`pinned_bun`](lib/rig.md)).
+  Set `MISE_BUN_VERSION` to that release as well: [`lib/subreaper.sh`](lib/subreaper.md) runs the script again through `python3`, and where that `python3` is mise's shim, mise puts its global Bun first on `PATH` unless `MISE_BUN_VERSION` names another.
 
 - The model route of the Oh My Pi agents, as [claude-backend-tmux.sh](claude-backend-tmux.md) takes it: `LEGION_E2E_MODEL_ROUTE` (`key-file`, or `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL`), `LEGION_E2E_ANTHROPIC_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL`.
   The key reaches no argv and no pane's environment.
@@ -82,6 +83,7 @@ When the plan registers, that scenario requires `done` within 90 minutes and at 
 - The role Apps: both take their installation tokens from the secrets broker's `github-app` secrets through `token_command`, as a deployed daemon does ([docs/deployment.md](../../../docs/deployment.md)).
   The implement App defaults to the deployment's own (`lib/github-apps.sh`), or `SINGLE_NODE_IMPLEMENT_APP_ID` and `SINGLE_NODE_IMPLEMENT_APP_SECRET`.
   `SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET` name the review App, which must be another App: GitHub refuses an App's approval of a pull request that App opened.
+  The review App has no default, and the run fails without both.
   Each App is proved against GitHub before the run writes anything (`read_app_logins`).
 
 - `SINGLE_NODE_REPOSITORY`, the test repository (`sjawhar/legion-smoke` by default), and `SINGLE_NODE_EVIDENCE_DIR`, the evidence directory (a fresh one under `TMPDIR` by default).

@@ -76,6 +76,10 @@ The daemon is one pipeline, and each stage has one home:
 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
+- An issue runs in mode A1 or A2; Dispatch sets the mode with its run epoch and mode epoch, and the daemon keeps them on its `issues` row.
+  An A2 issue's architect starts at admission with the A2 architect task, and every other session of the issue starts from Dispatch's `work.session_requested` through the outbox start of the one claim lifecycle, after the daemon resolves the request's runtime handle and checks its epochs.
+  The A1 plan, the core's steps, the close read, design news and idle release do not act on an A2 issue.
+
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
   An architect moves phases through `sign_off`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
@@ -181,11 +185,14 @@ The daemon is one pipeline, and each stage has one home:
   An `owner-step` notice is an Envoy notice and carries no floor.
   `worker_silence_minutes` bounds only the controller tick's `silent` list, the stalled-tree measure and the backstop of a released acceptance owner, whose pod runs no plugin to ask; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
 
-- A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
+- A phase worker declares a wait on its own current run.
+  A session with no open step, the architect included, declares its wait on its claim (`claims.declared_wait`), with a `waitId` and `endsOn`, the Dispatch event types that end it.
+  A wait's time is at most 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder and asks for no task (`packages/pi-shared/ARCHITECTURE.md`), the daemon answers no task to the plugin's ask before the wait's time, and the daemon sends no backstop wake.
   The wait survives a restart of the same session, an idle release and a pod update.
   News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
+  A wait on a claim ends at its time, at an event it names at the issue's run epoch, one applied after the session's turn started included, or at a later declaration.
   The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.
   A pod-update message is no news.
   Each delayed end checks the declaration's id, so it never ends a later declaration.
