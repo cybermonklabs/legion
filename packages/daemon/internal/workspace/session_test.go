@@ -2,13 +2,17 @@ package workspace
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestSessionCheckoutPinsACommitInEitherFormat(t *testing.T) {
@@ -83,37 +87,225 @@ func TestRemoveIssueRemovesKeyedSessionCopies(t *testing.T) {
 	}
 }
 
-func TestResetReadsNoStatus(t *testing.T) {
+func TestAKeyedCopyRecoversAnInterruptedCheckout(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
 	rt := Runtime{Runner: run, Request: provisionRequest(t)}
-	target := Checkout{Ref: "refs/heads/main", CopyKey: "test", RequestID: "reset"}
+	target := Checkout{Ref: "main", CopyKey: "review", RequestID: "interrupted"}
 	copy, err := rt.Provision(t.Context(), target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(copy.Dir, "unpublished.txt")
-	if err := os.WriteFile(path, []byte("discard this\n"), 0o600); err != nil {
+	bookmark := commitOf(t, copy.Clone, "present("+jjString(copy.Bookmark)+")")
+	runSetup(t, copy.Dir, "jj", "sparse", "set", "--clear")
+	if err := writeCheckoutMarker(copy.Dir); err != nil {
 		t.Fatal(err)
 	}
-	name := filepath.Base(copy.Dir)
-	if registered, err := workspaceRegistered(t.Context(), run, copy.Clone, name); err != nil || !registered {
-		t.Fatalf("the test copy is not registered as %q: %t, %v", name, registered, err)
+	if whole, err := CheckedOut(t.Context(), run, copy.Workspace); err != nil || whole {
+		t.Fatalf("control: the copy still reads as checked out (%t, %v), so the case proves nothing", whole, err)
 	}
-	before := len(run.Calls())
-	reset, err := rt.Reset(t.Context(), copy, target)
-	for _, call := range run.Calls()[before:] {
-		if slices.Contains(call.Argv, "status") || slices.Contains(call.Argv, ownCommitsRevset(name)) {
-			t.Fatalf("reset inspected the unpublished work: %v", call.Argv)
+	again, err := rt.Provision(t.Context(), target)
+	if err != nil {
+		t.Fatalf("provision of a keyed copy left mid-checkout: %v", err)
+	}
+	if whole, err := CheckedOut(t.Context(), run, again.Workspace); err != nil || !whole || again.Dir != copy.Dir || again.Head != copy.Head {
+		t.Fatalf("the recovered copy %s at %s is checked out %t (%v); want %s at %s", again.Dir, again.Head, whole, err, copy.Dir, copy.Head)
+	}
+	if marked, err := HasCheckoutMarker(again.Dir); err != nil || marked {
+		t.Errorf("the recovered copy kept its checkout marker: %t, %v", marked, err)
+	}
+	if got := commitOf(t, copy.Clone, "present("+jjString(copy.Bookmark)+")"); got != bookmark {
+		t.Errorf("recovering the keyed copy moved the issue's bookmark from %q to %q", bookmark, got)
+	}
+}
+
+func TestACheckoutFetchSendsOnlyWhatTheCloneLacks(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	scratch := t.TempDir()
+	runSetup(t, scratch, "git", "clone", "--quiet", run.remote, "history")
+	history := filepath.Join(scratch, "history")
+	for i := range 60 {
+		name := fmt.Sprintf("history-%02d.txt", i)
+		if err := os.WriteFile(filepath.Join(history, name), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
 		}
+		runSetup(t, history, "git", "add", name)
+		runSetup(t, history, "git", "commit", "--quiet", "-m", name)
 	}
+	runSetup(t, history, "git", "push", "--quiet", "origin", "HEAD:main")
+	rt := Runtime{Runner: run, Request: provisionRequest(t)}
+	shared, err := rt.Provision(t.Context(), Checkout{Ref: "main", RequestID: "first"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reset.Dir != copy.Dir || reset.Head != copy.Head {
-		t.Fatalf("reset got %s at %s, want the same copy %s at %s", reset.Dir, reset.Head, copy.Dir, copy.Head)
+	objects := func() int {
+		t.Helper()
+		total := 0
+		for _, line := range strings.Split(runSetup(t, shared.Clone, "git", "count-objects", "-v"), "\n") {
+			for _, field := range []string{"count: ", "in-pack: "} {
+				if value, ok := strings.CutPrefix(line, field); ok {
+					n, err := strconv.Atoi(strings.TrimSpace(value))
+					if err != nil {
+						t.Fatal(err)
+					}
+					total += n
+				}
+			}
+		}
+		return total
 	}
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("reset did not discard local changes: %v", err)
+	before := objects()
+	tip := pushRemoteBranch(t, run.remote, "main", "later.txt")
+	next, err := rt.Provision(t.Context(), Checkout{Ref: "main", RequestID: "behind"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Head != tip {
+		t.Fatalf("the checkout pinned %s, want main's new tip %s", next.Head, tip)
+	}
+	if added := objects() - before; added > 10 {
+		t.Errorf("a clone one commit behind took %d objects for one new commit, want only the commit, its tree and its file", added)
+	}
+}
+
+func TestACheckoutOfARefTheRemoteLacksIsAMismatch(t *testing.T) {
+	t.Parallel()
+	rt := Runtime{Runner: newLocalRunner(t), Request: provisionRequest(t)}
+	if _, err := rt.Provision(t.Context(), Checkout{Ref: "refs/heads/absent", RequestID: "absent"}); !errors.Is(err, runtime.ErrCheckoutMismatch) {
+		t.Fatalf("a checkout of a ref the remote lacks = %v, want checkout_mismatch", err)
+	}
+	if _, err := rt.Provision(t.Context(), Checkout{Ref: "main", RequestID: "present"}); err != nil {
+		t.Fatalf("a checkout of the remote's main = %v, want it pinned", err)
+	}
+}
+
+func TestTesterAndReviewerStartDuringImplementerTurn(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	rt := Runtime{Runner: run, Request: provisionRequest(t)}
+	implementer, err := rt.Provision(t.Context(), Checkout{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed := commitOf(t, implementer.Clone, "main@origin")
+	tip := pushRemoteBranch(t, run.remote, "main", "tested.txt")
+	draft := filepath.Join(implementer.Dir, "draft.txt")
+	if err := os.WriteFile(draft, []byte("the implementer's turn\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parent := commitOf(t, implementer.Dir, "@-")
+	targets := []Checkout{
+		{Ref: "main", Commit: reviewed, RequestID: "reviewer"},
+		{Ref: "main", RequestID: "tester"},
+	}
+	copies := make([]Copy, len(targets))
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Go(func() { copies[i], errs[i] = rt.Provision(t.Context(), target) })
+	}
+	wg.Wait()
+	for i, target := range targets {
+		if errs[i] != nil || copies[i].Dir != implementer.Dir {
+			t.Fatalf("%s in the shared copy: %s, %v", target.RequestID, copies[i].Dir, errs[i])
+		}
+	}
+	if copies[0].Head != reviewed || copies[1].Head != tip {
+		t.Errorf("pinned %s and %s, want the reviewer's %s and the tester's %s", copies[0].Head, copies[1].Head, reviewed, tip)
+	}
+	if body, err := os.ReadFile(draft); err != nil || string(body) != "the implementer's turn\n" {
+		t.Errorf("the implementer's file after both starts = %q, %v", body, err)
+	}
+	if got := commitOf(t, implementer.Dir, "@-"); got != parent {
+		t.Errorf("the shared checkout moved from %s to %s", parent, got)
+	}
+}
+
+func TestSessionsInOneCopyRunTogether(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	rt := Runtime{Runner: run, Request: provisionRequest(t)}
+	shared, err := rt.Provision(t.Context(), Checkout{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed := commitOf(t, shared.Clone, "main@origin")
+	pushRemoteBranch(t, run.remote, "main", "later.txt")
+	targets := []Checkout{
+		{Ref: "main", Commit: reviewed, CopyKey: "review", RequestID: "first"},
+		{Ref: "main", Commit: reviewed, CopyKey: "review", RequestID: "second"},
+	}
+	copies := make([]Copy, len(targets))
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Go(func() { copies[i], errs[i] = rt.Provision(t.Context(), target) })
+	}
+	wg.Wait()
+	for i, target := range targets {
+		if errs[i] != nil || copies[i].Head != reviewed {
+			t.Fatalf("%s in the keyed copy: %s, %v; want %s", target.RequestID, copies[i].Head, errs[i], reviewed)
+		}
+	}
+	if copies[0].Dir != copies[1].Dir || copies[0].Dir == shared.Dir {
+		t.Fatalf("the two sessions run in %s and %s, want one keyed copy apart from %s", copies[0].Dir, copies[1].Dir, shared.Dir)
+	}
+	if whole, err := CheckedOut(t.Context(), run, copies[0].Workspace); err != nil || !whole {
+		t.Errorf("the keyed copy is checked out %t, %v", whole, err)
+	}
+	if got := commitOf(t, copies[0].Dir, "@-"); got != reviewed {
+		t.Errorf("the keyed copy stands at %s, want %s", got, reviewed)
+	}
+}
+
+func TestARequestStartsAgainFromItsPin(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	rt := Runtime{Runner: run, Request: provisionRequest(t)}
+	target := Checkout{Ref: "main", Base: "main", RequestID: "tester"}
+	first, err := rt.Provision(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushRemoteBranch(t, run.remote, "main", "later.txt")
+	run.mu.Lock()
+	before := len(run.commands)
+	run.mu.Unlock()
+	again, err := rt.Provision(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != first {
+		t.Errorf("the second start of the request = %+v, want its first pin %+v", again, first)
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	for _, command := range run.commands[before:] {
+		if slices.Contains(command.Argv, "fetch") || slices.Contains(command.Argv, "ls-remote") {
+			t.Errorf("the second start of a pinned request reached the remote: %v", command.Argv)
+		}
+	}
+}
+
+func TestAPinnedCopyNamesItsHeadAndGitAndItsBaseOnlyWhenNamed(t *testing.T) {
+	t.Parallel()
+	const head, base = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	for _, tc := range []struct {
+		name string
+		copy Copy
+		git  string
+		want [][2]string
+	}{
+		{"no target", Copy{Head: head}, "/usr/bin/git", nil},
+		{"no review Git", Copy{TargetRef: "refs/legion/target/r", Head: head}, "", [][2]string{{CheckoutTargetEnv, "refs/legion/target/r"}}},
+		{"a head alone", Copy{TargetRef: "refs/legion/target/r", Head: head}, "/usr/bin/git",
+			[][2]string{{CheckoutTargetEnv, "refs/legion/target/r"}, {ReviewHeadEnv, head}, {ReviewGitExecEnv, "/usr/bin/git"}}},
+		{"a head and a base", Copy{TargetRef: "refs/legion/target/r", Head: head, Base: base}, "/usr/bin/git",
+			[][2]string{{CheckoutTargetEnv, "refs/legion/target/r"}, {ReviewHeadEnv, head}, {ReviewBaseEnv, base}, {ReviewGitExecEnv, "/usr/bin/git"}}},
+	} {
+		if got := tc.copy.Variables(tc.git); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

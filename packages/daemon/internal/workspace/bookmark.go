@@ -347,7 +347,8 @@ func nonEmptyLines(value string) []string {
 }
 
 func ownCommitsRevset(workspaceName string) string {
-	return "::" + workspaceName + "@ ~ ::(working_copies() ~ " + workspaceName + "@) ~ ::(bookmarks() | remote_bookmarks() | tags())"
+	name := jjString(workspaceName)
+	return "::" + name + "@ ~ ::(working_copies() ~ " + name + "@) ~ ::(bookmarks() | remote_bookmarks() | tags())"
 }
 
 const removingSuffix = ".removing"

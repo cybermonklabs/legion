@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 type ReviewDiff struct {
@@ -25,10 +25,10 @@ func (d ReviewDiff) Decision() string {
 }
 
 func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string) (ReviewDiff, error) {
-	if !reviewround.IsObjectID(base) || !reviewround.IsObjectID(head) {
+	if !commitid.Valid(base) || !commitid.Valid(head) {
 		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
-	if previous != "" && !reviewround.IsObjectID(previous) {
+	if previous != "" && !commitid.Valid(previous) {
 		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
 	}
 	store, err := openReviewRead(ctx, start, git, dir)

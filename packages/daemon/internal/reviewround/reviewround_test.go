@@ -61,7 +61,7 @@ func TestAHeadIsWholeInItsStoresObjectFormat(t *testing.T) {
 			t.Errorf("IsHeadIn(%s, %q) = %t, want %t", tc.format, tc.commit, got, tc.want)
 		}
 	}
-	if IsHead(sha256) || !IsObjectID(sha1) || !IsObjectID(sha256) || IsObjectID(sha1[:39]) {
-		t.Error("IsHead takes only a SHA-1 head, and IsObjectID takes a whole ID of either form")
+	if IsHead(sha256) {
+		t.Error("IsHead takes only a SHA-1 head")
 	}
 }

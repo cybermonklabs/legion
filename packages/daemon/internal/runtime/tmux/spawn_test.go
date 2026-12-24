@@ -473,6 +473,39 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	}
 }
 
+func TestAPinnedTargetGivesTheReviewHeadAndGitAndABaseOnlyWhenNamed(t *testing.T) {
+	t.Parallel()
+	const head, base = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	spec := testSpec()
+	for _, tc := range []struct {
+		name     string
+		checkout workspace.Copy
+		want     map[string]string
+	}{
+		{"no target", workspace.Copy{}, map[string]string{}},
+		{"a head alone", workspace.Copy{TargetRef: "refs/legion/target/r", Head: head},
+			map[string]string{workspace.ReviewHeadEnv: head, workspace.ReviewGitExecEnv: "/usr/bin/git"}},
+		{"a head and a base", workspace.Copy{TargetRef: "refs/legion/target/r", Head: head, Base: base},
+			map[string]string{workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base, workspace.ReviewGitExecEnv: "/usr/bin/git"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", Checkout: tc.checkout, ReviewGit: "/usr/bin/git"}
+			got := map[string]string{}
+			pairs := panePairs(spec, in, secretFiles("/state", spec))
+			for i := 1; i < len(pairs); i += 2 {
+				name, value, _ := strings.Cut(pairs[i], "=")
+				if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv || name == workspace.ReviewGitExecEnv {
+					got[name] = value
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("the pane is told %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
 	t.Parallel()
 	checker := strings.Repeat("5e", 32)

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestWorkspaceInitProvisionsNamedCommitInKeyedCopy(t *testing.T) {
@@ -58,9 +60,13 @@ func TestWorkspaceInitSharedCopyPinsTargetWithoutReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ref := range []string{reviewRef, "refs/heads/main"} {
-		args := append(v.args("LEGION-42"), "--checkout-ref", ref, "--checkout-commit", commit, "--request-id", request)
+		id := request
+		if ref != reviewRef {
+			id = "6c0b7f43-1d55-4e8e-9a0f-0c7d1f2b8a11"
+		}
+		args := append(v.args("LEGION-42"), "--checkout-ref", ref, "--checkout-commit", commit, "--request-id", id)
 		code, _, stderr := v.run(args)
-		if ref == reviewRef && code != 0 || ref != reviewRef && (code == 0 || !strings.Contains(stderr, "checkout_mismatch")) {
+		if ref == reviewRef && code != 0 || ref != reviewRef && (code != workspace.InitExitCheckoutMismatch || !strings.Contains(stderr, "checkout_mismatch")) {
 			t.Fatalf("workspace-init for %s: exit %d, stderr %q", ref, code, stderr)
 		}
 	}

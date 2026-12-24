@@ -277,7 +277,6 @@ const (
 
 const RoleInitSetupFailedExit = 71
 
-// RoleInitCheckoutMismatchExit means the requested commit is not in the requested ref.
 const RoleInitCheckoutMismatchExit = 72
 
 func (c RoleInitConfig) validate() error {

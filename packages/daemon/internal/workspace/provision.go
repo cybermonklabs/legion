@@ -431,10 +431,13 @@ func issueCopies(issue Workspace, includeSessions bool) ([]Workspace, error) {
 		}
 		var task Workspace
 		var err error
-		if includeSessions && isSessionCopyPart(part) {
+		switch {
+		case isSessionCopyPart(part) && !includeSessions:
+			continue
+		case isSessionCopyPart(part):
 			task = issue
 			task.Dir = filepath.Join(beside, name)
-		} else {
+		default:
 			task, err = taskLocation(issue, issue.Bookmark+"."+part)
 		}
 		if err != nil || task.Dir != filepath.Join(beside, name) || slices.ContainsFunc(copies, func(w Workspace) bool { return w.Dir == task.Dir }) {

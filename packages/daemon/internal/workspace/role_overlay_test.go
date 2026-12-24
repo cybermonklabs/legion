@@ -62,3 +62,43 @@ func TestRoleOverlayFetchesTheTrustedBaseInsteadOfTheCheckout(t *testing.T) {
 		}
 	}
 }
+
+func TestRoleOverlayReadsASHA256Repository(t *testing.T) {
+	t.Parallel()
+	git := fixturegit.Isolated(t, t.TempDir())
+	remote := t.TempDir()
+	git.Run(remote, append(fixturegit.InitWorkTree("", "main"), "--object-format=sha256")...)
+	role := filepath.Join(remote, ".legion", "roles", "reviewer.md")
+	if err := os.MkdirAll(filepath.Dir(role), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(role, []byte("sha256 base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(remote, "git", "add", ".legion/roles/reviewer.md")
+	git.Run(remote, "git", "commit", "-qm", "fixture role")
+	head := strings.TrimSpace(git.Run(remote, "git", "rev-parse", "HEAD"))
+	if len(head) != 64 {
+		t.Fatalf("control: the fixture's head %q is no SHA-256 ID, so the case proves nothing", head)
+	}
+	for _, base := range []string{"main", head} {
+		run := &recordingRunner{t: t, remote: remote, timeout: testTimeout, tools: testTools(t)}
+		text, err := ReadRoleOverlay(t.Context(), run, t.TempDir(), GitOrigin{}, ghrepo.MustParse("acme/widgets"), base, "reviewer", "fixture-read-token")
+		if err != nil || text != "sha256 base\n" {
+			t.Errorf("base %q = %q, %v; want the SHA-256 repository's role file", base, text, err)
+		}
+	}
+}
+
+func TestTheDefaultBranchIsTheRemotesHead(t *testing.T) {
+	t.Parallel()
+	git := fixturegit.Isolated(t, t.TempDir())
+	remote := t.TempDir()
+	git.Run(remote, fixturegit.InitWorkTree("", "trunk")...)
+	git.Run(remote, "git", "commit", "-qm", "first", "--allow-empty")
+	run := &recordingRunner{t: t, remote: remote, timeout: testTimeout, tools: testTools(t)}
+	branch, err := ReadDefaultBranch(t.Context(), run, t.TempDir(), GitOrigin{}, ghrepo.MustParse("acme/widgets"), "fixture-read-token")
+	if err != nil || branch != "trunk" {
+		t.Fatalf("default branch = %q, %v; want trunk", branch, err)
+	}
+}

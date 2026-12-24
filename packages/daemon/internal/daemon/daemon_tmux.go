@@ -221,6 +221,7 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 			opts.ReviewGit = reads.tools["git"]
 			readToken := sessionRepositoryReadToken(tokens, served)
 			opts.SessionWork.ReadRole = handle.NewRoleReader(opts.ReviewGit, cfg.GitOrigin, readToken)
+			opts.SessionWork.ReadDefaultBranch = handle.NewDefaultBranchReader(opts.ReviewGit, cfg.GitOrigin, readToken)
 			locks := &provisionLocks{}
 			opts.ProvisionSession = func(ctx context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
 				located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)

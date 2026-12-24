@@ -39,13 +39,14 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 	spec.Session = runtime.SessionStart{Issue: spec.Issue, Role: string(spec.Role), Mode: "a2", RunEpoch: 1, ModeEpoch: 1, RequestID: requestID, RuntimeHandle: runtimeHandle}
 	const baseText = "Role guidance only at the pinned base."
 	const base = "1111111111111111111111111111111111111111"
+	const commit = "2222222222222222222222222222222222222222"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v2/runtime-handles/"+runtimeHandle || r.Header.Get("Authorization") != "DPoP "+token || r.Header.Get("DPoP") == "" {
 			t.Error("runtime did not present its own credential and proof at the handle route")
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		fmt.Fprintf(w, `{"runtime_handle":%q,"issue_key":%q,"request_id":%q,"role":"implementer","state":"open","run_epoch":1,"mode_epoch":1,"brief":%q,"checkout":{"repo":"acme/widgets","ref":"main","base":%q}}`, runtimeHandle, spec.Issue, requestID, brief, base)
+		fmt.Fprintf(w, `{"runtime_handle":%q,"issue_key":%q,"request_id":%q,"role":"implementer","state":"open","run_epoch":1,"mode_epoch":1,"brief":%q,"checkout":{"repo":"acme/widgets","ref":"main","commit":%q,"base":%q}}`, runtimeHandle, spec.Issue, requestID, brief, commit, base)
 	}))
 	t.Cleanup(server.Close)
 	path := writeRuntimeHandleCredential(t, token)
@@ -90,6 +91,11 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 	if !strings.Contains(string(body), baseText) {
 		t.Fatal("the system prompt must use the pinned base's overlay, not the working copy's")
 	}
+	for _, want := range []string{commit, "refs/legion/target/" + requestID, base, "refs/legion/base/" + requestID} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("the session's work does not name its checkout's %s", want)
+		}
+	}
 	if strings.Contains(strings.Join(f.pairs(t), "\n"), token) {
 		t.Fatal("the pane environment must not carry the runtime credential")
 	}
@@ -111,12 +117,13 @@ func TestPaneLaunchUsesAuthenticatedReviewRound(t *testing.T) {
 		name   string
 		role   claim.Role
 		state  string
+		round  bool
 		resume bool
 	}{
-		{name: "fresh reviewer", role: claim.RoleReviewer, state: "open"},
-		{name: "resumed reviewer", role: claim.RoleReviewer, state: "open", resume: true},
+		{name: "fresh reviewer", role: claim.RoleReviewer, state: "open", round: true},
+		{name: "resumed reviewer", role: claim.RoleReviewer, state: "open", round: true, resume: true},
 		{name: "tester", role: claim.RoleTester, state: "open"},
-		{name: "superseded round", role: claim.RoleReviewer, state: "stale", resume: true},
+		{name: "superseded round", role: claim.RoleReviewer, state: "stale", round: true, resume: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -129,8 +136,12 @@ func TestPaneLaunchUsesAuthenticatedReviewRound(t *testing.T) {
 					http.Error(w, "unexpected runtime handle read", http.StatusForbidden)
 					return
 				}
-				fmt.Fprintf(w, `{"runtime_handle":%q,"issue_key":%q,"request_id":%q,"role":%q,"state":%q,"run_epoch":1,"mode_epoch":1,"review_round":{"round_id":%q,"pull_requests":[{"repo":"acme/widgets","number":41,"head":"1111111111111111111111111111111111111111"}]}}`,
-					runtimeHandle, spec.Issue, requestID, tc.role, tc.state, reviewRound)
+				round := ""
+				if tc.round {
+					round = fmt.Sprintf(`,"review_round":{"round_id":%q,"pull_requests":[{"repo":"acme/widgets","number":41,"head":"1111111111111111111111111111111111111111"}]}`, reviewRound)
+				}
+				fmt.Fprintf(w, `{"runtime_handle":%q,"issue_key":%q,"request_id":%q,"role":%q,"state":%q,"run_epoch":1,"mode_epoch":1%s}`,
+					runtimeHandle, spec.Issue, requestID, tc.role, tc.state, round)
 			}))
 			t.Cleanup(server.Close)
 			composer, err := prompts.New(t.TempDir())
@@ -162,7 +173,7 @@ func TestPaneLaunchUsesAuthenticatedReviewRound(t *testing.T) {
 					got = append(got, value)
 				}
 			}
-			if tc.role == claim.RoleReviewer {
+			if tc.round {
 				want = []string{reviewRound}
 			}
 			if !slices.Equal(got, want) {

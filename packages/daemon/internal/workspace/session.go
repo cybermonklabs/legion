@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -44,13 +45,26 @@ func (c Checkout) ProvisionArgs(argv []string) []string {
 	return argv
 }
 
-// Copy identifies the working directory and the pinned revisions a session can read.
 type Copy struct {
 	Workspace
 	Head, Base, TargetRef string
 }
 
-// Runtime owns the repository and working-copy operations for a launch.
+func (c Copy) Variables(git string) [][2]string {
+	if c.TargetRef == "" {
+		return nil
+	}
+	vars := [][2]string{{CheckoutTargetEnv, c.TargetRef}}
+	if git == "" {
+		return vars
+	}
+	vars = append(vars, [2]string{ReviewHeadEnv, c.Head})
+	if c.Base != "" {
+		vars = append(vars, [2]string{ReviewBaseEnv, c.Base})
+	}
+	return append(vars, [2]string{ReviewGitExecEnv, git})
+}
+
 type Runtime struct {
 	Runner  Runner
 	Request Request
@@ -84,34 +98,6 @@ func (r Runtime) Provision(ctx context.Context, target Checkout) (Copy, error) {
 	return r.provisionTarget(ctx, run, req, issue, target)
 }
 
-func (r Runtime) Reset(ctx context.Context, copy Copy, target Checkout) (Copy, error) {
-	if err := r.Delete(ctx, copy); err != nil {
-		return Copy{}, err
-	}
-	return r.Provision(ctx, target)
-}
-
-func (r Runtime) Delete(ctx context.Context, copy Copy) error {
-	lock := r.Request.StoreLock
-	if lock == nil {
-		lock = CloneLock(copy.Clone)
-	}
-	return remove(ctx, r.Runner, copy.Workspace, lock, true)
-}
-
-func (r Runtime) DeleteIssue(ctx context.Context) error {
-	req := r.Request
-	issue, err := Location(req.StateDir, req.Repo, req.Issue)
-	if err != nil {
-		return err
-	}
-	lock := req.StoreLock
-	if lock == nil {
-		lock = CloneLock(issue.Clone)
-	}
-	return removeIssue(ctx, r.Runner, issue, lock, true)
-}
-
 func (r Runtime) ensureIssue(ctx context.Context, req Request, issue Workspace) (Workspace, error) {
 	exists, err := pathExists(issue.Dir)
 	if err != nil {
@@ -127,7 +113,7 @@ func (r Runtime) ensureIssue(ctx context.Context, req Request, issue Workspace) 
 	return Provision(ctx, r.Runner, req)
 }
 
-const sessionCopyPart = ".session-"
+const sessionCopyPart = "session-"
 
 func isSessionCopyPart(part string) bool {
 	digest, ok := strings.CutPrefix(part, sessionCopyPart)
@@ -181,6 +167,9 @@ func provisionTarget(ctx context.Context, run Runner, req Request, issue Workspa
 	if _, err := guardWorkspace(copy.Dir, copy.Clone, false); err != nil {
 		return Copy{}, err
 	}
+	if pinned, ok, err := pinnedTarget(ctx, run, copy, target); err != nil || ok {
+		return pinned, err
+	}
 	cred, err := origin.credential()
 	if err != nil {
 		return Copy{}, err
@@ -191,8 +180,12 @@ func provisionTarget(ctx context.Context, run Runner, req Request, issue Workspa
 		return Copy{}, err
 	}
 	defer store.close()
+	tips, err := cloneTips(ctx, run, issue.Clone, store.isID)
+	if err != nil {
+		return Copy{}, err
+	}
 
-	copy.Head, err = store.fetchCheckoutRef(ctx, origin, cred, target.Ref, target.Commit)
+	copy.Head, err = store.fetchCheckoutRef(ctx, origin, cred, target.Ref, target.Commit, tips)
 	if err != nil {
 		return Copy{}, err
 	}
@@ -201,7 +194,7 @@ func provisionTarget(ctx context.Context, run Runner, req Request, issue Workspa
 		if store.isID(target.Base) {
 			baseCommit = target.Base
 		}
-		copy.Base, err = store.fetchCheckoutRef(ctx, origin, cred, target.Base, baseCommit)
+		copy.Base, err = store.fetchCheckoutRef(ctx, origin, cred, target.Base, baseCommit, append(tips, copy.Head))
 		if err != nil {
 			return Copy{}, err
 		}
@@ -278,7 +271,56 @@ func provisionTarget(ctx context.Context, run Runner, req Request, issue Workspa
 	return copy, nil
 }
 
-func (store *reviewObjectStore) fetchCheckoutRef(ctx context.Context, origin ReviewOrigin, cred remote, ref, commit string) (string, error) {
+func pinnedTarget(ctx context.Context, run Runner, copy Copy, target Checkout) (Copy, bool, error) {
+	base := "refs/legion/base/" + target.RequestID
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + filepath.Join(copy.Clone, ".git"), "for-each-ref", "--format=%(refname) %(objectname)", target.TargetRef(), base})
+	listed, err := RunChecked(ctx, run, argv, nil, copy.Clone)
+	if err != nil {
+		return Copy{}, false, fmt.Errorf("read the request's pinned checkout: %w", err)
+	}
+	pins := map[string]string{}
+	for _, line := range nonEmptyLines(listed.Stdout) {
+		if ref, id, ok := strings.Cut(line, " "); ok {
+			pins[ref] = id
+		}
+	}
+	copy.TargetRef, copy.Head, copy.Base = target.TargetRef(), pins[target.TargetRef()], pins[base]
+	switch {
+	case copy.Head == "" || (target.Commit != "" && copy.Head != target.Commit):
+		return Copy{}, false, nil
+	case target.Base != "" && (copy.Base == "" || (commitid.Valid(target.Base) && copy.Base != target.Base)):
+		return Copy{}, false, nil
+	case target.Base == "":
+		copy.Base = ""
+	}
+	if target.CopyKey != "" {
+		exists, err := pathExists(copy.Dir)
+		if err != nil || !exists {
+			return Copy{}, false, err
+		}
+		if marked, err := HasCheckoutMarker(copy.Dir); err != nil || marked {
+			return Copy{}, false, err
+		}
+	}
+	return copy, true, nil
+}
+
+func cloneTips(ctx context.Context, run Runner, clone string, isID func(string) bool) ([]string, error) {
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + filepath.Join(clone, ".git"), "for-each-ref", "--format=%(objectname)", "refs/remotes/", "refs/heads/", "refs/legion/"})
+	listed, err := RunChecked(ctx, run, argv, nil, clone)
+	if err != nil {
+		return nil, fmt.Errorf("read the clone's tips: %w", err)
+	}
+	var tips []string
+	for _, line := range nonEmptyLines(listed.Stdout) {
+		if isID(line) && !slices.Contains(tips, line) {
+			tips = append(tips, line)
+		}
+	}
+	return tips, nil
+}
+
+func (store *reviewObjectStore) fetchCheckoutRef(ctx context.Context, origin ReviewOrigin, cred remote, ref, commit string, tips []string) (string, error) {
 	if !strings.HasPrefix(ref, "refs/") && ref != "HEAD" && !store.isID(ref) {
 		ref = "refs/heads/" + ref
 	}
@@ -290,11 +332,18 @@ func (store *reviewObjectStore) fetchCheckoutRef(ctx context.Context, origin Rev
 	if commit != "" && !store.isID(commit) {
 		return "", fmt.Errorf("%w: checkout needs a full commit ID", runtime.ErrCheckoutMismatch)
 	}
-	args := append(reviewGit, "--git-dir="+store.metadata, "fetch", "--quiet", "--no-tags", origin.URL, ref)
+	args := slices.Concat(reviewGit, []string{"--git-dir=" + store.metadata, "fetch", "--quiet", "--no-tags", "--no-auto-gc", "--recurse-submodules=no"})
+	for _, tip := range tips {
+		args = append(args, "--negotiation-tip="+tip)
+	}
+	args = append(args, origin.URL, ref)
 	env := append(store.env(store.objects), cred.env...)
 	result, runErr := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
 	result.Stderr = cred.scrub(result.Stderr)
 	if _, err := checkedResult(args, result, runErr); err != nil {
+		if runErr == nil && !result.TimedOut && store.remoteLacks(ctx, origin, cred, ref) {
+			return "", fmt.Errorf("%w: %s is not on the remote", runtime.ErrCheckoutMismatch, ref)
+		}
 		return "", fmt.Errorf("fetch checkout ref %s: %s", ref, cred.scrub(err.Error()))
 	}
 	tip, err := store.gitOK(ctx, store.objects, "", "rev-parse", "--verify", "FETCH_HEAD^{commit}")
@@ -312,4 +361,10 @@ func (store *reviewObjectStore) fetchCheckoutRef(ctx context.Context, origin Rev
 		return "", fmt.Errorf("%w: commit %s is not reachable from %s", runtime.ErrCheckoutMismatch, commit, ref)
 	}
 	return commit, nil
+}
+
+func (store *reviewObjectStore) remoteLacks(ctx context.Context, origin ReviewOrigin, cred remote, ref string) bool {
+	args := slices.Concat(reviewGit, []string{"--git-dir=" + store.metadata, "ls-remote", "--exit-code", origin.URL, ref})
+	result, err := runCommandTimeout(ctx, store.run, args, append(store.env(store.objects), cred.env...), store.metadata, CloneTimeout)
+	return err == nil && !result.TimedOut && result.ExitCode == 2
 }

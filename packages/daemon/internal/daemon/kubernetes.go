@@ -164,8 +164,9 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	preferredGit, _ := env(toolEnv("git"))
 	git := resolveReviewGit(preferredGit, searchPath)
 	served := p.repositories.servesRepository
-	roleReader := func(apps appauth.Source) handle.RoleReader {
-		return handle.NewRoleReader(git, cfg.GitOrigin, sessionRepositoryReadToken(apps, served))
+	roleReader := func(apps appauth.Source) (handle.RoleReader, handle.DefaultBranchReader) {
+		token := sessionRepositoryReadToken(apps, served)
+		return handle.NewRoleReader(git, cfg.GitOrigin, token), handle.NewDefaultBranchReader(git, cfg.GitOrigin, token)
 	}
 	p.newRuntime = sandboxRuntime(reads.client, opts, served, p.repositories.serving, cfg.RepositoryRenames,
 		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, roleReader, nil)
@@ -503,13 +504,13 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames,
 	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
-	reports *volumeTrimReports, roleReader func(appauth.Source) handle.RoleReader, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
+	reports *volumeTrimReports, roleReader func(appauth.Source) (handle.RoleReader, handle.DefaultBranchReader), leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
 		if roleReader != nil {
-			opts.SessionWork.ReadRole = roleReader(apps)
+			opts.SessionWork.ReadRole, opts.SessionWork.ReadDefaultBranch = roleReader(apps)
 		}
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps

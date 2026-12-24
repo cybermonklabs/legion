@@ -229,13 +229,8 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_SLACK_CHANNELS", "")
 	} else {
 		add("LEGION_WORKSPACE", in.Workspace)
-		if in.Checkout.TargetRef != "" {
-			add(workspace.CheckoutTargetEnv, in.Checkout.TargetRef)
-		}
-		if in.Checkout.Base != "" && in.ReviewGit != "" {
-			add(workspace.ReviewHeadEnv, in.Checkout.Head)
-			add(workspace.ReviewBaseEnv, in.Checkout.Base)
-			add(workspace.ReviewGitExecEnv, in.ReviewGit)
+		for _, v := range in.Checkout.Variables(in.ReviewGit) {
+			add(v[0], v[1])
 		}
 	}
 	if len(in.NATSURLs) > 0 {

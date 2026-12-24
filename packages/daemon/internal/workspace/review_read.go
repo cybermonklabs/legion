@@ -9,12 +9,12 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, commit, name string) ([]byte, error) {
-	if !reviewround.IsObjectID(commit) {
+	if !commitid.Valid(commit) {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
 	}
 	if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
@@ -57,7 +57,7 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 }
 
 func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, commit string) ([]byte, error) {
-	if !reviewround.IsObjectID(commit) {
+	if !commitid.Valid(commit) {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
 	}
 	store, err := openReviewRead(ctx, start, git, dir)

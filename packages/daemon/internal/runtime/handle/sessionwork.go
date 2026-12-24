@@ -16,9 +16,10 @@ import (
 )
 
 type SessionWork struct {
-	Resolver *Resolver
-	Prompts  *prompts.Composer
-	ReadRole RoleReader
+	Resolver          *Resolver
+	Prompts           *prompts.Composer
+	ReadRole          RoleReader
+	ReadDefaultBranch DefaultBranchReader
 }
 
 func NewSessionWork(dispatchURL, tokenFile string, composer *prompts.Composer) SessionWork {
@@ -42,9 +43,19 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 		if err != nil {
 			return Work{}, fmt.Errorf("read runtime checkout: %w", err)
 		}
+		if !strings.EqualFold(repo.String(), spec.Repository.String()) {
+			if s.ReadDefaultBranch == nil {
+				return Work{}, fmt.Errorf("a checkout of %s needs that repository's default branch, and this runtime cannot read it", repo)
+			}
+			branch, err := s.ReadDefaultBranch(ctx, repo)
+			if err != nil {
+				return Work{}, fmt.Errorf("read the default branch of %s: %w", repo, err)
+			}
+			spec.DefaultBranch = branch
+		}
 		spec.Repository = repo
 	}
-	if spec.Session.Mode == "a2" && spec.Role == claim.RoleReviewer && work.Role == string(claim.RoleReviewer) && work.ReviewRound != nil {
+	if spec.Session.Mode == "a2" && work.ReviewRound != nil {
 		spec.Session.ReviewRoundID = work.ReviewRound.RoundID
 	}
 	return work, nil
@@ -113,6 +124,7 @@ func workInstructions(work Work) string {
 	} else if work.TaskText != nil {
 		out.WriteString(*work.TaskText)
 	}
+	writeCheckout(&out, work)
 	if len(work.Inputs) > 0 {
 		out.WriteString("\n\n### Inputs\n")
 	}
@@ -133,4 +145,26 @@ func workInstructions(work Work) string {
 		}
 	}
 	return out.String()
+}
+
+func writeCheckout(out *strings.Builder, work Work) {
+	c := Checkout(work)
+	if c.Ref == "" {
+		return
+	}
+	out.WriteString("\n\n### Checkout\n\n")
+	if c.Commit != "" {
+		fmt.Fprintf(out, "- Commit `%s` of `%s`", c.Commit, c.Ref)
+	} else {
+		fmt.Fprintf(out, "- The tip of `%s` when this session started", c.Ref)
+	}
+	fmt.Fprintf(out, ", pinned in the issue's Git store as `%s`.", c.TargetRef())
+	if c.Base != "" {
+		fmt.Fprintf(out, "\n- Base `%s`, pinned as `refs/legion/base/%s`.", c.Base, c.RequestID)
+	}
+	if c.CopyKey != "" {
+		fmt.Fprintf(out, "\n- A working copy of its own, keyed `%s`, checked out at that commit.", c.CopyKey)
+	} else {
+		out.WriteString("\n- The issue's shared working copy, which other sessions also use. Its checkout does not move to this commit.")
+	}
 }

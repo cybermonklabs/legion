@@ -52,10 +52,6 @@ func IsHeadIn(format, commit string) bool {
 	return IsHead(commit)
 }
 
-func IsObjectID(commit string) bool {
-	return IsHead(commit) || IsHeadIn("sha256", commit)
-}
-
 func lowerHex(s string) bool {
 	for _, c := range []byte(s) {
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
