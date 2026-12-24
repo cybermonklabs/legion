@@ -245,7 +245,8 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
-	return reconcile.Apply(testwait.Context(t), h.api, stores)
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores)
+	return slices.DeleteFunc(changes, func(c reconcile.Change) bool { return c.Owed != "" }), err
 }
 
 func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change {
@@ -264,12 +265,15 @@ func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Differenc
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	return differences
+	return slices.DeleteFunc(differences, func(d reconcile.Difference) bool { return d.Owed != "" })
 }
 
 func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
+		if store.Unresolved() {
+			continue
+		}
 		config := store.Config()
 		h.cluster.AwaitStream(t, store.Name(), strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 		for _, consumer := range store.Consumers {
@@ -468,9 +472,17 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 	h := startHub(t)
 	h.applied(t, topology.Declared())
 	for _, store := range topology.Declared() {
-		declared := streamAsCreated(store.Config())
+		if store.Unresolved() {
+			continue
+		}
+		declared := streamAsCreated(store.CreateConfig().StreamConfig)
 		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
-		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
+		rules := streamRules
+		if store.AllowAtomic {
+			rules = maps.Clone(streamRules)
+			rules["allow_atomic"] = reconcile.Rule{Kind: reconcile.RuleServerDefault, Default: json.RawMessage(`true`)}
+		}
+		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, rules, declared, declared.Metadata)
 		for _, consumer := range store.Consumers {
 			config := consumerAsCreated(consumer.Config)
 			held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
@@ -525,6 +537,9 @@ func streamAsCreated(config nats.StreamConfig) nats.StreamConfig {
 	}
 	if config.MaxMsgSize <= 0 {
 		config.MaxMsgSize = -1
+	}
+	if config.MaxConsumers <= 0 {
+		config.MaxConsumers = -1
 	}
 	if config.Duplicates == 0 && config.Mirror == nil && len(config.Sources) == 0 {
 		config.Duplicates = 2 * time.Minute
@@ -585,6 +600,8 @@ func requireRules[C any](t *testing.T, what string, held map[string]json.RawMess
 					t.Errorf("%s holds metadata.%s at %q, want the row's %q", what, name, metadata[name], value)
 				case strings.HasPrefix(name, "_nats."):
 					t.Logf("%s: metadata.%s: server-filled", what, name)
+				case name == topology.StreamIDMetadataKey:
+					t.Logf("%s: metadata.%s: the stream's identity, which Apply gives a new stream", what, name)
 				default:
 					t.Errorf("%s holds metadata.%s, which the row does not declare and the server does not set", what, name)
 				}
@@ -704,7 +721,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"retention", updated(measure, func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }), measure, "", "retention", true},
 		{"storage", remade(measure, func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage }), measure, "", "storage", true},
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
-		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }), measure, "", "discard", true},
+		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }), measure, "", "discard", true},
 		{"max age, a bucket's TTL", updated(listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), listener, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
@@ -862,7 +879,7 @@ func (h *hub) measureMirror(t *testing.T, messages int) {
 			t.Fatalf("publish to %s: %v", measureOrigin.Name, err)
 		}
 	}
-	mirror := *rowNamed(t, topology.MeasureStream).Stream
+	mirror := rowNamed(t, topology.MeasureStream).Config()
 	mirror.Subjects = nil
 	mirror.Mirror = &nats.StreamSource{Name: measureOrigin.Name}
 	h.cluster.CreateStream(t, mirror)

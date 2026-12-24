@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
@@ -22,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>] [--fixture-capacity <stream>=<bytes>]...
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, and updates toward the declared
@@ -39,11 +42,18 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  Neither reads, reports or changes a stream the table does not declare.
-  list prints the declared table as one JSON object without connecting: fileStore (the bytes
-    each hub member's file store needs: the byte limits of the stores that have one, with a tenth
-    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
-    message limits, age, copies and durables.
+  Neither reads, reports or changes a stream the table does not declare. Each store apply makes or
+    updates carries the table's version and the digest of its inputs in its metadata. The one
+    input is the session bucket's age, which both read from ENVOY_SESSION_MAX_AGE, a positive Go
+    duration, or the table's own 2h0m0s where it is unset or blank.
+  A store whose byte limit waits for inputs its owners owe is unresolved: apply makes none of it
+    and prints a line that names it and what it waits for, check prints a missing one, and a
+    setting only the held streams update makes, as owed, and neither exits 1 for it alone.
+  list prints the declared table, at its own inputs, as one JSON object without connecting: the
+    table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
+    the stores that have one, with a tenth more for Raft; an unbounded or unresolved store adds
+    nothing), and each store's name, kind, owner, byte and message limits, age, copies and
+    durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
@@ -56,7 +66,11 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
   --help prints this help.
-  Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
+  --fixture-capacity gives an unresolved stream a byte limit for a fixture hub, never for
+    production; apply alone takes it, once for each such stream, and refuses it for a stream the
+    table does not declare or whose byte limit it states.
+  Exit codes: 0 applied, or no difference but owed ones; 1 a difference, refusal or failed
+    request; 2 usage.
 `
 
 const admissionInterval = 10 * time.Second
@@ -96,6 +110,10 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
+	capacities := fixtureCapacities{}
+	if word == "apply" {
+		flags.Var(capacities, "fixture-capacity", "an unresolved stream's byte limit on a fixture hub, <stream>=<bytes>")
+	}
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
 		stderrf(stderr, "%s", usageText)
@@ -133,6 +151,14 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if *placementWait < 0 {
 		return usage("--placement-wait must be 0 or greater")
 	}
+	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
+	if err != nil {
+		return usage(err.Error())
+	}
+	stores, err := withFixtureCapacities(topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge}), capacities)
+	if err != nil {
+		return usage(err.Error())
+	}
 	if word == "check" {
 		set := false
 		flags.Visit(func(f *flag.Flag) { set = set || f.Name == "placement-wait" })
@@ -160,7 +186,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	defer conn.Close()
 	if word == "apply" {
 		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-			return reconcile.Apply(ctx, conn, topology.Declared())
+			return reconcile.Apply(ctx, conn, stores)
 		})
 		var printErr error
 		for _, change := range changes {
@@ -175,7 +201,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		return 0
 	}
-	differences, err := reconcile.Check(work, conn, topology.Declared())
+	differences, err := reconcile.Check(work, conn, stores)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -187,10 +213,43 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		printErrors(stderr, program, requestError(work, err))
 		return 1
 	}
-	if len(differences) > 0 {
+	if slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
 		return 1
 	}
 	return 0
+}
+
+type fixtureCapacities map[string]int64
+
+func (f fixtureCapacities) String() string { return fmt.Sprint(map[string]int64(f)) }
+
+func (f fixtureCapacities) Set(value string) error {
+	stream, raw, ok := strings.Cut(value, "=")
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if !ok || stream == "" || err != nil || limit <= 0 {
+		return fmt.Errorf("--fixture-capacity %q is no <stream>=<bytes> with a positive byte count", value)
+	}
+	if _, held := f[stream]; held {
+		return fmt.Errorf("--fixture-capacity names %s twice", stream)
+	}
+	f[stream] = limit
+	return nil
+}
+
+func withFixtureCapacities(stores []topology.Store, capacities fixtureCapacities) ([]topology.Store, error) {
+	for stream, limit := range capacities {
+		i := slices.IndexFunc(stores, func(store topology.Store) bool { return store.Name() == stream })
+		switch {
+		case i < 0:
+			return nil, fmt.Errorf("--fixture-capacity names %s, which the table does not declare", stream)
+		case !stores[i].Unresolved() || stores[i].Stream == nil:
+			return nil, fmt.Errorf("--fixture-capacity names %s, whose byte limit the table states", stream)
+		}
+		config := *stores[i].Stream
+		config.MaxBytes = limit
+		stores[i].Stream = &config
+	}
+	return stores, nil
 }
 
 func connect(servers, seedFile string, reader natscred.TokenReader, handler nats.Option) (*nats.Conn, error) {

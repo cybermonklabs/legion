@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -111,14 +113,14 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 			}
 		})
 	}
-	apply(writerToken).want(t, 0, madeLines...)
+	apply(writerToken).wantBesideOwed(t, 0, madeLines()...)
 	h.settle(t)
 	require.NoError(t, admin.Flush())
-	require.Len(t, writes, len(madeLines), "watch must see the first apply's writes")
+	require.Len(t, writes, len(madeLines()), "watch must see the first apply's writes")
 	for len(writes) > 0 {
 		<-writes
 	}
-	apply(writerToken).want(t, 0)
+	apply(writerToken).wantBesideOwed(t, 0)
 	noWrites(t)
 
 	applied, err := js.StreamInfo(bodyStream)
@@ -132,9 +134,13 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	require.NoError(t, err)
 	clientMade, err := js.StreamInfo(bodyStream)
 	require.NoError(t, err)
-	require.Equal(t, clientMade.Config, applied.Config)
+	appliedConfig := applied.Config
+	appliedConfig.Metadata = maps.Clone(applied.Config.Metadata)
+	delete(appliedConfig.Metadata, topology.VersionMetadataKey)
+	delete(appliedConfig.Metadata, topology.InputsMetadataKey)
+	require.Equal(t, clientMade.Config, appliedConfig)
 	require.NoError(t, js.DeleteStream(bodyStream))
-	apply(writerToken).want(t, 0, "made stream "+bodyStream)
+	apply(writerToken).wantBesideOwed(t, 0, "made stream "+bodyStream)
 	testnats.AwaitSettledStream(t, js, bodyStream)
 
 	t.Run("receiver sees clean topology and stores a large body", func(t *testing.T) {

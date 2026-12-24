@@ -93,6 +93,9 @@ func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []reconcil
 func (h *isolationHub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
+		if store.Unresolved() {
+			continue
+		}
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumerCopies(store, consumer))
@@ -168,22 +171,32 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
 	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared())
 	require.NoError(t, err)
-	require.Equal(t, []reconcile.Change{
-		{Stream: "KV_" + topology.ListenerStateBucket},
-		{Stream: topology.MeasureStream},
-		{Stream: "KV_legion_tasks"},
-		{Stream: "KV_envoy_private_projects"},
-		{Stream: topology.CIEventsStream},
-		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
-		{Stream: "ENVOY_INTAKE_DELIVERIES"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
-		{Stream: "OBJ_envoy_intake_bodies"},
-	}, changes)
+	var made []reconcile.Change
+	var unresolved, owed []string
+	for _, store := range topology.Declared() {
+		if store.Unresolved() {
+			unresolved = append(unresolved, store.Name())
+			continue
+		}
+		made = append(made, reconcile.Change{Stream: store.Name()})
+		for _, consumer := range store.Consumers {
+			made = append(made, reconcile.Change{Stream: store.Name(), Consumer: consumer.Config.Durable})
+		}
+	}
+	changes = slices.DeleteFunc(changes, func(c reconcile.Change) bool {
+		if c.Owed != "" {
+			owed = append(owed, c.Stream)
+		}
+		return c.Owed != ""
+	})
+	require.Equal(t, made, changes)
+	require.Equal(t, unresolved, owed)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())
 	require.NoError(t, err)
-	require.Empty(t, differences)
+	for _, difference := range differences {
+		require.NotEmpty(t, difference.Owed, "Check returned %v, which no input or held step owes", difference)
+	}
 
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIEventsStream, topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))))
 	h.cluster.AwaitMetaApplied(t)

@@ -1,0 +1,373 @@
+package topology_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
+)
+
+var streamID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func fanoutBucketRow(bucket string, ttl time.Duration, partitions int) topology.Store {
+	return topology.Store{
+		Bucket: &nats.KeyValueConfig{
+			Bucket: bucket, History: 1, TTL: ttl, MaxBytes: 64 << 20,
+			Storage: nats.FileStorage, Replicas: topology.Replicas,
+		},
+		Consumers: topology.FanoutReaders(bucket, partitions),
+		Owner:     "INFRA-8633",
+	}
+}
+
+func (h *hub) streamInfo(t *testing.T, stream string) *nats.StreamInfo {
+	t.Helper()
+	info, err := h.admin.StreamInfo(stream, nats.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read stream %s: %v", stream, err)
+	}
+	return info
+}
+
+func TestApplyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	row := fanoutBucketRow(topology.PresenceBucket, 0, 2)
+	made := row.Config()
+	made.Metadata = nil
+	h.cluster.CreateStream(t, made)
+	h.cluster.AwaitStream(t, row.Name(), "$KV."+topology.PresenceBucket+".settled")
+	for _, key := range []string{"ses_a", "ses_b"} {
+		if _, err := h.admin.Publish("$KV."+topology.PresenceBucket+"."+key, []byte("present")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	before := h.streamInfo(t, row.Name())
+	if id := before.Config.Metadata[topology.StreamIDMetadataKey]; id != "" {
+		t.Fatalf("the bucket INFRA-9444's table made holds %s %q before the adoption", topology.StreamIDMetadataKey, id)
+	}
+
+	changes, err := h.apply(t, []topology.Store{row})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	h.settle(t, []topology.Store{row})
+	adopted := slices.IndexFunc(changes, func(c reconcile.Change) bool {
+		return c.Stream == row.Name() && c.Consumer == "" && c.Field == "metadata."+topology.StreamIDMetadataKey
+	})
+	readers := slices.IndexFunc(changes, func(c reconcile.Change) bool { return c.Consumer != "" })
+	if adopted < 0 || readers < adopted {
+		t.Fatalf("apply returned %v, want the stream id written before the readers are made", changes)
+	}
+	after := h.streamInfo(t, row.Name())
+	id := after.Config.Metadata[topology.StreamIDMetadataKey]
+	if !streamID.MatchString(id) {
+		t.Fatalf("after the adoption the bucket holds %s %q, want a fresh 32-hex identity", topology.StreamIDMetadataKey, id)
+	}
+	if !after.Created.Equal(before.Created) || after.State.Msgs != before.State.Msgs || after.State.LastSeq != before.State.LastSeq {
+		t.Fatalf("the adoption made the bucket again or lost keys: created %s and %d messages through %d before, %s and %d through %d after",
+			before.Created, before.State.Msgs, before.State.LastSeq, after.Created, after.State.Msgs, after.State.LastSeq)
+	}
+	for _, reader := range row.Consumers {
+		held := h.consumer(t, row.Name(), reader.Config.Durable)
+		if held.DeliverSubject != "" || held.AckPolicy != nats.AckNonePolicy || held.DeliverPolicy != nats.DeliverAllPolicy ||
+			held.InactiveThreshold != 0 || held.FilterSubject != "$KV."+topology.PresenceBucket+".>" {
+			t.Errorf("the reader %s is %+v, want a pull consumer of every key, ack none, deliver all and no inactive threshold", reader.Config.Durable, held)
+		}
+	}
+
+	watch := h.watchWrites(t)
+	if changes, err := h.apply(t, []topology.Store{row}); err != nil || len(changes) > 0 {
+		t.Fatalf("the second apply returned %v (%v), want nothing", changes, err)
+	}
+	watch.requireNone(t, "the second apply")
+	if again := h.streamInfo(t, row.Name()).Config.Metadata[topology.StreamIDMetadataKey]; again != id {
+		t.Fatalf("the second apply moved the stream id from %s to %s", id, again)
+	}
+	if differences := h.check(t, []topology.Store{row}); len(differences) > 0 {
+		t.Fatalf("after the adoption Check returned %v, want nothing", differences)
+	}
+}
+
+func TestApplyMakesEachIdentifiedStoreWithAFreshStreamID(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	presence := fanoutBucketRow(topology.PresenceBucket, 0, 1)
+	positions := fanoutBucketRow(topology.PositionsBucket, 72*time.Hour, 1)
+	measure := rowNamed(t, topology.MeasureStream)
+	stores := []topology.Store{presence, positions, measure}
+	h.applied(t, stores)
+	ids := map[string]string{}
+	for _, store := range stores {
+		ids[store.Name()] = h.streamInfo(t, store.Name()).Config.Metadata[topology.StreamIDMetadataKey]
+	}
+	for _, store := range []topology.Store{presence, positions} {
+		if !streamID.MatchString(ids[store.Name()]) {
+			t.Errorf("%s was made with %s %q, want a fresh 32-hex identity", store.Name(), topology.StreamIDMetadataKey, ids[store.Name()])
+		}
+	}
+	if ids[presence.Name()] == ids[positions.Name()] {
+		t.Errorf("both buckets were made with the identity %s, want one of their own each", ids[presence.Name()])
+	}
+	if id := ids[measure.Name()]; id != "" {
+		t.Errorf("%s, which carries no identity, was made with %s %q", measure.Name(), topology.StreamIDMetadataKey, id)
+	}
+}
+
+func TestApplyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	row := rowNamed(t, topology.MeasureStream)
+	h.applied(t, []topology.Store{row})
+	kept := map[string]string{
+		topology.StreamIDMetadataKey:                         "0123456789abcdef0123456789abcdef",
+		topology.RecoveryMetadataPrefix + "fedcba9876543210": `{"previous_stream_id":"0123","restored_through":7}`,
+		topology.StreamGenerationMetadataKey:                 "9",
+	}
+	removed := []string{"envoy.test.other", topology.RecoveryMetadataPrefix}
+	h.updateStream(t, row.Name(), func(c *nats.StreamConfig) {
+		for key, value := range kept {
+			c.Metadata[key] = value
+		}
+		for _, key := range removed {
+			c.Metadata[key] = "planted"
+		}
+	})
+	var want []changeKey
+	for _, key := range slices.Sorted(slices.Values(removed)) {
+		want = append(want, changeKey{row.Name(), "", "metadata." + key})
+	}
+	if got := differenceKeys(h.check(t, []topology.Store{row})); !slices.Equal(got, want) {
+		t.Fatalf("Check returned %v, want the undeclared keys %v alone", got, want)
+	}
+	changes, err := h.apply(t, []topology.Store{row})
+	if err != nil || !slices.Equal(changeKeys(changes), want) {
+		t.Fatalf("apply returned %v (%v), want the removal of %v alone", changes, err, want)
+	}
+	metadata := h.streamInfo(t, row.Name()).Config.Metadata
+	for key, value := range kept {
+		if metadata[key] != value {
+			t.Errorf("after the apply %s is %q, want it kept at %q", key, metadata[key], value)
+		}
+	}
+	for _, key := range removed {
+		if _, held := metadata[key]; held {
+			t.Errorf("after the apply the stream still holds %s", key)
+		}
+	}
+	if differences := h.check(t, []topology.Store{row}); len(differences) > 0 {
+		t.Fatalf("after the apply Check returned %v, want nothing", differences)
+	}
+}
+
+func TestApplyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	row := rowNamed(t, topology.ControlStream)
+	if !row.Unresolved() {
+		t.Fatalf("%s's row states a byte limit, want it unresolved", row.Name())
+	}
+	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row})
+	if err != nil || len(changes) != 1 || changes[0].Stream != row.Name() || changes[0].Owed == "" ||
+		!strings.Contains(changes[0].String(), row.Name()) || !strings.Contains(changes[0].Owed, "INFRA-8632") || !strings.Contains(changes[0].Owed, "INFRA-8633") {
+		t.Fatalf("apply returned %v (%v), want one change that leaves %s unmade and names what its owners owe", changes, err, row.Name())
+	}
+	if _, err := h.admin.StreamInfo(row.Name()); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("after the apply %s reads %v, want no stream", row.Name(), err)
+	}
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	if err != nil || len(differences) != 1 || differences[0].Field != "" || differences[0].Owed == "" {
+		t.Fatalf("Check returned %v (%v), want %s missing and owed", differences, err, row.Name())
+	}
+
+	fixture := row
+	stream := *row.Stream
+	stream.MaxBytes = 64 << 20
+	fixture.Stream = &stream
+	h.applied(t, []topology.Store{fixture})
+	config := h.streamInfo(t, row.Name()).Config
+	if !slices.Equal(config.Subjects, []string{"notifications.envoy.control.>"}) || !config.DenyDelete || !config.DenyPurge || config.AllowMsgTTL ||
+		config.MaxMsgsPerSubject != -1 || config.Discard != nats.DiscardNew || config.Replicas != 3 || config.Storage != nats.FileStorage ||
+		config.MaxAge != 48*time.Hour || config.Placement != nil || config.MaxBytes != 64<<20 {
+		t.Fatalf("the fixture's %s holds %+v, want its row's settings at the fixture capacity", row.Name(), config)
+	}
+	for _, subject := range []string{"notifications.envoy.control.catchup.witness", "notifications.envoy.control.catchup.visibility"} {
+		ack, err := h.admin.Publish(subject, []byte("record"))
+		if err != nil || ack.Stream != row.Name() {
+			t.Fatalf("publish on %s: ack %v, error %v; want it stored in %s", subject, ack, err, row.Name())
+		}
+	}
+	if stored := h.streamInfo(t, row.Name()).State.Msgs; stored != 2 {
+		t.Fatalf("%s holds %d records, want both catch-up records", row.Name(), stored)
+	}
+	if differences := h.check(t, []topology.Store{row}); len(differences) > 0 {
+		t.Fatalf("the production row against the fixture's stream differs in %v, want nothing but its owed byte limit", differences)
+	}
+}
+
+func TestApplyMakesClickHouseNotificationsWithEveryFilter(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	row := rowNamed(t, topology.Stream)
+	h.applied(t, []topology.Store{row})
+	held := h.consumer(t, row.Name(), topology.ClickHouseNotificationsDurable)
+	want := bus.ClickHouseDurableConfig()
+	if !sameSet(held.FilterSubjects, want.FilterSubjects) || held.Durable != want.Durable ||
+		held.DeliverSubject != "" || held.AckPolicy != want.AckPolicy || held.DeliverPolicy != want.DeliverPolicy || held.ReplayPolicy != want.ReplayPolicy ||
+		held.MaxDeliver != want.MaxDeliver || held.MaxAckPending != want.MaxAckPending || held.AckWait != want.AckWait {
+		t.Fatalf("Apply made %s as %+v, want internal/bus's %+v", topology.ClickHouseNotificationsDurable, held, want)
+	}
+}
+
+func TestApplyLeavesTheHeldCapturesAndFastBatchesToTheHeldUpdate(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	row := rowNamed(t, topology.Stream)
+	h.applied(t, []topology.Store{row})
+	modern, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
+	if err != nil {
+		t.Fatalf("read %s: %v", row.Name(), err)
+	}
+	made := modern.CachedInfo().Config
+	for _, subject := range row.HeldSubjects {
+		if slices.Contains(made.Subjects, subject) {
+			t.Fatalf("Apply made %s with the held capture %s", row.Name(), subject)
+		}
+	}
+	if made.AllowBatchPublish || !streamID.MatchString(made.Metadata[topology.StreamIDMetadataKey]) {
+		t.Fatalf("Apply made %s with fast batches %t and stream id %q, want none and a fresh identity", row.Name(), made.AllowBatchPublish, made.Metadata[topology.StreamIDMetadataKey])
+	}
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	var owed []string
+	for _, difference := range differences {
+		if difference.Owed == "" {
+			t.Errorf("Check returned the difference %v, want only owed ones", difference)
+		}
+		owed = append(owed, difference.Field+" "+difference.Declared)
+	}
+	wantOwed := []string{`allow_batched true`}
+	for _, subject := range row.HeldSubjects {
+		wantOwed = append(wantOwed, `subjects "`+subject+`"`)
+	}
+	if !slices.Equal(owed, wantOwed) {
+		t.Fatalf("Check owes %v, want %v", owed, wantOwed)
+	}
+
+	held := made
+	held.Subjects = append(slices.Clone(made.Subjects), row.HeldSubjects...)
+	held.AllowBatchPublish = true
+	if _, err := h.modernAdmin(t).UpdateStream(testwait.Context(t), held); err != nil {
+		t.Fatalf("the held update of %s: %v", row.Name(), err)
+	}
+	h.settle(t, []topology.Store{row})
+	if changes, err := h.apply(t, []topology.Store{row}); err != nil || len(changes) > 0 {
+		t.Fatalf("after the held update apply returned %v (%v), want nothing", changes, err)
+	}
+	after, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
+	if err != nil {
+		t.Fatalf("read %s: %v", row.Name(), err)
+	}
+	if config := after.CachedInfo().Config; !config.AllowBatchPublish || !sameSet(config.Subjects, held.Subjects) {
+		t.Fatalf("after the apply %s holds fast batches %t and subjects %v, want the held update's kept", row.Name(), config.AllowBatchPublish, config.Subjects)
+	}
+	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}); err != nil || len(differences) > 0 {
+		t.Fatalf("after the held update Check returned %v (%v), want nothing", differences, err)
+	}
+}
+
+func sameSet(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+type assignmentHub struct {
+	reconcile.Requester
+	mu      sync.Mutex
+	answers []func(*nats.StreamInfo)
+	sent    []string
+}
+
+func (a *assignmentHub) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	a.mu.Lock()
+	a.sent = append(a.sent, subject)
+	var answer func(*nats.StreamInfo)
+	if strings.HasPrefix(subject, "$JS.API.STREAM.INFO.") && len(a.answers) > 0 && slices.Contains(a.sent[:len(a.sent)-1], "$JS.API.CONSUMER.INFO."+strings.TrimPrefix(subject, "$JS.API.STREAM.INFO.")+".reader") {
+		answer, a.answers = a.answers[0], a.answers[1:]
+	}
+	a.mu.Unlock()
+	msg, err := a.Requester.RequestWithContext(ctx, subject, data)
+	if err != nil || answer == nil {
+		return msg, err
+	}
+	var info nats.StreamInfo
+	if err := json.Unmarshal(msg.Data, &info); err != nil {
+		return nil, err
+	}
+	answer(&info)
+	data, err = json.Marshal(info)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: msg.Subject, Data: data}, nil
+}
+
+func TestApplyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	row := topology.Store{
+		Stream: &nats.StreamConfig{
+			Name: "ASSIGNED", Subjects: []string{"assigned.>"}, Retention: nats.LimitsPolicy, Storage: nats.FileStorage,
+			Replicas: 3, Discard: nats.DiscardNew, MaxBytes: 1 << 20,
+		},
+		Consumers: []topology.Consumer{{Config: nats.ConsumerConfig{Durable: "reader", AckPolicy: nats.AckExplicitPolicy, FilterSubject: "assigned.>"}}},
+	}
+	stream := row
+	stream.Consumers = nil
+	h.applied(t, []topology.Store{stream})
+	hub := &assignmentHub{Requester: h.api, answers: []func(*nats.StreamInfo){
+		func(info *nats.StreamInfo) { info.Cluster.Desired = &nats.DesiredClusterInfo{Name: info.Cluster.Name} },
+		func(info *nats.StreamInfo) { info.Cluster.Leader = "" },
+		func(info *nats.StreamInfo) { info.Cluster.Replicas = nil },
+		func(info *nats.StreamInfo) {
+			info.Cluster.Replicas = []*nats.PeerInfo{{Name: "lagging", Current: false}, {Name: "current", Current: true}}
+		},
+	}}
+	changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row})
+	if err != nil || !slices.Equal(changeKeys(changes), []changeKey{{"ASSIGNED", "reader", ""}}) {
+		t.Fatalf("apply returned %v (%v), want the reader made", changes, err)
+	}
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	if len(hub.answers) > 0 {
+		t.Fatalf("apply made the reader with %d assignments still unsettled", len(hub.answers))
+	}
+	create := slices.IndexFunc(hub.sent, func(subject string) bool {
+		return strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.ASSIGNED.reader")
+	})
+	if create < 0 {
+		t.Fatalf("apply sent %v, want a create of the reader", hub.sent)
+	}
+	infos := 0
+	for _, subject := range hub.sent[:create] {
+		if subject == "$JS.API.STREAM.INFO.ASSIGNED" {
+			infos++
+		}
+	}
+	if infos < 6 {
+		t.Fatalf("apply sent %v, want the create after the stream's read and at least five assignment reads, the last settled", hub.sent)
+	}
+}

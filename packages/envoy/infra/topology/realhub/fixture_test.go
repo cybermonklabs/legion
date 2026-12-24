@@ -761,3 +761,35 @@ func (got result) want(t *testing.T, exit int, lines ...string) {
 	}
 	require.Equal(t, want, got.stdout)
 }
+
+func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
+	t.Helper()
+	require.Equal(t, exit, got.exit)
+	var rest []string
+	owed := 0
+	for _, line := range strings.Split(strings.TrimSuffix(got.stdout, "\n"), "\n") {
+		switch {
+		case line == "":
+		case strings.Contains(line, ": owed, ") || strings.HasPrefix(line, "left stream "):
+			owed++
+		default:
+			rest = append(rest, line)
+		}
+	}
+	require.Equal(t, lines, rest)
+	require.Positive(t, owed, "the table's unresolved row and held settings print as owed")
+}
+
+func madeLines() []string {
+	var made []string
+	for _, store := range topology.Declared() {
+		if store.Unresolved() {
+			continue
+		}
+		made = append(made, "made stream "+store.Name())
+		for _, consumer := range store.Consumers {
+			made = append(made, "made consumer "+consumer.Config.Durable+" on stream "+store.Name())
+		}
+	}
+	return made
+}

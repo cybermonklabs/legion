@@ -1374,8 +1374,7 @@ const TopologyInbox = ReplyRoot + "._topology"
 // row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
 // create and update of its stream by the exact name: KV_<bucket> for key-value and OBJ_<bucket>
 // for object stores (topology.Store.Name). After each store, it lists the calls of its declared consumers
-// (declaredConsumerCalls). It names no wildcard over a stream or a consumer, and nothing of the
-// notification stream.
+// (declaredConsumerCalls). It names no wildcard over a stream or a consumer.
 //
 // What its names do not hold back. A stream create or update carries a configuration of the
 // caller's choosing, and a source or a republish in it can read any stream of the account (the

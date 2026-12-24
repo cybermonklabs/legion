@@ -11,6 +11,7 @@ import (
 )
 
 type listing struct {
+	Version   string        `json:"version"`
 	FileStore int64         `json:"fileStore"`
 	Stores    []listedStore `json:"stores"`
 }
@@ -51,6 +52,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	}
 	rows := topology.Declared()
 	out := listing{
+		Version:   topology.Version,
 		FileStore: reconcile.FileStore(rows),
 		Stores:    make([]listedStore, 0, len(rows)),
 	}

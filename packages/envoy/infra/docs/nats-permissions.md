@@ -968,21 +968,23 @@ by the stream's exact name; and for each declared consumer,
 consumer with one filter subject on the subject that ends in that filter. It subscribes its own
 inbox prefix alone, `_INBOX_envoy._topology.>` (`natsgrant.TopologyInbox`, under the reply root),
 so the commands connect with that prefix, never `_INBOX.>`; it has no deny list. It names no
-wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and it holds no pull,
-no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
+wildcard over a stream or a consumer, and of `ENVOY_NOTIFICATIONS`' consumers only the declared
+`clickhouse-notifications`; it holds no pull, no acknowledgement, no delete of a stream or a
+consumer, no stored-message get and no direct get.
 What its names do not hold back: a stream create or update carries a configuration of the caller's
 choosing, whose source or republish can read any stream of the account (`released`, above), and a
 consumer create carries one too, so while a declared durable is absent a holder can create it
 as a push consumer that delivers to a subject of its choosing. This applies to the intake
-route durables as well as to `clickhouse-ci`. NATS does not restrict the configuration in the
-request body, so only the provisioning Job's service account holds the kind and its token reaches
-no serving process. On a hub without an auth callout the same reach is a static user's
-long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
-a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
-its choosing (`released`, above). The table includes CI events from all projects, so the grant cannot
-be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
-one with a machine id or with `-` at its start, naming the entry. A broker older than this release
-refuses to start on a `topology` entry, as an entry of an unknown kind.
+route durables as well as to `clickhouse-ci` and `clickhouse-notifications`. NATS does not
+restrict the configuration in the request body, so only the provisioning Job's service account
+holds the kind and its token reaches no serving process. On a hub without an auth callout the
+same reach is a static user's long-lived seed, whose permissions are a copy of
+`natsgrant.Topology()`. As every grant that holds a JetStream API request, it can have the server
+publish a JetStream answer on a reply subject of its choosing (`released`, above). The table
+includes CI events from all projects, so the grant cannot be held to projects: a `topology` entry
+takes no machine id and `*` alone, and the broker refuses one with a machine id or with `-` at its
+start, naming the entry. A broker older than this release refuses to start on a `topology` entry,
+as an entry of an unknown kind.
 
 ## Release and stream compatibility
 
