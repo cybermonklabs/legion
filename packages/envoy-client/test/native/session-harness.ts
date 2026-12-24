@@ -140,12 +140,14 @@ export async function requestsAnswered(clock: DrivenClock, periods: NativePeriod
 /** The project every copy and token names. */
 export const PROJECT = "INFRA";
 
-/** The token answer of every test session: a session-scoped, writable token of one project that
- *  may do more than approve. */
+/** The token answer of every test session: a writable token of the named scope over one project
+ *  that may do more than approve, so the scope predicate (`scopePermits`), which the catch-up
+ *  service applies to each copy it reads from a context's own mailbox, permits that project's
+ *  copies and direct mail. */
 export const TOKEN: TokenAnswer = {
   admission_profile: "native",
   admission_profile_version: "1",
-  scope: "session",
+  scope: "named",
   read_only: false,
   approve_only: false,
   projects: [PROJECT],

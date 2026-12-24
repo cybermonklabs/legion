@@ -86,8 +86,8 @@ const periods = nativePeriods({ heartbeatMs: DAY_MS, presenceMs: DAY_MS });
 const SEED = "notifications.dispatch.issue.QA.*.comment.created";
 
 /** A context's token of the named scope, whose merged view holds the copies of its session's other
- *  contexts that the scope permits, which TOKEN's session scope permits none of; and the token of
- *  such another context. */
+ *  contexts that the scope permits, which TOKEN, of PROJECT alone, permits none of; and the token
+ *  of such another context. */
 const NAMED: TokenAnswer = { ...TOKEN, scope: "named", projects: [PROJECT, "QA"] };
 const SIBLING: TokenAnswer = { ...TOKEN, scope: "named", projects: ["QA"] };
 
