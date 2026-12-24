@@ -899,7 +899,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			// Sent to nobody and recorded nowhere: the mention's own intent delivered this comment
 			// to that session (D4, decidePostIntentCopy). The subject goes into neither
 			// published_destinations nor refused_destinations - that record is what says the
-			// session was sent the event (sessionanswers, deliveryaudit, deliveredGraph) - and the
+			// session was sent the event (deliveryaudit, deliveredGraph) - and the
 			// event is published all the same, this copy being nothing it still owes (owedKeys).
 		case waiting:
 			// Sent to nobody yet: a mention of this comment is still being sent to that session,
