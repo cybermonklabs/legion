@@ -413,20 +413,12 @@ func (b *costBuild) deliver(t *testing.T) {
 	})
 }
 
-// The test holds the CI reconcile's lease until the fifth head's one pass, so it writes the stamp
-// that a pass writes on a head whose webhooks carry its record (cireconcile's stampRead).
 func (b *costBuild) stampSetting(t *testing.T) {
 	t.Helper()
 	pool := b.server.database.Pool
 	for _, at := range costSettingHeads {
-		if _, err := pool.Exec(testwait.Context(t), `
-			update pull_request_heads
-			set ci_read_sha = head_sha,
-			    ci_head_version = coalesce(nullif(ci_head_version, 0), 1),
-			    ci_read_version = coalesce(nullif(ci_head_version, 0), 1),
-			    ci_record_expires_at = now() + interval '1 hour'
-			where repo = $1 and number = $2 and head_sha = $3 and state = 'open'`, rulesRepo, at.number, at.commit()); err != nil {
-			t.Fatalf("stamp the %s's setting head %s#%d as the CI reconcile stamps it: %v", b.name, rulesRepo, at.number, err)
+		if err := cireconcile.StampCarriedForTest(testwait.Context(t), pool, rulesRepo, at.number, at.commit(), time.Now(), time.Hour); err != nil {
+			t.Fatalf("stamp the %s's setting head %s#%d through the CI reconcile's write: %v", b.name, rulesRepo, at.number, err)
 		}
 		var stamped bool
 		if err := pool.QueryRow(testwait.Context(t), `

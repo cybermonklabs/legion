@@ -12,6 +12,7 @@ go_library(
         "pass.go",
         "passes.go",
         "start.go",
+        "testhooks.go",
         "verify.go",
         "waits.go",
     ],
