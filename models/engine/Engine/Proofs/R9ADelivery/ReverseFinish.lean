@@ -508,7 +508,9 @@ private def received : RuleRunner.SenderState :=
     expired := put arrived.expired grantRef none}
 
 private def tapeEvent (n : Nat) : RuleRunner.Event :=
-  if n < 17 then lateReverseTapeEvent n
+  if n = 2 then .fleet (.base (.admission (.reserve 3)))
+  else if n = 3 then .fleet (.base (.admission (.reply 3)))
+  else if n < 17 then lateReverseTapeEvent n
   else match n with
   | 17 => .drain (.fence 0 .a1)
   | 18 => .drain (.complete 0 (.admissionGrant 0, 3))
@@ -556,7 +558,13 @@ private theorem tapeEdge (merge : OpaqueMerge.State) (n : Nat) (inside : n < 35)
       split <;> try omega
       simp [show ¬ 35 ≤ m by omega]
     have noneAt : tapeSenderEvent n = none := by unfold tapeSenderEvent; split <;> first | rfl | omega
-    simpa [tapeState, Nat.le_of_lt before, show n+1 ≤ 17 by omega, tapeEvent, tapeOwner, before,
+    have eventMatches : tapeEvent n = lateReverseTapeEvent n := by
+      by_cases reserve : n = 2
+      · subst n; rfl
+      by_cases reply : n = 3
+      · subst n; rfl
+      simp [tapeEvent, reserve, reply, before]
+    simpa [tapeState, Nat.le_of_lt before, show n+1 ≤ 17 by omega, eventMatches, tapeOwner, before,
       sender n (by omega), sender (n+1) (by omega), noneAt] using lateReverseTapeEdge merge n (by omega)
   have atLeast : 17 ≤ n := Nat.le_of_not_gt before
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le atLeast
@@ -738,11 +746,11 @@ private theorem tapeBoundary (merge : OpaqueMerge.State) (n : Nat) :
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
       _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
     all_goals first | omega | constructor
-    all_goals simp [tapeOwner, tapeEvent, tapeSenderEvent, ordinaryAddresses, lateReverseTapeOwner, lateReverseTapeEvent,
+    all_goals simp [tapeOwner, tapeEvent, tapeSenderEvent, lateReverseTapeOwner, lateReverseTapeEvent,
       R9.dutyDepartureEvent, R9.dutyDepartureOwner, RuleRunner.grantLaunchEvent, RuleRunner.grantLaunchOwner,
       entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, coreLabel,
       RuleRunner.EligibilityVerdict.event, DispatchCommand, NativeDuties.Event.timedEvent]
-    all_goals intro i native equal; cases equal; cases native
+    all_goals intro i native equal; cases equal <;> cases native
   · obtain ⟨_, owner, label, tag⟩ := joinedTail merge n (by omega)
     rw [owner, label, tag]
     constructor <;> simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand]
@@ -1374,12 +1382,14 @@ private theorem noReaderAfterDeparture (merge : OpaqueMerge.State) (n : Nat) (af
   · rw [(joinedTail merge n tail).1]
     exact tailNoReader merge (n-35) id root
   · rw [runStateBefore merge n (by omega)]
+    have sameAttempts : (world (tapeState merge n)).daemon.attempts =
+        (world (tailSample merge 0)).daemon.attempts := by
+      obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+      rcases k with _ | _ | _ | _ | _ | _ | extra <;> first | omega | rfl
     intro live
-    have exactId : id = 3 := (Option.some.inj live.1).symm
-    subst id
-    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
-    rcases k with _ | _ | _ | _ | _ | _ | extra <;> first | omega |
-      (have impossible := congrArg Attempt.phase (Option.some.inj live.2); cases impossible)
+    have stored := live.2
+    rw [sameAttempts] at stored
+    cases congrArg Attempt.phase (onlyEndedAttempt merge 0 id stored).2
 
 private theorem notDepartedAtReverse (merge : OpaqueMerge.State) :
     ¬ DepartedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) 3 := by
@@ -1433,6 +1443,7 @@ private theorem staysOpenWithoutOutcome (merge : OpaqueMerge.State) :
     ¬ (DeliveryOutcome r b 28 root (.work 9) ∨ DepartedDuty r b 28 root (.work 9) 3 ∨
       DutyModeDisposition r 28 root (.work 9) ∨ LateDutyCutover r b 28 root (.work 9) ∨
       LegacyCarriedDuty r b 28 root (.work 9)) := by
+  dsimp only
   have noRead (n id : Nat) :
       ¬ AccountableReadDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge))
         n (.work 9) root id := by
