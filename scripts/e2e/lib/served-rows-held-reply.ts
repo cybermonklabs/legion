@@ -1,6 +1,6 @@
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
+import type { Page } from "@playwright/test";
 import type { DispatchExchange, DispatchRule, KillHold } from "./served-rows-dispatch-proxy";
 import { UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {

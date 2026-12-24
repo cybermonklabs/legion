@@ -1,5 +1,5 @@
 import { appendFileSync } from "node:fs";
-import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
+import type { Page } from "@playwright/test";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, field, sleep, token, waitFor } from "./served-rows-stack";

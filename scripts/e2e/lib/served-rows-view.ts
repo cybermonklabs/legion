@@ -1,11 +1,6 @@
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type {
-  BrowserContext,
-  Locator,
-  Page,
-  Route,
-} from "../../../packages/dispatch/node_modules/@playwright/test";
+import type { BrowserContext, Locator, Page, Route } from "@playwright/test";
 import {
   field,
   type Hidden,

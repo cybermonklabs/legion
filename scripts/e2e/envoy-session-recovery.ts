@@ -11,11 +11,8 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
+import type { BrowserContext, BrowserType } from "@playwright/test";
 import { connect } from "nats";
-import type {
-  BrowserContext,
-  BrowserType,
-} from "../../packages/dispatch/node_modules/@playwright/test";
 import { ownMessages } from "../../packages/pi-shared/test/omp-harness";
 import { completeLines } from "../../packages/test-fixtures/src/transcript-lines";
 import { until as waitFor } from "../../packages/test-fixtures/src/wait";

@@ -15,7 +15,7 @@ import type {
   Response as BrowserResponse,
   ConsoleMessage,
   Page,
-} from "../../../packages/dispatch/node_modules/@playwright/test";
+} from "@playwright/test";
 import { sessionDirectory } from "../../../packages/envoy-client/src/dispatch-session-directory";
 import { handledAttemptKey } from "../../../packages/pi-shared/src/dispatch-user-turn";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";

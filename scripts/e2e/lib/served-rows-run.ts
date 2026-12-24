@@ -10,10 +10,7 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
-import type {
-  BrowserContext,
-  Page,
-} from "../../../packages/dispatch/node_modules/@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 import type { Provider } from "./served-rows-provider";
 import { Session, type SessionOptions } from "./served-rows-session";
 import {

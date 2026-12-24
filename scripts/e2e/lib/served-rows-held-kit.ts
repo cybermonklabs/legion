@@ -9,7 +9,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { Locator, Page } from "../../../packages/dispatch/node_modules/@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer";
 import { createEnvoyClient } from "../../../packages/envoy-client/src/transport";
 import type {

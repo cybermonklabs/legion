@@ -2,7 +2,7 @@
 import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import type { BrowserType } from "../../packages/dispatch/node_modules/@playwright/test";
+import type { BrowserType } from "@playwright/test";
 import {
   answerIdless,
   answerRepaired,
