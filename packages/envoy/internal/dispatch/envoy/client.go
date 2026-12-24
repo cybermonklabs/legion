@@ -975,8 +975,7 @@ func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string,
 	case http.StatusNotFound:
 		var refusal listenerwire.APIError
 		if err := json.NewDecoder(response.Body).Decode(&refusal); err == nil {
-			if refusal.Code == listenerwire.CodeLegionAgentNotFound ||
-				(refusal.Code == "" && refusal.Error == "unknown legion agent "+sessionID) {
+			if refusal.Code == "" && refusal.Error == "unknown legion agent "+sessionID {
 				return "", ErrNotFound
 			}
 		}

@@ -97,8 +97,6 @@ const CodeRoleNotKept = "role_not_kept"
 
 const CodeMalformedRecord = "malformed_record"
 
-const CodeLegionAgentNotFound = "legion_agent_not_found"
-
 const (
 	ReadsHeader   = "Envoy-Reads"
 	ReadsKeyTaken = "key-taken"

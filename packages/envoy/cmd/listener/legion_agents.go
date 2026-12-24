@@ -287,10 +287,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				}
 			}
 			if errors.Is(err, legionagents.ErrNotFound) {
-				writeJSON(w, http.StatusNotFound, listenerwire.APIError{
-					Code:  listenerwire.CodeLegionAgentNotFound,
-					Error: "unknown legion agent " + sessionID,
-				})
+				writeJSONError(w, http.StatusNotFound, "unknown legion agent "+sessionID)
 				return
 			}
 			var answering bool

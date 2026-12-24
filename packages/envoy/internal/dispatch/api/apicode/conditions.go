@@ -451,7 +451,9 @@ var (
 	GitHubReadFailed = Condition{"github read failed"}
 	// SessionNotFollowing is the unfollow of an ask naming an absent or inaccessible follower.
 	SessionNotFollowing = Condition{"session not following"}
-	// TargetMissing covers a target absent from its document or out of reach to the caller.
+	// TargetMissing is a quote, a heading or a block that an edit or an anchor names and the
+	// document does not hold, or a quote a reply names that its block does not hold at the
+	// occurrence it names.
 	TargetMissing = Condition{"target missing"}
 	// AskBlockMissing is an answer, a resolution, a decline or a reword of a block ask whose block
 	// its document no longer holds, which settlement has not retracted the ask for yet.

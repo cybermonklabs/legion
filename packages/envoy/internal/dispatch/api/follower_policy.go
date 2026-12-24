@@ -138,8 +138,6 @@ func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view f
 			pending = append(pending, id)
 		}
 	}
-	lookupCtx, cancel := s.clock().WithTimeout(ctx, broadcastResolveTimeout)
-	defer cancel()
 	results := make([]struct {
 		token    string
 		answered bool
@@ -147,11 +145,11 @@ func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view f
 	var group errgroup.Group
 	group.SetLimit(broadcastResolveConcurrency)
 	for i, id := range pending {
-		if lookupCtx.Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 		group.Go(func() error {
-			token, err := s.followerRegistryRole(lookupCtx, id)
+			token, err := s.followerRegistryRole(ctx, id)
 			results[i].token, results[i].answered = token, err == nil
 			return nil
 		})

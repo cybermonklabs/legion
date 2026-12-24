@@ -146,8 +146,11 @@ func (s *server) settleDeliveryReachError(
 		sessionID, isSession := strings.CutPrefix(intent.Target, "session:")
 		if isSession {
 			failure += " " + sessionID
-		} else if role, ok := strings.CutPrefix(intent.Target, "role:"); ok {
-			failure = "no holder for role " + role
+		} else {
+			sessionID = ""
+			if role, ok := strings.CutPrefix(intent.Target, "role:"); ok {
+				failure = "no holder for role " + role
+			}
 		}
 		if message, ok := attempt.(*messageRelay); ok {
 			message.title = ""
