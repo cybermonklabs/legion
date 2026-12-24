@@ -383,7 +383,7 @@ go_test_part(
         anchored(_BARRIER_CENSUS),
     ],
     data = [
-        "//packages/daemon:tree",
+        "//packages/daemon:go_tree",
         "//packages/envoy:go_tree",
     ],
     env = _DAEMON_TEST_ENV,
