@@ -620,6 +620,8 @@ POST /me/inbox/dismiss-by-type
 POST /me/inbox/read
 POST /me/inbox/read-by-type
 PUT /me/issues/{key}/state
+POST /me/push-subscriptions
+DELETE /me/push-subscriptions/{id}
 PUT /me/threads/{id}/read
 PUT /members/{email}
 PATCH /messages/{id}
@@ -686,6 +688,7 @@ DELETE /issues/{key}/claim
 PUT /issues/{key}/decisions/{block_id}/state
 POST /issues/{key}/lenses
 POST /issues/{key}/messages
+POST /issues/{key}/parent-approvals
 PUT /issues/{key}/plans/{id}
 POST /issues/{key}/results/dry-run
 PUT /issues/{key}/role-holder-session-set
@@ -706,6 +709,8 @@ DELETE /me/github-account
 PATCH /me/agent-tokens/{id}
 PATCH /me/marks
 PATCH /me/marks/{kind}/{id}
+POST /me/push-subscriptions
+DELETE /me/push-subscriptions/{id}
 DELETE /me/signins/{id}
 PUT /members/{email}
 PATCH /messages/{id}
