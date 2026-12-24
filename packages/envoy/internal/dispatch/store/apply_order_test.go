@@ -530,6 +530,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"component_depends": {
+		meets: "component_depends_kind_check: a build edge, and an edge with a null kind, as every edge stored before the kinds holds",
+		rows:  []map[string]string{{"kind": "'build'"}, {}},
+	},
 	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
 	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
