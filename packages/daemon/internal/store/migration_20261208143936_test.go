@@ -145,7 +145,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	all = slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return migration.Version > workerEventsFenceVersion
+		return migration.Version > workerEventsFenceVersion && migration.Version != obsoleteHoldsVersion
 	})
 	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 	if len(mains) != len(all)-len(notOnMainVersions) {

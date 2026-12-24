@@ -796,8 +796,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Run("every testing task of a parent asks for the base-merge run", func(t *testing.T) {
 		t.Parallel()
 		paths, kinds, rows := pnTestingPaths(t), pnParentKinds(), 0
-		if len(paths) != 11 {
-			t.Fatalf("the paths that write a testing task = %d, want 11", len(paths))
+		if len(paths) != 10 {
+			t.Fatalf("the paths that write a testing task = %d, want 10", len(paths))
 		}
 		for _, path := range paths {
 			for i, kind := range kinds {
@@ -811,8 +811,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				})
 			}
 		}
-		if rows != 29 {
-			t.Fatalf("the rows of the inventory = %d, want 29", rows)
+		if rows != 26 {
+			t.Fatalf("the rows of the inventory = %d, want 26", rows)
 		}
 	})
 
