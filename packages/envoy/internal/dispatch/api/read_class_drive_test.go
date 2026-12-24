@@ -369,6 +369,10 @@ var readRowDrives = map[string]rowDrive{
 	},
 	"GET /api/v1/issues/_test/task-progress-worker": {target: "/api/v1/issues/_test/task-progress-worker",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/_test/backlink-owed": {target: "/api/v1/_test/backlink-owed?issue=$issue",
+		statement: statementOf(`\bselect\s+public\.issue_backlink_owes_issue\(\$1,\s*\$2\)`)},
+	"GET /api/v1/_test/backlink-subscribe-hold": {target: "/api/v1/_test/backlink-subscribe-hold?issue=$issue",
+		fromMemory: testHookRead},
 }
 
 var getWriteDrives = map[string]rowDrive{

@@ -89,6 +89,8 @@ func init() {
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 	copyRead("/_test/github/authority", "/github/_test/authority", "/_test/github/authority?kind=generation&repository=acme/widgets")
 	copyRead("/_test/issues/task-progress-worker", "/issues/_test/task-progress-worker", "/_test/issues/task-progress-worker")
+	copyRead("/_test/backlink-owed", "/_test/backlink-owed", "/_test/backlink-owed?issue=$issue")
+	copyRead("/_test/backlink-subscribe-hold", "/_test/backlink-subscribe-hold", "/_test/backlink-subscribe-hold?issue=$issue")
 
 	read := func(pattern, target, sql string) {
 		readRowDrives["GET /api/v2"+pattern] = rowDrive{target: "/api/v2" + target, statement: statementOf(sql)}
