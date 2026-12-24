@@ -1166,7 +1166,7 @@ func processWaitWithin(t *testing.T, span time.Duration) testing.TB {
 	if cutoff, ok := testwait.GiveUpAt(t); ok && cutoff.Before(end) {
 		end = cutoff
 	}
-	return processWait{TB: t, end: end.Add(testwait.Margin())}
+	return processWait{TB: t, end: testwait.DeadlineGivingUpAt(end)}
 }
 
 func fireHeartbeat(t testing.TB, fake *clocktest.Fake) time.Time {

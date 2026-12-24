@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"runtime"
@@ -8,13 +9,15 @@ import (
 	"sync"
 	"time"
 	"weak"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const leakWaitBudget = 30 * time.Second
 
 const leakWaitStep = 250 * time.Millisecond
+
+const leakCheckMargin = 30 * time.Second
+
+var binaryStarted = time.Now()
 
 type builtService struct {
 	service weak.Pointer[Service]
@@ -68,11 +71,21 @@ func liveServices() (built int, live []liveService) {
 	return len(builtServices), live
 }
 
+func testTimeout() (time.Duration, bool) {
+	timeout := flag.Lookup("test.timeout")
+	if timeout == nil {
+		return 0, false
+	}
+	limit, ok := timeout.Value.(flag.Getter).Get().(time.Duration)
+	return limit, ok && limit > 0
+}
+
 func leakCheckDeadline(start time.Time) (time.Time, bool) {
-	deadline, ok := testwait.MainGiveUpAt()
+	limit, ok := testTimeout()
 	if !ok {
 		return time.Time{}, false
 	}
+	deadline := binaryStarted.Add(limit - leakCheckMargin)
 	if budgetEnds := start.Add(leakWaitBudget); deadline.Before(budgetEnds) {
 		deadline = budgetEnds
 	}

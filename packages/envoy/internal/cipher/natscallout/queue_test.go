@@ -412,11 +412,11 @@ func startPatientDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*t
 
 func patientTimeout(t *testing.T) time.Duration {
 	t.Helper()
-	deadline, ok := testwait.Deadline(t)
+	deadline, ok := t.Deadline()
 	if !ok {
 		return 24 * time.Hour
 	}
-	timeout := (time.Until(deadline) - testwait.Margin()/2).Truncate(time.Second)
+	timeout := (time.Until(deadline) - 15*time.Second).Truncate(time.Second)
 	if deployed := testnats.CalloutAuthTimeout * time.Second; timeout <= deployed {
 		t.Fatalf("the test binary's deadline %s leaves a patient hub %s, not above the deployed %s", deadline.Format(time.RFC3339Nano), timeout, deployed)
 	}

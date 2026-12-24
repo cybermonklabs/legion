@@ -244,6 +244,8 @@ func onHeldClock(srv *server) *server {
 	return srv
 }
 
+const binaryDeadlineMargin = 30 * time.Second
+
 type heldQueryEmbedder struct {
 	*fakeEmbedder
 	called chan context.Context

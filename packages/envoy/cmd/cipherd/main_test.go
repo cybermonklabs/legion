@@ -644,7 +644,7 @@ func TestTheBrokerRefusesABadSessionAccountPair(t *testing.T) {
 const stopGrace = 90 * time.Second
 
 func stopWait(t *testing.T) time.Duration {
-	deadline, bounded := testwait.Deadline(t)
+	deadline, bounded := t.Deadline()
 	if !bounded {
 		return stopGrace
 	}

@@ -7381,7 +7381,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	ids := writeKeywordFillComments(t, database, 2*checkpoint)
 	last := ids[len(ids)-1]
 	url := databaseURLOf(t, database)
-	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, testwait.Margin()) }
+	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, 30*time.Second) }
 
 	step := keywordFillStepper(t, database)
 	options := keywordFillFailoverOptions()

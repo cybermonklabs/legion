@@ -68,8 +68,7 @@ body: |-
 
   The fence model runs its generated-trace replay and planted faults within a 60-second Bazel
   target. Bazel supplies its model tools, its replay binary and each Go fault's patched replay
-  binary. Envoy's test helpers reserve at most 30 seconds, or a quarter of a short
-  test binary's budget, for cleanup instead of consuming a fixed 30 seconds of every test.
+  binary.
 time: 2026-12-03T02:02:28Z
 custom:
   Issue: pr6854

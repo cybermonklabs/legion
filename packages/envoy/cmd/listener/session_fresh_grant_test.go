@@ -38,7 +38,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 			t.Fatalf("open the session-consumer connection: %v", err)
 		}
 		t.Cleanup(delivery.close)
-		delivery.registrationCallBudget = testwait.Remaining(t, testwait.Margin())
+		delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
 		if !delivery.consumers.Fresh() {
 			t.Fatal("the session-consumer connection did not take the listener client's fresh mode")
 		}

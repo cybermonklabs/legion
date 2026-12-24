@@ -188,9 +188,9 @@ func (r *pendingRequest) String() string {
 func uploadLockContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx := t.Context()
-	if end, bounded := testwait.GiveUpAt(t); bounded {
+	if deadline, bounded := t.Deadline(); bounded {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, end)
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-binaryDeadlineMargin))
 		testcleanup.Add(t, cancel)
 	}
 	return ctx

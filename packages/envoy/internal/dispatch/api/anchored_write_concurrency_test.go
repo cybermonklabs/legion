@@ -15,13 +15,13 @@ import (
 )
 
 func withDeadline(t *testing.T, handler http.Handler) http.Handler {
-	end, bounded := testwait.GiveUpAt(t)
+	end, bounded := t.Deadline()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !bounded {
 			handler.ServeHTTP(w, r)
 			return
 		}
-		ctx, cancel := context.WithDeadline(r.Context(), end)
+		ctx, cancel := context.WithDeadline(r.Context(), end.Add(-30*time.Second))
 		defer cancel()
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	})
