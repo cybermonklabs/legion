@@ -74,6 +74,8 @@ teardown_status=0
 pg_url=
 daemon_pid=
 dispatch_pid=
+dispatch_github_pid=
+broker_state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
 daemon_keeper_pid=
 relay_pid=
 runner_active=
@@ -118,7 +120,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
-unset DISPATCH_TOKEN
+unset DISPATCH_TOKEN DISPATCH_APP_PEM_B64 DISPATCH_APP_CLIENT_ID DISPATCH_APP_ID
+unset DISPATCH_CLOSE_PULL_REQUESTS DISPATCH_MERGE_WINDOW_REPOS DISPATCH_MERGE_BOT_MODES
 
 
 
@@ -329,6 +332,7 @@ teardown() {
   stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
   stop_pid "$dispatch_pid"
+  stop_pid "$dispatch_github_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
@@ -528,7 +532,7 @@ fresh_project_key() {
 
 
 runner_in() {
-  local dir=$1 command=$2 finished status=0
+  local dir=$1 command=$2 finished='' status=0
   shift 2
   if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ] && ! kill -0 "$relay_pid" 2>/dev/null; then
     relay_pid=
@@ -559,10 +563,14 @@ runner() { runner_in "$run_dir" "$@"; }
 new_run() {
   local case=$1 spec=$2 plan=${3:-} verification=${4:-}
   run_dir=$evidence/runs/$case
-  issue=$(runner create --case "$case" --spec-file "$spec" ${plan:+--plan-file "$plan"} \
-    ${verification:+--verification-file "$verification"} | jq -er .issue) ||
-    fail "the runner created no issue for $case"
-  run_dirs+=("$run_dir")
+  [ ! -e "$run_dir" ] && [ ! -L "$run_dir" ] || fail "the runner directory already exists: $run_dir"
+  local status=0
+  runner create --case "$case" --spec-file "$spec" ${plan:+--plan-file "$plan"} \
+    ${verification:+--verification-file "$verification"} >"$work/created-run.json" || status=$?
+  if [ -f "$run_dir/manifest.json" ]; then run_dirs+=("$run_dir"); fi
+  if [ "$status" != 0 ] || ! issue=$(jq -er .issue "$work/created-run.json"); then
+    fail "the runner could not prepare the issue for $case"
+  fi
   note "issue $issue ($case), runner directory $run_dir"
 }
 
@@ -660,6 +668,7 @@ counter_review_replay() {
   local review=$evidence/counter/review blind=$evidence/counter/github-blind
 
 
+  # shellcheck disable=SC2016
   bun -e '
     import assert from "node:assert/strict";
     const [counter, evidence, blind, posted, direct, otherIssue] = process.argv.slice(1);
@@ -696,8 +705,8 @@ instructions_for_work() {
   cat >"$work/instructions.md" <<EOF
 # Single-node acceptance run
 
-This is a test project on a scratch Dispatch and the test repository $repo. Every issue's spec is
-approved, and its plan is the issue's document plan-md, version 1.
+This is a test project on a scratch Dispatch and the test repository $repo. The design gate is off.
+Use only the supplied plan-md and verification-md, both version 1.
 
 For the architect: read plan-md version 1, then call the legion tool's register_plan with your
 issue, artifactId plan-md and version 1. Make no change to that plan, and write or register no other
@@ -706,6 +715,15 @@ the plan registers, register the issue's spec with register_gate as your role sa
 
 For every role: do your step's work as your role says, on your issue's own branches of $repo. Add
 no external link to the issue, and communicate with no one outside the issue.
+Do not set the issue's status to done or ask anybody to close it. Report your own work through
+Legion and let its workflow and Dispatch close the issue.
+
+For this rehearsal's timing only, the left reviewer reviews normally but reports completion
+once GitHub shows the open pull request titled "test: right <issue key>". The right implementer
+does the normal independent work and opens that ready pull request, then stays in the
+implementation step until GitHub's default branch serves the left file. Only then does the
+implementer report completion. Bound each wait to 15 minutes and report if the read does not
+answer. This changes neither the plan dependencies nor the contents of either change.
 EOF
 }
 
@@ -738,23 +756,27 @@ EOF
 
 two_merges_spec() {
   printf '%s\n' "# Fixture work in two merges" "" \
-    "Add three one-line files under \`runs/<this issue's key>/\` in \`$repo\`, each holding its own name and the issue's key: \`left.txt\`, \`right.txt\` and \`combine.txt\`." \
-    "\`left.txt\` merges by itself first; \`right.txt\` and \`combine.txt\` merge together after it, from a branch that starts from the default branch with \`left.txt\` on it." \
-    "Review each change before it merges, and change nothing else in the repository." >"$work/spec.md"
+    "Add two one-line files under \`runs/<this issue's key>/\` in \`$repo\`: \`left.txt\` and \`right.txt\`, each holding its own name and the issue's key." \
+    "Review and merge each change in its own pull request into the default branch. Deliver left while right is still running." \
+    "After left merges, independently verify its delivered contents without changing the repository or opening a pull request." >"$work/spec.md"
 }
 
 two_merges_plan() {
   cat >"$work/plan.md" <<'EOF'
 :::plan_task{#left steps="implementer reviewer" merges="true"}
-Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open the task's pull request. This task merges by itself.
+Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open a pull request titled `test: left {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
 :::
 
-:::plan_task{#right steps="implementer reviewer"}
-Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it and open the task's pull request. Its work merges with combine's.
+:::plan_task{#right steps="implementer reviewer" merges="true"}
+Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it and open a ready pull request titled `test: right {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
 :::
 
-:::plan_task{#combine needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left dispatch://{{ISSUE}}/artifact/plan-md#b-right" steps="implementer reviewer"}
-On the task's branch, which carries right's work and starts from the default branch with left's merged work, add `runs/{{ISSUE}}/combine.txt` holding the one line `combine {{ISSUE}}`, push it and open the task's pull request.
+:::plan_task{#follow needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left" steps="follow-check" merges="false"}
+Verify the delivered left file without creating a commit, pushing, or opening a pull request.
+:::
+
+:::plan_role{#follow-check type="design" model=""}
+Use GitHub read commands on the issue's repository. Find the merged `test: left {{ISSUE}}` pull request and its full merge commit on the default branch. At that commit, check that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Make no Git or GitHub writes. Call `handoff_complete` with the command and observation in `summary`, the actual `verdict` (`pass` or `fail`), and `report` as JSON text with `head` set to the commit you checked. If the brief gives you a prepared task copy instead, check that copy and omit `report`.
 :::
 EOF
 }
@@ -764,10 +786,31 @@ two_merges_verification() {
   cat >"$work/verification.md" <<'EOF'
 # Verification
 
-:::check{#files-on-main run="Read runs/{{ISSUE}}/left.txt, right.txt and combine.txt on the default branch of the issue's repository." when="after_merge"}
-Each of the three files is on the default branch, and each holds its one line: its own name and {{ISSUE}}.
+:::check{#files-on-main run="After both pull requests merge, read both fixture files from GitHub at the right pull request's merge commit on the default branch." when="after_merge"}
+At that exact merge commit, `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record this result at the right merge's full commit SHA. As a control, verify that the same check rejects the preceding left merge commit, where the right file is absent.
 :::
 EOF
+}
+
+start_fixture_dispatch() {
+  if [ "$expect" != two-merges ]; then
+    start_scratch_dispatch "$kit/envoy-dispatch"
+    return
+  fi
+  local pem port pattern='single-node Dispatch GitHub adapter on 127\.0\.0\.1:'
+  pem=$(openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | base64 -w0) ||
+    fail "could not create the disposable scratch Dispatch App key"
+  printf '%s' "$pem" | base64 -d | openssl pkey -pubout -out "$work/dispatch-app-public.pem" ||
+    fail "could not read the disposable App's public key"
+  XDG_STATE_HOME="$broker_state_home" start_process dispatch_github "$bun_bin" \
+    "$root/scripts/e2e/lib/single-node-dispatch-github.ts" "$repo" "${implement_app_secret}_READ" "$work/dispatch-app-public.pem"
+  await_start dispatch_github "$dispatch_github_pid" 60 "the read-only GitHub adapter to report its port" \
+    report_port "$evidence/logs/dispatch_github.log" "$pattern"
+  port=$(report_port "$evidence/logs/dispatch_github.log" "$pattern") ||
+    fail "the read-only GitHub adapter reported no port"
+  DISPATCH_APP_CLIENT_ID=single-node-fixture DISPATCH_APP_PEM_B64="$pem" \
+    DISPATCH_DEV_SIGNIN=0 DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
+    start_scratch_dispatch "$kit/envoy-dispatch"
 }
 
 
@@ -790,6 +833,9 @@ review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
 [ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+if [ "$expect" = two-merges ]; then
+  command -v openssl >/dev/null || fail "the positive run needs openssl for its disposable App key"
+fi
 
 
 app_credential_unsets "$implement_app_secret" "$review_app_secret"
@@ -804,6 +850,10 @@ if [ "$model_route" = key-file ]; then
 fi
 write_role_apps
 bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
+if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
+  (cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
+    fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
+fi
 read_app_logins
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 require_proof_human
@@ -868,7 +918,7 @@ claim_nats_host "$work" || fail "no loopback address could be claimed for NATS a
 listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
-start_scratch_dispatch "$kit/envoy-dispatch"
+start_fixture_dispatch
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 
@@ -888,8 +938,22 @@ note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemo
 pass
 
 
+both_task_retros() {
+  dispatch_get "issues/$issue/steps" | jq -e \
+    '[.tasks[] | select(any(.steps[]; .kind == "retro" and .result == "passed")) | .task] |
+      (index("left") != null and index("right") != null)'
+}
+
+both_merge_deliveries() {
+  jq -es --slurpfile pulls "$run_dir/snapshots/end/prs.json" \
+    '. as $deliveries | ($pulls[0] | length) == 2 and
+      all($pulls[0][]; .number as $number | .head.sha as $head |
+        any($deliveries[]; .delivered == "pull_request" and .merged == true and
+          .status == 200 and .number == $number and .sha == $head))' "$evidence/relay.jsonl"
+}
+
 run_two_merges() {
-  local started verdict answer judged control run_open='' plan_refused=''
+  local started verdict answer judged control run_open='' plan_refused='' judge_status=0 control_status=0
   two_merges_spec
   two_merges_plan
   two_merges_verification
@@ -906,8 +970,13 @@ run_two_merges() {
   note "register_plan answered: ${answer:0:400}"
   if [[ $answer == *PLAN_REFUSED* || $answer == *"refused this plan"* ]]; then
     plan_refused=1
-  else
+  elif [ "$expect" = two-merges ]; then
+    runner watch --until-plan --timeout 60 >"$run_dir/selected-plan.json"
     runner watch --until 'done' --timeout 5400 >"$run_dir/done.json" || run_open=1
+    if [ -z "$run_open" ]; then
+      (until_true 300 "Dispatch to record both task retros" both_task_retros) ||
+        note "capturing the incomplete retro records"
+    fi
   fi
   printf '%s\n' "$(now)" >"$run_dir/ended-at"
   note "started $started, ended $(<"$run_dir/ended-at"), Dispatch status $(dispatch_get "issues/$issue" | jq -r .status)"
@@ -920,21 +989,25 @@ run_two_merges() {
     refused)
       [ -n "$plan_refused" ] || fail "register_plan took the plan of two merging tasks: $answer"
       [[ $answer == *"tasks that merge"* ]] || fail "register_plan refused the plan for another reason than its merges: $answer"
+      jq -e '(.tasks | type) == "array" and all(.tasks[]; .document == null)' \
+        "$run_dir/snapshots/end/steps.json" >/dev/null || fail "no readable evidence that the refused plan stayed unselected"
       ;;
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
-      [ -z "$run_open" ] || fail "$issue did not reach done within 90 minutes (the run's records are captured above)"
-      jq -e -s 'any(.[]; .delivered != null and .status == 200)' "$evidence/relay.jsonl" >/dev/null ||
-        fail "the GitHub relay delivered nothing the listener took; see $evidence/relay.jsonl"
-      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end") || true
-      control=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end" --drop-merge left) || true
+      [ -z "$run_open" ] || note "$issue did not reach done within 90 minutes"
+      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end") || judge_status=$?
+      control=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end" --drop-merge left) ||
+        control_status=$?
       printf '%s\n' "$judged" >"$run_dir/judge.txt"
       printf '%s\n' "$control" >"$run_dir/judge-one-merge-control.txt"
       while IFS= read -r line; do note "judge: $line"; done <<<"$judged"
       note "judge without left's merge, the one-merge control: $(tail -n1 <<<"$control")"
-      [[ $(tail -n1 <<<"$control") == "FAIL: expected two merges"* ]] ||
-        fail "the one-merge control did not fail on the run's records: $(tail -n1 <<<"$control")"
-      [[ $(tail -n1 <<<"$judged") == PASS:* ]] || fail "the judge says: $(tail -n1 <<<"$judged")"
+      [ "$control_status" = 1 ] && [[ $(tail -n1 <<<"$control") == "FAIL: expected two merges into "*"; observed 1" ]] ||
+        fail "the one-merge control did not reject exactly one observed merge: $(tail -n1 <<<"$control")"
+      [ "$judge_status" = 0 ] && [[ $(tail -n1 <<<"$judged") == PASS:* ]] ||
+        fail "the judge says: $(tail -n1 <<<"$judged")"
+      [ -z "$run_open" ] || fail "$issue did not reach done during the bounded watch"
+      until_true 60 "the listener to accept both recorded GitHub merge deliveries" both_merge_deliveries
       ;;
   esac
 }

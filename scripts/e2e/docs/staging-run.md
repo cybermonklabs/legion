@@ -20,6 +20,7 @@ Use a different private directory for each issue; `create` refuses to reuse an e
   creates an unadmitted issue and writes its key and bound target to `manifest.json`.
   A parent must be another runner issue in the same project and repository.
   `{{ISSUE}}` in the plan or verification document becomes the new issue key.
+  If Dispatch's Markdown round trip would change an attachment, the runner names the refused attachment and summarizes the change without printing the document.
 
 - `start` adds the Legion label and sets the issue to `todo`.
   The architect registers the plan through its own tool.
@@ -55,6 +56,7 @@ The run's branches and pull requests are discovered whole or not at all: a read 
 `steps.json` keeps each role's actual start and end times; for a child run, pod identity must also come from the staging receipt reader.
 The selected version's native blocks are in `plan-version.json` when the daemon recorded a selected plan; `plan-blocks.txt` is only the current document view.
 `prs.json`, `pr-N-reviews.json`, `pr-N-checks.json`, and `pushes.json` capture the tracked GitHub records.
+Single-node captures also keep `repository.json` and `default-branch-rules.json` so a judge can identify each pull request's required checks at the captured head.
 
 When supplied, `STAGING_RUN_TRANSCRIPT_READER` names an absolute executable that reads one authenticated session as JSON given `--session ID`.
 This is the evidence reader supplied by staging, including subagent records when that reader holds them.
