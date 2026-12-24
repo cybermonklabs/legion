@@ -1399,7 +1399,6 @@ test("Board Load more keeps keyboard focus and says it is busy while it reads th
   );
   try {
     const control = await captureControl(button(todo, "Load more Todo cards"), label);
-    // Focus scrolls the button into view, and the column reads its next page once it is seen.
     await control.focus();
     await expect
       .poll(held.count, { message: `${label}: the button in view reads the next page once` })
