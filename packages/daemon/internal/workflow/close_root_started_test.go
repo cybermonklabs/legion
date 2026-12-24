@@ -78,15 +78,11 @@ func assertClosedByItsArchitect(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
 
-func seedCarrierMerge(t *testing.T, pool *pgxpool.Pool) {
+func seedClosedCarrier(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: startedCarrier, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: startedCarrier,
-		Project: "LEGION", Title: "carrier", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, Rank: "W", LastDispatchSeq: 1})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, startedCarrier, record.Merge{Number: 50, Head: headTwo, SHA: waitLaterMerge,
-			Base: "main", Repo: "sjawhar/legion"})
-		return err
-	})
+		Project: "LEGION", Title: "carrier", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, Rank: "W", LastDispatchSeq: 1,
+		LingerUntil: new(stepClock.Add(time.Hour))})
 }
 
 func TestAnArchitectClosesItsStartedRootFoldedIntoItsCarrier(t *testing.T) {
@@ -100,12 +96,6 @@ func TestAnArchitectClosesItsStartedRootFoldedIntoItsCarrier(t *testing.T) {
 	}{
 		{name: "an open carrier", status: "in_progress", read: branchesRead("legion/LEGION-208"),
 			posts: "Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof at 4abc85b2"},
-		{name: "a done carrier whose own merge holds the work", status: "done", arrange: seedCarrierMerge, read: branchesRead("legion/LEGION-208"),
-			posts: "Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof at 4abc85b2"},
-		{name: "an open carrier of a branch that holds work main lacks", status: "in_progress",
-			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 3, Head: headOne}}},
-			posts: "Closed by its architect after its work started, folded into dispatch://LEGION-300 (its branch legion/LEGION-208 holds 3 commits its base lacks, at " +
-				headOne + "): LEGION-300 carries the proof at 4abc85b2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -205,19 +195,25 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 		}, carrier: startedCarrier, code: "CLOSE_AFTER_PHASE_STARTED", says: "it holds the label person-request"},
 		{name: "its carrier is in icebox", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 			mirrorIssue(t, pool, startedCarrier, "icebox")
-		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the carrier LEGION-300 is in icebox"},
+		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the carrier LEGION-300 is icebox in Dispatch, so it is not open"},
 		{name: "its carrier is of another project", carrier: "OTHR-9", code: "CLOSE_CARRIER_INVALID", says: "the carrier OTHR-9 is not an issue of project LEGION"},
 		{name: "its carrier is unknown", carrier: "LEGION-301", code: "CLOSE_CARRIER_INVALID", says: "no Dispatch copy of the carrier LEGION-301"},
-		{name: "its done carrier records no merge of its own", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+		{name: "its carrier is done", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 			mirrorIssue(t, pool, startedCarrier, "done")
-		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the carrier LEGION-300 is done, and the daemon records no merge of its own"},
+		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the carrier LEGION-300 is done in Dispatch, so it is not open"},
+		{name: "its carrier is in retro", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+			mirrorIssue(t, pool, startedCarrier, "retro")
+		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the carrier LEGION-300 is retro in Dispatch, so it is not open"},
+		{name: "its carrier closed folded into it, and Dispatch's copy lags", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+			seedClosedCarrier(t, pool)
+		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the daemon records the carrier LEGION-300 as done, closed or leaving the workflow"},
 		{name: "an open issue is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "LEGION-400", Project: "LEGION", Seq: 1,
 					Status: record.Carry("todo"), Blockers: record.Carry([]string{root.Key})})
 			})
-		}, carrier: startedCarrier, code: "CLOSE_AFTER_PHASE_STARTED",
-			says: "LEGION-400 is blocked_by it, and its done would start them before LEGION-300 merges the work, so close_root changed nothing. " +
+		}, carrier: startedCarrier, code: "CLOSE_DEPENDENTS_OPEN",
+			says: "LEGION-400 is blocked_by LEGION-208, and the done of LEGION-208 would start them before LEGION-300, the issue it folds into, is done, so close_root changed nothing. " +
 				"Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by LEGION-300, then dispatch issue blocker remove --issue <dependent> --blocked-by LEGION-208"},
 		{name: "on its next change, an open issue is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 			root.NextChange = root.Generation
@@ -226,11 +222,14 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "LEGION-400", Project: "LEGION", Seq: 1,
 					Status: record.Carry("todo"), Blockers: record.Carry([]string{root.Key})})
 			})
-		}, carrier: startedCarrier, code: "CLOSE_AFTER_MERGE",
-			says: "LEGION-400 is blocked_by it, and its done would start them before LEGION-300 merges the work"},
-		{name: "its branch holds work main lacks and nobody carries it",
+		}, carrier: startedCarrier, code: "CLOSE_DEPENDENTS_OPEN",
+			says: "LEGION-400 is blocked_by LEGION-208"},
+		{name: "its branch holds work main lacks",
 			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 1, Head: headOne}}},
-			code: "CLOSE_AFTER_PHASE_STARTED", says: "its branch legion/LEGION-208 holds 1 commit its base lacks, at " + headOne + ", and nobody carries that work"},
+			code: "CLOSE_AFTER_PHASE_STARTED", says: "its branch legion/LEGION-208 holds 1 commit its base lacks, at " + headOne + ", which the close would leave behind"},
+		{name: "it folds, and its branch holds work main lacks", carrier: startedCarrier,
+			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 3, Head: headOne}}},
+			code: "CLOSE_AFTER_PHASE_STARTED", says: "its branch legion/LEGION-208 holds 3 commits its base lacks, at " + headOne + ", which the close would leave behind"},
 		{name: "a pull request the record does not hold is open on its branch", carrier: startedCarrier,
 			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", OpenPullRequests: []int{43}}}},
 			code: "CLOSE_AFTER_PHASE_STARTED", says: "pull request #43 is open on legion/LEGION-208"},
@@ -254,53 +253,6 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 			}
 			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Implementing || got.LingerUntil != nil {
 				t.Fatalf("%s after the refused close stands in %s, linger %v; want it still implementing", root.Key, got.Phase, got.LingerUntil)
-			}
-			assertOutboxCount(t, pool, "linger_close", 0)
-		})
-	}
-}
-
-func TestCloseRootTakesADoneCarrierOnlyWhereItsOwnMergeMerged(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		pull   record.BlockerPull
-		refuse bool
-	}{
-		{name: "its merge started and failed, as where it folded into this root", refuse: true,
-			pull: record.BlockerPull{State: record.PullRequestClosed, ClosedAt: stepClock.Add(-time.Minute)}},
-		{name: "control: its merge merged",
-			pull: record.BlockerPull{State: record.PullRequestMerged, MergedAt: stepClock.Add(-time.Minute), ClosedAt: stepClock.Add(-time.Minute)}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, engine, root := startedRoot(t)
-			engine.store = record.NewStoreWithBlockerMerges("LEGION", time.Hour, func() time.Time { return stepClock })
-			mirrorIssue(t, pool, startedCarrier, record.DoneStatus)
-			pull := tc.pull
-			pull.Repo, pull.HeadRepo, pull.Number, pull.Attributed = "sjawhar/legion", "sjawhar/legion", 51, true
-			pull.Branch, pull.Base, pull.DefaultBranch, pull.CreatedAt = claim.IssueBranch(startedCarrier), "main", "main", stepClock.Add(-time.Hour)
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return engine.store.PutBlockerMergeReads(t.Context(), tx, []record.BlockerMerge{{
-					Issue: startedCarrier, ReadAt: stepClock, Known: true, Repo: "sjawhar/legion", LegionRun: true, LocalGeneration: 1, GenerationObserved: true,
-					CreatedAt: stepClock.Add(-2 * time.Hour),
-					Plans:     []record.BlockerPlan{{Generation: 1, MadeAt: stepClock.Add(-2 * time.Hour), Merging: []string{"proof"}, NeedsKnown: true}},
-					Merges:    []record.BlockerTaskMerge{{Generation: 1, Task: "proof", Repo: "sjawhar/legion", Number: 51, StartedAt: stepClock.Add(-30 * time.Minute)}},
-					Pulls:     []record.BlockerPull{pull},
-				}})
-			})
-
-			result := applyFacts(t, pool, engine)("close", intake.CloseRoot{Issue: root.Key, Reason: "LEGION-300 carries the proof",
-				Carrier: startedCarrier, Branches: branchesRead("legion/LEGION-208")})
-			if !tc.refuse {
-				mustTake(t, "the close into a done carrier whose merge merged", result)
-				assertClosedByItsArchitect(t, pool, engine, root.Key,
-					"Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof")
-				return
-			}
-			const says = "the carrier LEGION-300 is done, and the daemon records no merge of its own"
-			if result.Refusal == nil || result.Refusal.Code != "CLOSE_CARRIER_INVALID" || !strings.Contains(result.Refusal.Message, says) {
-				t.Fatalf("the close = %+v, want refused CLOSE_CARRIER_INVALID saying %q", result.Refusal, says)
 			}
 			assertOutboxCount(t, pool, "linger_close", 0)
 		})

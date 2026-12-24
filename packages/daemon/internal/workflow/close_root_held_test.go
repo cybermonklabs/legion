@@ -142,7 +142,7 @@ func TestCloseRootRefusesAHeldRootWithWorkLeftOrUnreadBranches(t *testing.T) {
 	}{
 		{name: "its branch holds a commit main lacks",
 			held: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 1, Head: headOne}}},
-			code: "CLOSE_AFTER_PHASE_STARTED", says: "its branch legion/LEGION-208 holds 1 commit its base lacks, at " + headOne + ", and nobody carries that work"},
+			code: "CLOSE_AFTER_PHASE_STARTED", says: "its branch legion/LEGION-208 holds 1 commit its base lacks, at " + headOne + ", which the close would leave behind"},
 		{name: "a pull request is open on its branch",
 			held: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", OpenPullRequests: []int{42}}}},
 			code: "CLOSE_AFTER_PHASE_STARTED", says: "pull request #42 is open on legion/LEGION-208"},

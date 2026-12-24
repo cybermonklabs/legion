@@ -1350,29 +1350,12 @@ const (
 )
 
 // Message is the comment a close posts on the root: when is one of the Closed constants, and a
-// named carrier adds its link and the words of each branch of the root whose work it carries.
+// named carrier adds its link.
 func (f CloseRoot) Message(when string) string {
 	if f.Carrier != "" {
 		when += ", folded into dispatch://" + f.Carrier
-		if carried := f.UnmergedBranches(); len(carried) > 0 {
-			when += " (" + strings.Join(carried, "; ") + ")"
-		}
 	}
 	return "Closed by its architect " + when + ": " + f.Reason
-}
-
-// UnmergedBranches holds the words of each branch the close read that holds work its base lacks.
-func (f CloseRoot) UnmergedBranches() []string {
-	if f.Branches == nil {
-		return nil
-	}
-	var words []string
-	for _, branch := range f.Branches.Branches {
-		if branch.Unmerged() {
-			words = append(words, branch.Words())
-		}
-	}
-	return words
 }
 
 // LongestMessage is at least as long as every Message the close can post.

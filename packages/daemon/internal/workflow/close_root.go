@@ -101,6 +101,17 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if refusal, refuses := held.refusal(root.Key); refuses {
 		return refusal.Refusal, "", nil
 	}
+	if fact.Carrier != "" {
+		dependents, err := e.store.OpenDependents(ctx, tx, root.Project, root.Key)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(dependents) > 0 {
+			return refused("CLOSE_DEPENDENTS_OPEN", fmt.Sprintf("%s is blocked_by %s, and the done of %s would start them before %s, the issue it folds into, is done, so close_root changed nothing. "+
+				"Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by %s, then dispatch issue blocker remove --issue <dependent> --blocked-by %s; then close again",
+				strings.Join(dependents, ", "), root.Key, root.Key, fact.Carrier, fact.Carrier, root.Key)).Refusal, "", nil
+		}
+	}
 	if !started {
 		return unread, when, nil
 	}
@@ -164,17 +175,6 @@ func (e *Engine) startedCloseRefusal(ctx context.Context, tx pgx.Tx, root record
 		return blocked(fmt.Sprintf("its defect %s is open", strings.Join(ids, ", ")),
 			"Withdraw each one you judge moot with its reason (withdraw_defect), then close again; a person's request ends only by that person's done.")
 	}
-	if fact.Carrier != "" {
-		dependents, err := e.store.OpenDependents(ctx, tx, root.Project, root.Key)
-		if err != nil {
-			return nil, "", err
-		}
-		if len(dependents) > 0 {
-			return blocked(fmt.Sprintf("%s is blocked_by it, and its done would start them before %s merges the work", strings.Join(dependents, ", "), fact.Carrier),
-				fmt.Sprintf("Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by %s, then dispatch issue blocker remove --issue <dependent> --blocked-by %s; then close again.",
-					fact.Carrier, root.Key))
-		}
-	}
 	when := intake.ClosedWithNoPullRequest
 	switch {
 	case merged:
@@ -190,7 +190,7 @@ func (e *Engine) startedCloseRefusal(ctx context.Context, tx pgx.Tx, root record
 		}
 		if len(opened) > 0 {
 			return blocked(fmt.Sprintf("pull request %s of its tree was opened while none of its work merged, and the close names no carrier", strings.Join(opened, ", ")),
-				"Name the issue that carries its work as the carrier, or ask a person, whose done closes it.")
+				"Name the open issue it folds into as the carrier, or ask a person, whose done closes it.")
 		}
 	}
 	plan, err := e.store.Plan(ctx, tx, root.Key, root.Generation)
@@ -222,9 +222,9 @@ func (e *Engine) startedCloseRefusal(ctx context.Context, tx pgx.Tx, root record
 		return blocked(strings.Join(open, ", and ")+", which the close would leave behind",
 			"Close it with your own App (gh pr close) unless its work should merge, then close again.")
 	}
-	if len(unmerged) > 0 && fact.Carrier == "" {
-		return blocked(strings.Join(unmerged, ", and ")+", and nobody carries that work",
-			"Name the issue that carries it as the carrier, or merge it, then close again.")
+	if len(unmerged) > 0 {
+		return blocked(strings.Join(unmerged, ", and ")+", which the close would leave behind",
+			"Merge that work or delete the branch, then close again.")
 	}
 	return nil, when, nil
 }
@@ -248,30 +248,23 @@ func (e *Engine) carrierRefusal(ctx context.Context, tx pgx.Tx, root record.Issu
 	row, copied := shown[carrier]
 	switch {
 	case carrier == root.Key:
-		return invalid("%s cannot carry its own work: name the issue that carries it", root.Key), nil
+		return invalid("%s cannot fold into itself: name the open issue it folds into", root.Key), nil
 	case !claim.KeyOfProject(root.Project, carrier):
-		return invalid("the carrier %s is not an issue of project %s, the project of %s: name an issue of %s that carries its work", carrier, root.Project, root.Key, root.Project), nil
+		return invalid("the carrier %s is not an issue of project %s, the project of %s: name an open issue of %s", carrier, root.Project, root.Key, root.Project), nil
 	case !copied:
-		return invalid("the daemon holds no Dispatch copy of the carrier %s: name an issue of project %s that carries the work of %s, or close again once the daemon has read %s",
-			carrier, root.Project, root.Key, carrier), nil
-	case row.Status == "icebox":
-		return invalid("the carrier %s is in icebox, so it carries no work: name an issue that is open or done", carrier), nil
+		return invalid("the daemon holds no Dispatch copy of the carrier %s: name an open issue of project %s, or close again once the daemon has read %s",
+			carrier, root.Project, carrier), nil
+	case row.Status == record.DoneStatus || row.Status == "icebox" || record.AcceptedStatus(row.Status):
+		return invalid("the carrier %s is %s in Dispatch, so it is not open: name an open issue", carrier, row.Status), nil
 	}
 	recorded, err := e.store.Issue(ctx, tx, carrier)
-	if err != nil {
+	if err != nil || recorded == nil {
 		return nil, err
 	}
-	if row.Status != record.DoneStatus && (recorded == nil || recorded.Status != record.DoneStatus) {
-		return nil, nil
+	if recorded.Lingers() || record.OutOfWorkflow(recorded.Status) || recorded.Status == record.DoneStatus || record.AcceptedStatus(recorded.Status) {
+		return invalid("the daemon records the carrier %s as %s, closed or leaving the workflow, so it is not open: name an open issue", carrier, recorded.Status), nil
 	}
-	if row.Merge != nil && row.Merge.MergedAt(row.Merge.ReadAt) || recorded != nil && recorded.Merge.Merged() {
-		return nil, nil
-	}
-	pr, err := e.store.MergePullRequestRow(ctx, tx, carrier)
-	if err != nil || record.IssueMerged(pr) {
-		return nil, err
-	}
-	return invalid("the carrier %s is done, and the daemon records no merge of its own, so it carries no work: name an open issue, or a done one whose own merge holds the work", carrier), nil
+	return nil, nil
 }
 
 func treeKeys(root record.Issue, members []record.Issue) []string {
