@@ -54,6 +54,64 @@ theorem parentOpenAfterModeReflection {f : TimedFleet.State} {issue : IssueId} {
 
 #print axioms parentOpenAfterModeReflection
 
+private theorem attachedReflectionIsNativeReflection (f : TimedFleet.State) (issue : IssueId)
+    (mode : OpaqueModeDrain.State) (row : Issue)
+    (found : (NativeDuties.world f).dispatch.issues issue = some row) :
+    RuleRunner.reflectMode f issue mode =
+      NativeDrain.reflect f issue row (if RuleRunner.modeIsA2 mode then .a2 else .a1) mode.epoch := by
+  let withIssues (table : Table IssueId Issue) : TimedFleet.State :=
+    {f with fleet := {f.fleet with engine := {f.fleet.engine with world :=
+      {(NativeDuties.world f) with dispatch := {(NativeDuties.world f).dispatch with issues := table}}}}}
+  let issues := (NativeDuties.world f).dispatch.issues
+  change withIssues (put issues issue ((issues issue).map fun x =>
+    {x with modeEpoch := mode.epoch, stepless := RuleRunner.modeIsA2 mode})) =
+    withIssues (put issues issue (some {row with modeEpoch := mode.epoch,
+      stepless := decide ((if RuleRunner.modeIsA2 mode then OpaqueModeDrain.Mode.a2 else .a1) = .a2)}))
+  have atIssue : issues issue = some row := found
+  rw [atIssue]
+  cases RuleRunner.modeIsA2 mode <;> rfl
+
+private theorem fenceStepDoesNotOpenParent {s t : RuleRunner.State} {p : Part}
+    {issue : IssueId} {target : OpaqueModeDrain.Mode} {parent : ParentDutyKey} {key : EscalationKey}
+    (edge : RuleRunner.Step Original s p (.drain (.fence issue target)) t)
+    (opened : DutyOpen t key (.parent parent)) : DutyOpen s key (.parent parent) := by
+  cases edge
+  cases ‹NativeDrain.Step _ _ _ (.fence _ _) _ _›
+  exact parentOpenAfterModeReflection (by assumption) _ _ _ _ opened
+
+private theorem attachedStepDoesNotOpenParent {s t : RuleRunner.State} {p : Part}
+    {target : OpaqueModeDrain.Mode} {parent : ParentDutyKey} {key : EscalationKey}
+    (edge : RuleRunner.Step Original s p (.mode (.fence target)) t)
+    (opened : DutyOpen t key (.parent parent)) : DutyOpen s key (.parent parent) := by
+  have reflected : ∃ issue mode row,
+      (NativeDuties.world s.fleet).dispatch.issues issue = some row ∧
+      t.fleet = RuleRunner.reflectMode s.fleet issue mode := by
+    cases edge
+    expose_names
+    obtain ⟨row, found, _, _⟩ := observes
+    exact ⟨_, _, row, found, rfl⟩
+  obtain ⟨issue, mode, row, found, reflected⟩ := reflected
+  change NativeDuties.Open t.fleet key (.parent parent) at opened
+  rw [reflected] at opened
+  rw [attachedReflectionIsNativeReflection s.fleet issue mode row found] at opened
+  exact parentOpenAfterModeReflection found _ _ _ _ opened
+
+theorem actualFenceDoesNotOpenParent (r : Runner Original) {fence issue old : Nat}
+    {owner target : OpaqueModeDrain.Mode} {parent : ParentDutyKey} {key : EscalationKey}
+    (fenced : IssueFenceAt r issue old fence owner target) (closed : ¬ DutyOpen (r.state fence) key (.parent parent)) :
+    ¬ DutyOpen (r.state (fence + 1)) key (.parent parent) := by
+  intro opened
+  have uniform : r.policy fence = Original := by simp [Runner.policy]
+  rcases fenced.2.2 with native | ⟨_, attached⟩
+  · have edge := r.nativeStepAt fence _ native (by intro _ h; cases h)
+    rw [uniform] at edge
+    exact closed (fenceStepDoesNotOpenParent edge opened)
+  · have edge := r.nativeStepAt fence _ attached (by intro _ h; cases h)
+    rw [uniform] at edge
+    exact closed (attachedStepDoesNotOpenParent edge opened)
+
+#print axioms actualFenceDoesNotOpenParent
+
 /-- Reopening eligibility cannot manufacture an old snapshot for a
 parent duty that was ineligible at the native fence. -/
 theorem reopenedParentHasNoOldTypedRows (r : Runner Original) (boot : Boots r)
@@ -170,5 +228,52 @@ theorem reopenedParentFollowsActualConclusion (r : Runner Original) (input : Inp
       exact ⟨installed.2.1, current, after⟩
 
 #print axioms reopenedParentFollowsActualConclusion
+
+/-- The caller supplies real openness from the observation forward, not
+a historical assumption that an existing parent source was always open. -/
+theorem closedFenceParentFollowsActualConclusion (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (temporal : Temporal r)
+    (coverage : R9ARecovery.AdmittedFenceCoverage r)
+    {n fence settled old id : Nat} {parent : ParentDutyKey}
+    {res : Admission.Reservation} {abort : Bool}
+    (afterFence : fence < n) (beforeInstall : n ≤ settled)
+    (fenced : IssueFenceAt r parent.parent.issue old fence .a2 .a1)
+    (before : CutoverRunAt (r.state fence) parent.parent old res)
+    (closed : ¬ DutyOpen (r.state fence) parent.parent (.parent parent))
+    (reader : (world (r.state n)).currentArchitect parent.parent id)
+    (staysOpen : ∀ k, n ≤ k → k ≤ settled + 1 → DutyOpen (r.state k) parent.parent (.parent parent))
+    (during : ∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) parent.parent (old + 1) res ∧ IssueDrainPhase (r.state k) parent.parent.issue .a2 .a1 ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) parent.parent.issue).epoch = old + 1 ∧
+      (timed (r.state k)).current parent.parent)
+    (cutover : CutoverConclusion r settled parent.parent.issue (old + 1) .a2 .a1 abort)
+    (installed : CutoverRunAt (r.state (settled + 1)) parent.parent (if abort then old + 2 else old + 1) res)
+    (current : (timed (r.state (settled + 1))).current parent.parent)
+    (grant : res.route = .alreadyWorking ∨ ∃ result, (fleet (r.state (settled + 1))).grantReplies res.id = some (.committed result)) :
+    let key := parent.parent
+    let b := project r input
+    if abort then DeliveryOutcome r b n key (.parent parent) ∨
+      ∃ debt, InstalledNativeDutySettlement r b (settled + 1) key (.parent parent) (old + 2) res debt
+    else LegacyOwnsDeliveryDuty r b n key (.parent parent) := by
+  have closedAfter := actualFenceDoesNotOpenParent r fenced closed
+  have openAtQuery := staysOpen n (Nat.le_refl _) (by omega)
+  obtain ⟨opening, after, debt, atQuery⟩ := dutyHasLastOpeningAfterClosedCut r boot
+    (show fence + 1 ≤ n by omega) closedAfter openAtQuery
+  have through := lastDutyOpeningOfForwardRun r boot (show opening < settled + 1 by have := atQuery.1; omega)
+    atQuery.2.1 atQuery.2.2.1 atQuery.2.2.2.1 (by
+      intro k lo hi
+      by_cases query : n ≤ k
+      · exact staysOpen k query hi
+      · exact (atQuery.2.2.2.2 k lo (by omega)).1)
+  have follows := reopenedParentFollowsActualConclusion r input boot causal temporal coverage (by omega : fence < opening)
+    atQuery.1 beforeInstall fenced before (closedParentIsIneligible _ parent closed) reader through
+    during cutover installed current grant
+  cases abort
+  · exact follows
+  · rcases follows with delivered | resumed
+    · exact Or.inl delivered
+    · exact Or.inr ⟨debt, resumed⟩
+
+#print axioms closedFenceParentFollowsActualConclusion
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
