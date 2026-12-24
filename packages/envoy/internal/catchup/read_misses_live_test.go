@@ -309,15 +309,16 @@ func topicKeyOf(t *testing.T, sid, cid, topic string) (string, string) {
 }
 
 // transferInstance is a moved session of its own with an open transfer key that follows
-// transferFollowed, whose registration the transfer gate admits as an activation; subject is the
-// key's subject in the bucket's stream, given the session and the transfer id.
+// transferFollowed, whose move stands in the session's chain at the key's own place, so the transfer
+// gate admits its registration as an activation; subject is the key's subject in the bucket's
+// stream, given the session and the transfer id.
 func transferInstance(t *testing.T, k *keyRig, subject func(sid, transferID string) string) keyInstance {
 	sid := fmt.Sprintf("ses_keyread_transfer_%d", k.next())
 	transferID := id.New()
 	g := &gate{t: t, r: k.r, sid: sid, keyState: native.TransferOpen}
-	g.put(g.key(native.TransferOpen, transferID, ""))
+	key := g.put(g.key(native.TransferOpen, transferID, ""))
 	return keyInstance{stream: "KV_" + native.TransfersBucket, subject: subject(sid, transferID), read: func(ctx context.Context) (string, error) {
-		followed, err := catchup.AdmitTransferForTest(ctx, k.a.service, sid, transferID)
+		followed, err := catchup.AdmitTransferForTest(ctx, k.a.service, sid, transferID, key.Commit.Transition.Place)
 		return "activation of " + strings.Join(followed, " "), err
 	}}
 }
