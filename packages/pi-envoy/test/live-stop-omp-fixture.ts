@@ -214,8 +214,15 @@ async function openSession<H>(
   extensions: readonly string[],
   launch: HostLaunch<H>
 ) {
+  const diagEntered = Date.now();
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(binary, "live-stop-omp-", cleanup);
+  const diagRooted = Date.now();
+  const diagParseCache = join(home, ".omp", "cache", "legacy-pi-extension-cache.db");
+  let diagSeeded = "absent";
+  try {
+    diagSeeded = `${statSync(diagParseCache).size} bytes`;
+  } catch {}
   const modelTurns: ModelTurn[] = [];
   const releaseModel: (() => void)[] = [];
   let answerModel: (request: Request) => ModelAnswer = () => "case";
@@ -286,7 +293,10 @@ async function openSession<H>(
   const diagFile = join(root, "diag-timeline.jsonl");
   const diagFirst = join(root, "diag-first.ts");
   await writeFile(diagFirst, diagFirstExtension(diagFile));
-  const diagFixture: DiagRow[] = [];
+  const diagFixture: DiagRow[] = [
+    { at: diagEntered, label: "fixture: openSession entered" },
+    { at: diagRooted, label: `fixture: ompRoot done; seeded parse cache ${diagSeeded}` },
+  ];
   const diagLaunch = Date.now();
   const diagAt = () => `+${Date.now() - diagLaunch}ms`;
   const diagTimeline = (when: string) => {
@@ -308,6 +318,11 @@ async function openSession<H>(
         )
         .join("\n")}`
     );
+    let cacheNow = "absent";
+    try {
+      cacheNow = `${statSync(diagParseCache).size} bytes`;
+    } catch {}
+    console.error(`[diag] parse cache ${when}: ${cacheNow} (seeded: ${diagSeeded})`);
   };
   let diagSeen = 0;
   const diagTimer = setInterval(() => {
