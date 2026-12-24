@@ -18,12 +18,20 @@ With neither setting, the server does not enable this credential.
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
 `DISPATCH_PROJECT_REPOSITORY_READERS` grants the repository read, `DISPATCH_ACCESS_ACCOUNTS` grants the project membership and person access reads, and `DISPATCH_PRIVACY_STORES` grants the privacy-state and acknowledgement routes.
 `DISPATCH_SESSION_MOVE_CONSUMERS` grants the session-move consume and assign routes.
-Verification alone grants no route, even with all lists empty. Dispatch refuses a verified service token on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
-On the repository, membership, and person access routes, a verified token not listed for that route gets its route-specific `403` refusal. Privacy-store and session-move tokens must be listed for their own routes before the request can reach the handler.
-Beside named issuers, a repository or access-account entry is `<subject>=<issuer name>`. A privacy-store entry is `<store>/<subject>=<issuer name>`, or `<store>/<subject>` beside one unnamed issuer. The access log names a caller from a named issuer as `<issuer name>/<subject>`.
+Verification alone grants no route, even with all lists empty.
+Dispatch refuses a verified service token on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
+On the repository, membership, and person access routes, a verified token not listed for that route gets its route-specific `403` refusal.
+Privacy-store and session-move tokens must be listed for their own routes before the request can reach the handler.
+Beside named issuers, a repository or access-account entry is `<subject>=<issuer name>`.
+A privacy-store entry is `<store>/<subject>=<issuer name>`, or `<store>/<subject>` beside one unnamed issuer.
+The access log names a caller from a named issuer as `<issuer name>/<subject>`.
 
-The privacy-state read, `GET /api/{v1,v2}/projects/{key}/privacy-state`, returns `{project, state, revision}` from PostgreSQL. The state is `public`, `preparing`, or `private`. A project with no preparation starts at revision zero.
-A store uses `PUT /api/{v1,v2}/projects/{key}/privacy-state/acks/{store}` to acknowledge an open revision. It sends `revision` and `held`, with `held` set to `held` if the store has closed reads or `none` if it holds no project data. A store can acknowledge only for itself, and an absent or stale revision returns `409 PRIVACY_REVISION_STALE`.
+The privacy-state read, `GET /api/{v1,v2}/projects/{key}/privacy-state`, returns `{project, state, revision}` from PostgreSQL.
+The state is `public`, `preparing`, or `private`.
+A project with no preparation starts at revision zero.
+A store uses `PUT /api/{v1,v2}/projects/{key}/privacy-state/acks/{store}` to acknowledge an open revision.
+It sends `revision` and `held`, with `held` set to `held` if the store has closed reads or `none` if it holds no project data.
+A store can acknowledge only for itself, and an absent or stale revision returns `409 PRIVACY_REVISION_STALE`.
 Neither route starts a preparation or changes project visibility.
 
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch accepts a secrets-broker access token, the only credential that proves its own session.
@@ -270,7 +278,8 @@ An eligible personal token with `person` opens a socket with that token's author
 A nonblank `Authorization` header decides admission without falling back to sign-in.
 The shared bearer and Kubernetes service-account tokens get `401 DOC_SOCKET_CREDENTIAL_REFUSED`.
 The socket checks only the credential that opened it, once a second by default.
-For a broker token it checks the broker's answer under the same `valid_for` rule as the live socket, without replaying the proof, and checks Dispatch's recorded hold for a token naming a person. A personal token's check also refuses a held person.
+For a broker token it checks the broker's answer under the same `valid_for` rule as the live socket, without replaying the proof, and checks Dispatch's recorded hold for a token naming a person.
+A personal token's check also refuses a held person.
 A separate project read every 15 seconds uses the same caller's current visibility.
 A credential check or project read that has no answer within three seconds closes the socket for a reopen.
 `/auth/whoami` names the person a token acts for and refuses a token that acts for none.
@@ -542,14 +551,14 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
-A kept comment list or event feed is keyed by the projects its caller sees. A limited member's
-event feed includes a person in `thread_logins` only if that person is visible on a readable item
-in the event's project now. This also applies to older pages: adding or removing the naming
-evidence can change the people listed on a stored event. Limited feeds are not cached. Mentions
-count only when the write recorded their source; a routing subscription alone does not count.
+A kept comment list or event feed is keyed by the projects its caller sees.
+A limited member's event feed includes a person in `thread_logins` only if that person is visible on a readable item in the event's project now.
+This also applies to older pages: adding or removing the naming evidence can change the people listed on a stored event.
+Limited feeds are not cached.
+Mentions count only when the write recorded their source; a routing subscription alone does not count.
 
-Dispatch omits the routing list from agent-topic envelopes. It keeps the stored list for
-browser updates and authorized event-log reads.
+Dispatch omits the routing list from agent-topic envelopes.
+It keeps the stored list for browser updates and authorized event-log reads.
 
 ## Session scope
 
