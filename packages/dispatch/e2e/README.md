@@ -261,6 +261,13 @@ needs no file written again. An import of a file outside `:e2e_closure_srcs` fai
 does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
 `evaluateHandle`). The served web build provides modules for those callbacks.
 
+Bazel can run independent browser targets together. Each full shard keeps its writable files
+in its own test directory and holds its loopback ports until its services stop. Its `cpu:N`
+tag reserves CPUs according to measured use. The shard's Dispatch servers divide that
+reservation among their stacks, with at least one Go scheduler thread per server. The Chromium,
+Firefox and WebKit clock targets still run alone: their assertions include any time another
+test takes from the browser.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run

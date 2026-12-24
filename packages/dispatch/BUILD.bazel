@@ -633,6 +633,11 @@ _REAL_BROWSER_DATA = [
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
+_BROWSER_BUILT_RUNFILES = {
+    "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+    "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+}
+
 # Reserve two CPUs by default; list shards whose measured use earned a different reservation.
 _BROWSER_SHARD_CPUS = {
     shard: cpu
@@ -797,6 +802,10 @@ _BROWSER_SHARD_CPUS = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+            "DISPATCH_E2E_CPU_BUDGET": str(_BROWSER_SHARD_CPUS.get(
+                group["number"],
+                2,
+            )),
         } if group["mode"] == "real" else {}),
         env_inherit = _CI_IDENTITY + [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
@@ -899,6 +908,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + ["e2e/answer-parties.bus.e2e.ts"],
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1021,6 +1031,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + ["e2e/search-tiers.e2e.ts"],
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1166,6 +1177,9 @@ bun_script_test(
     ],
     deadline = 59,
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_VERIFIED_GITHUB_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
+    },
     env_inherit = _CI_IDENTITY + [
         "LANG",
         "LC_ALL",
@@ -1212,6 +1226,9 @@ bun_script_test(
     ] + glob(["e2e/__screenshots__/**"]),
     deadline = 210,
     directory = "packages/dispatch",
+    env = _BROWSER_BUILT_RUNFILES | {
+        "BUN_RUNNER_RUNFILE_ONLY_VISUAL_RUNTIME": "$(rlocationpath :e2e_visual_runtime)",
+    },
     env_inherit = _CI_IDENTITY + [
         "LANG",
         "LC_ALL",
