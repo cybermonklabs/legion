@@ -356,7 +356,6 @@
 //packages/daemon/internal/repocache:repocache_test_shard_5	medium	moderate	-
 //packages/daemon/internal/repocache:repocache_test_shard_6	medium	moderate	-
 //packages/daemon/internal/rolefile:rolefile_test	medium	moderate	-
-//packages/daemon/internal/runtime/sandbox:sandbox_test	medium	moderate	-
 //packages/daemon/internal/runtime/shellprefix:shellprefix_test	medium	moderate	-
 //packages/daemon/internal/runtime/tmux:tmux_test	medium	moderate	-
 //packages/daemon/internal/runtime/workerbin:workerbin_test	medium	moderate	-
