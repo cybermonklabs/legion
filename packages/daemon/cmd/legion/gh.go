@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the standalone controller's gh wrapper; routes the read-only owner bundle under LEGION_GH_OWNERS_DIR)"
+const ghUsage = "usage: legion gh [gh args…]  (the standalone controller's gh wrapper; routes the read-only owner bundle under LEGION_GH_OWNERS_DIR; refuses gh run watch and gh pr checks --watch, whose end Envoy's GitHub topics announce)"
 
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	started := time.Now()
@@ -120,6 +120,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			})
 		if err == nil && !slices.Equal(args, expanded) && !target.PrivateNames && !target.PrivateNamesGraphQL {
 			err = errors.New("the command is a gh alias that does not expand to a guarded write. Run the command it names instead")
+		} else if err == nil && target.Watches {
+			err = ghroute.WatchRefusal(target.Command)
 		}
 		args = expanded
 		if target.RewrittenArgs != nil {
@@ -239,12 +241,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	stopHangup()
 	if status, ok := signalled(beforeGh); ok {
 		return status
-	}
-	if call.command == "run watch" && !target.PrintsOnly {
-		var raised bool
-		if args, raised = ghRunWatchArgs(args); raised {
-			fmt.Fprintln(stderr, ghRunWatchNotice)
-		}
 	}
 	steps.write(ghStepGh)
 	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stderr, call)
