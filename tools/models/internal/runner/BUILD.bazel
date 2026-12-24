@@ -162,6 +162,8 @@ go_test_part(
     tools = ["go"],
 )
 
+# Its Go check compiles the standard library packages it imports, with cgo, into the empty GOCACHE
+# with-tools.sh gives it, as GoStdlibCache compiles them with 4 CPUs (bazel/go/stdlib_cache.bzl).
 # keep
 go_test_part(
     name = "runner_linked_lean_test",
@@ -173,6 +175,7 @@ go_test_part(
         anchored(["TestLeanGoCheckCompilesAgainstLakeOutput"]),
     ],
     deadline = 60,
+    tags = ["cpu:4"],
     tools = [
         "cc",
         "git",
