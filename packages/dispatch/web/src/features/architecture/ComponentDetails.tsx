@@ -1,4 +1,4 @@
-import { Badge, IconButton } from "@legion/design/ui";
+import { Badge, Button, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -9,7 +9,6 @@ import type {
   ArchitectureTreeDependency,
   ArchitectureTreeIssue,
 } from "../../api/types";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -138,14 +137,19 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <DisclosureToggle
-                expanded={showDone}
-                label={`${showDone ? "Hide" : "Show"} ${done.length} done`}
-                onToggle={() => setShowDone((current) => !current)}
-                textClassName={textSecondaryOnSurface}
-              />
+              <Button
+                aria-expanded={showDone}
+                icon={showDone ? "chevron-down" : "chevron-right"}
+                onClick={() => setShowDone((current) => !current)}
+                variant="ghost"
+              >
+                {`${showDone ? "Hide" : "Show"} ${done.length} done`}
+              </Button>
               {showDone ? (
-                <ul aria-label={`Done work on ${component.title}`} className="space-y-1">
+                <ul
+                  aria-label={`Done work on ${component.title}`}
+                  className="space-y-1 xl:any-pointer-coarse:mt-2"
+                >
                   {workRows(done)}
                 </ul>
               ) : null}

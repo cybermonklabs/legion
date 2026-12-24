@@ -380,7 +380,13 @@ test("the details list open work first by status then activity, fold the done is
     expect(within(screen.getByTestId("work-CORE-3")).getByText("inherited")).toBeTruthy();
     expect(within(screen.getByTestId("work-CORE-2")).getByText("In progress")).toBeTruthy();
     expect(screen.queryByTestId("work-CORE-1")).not.toBeInTheDocument();
-    await user.click(within(details).getByRole("button", { name: "Show 1 done" }));
+    const showDone = within(details).getByRole("button", { name: "Show 1 done" });
+    expect(showDone).toHaveAttribute("aria-expanded", "false");
+    expect(showDone.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
+    await user.click(showDone);
+    const hideDone = within(details).getByRole("button", { name: "Hide 1 done" });
+    expect(hideDone).toHaveAttribute("aria-expanded", "true");
+    expect(hideDone.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-down");
     expect(screen.getByTestId("work-CORE-1")).toBeTruthy();
     expect(within(details).getByRole("link", { name: "CORE-1 · Title of CORE-1" })).toHaveAttribute(
       "href",
