@@ -129,7 +129,7 @@ func init() {
 	}
 	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment"
 	for _, both := range []struct{ pattern, target, sql string }{
-		{"/reference-rows", "/reference-rows" + referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`},
+		{"/reference-rows", "/reference-rows" + referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key,\s*seq,\s*artifact_ids,\s*block_ids\)`},
 		{"/reference-row-count", "/reference-row-count" + referencedBy,
 			`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+\(kind,\s*other_kind,\s*other_id,\s*created_at,\s*source_seq,\s*at_block,\s*dependency_kind\)`},
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},

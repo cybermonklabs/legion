@@ -60,12 +60,19 @@ type Query struct {
 	WholeDocuments bool
 	onlyEdges      []inEdgeKey
 	viewer         *model.Viewer
-	blocks         *blockScope
+	blocks         *listScope
 	heldFor        *model.Viewer
 }
 
 type inEdgeKey struct {
 	kind, fromKind, fromID string
+	link                   *blockLinkRow
+}
+
+type blockLinkRow struct {
+	at                    time.Time
+	seq                   *int64
+	artifactIDs, blockIDs []string
 }
 
 // AskBacklinkExclusions is what "referenced by" never means for an ask: its own clarification
@@ -168,24 +175,6 @@ func blockKindList(kinds ...string) string {
 // holds, so the row's edge is the one hidden.
 func heldByABlock(alias string) string {
 	return mentionHeld(alias, blockHolds(alias, "artifact", "block_refs", "artifact_id"))
-}
-
-func heldByAReadableBlock(alias, seen string, reader func() string) string {
-	onTarget := func(table string) string {
-		return table + `.to_kind = ` + alias + `.to_kind and ` + table + `.to_id = ` + alias + `.to_id`
-	}
-	readableHolder := `exists (select 1 from block_refs readable_holder where ` + onTarget("readable_holder") +
-		` and readable_holder.artifact_id::text = ` + alias + `.from_id and ` +
-		writtenBlockReadable("readable_holder.artifact_id", "readable_holder.block_id", seen, reader) + `)`
-	shownByItsExcerpt := `exists (select 1 from refs excerpt_ref where excerpt_ref.from_kind = 'artifact'
-		and excerpt_ref.from_id = ` + alias + `.from_id and ` + onTarget("excerpt_ref") + ` and case
-		when excerpt_ref.excerpt_block_id is null then false
-		when exists (select 1 from block_refs excerpt_holder where excerpt_holder.artifact_id = excerpt_ref.from_id::uuid
-			and excerpt_holder.block_id = excerpt_ref.excerpt_block_id and ` + onTarget("excerpt_holder") + `) then false
-		when not ` + documentBlockRowReadable("excerpt_ref.from_id::uuid", "excerpt_ref.excerpt_block_id", seen, reader) + ` then false
-		else not ` + readableHolder + ` end)`
-	holds := blockHolds(alias, "artifact", "block_refs", "artifact_id")
-	return mentionHeld(alias, `(`+holds+` and not `+shownByItsExcerpt+`)`)
 }
 
 func mentionHeld(alias, documentHolds string) string {
@@ -695,7 +684,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	args = []any{query.ID}
 	// The node's id, and the id again as the uuid an item's or a document's blocks are keyed
 	// by, for the reads that need it.
-	id, blocks := "$1", "$2"
+	id, blocks := nodeIDParam, "$2"
 	document := query.Kind == "artifact"
 	item, itemBlocks := itemRead(query)
 	if itemBlocks || (query.Direction == "out" && document) {
@@ -723,6 +712,9 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		from := edgeFrom("g")
 		source += ` and ` + gatedEnd("g.from_kind", from, false, seen)
 		own := source
+		if heldFor != nil {
+			own += ` and g.from_kind <> '` + BlockNodeKind + `'`
+		}
 		if itemBlocks {
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
@@ -752,6 +744,18 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 			arms += `
 			union all
 			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source+` and `+gatedKind(item.BlockKind(), "g.to_id", seen))
+		}
+		if query.viewer != nil {
+			links := readableLinks(kind, id, seen, reader)
+			if len(query.onlyEdges) > 0 {
+				links = namedLinks(binder(&args), query.onlyEdges, seen, reader)
+			}
+			if links != "" {
+				arms += `
+			union all
+			select link.kind, '` + BlockNodeKind + `', link.from_id, link.at, link.seq, null::text, null::text
+			from (` + links + `) link where ` + gatedKind(BlockNodeKind, "link.from_id", seen)
+			}
 		}
 	case query.Direction == "out" && document:
 		// The document's own edges name it by its uuid, but the one the store states out of it
@@ -787,7 +791,11 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		return "", nil, "", nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
-	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
+	distinct := ""
+	if heldFor != nil {
+		distinct = " distinct"
+	}
+	sql.WriteString(`select ` + EdgesTag + distinct + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
@@ -825,7 +833,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	}
 	bind := binder(&args)
 	if query.viewer != nil {
-		sql.WriteString(" and " + edgeSourceReadable("e", kind, id, seen, reader))
+		sql.WriteString(" and " + edgeSourceReadable("e", everyRowTrue, seen, reader))
 	}
 	if len(query.onlyEdges) > 0 {
 		kinds, fromKinds, fromIDs, named := make([]string, len(query.onlyEdges)), make([]string, len(query.onlyEdges)),
@@ -837,12 +845,10 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		sql.WriteString(" and kind = any(" + bind(kinds) + ") and other_kind = any(" + bind(fromKinds) + ") and other_id = any(" + bind(fromIDs) + ")" +
 			" and kind || ' ' || other_kind || ' ' || other_id = any(" + bind(named) + ")")
 	}
-	if reader != nil {
-		bound := reader()
-		reader = func() string { return bound }
-	}
 	return sql.String(), args, seen, reader, nil
 }
+
+const nodeIDParam = "$1"
 
 func plannedWithValues(args []any) []any {
 	return append([]any{pgx.QueryExecModeDescribeExec}, args...)
@@ -1518,15 +1524,23 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 //
 // Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	return loadBlockNodesIn(ctx, q, who, ids, blockScopeOf(ids), nodes)
+	return loadBlockNodesIn(ctx, q, who, ids, blockScopeOf(ids), nil, nodes)
 }
 
-func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids []string, scope blockScope, nodes map[[2]string]resolvedNode) error {
-	held, owned, args := blockNodesAddressed(ids, scope, who)
+func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids []string, scope blockScope, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
+	held, owned, args, planned := blockNodesAddressed(ids, scope, who)
 	if owned != "" {
 		owned = "\n\t\t\t\tand " + owned
 	}
-	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
+	storedJoin, storedColumns, admitted := visibleStoredKind("block", "d.node_id", "$2")
+	order := ""
+	if reader != nil {
+		admitted = documentBlockReadable("d", "$2", readerArgument(binder(&args), *reader))
+		order = "\n\t\torder by d.node_id, " + blockStoreAddress("d") + " <> d.node_id, d.artifact_id, d.block_id"
+	}
+	if planned {
+		args = plannedWithValues(args)
+	}
 	rows, err := q.Query(ctx, `
 		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
@@ -1543,7 +1557,7 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 		) changed on true
 		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
 		`+storedJoin+`
-		where `+held+` and `+seen, args...)
+		where `+held+` and `+admitted+order, args...)
 	if err != nil {
 		return fmt.Errorf("load block nodes: %w", err)
 	}
@@ -1583,14 +1597,19 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 			return fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 		}
 		setStored(&node, stored)
-		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
+		key := [2]string{"block", nodeID}
+		if _, shown := nodes[key]; shown && reader != nil {
+			continue
+		}
+		nodes[key] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
 	}
 	return rows.Err()
 }
 
-// blockNodesAddressed is how loadBlockNodes names the blocks it reads, and the arguments that
-// go with it: the node ids bound as $1, the acting credential as $2, and for two or more ids the
-// documents they name as $3.
+// blockNodesAddressed is how loadBlockNodes names the blocks it reads, the arguments that go
+// with it - the node ids bound as $1, the acting credential as $2, and for two or more ids the
+// documents they name as $3 - and whether the read is planned with its values
+// (QueryExecModeDescribeExec).
 //
 // One block is bound as itself. That is what every read of one node asks for - the node a
 // `dispatch://...#b-...` address names, and the far end of a chain step's one edge - and a
@@ -1625,9 +1644,9 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 // paying to plan it again. That plan reads the ids through the node_id index, as the plan made with
 // the values does for so few: the far ends of the edges into one node, the 7 blocks citing a node
 // of the read-cost corpus, are read in 0.4 ms against 2.3 ms planned each time.
-func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, owned string, args []any) {
+func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held, owned string, args []any, planned bool) {
 	if scope.alone {
-		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}
+		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}, false
 	}
 	documents := blockDocuments(ids)
 	for _, document := range scope.documents {
@@ -1646,11 +1665,7 @@ func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held,
 		held += ` and d.artifact_id = any(array(select named.id from artifacts named where named.ref_key = any(` + documentsExpr + `)))`
 	}
 	owned = `a.ref_key = any(` + documentsExpr + `)`
-	args = []any{ids, VisibilityArg(who), documents}
-	if !kept {
-		args = append([]any{pgx.QueryExecModeDescribeExec}, args...)
-	}
-	return held, owned, args
+	return held, owned, []any{ids, VisibilityArg(who), documents}, !kept
 }
 
 const blockNodesPerDocument = 8

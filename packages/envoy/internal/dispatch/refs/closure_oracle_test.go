@@ -111,18 +111,16 @@ func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape, read
 	for _, who := range readers {
 		answers[edgeReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
 	}
-	alice, held := answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]
-	if !held {
-		return
+	if alice, held := answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]; held {
+		if alice == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
+			t.Errorf("alice and bob read the same references of %s, so the comparison holds no node reserved for an author", shape.name)
+		}
+		var references References
+		if err := json.Unmarshal([]byte(alice), &references); err != nil {
+			t.Fatal(err)
+		}
+		requireEveryListHolds(t, shape.name, references)
 	}
-	if alice == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
-		t.Errorf("alice and bob read the same references of %s, so the comparison holds no node reserved for an author", shape.name)
-	}
-	var references References
-	if err := json.Unmarshal([]byte(alice), &references); err != nil {
-		t.Fatal(err)
-	}
-	requireEveryListHolds(t, shape.name, references)
 
 	control := refstest.Main2847aebbClosure(t)
 	cut := `

@@ -15,9 +15,9 @@ import (
 // excerpt is cut from a block the reader may read, and stays out where that block is one of the
 // reserved ones, is reserved itself or where the excerpt names no block, so no row tells the
 // reader what a block reserved for another links to. Each block is read by the row of its own
-// document that holds it, so a document that moved after its blocks were indexed, whose reserved
-// block then wrote its link under the document's new address, is held alike. Alice reads every
-// block of the seed; bob reads none of the blocks reserved for her.
+// document that holds it, so a document that moved after its blocks were indexed, whose block the
+// block index then moved to the document's new address, where it is reserved and wrote its link,
+// is held alike. Alice reads every block of the seed; bob reads none of the blocks reserved for her.
 func TestReferencedByPagesAndCountHoldAMentionBehindTheBlocksTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -46,10 +46,11 @@ func TestReferencedByPagesAndCountHoldAMentionBehindTheBlocksTheReaderMayRead(t 
 	_, noExcerptHolder := document("no-excerpt-md", 12, "", "b1")
 	_, reservedOtherHolder := document("reserved-other-excerpt-md", 13, "b2", "b1", "b2")
 	_, openHolder := document("open-md", 14, "b2")
-	movedShown, _ := document("moved-shown-md", 15, "b2", "b1")
-	movedKey := seed.moveDocument(movedShown, "ACME-2")
-	execFixture(t, seed.tx, "take the link of moved-shown-md's block b1 out", `delete from block_refs where artifact_id = $1::uuid and block_id = 'b1'`, movedShown)
-	seed.blockLink(movedShown, "b1", movedKey+"#b1", "ACME-1", seed.at(15))
+	movedShown, _ := document("moved-shown-md", 15, "b2")
+	seed.moveDocument(movedShown, "ACME-2")
+	seed.indexedBlockLinks(movedShown, 2, seed.at(15), "A note.\n", "An open note, indexed again.\n")
+	seed.indexedBlockLinks(movedShown, 3, seed.at(15), "A note on dispatch://ACME-1.\n", "An open note, indexed again.\n")
+	seed.reserveBlock(movedShown, "b1")
 	seed.commit()
 
 	ctx := context.Background()

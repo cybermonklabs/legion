@@ -15,10 +15,10 @@ func sourceReadable(kindExpr, idExpr, seen string, viewer func() string) string 
 	return sourceCase(kindExpr, func(_ string, rule sourceAccessRule) string { return rule(idExpr, seen, viewer) })
 }
 
-func edgeSourceReadable(row, toKind, toID, seen string, viewer func() string) string {
+func edgeSourceReadable(row, block, seen string, viewer func() string) string {
 	return sourceCase(row+`.other_kind`, func(kind string, rule sourceAccessRule) string {
 		if kind == BlockNodeKind {
-			return blockLinkReadable(row, toKind, toID, seen, viewer)
+			return block
 		}
 		return rule(row+`.other_id`, seen, viewer)
 	})
@@ -87,10 +87,6 @@ var (
 			and ` + access.ProjectClause("source_component.project_key", viewer) + ` offset 0)`
 	})
 )
-
-func blockSourceReadable(id, seen string, viewer func() string) string {
-	return readableBlock(id, seen, viewer)
-}
 
 func documentReadable(alias, seen string, viewer func() string) string {
 	rule := VisibleKind(graphstore.KindArtifact, alias+`.ref_key`, seen)
@@ -189,19 +185,18 @@ func referencedByComponentTest(_ func() string, seen string, viewer func() strin
 }
 
 func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {
-	counted := func(block, document string) string {
-		return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)
-			and (` + document + `.ref_key = split_part(e.other_id, '#', 1) or (select blocks from block_scope) = 1
-				or ` + document + `.ref_key = any((select documents from block_scope)::text[]))`
+	shown := func(block, document string) string {
+		return block + `.node_id = e.other_id and ` + loaderAdmits(block, document, `e.other_id`, `(select blocks from block_scope) = 1`,
+			`(select documents from block_scope)::text[]`) + ` and ` + documentBlockReadable(block, seen, viewer)
 	}
-	written := blockLinkWriters("e", `'issue'`, countedIssue, `exists (select 1 from document_blocks written_block
+	written := `exists (select 1 from document_blocks written_block
 			join artifacts written_document on written_document.id = written_block.artifact_id
-			where written_block.artifact_id = link_writer.artifact_id and written_block.block_id = link_writer.block_id
-			and written_block.node_id = e.other_id and `+counted("written_block", "written_document")+`
-			and `+documentBlockReadable("written_block", seen, viewer)+`)`)
+			where written_block.artifact_id = row_writer.artifact_id and written_block.block_id = row_writer.block_id
+			and ` + shown("written_block", "written_document") + `)`
 	resolved := `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
-			where x.node_id = e.other_id and ` + counted("x", "source_document") + loaderVisible(BlockNodeKind, "x.node_id", seen) + ` offset 0)`
-	return `(` + written + ` or (` + resolved + ` and ` + blockLinkReadable("e", `'issue'`, countedIssue, seen, viewer) + `))`
+			where ` + shown("x", "source_document") + ` offset 0)`
+	readable := writtenBlockReadable(`row_writer.artifact_id`, `row_writer.block_id`, seen, viewer)
+	return linkWritten("e", `(`+written+` or (`+resolved+` and `+readable+`))`)
 }
 
 func referencedByResultTest(func() string, string, func() string) string { return `false` }

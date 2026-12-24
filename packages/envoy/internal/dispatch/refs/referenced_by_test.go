@@ -102,7 +102,7 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 	t.Run("fewer edge kinds", func(t *testing.T) {
 		query := referencedByQueryFor(fixture.issue, ReferencedByHeader, referencedByBob)
 		query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "child_of" || kind == "attached_to" })
-		want := referencedByOracleWithout(t, fixture.database.Pool, referencedByBob.who, query, fixture.withheld(referencedByBob.who, referencedByBob.viewer))
+		want := fixture.oracle(t, referencedByBob, query)
 		for _, edge := range want.edges {
 			if edge.Kind == "child_of" || edge.Kind == "attached_to" {
 				t.Fatalf("the oracle lists a %s edge the read does not draw", edge.Kind)
@@ -191,7 +191,7 @@ func requireSurfacePagesJoin(t *testing.T, fixture referencedByFixture, surface 
 		for _, size := range []int{20, 3} {
 			t.Run(fmt.Sprintf("%s/%s/%d", surface, reader.name, size), func(t *testing.T) {
 				query := referencedByQueryFor(fixture.issue, surface, reader)
-				want := referencedByOracleWithout(t, fixture.database.Pool, reader.who, query, fixture.withheld(reader.who, reader.viewer))
+				want := fixture.oracle(t, reader, query)
 				requirePagesJoinTo(t, context.Background(), fixture.database.Pool, reader.who, query, size, want)
 			})
 		}
@@ -227,13 +227,6 @@ func requireNamesAReaderMayNotRead(t *testing.T, fixture referencedByFixture, su
 			for _, row := range fixture.reservedRows {
 				if held := slices.ContainsFunc(joined, func(edge Edge) bool { return edge.Node.Kind == row.kind && edge.Node.ID == row.id }); held != author {
 					t.Errorf("the pages hold %s %t; want %t", row.what, held, author)
-				}
-			}
-			for _, edge := range joined {
-				node := edge.Node
-				if !author && (fixture.reserved.holds(node) || node.Parent != nil && slices.Contains(fixture.reserved.names, node.Parent.ID) ||
-					node.IssueKey != nil && slices.Contains(fixture.reserved.names, *node.IssueKey)) {
-					t.Errorf("the pages answer %s %s, which is or names a node reserved for alice", node.Kind, node.ID)
 				}
 			}
 			count, err := ReferencedByCount(ctx, fixture.database.Pool, reader.who, query)
@@ -436,9 +429,9 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 // newer one reserved for alice, which takes the first place for her and none for another reader,
 // and the mention of a document that moved since its blocks were indexed, whose stored excerpt is
 // cut from its block reserved for alice, which takes a place for her and none for another reader.
-// On each reader's joined pages each document's mention carries the stored excerpt the whole read
-// gives it (SetPageMentionExcerpts), but the moved document's, which carries none for another
-// reader than alice.
+// On each reader's joined pages each document's mention carries the stored excerpt R3 gives it
+// (SetPageMentionExcerpts against SetDocumentMentionExcerpts with what the reader may not read
+// taken away), the moved document's none for another reader than alice.
 func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
@@ -447,7 +440,7 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 		for _, max := range []int{16, 3, 40} {
 			t.Run(fmt.Sprintf("%s/%d", reader.name, max), func(t *testing.T) {
 				query := referencedByQueryFor(fixture.issue, ReferencedByDetails, reader)
-				want := oracleFootnoteDocuments(t, fixture.database.Pool, reader.who, fixture.issue, max, fixture.withheld(reader.who, reader.viewer))
+				want := referencedByR3(t, fixture.database.Pool, reader, query, max, fixture.items...).footnotes
 				author := reader.who == privateAuthor
 				documents := referencedByFootnoteDocuments + 1
 				if author {
@@ -477,35 +470,26 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 			if err := SetPageMentionExcerpts(ctx, fixture.database.Pool, reader.who, query, joined); err != nil {
 				t.Fatalf("read the stored excerpts of the joined pages: %v", err)
 			}
-			wholeQuery := Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: fixture.issue}
-			whole, err := Edges(ctx, fixture.database.Pool, reader.who, wholeQuery)
-			if err != nil {
-				t.Fatalf("read the whole list: %v", err)
-			}
-			if err := SetDocumentMentionExcerpts(ctx, fixture.database.Pool, reader.who, wholeQuery, whole); err != nil {
-				t.Fatalf("read the whole read's stored excerpts: %v", err)
-			}
 			stored := map[string]*model.GraphExcerpt{}
-			for _, edge := range whole {
+			for _, edge := range referencedByR3(t, fixture.database.Pool, reader, query, 0, fixture.items...).excerpted {
 				if isDocumentMention(edge.GraphEdge) {
 					stored[edge.Node.ID] = edge.Excerpt
 				}
 			}
-			withheld := fixture.withheld(reader.who, reader.viewer)
 			moved := false
 			for _, edge := range joined {
 				if !isDocumentMention(edge.GraphEdge) {
 					continue
 				}
-				moved = moved || edge.Node.ID == fixture.movedDocument
 				excerpt := edge.Excerpt
-				switch {
-				case slices.Contains(withheld.excerpts, edge.Node.ID):
-					if excerpt != nil && (excerpt.BlockID != "" || strings.Contains(excerpt.Text, "[^")) {
+				if edge.Node.ID == fixture.movedDocument {
+					moved = true
+					if reader.who != privateAuthor && excerpt != nil && (excerpt.BlockID != "" || strings.Contains(excerpt.Text, "[^")) {
 						t.Errorf("the pages answer the mention of %s with the stored excerpt %+v of a block reserved for alice", edge.Node.ID, *excerpt)
 					}
-				case !reflect.DeepEqual(excerpt, stored[edge.Node.ID]):
-					t.Errorf("the pages answer the mention of %s with the excerpt %+v; the whole read's is %+v", edge.Node.ID, excerpt, stored[edge.Node.ID])
+				}
+				if !reflect.DeepEqual(excerpt, stored[edge.Node.ID]) {
+					t.Errorf("the pages answer the mention of %s with the excerpt %+v; R3's is %+v", edge.Node.ID, excerpt, stored[edge.Node.ID])
 				}
 			}
 			if !moved {
@@ -527,9 +511,9 @@ const (
 // surface, counted from the candidates each check names to the whole read's statement
 // (Query.onlyEdges) as the statement recorder sees them; and ReferencedByCount's plan, run, reads
 // each link table and graph_tuples through an index keyed by the link's target, but for the tuple
-// arm's probe of block_refs, which is keyed by the block's node, the probe of each block link's
-// writer (blockLinkWriters), keyed by the link's own source, and the view's arm of the block_refs
-// rows that name no node, which reads no more rows than the seed holds of those. It logs each
+// arm's probe of block_refs, which is keyed by the block's node, the probes of a tuple's writers
+// (addressWriters), keyed by the link's own source, and the reads of the block_refs rows that name
+// no node, which read no more rows than the seed holds of those. It logs each
 // read's time and asserts none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	t.Parallel()
@@ -540,7 +524,8 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where node_kind is null`).Scan(&unnoded); err != nil {
 		t.Fatalf("count the block links that name no node: %v", err)
 	}
-	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement, "ACME-1")
+	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "ACME-1",
+		candidateReader(referencedByBob.who, referencedByQueryFor("ACME-1", ReferencedByDetails, referencedByBob).Viewer))
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
@@ -647,8 +632,8 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 				continue
 			}
 			if relation == "block_refs" && linkWriterAlias.MatchString(scan.Scan.Alias) {
-				if !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool { return condKeysLinkSource.MatchString(index.IndexCond) }) {
-					t.Errorf("the count reads a block link's writer through a bitmap keyed by none of its sources:\n%s", explaintest.Outline(t, plan))
+				if !writerBitmapKeyedBySource(scan) {
+					t.Errorf("the count reads a block link's writer through a bitmap with a child keyed by none of its sources:\n%s", explaintest.Outline(t, plan))
 				}
 				continue
 			}
@@ -667,8 +652,13 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 func requirePagesJoinTo(t *testing.T, ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, size int, want referencedByList) {
 	t.Helper()
 	joined, pages := joinPages(t, ctx, q, who, query, size)
-	if !reflect.DeepEqual(want.unaddressed(joined), want.unaddressed(want.edges)) {
-		t.Fatalf("the pages joined hold\n  %s\nthe whole read's list is\n  %s", edgeNames(joined), edgeNames(want.edges))
+	requireJoinedPages(t, joined, pages, size, want)
+}
+
+func requireJoinedPages(t *testing.T, joined []Edge, pages []ReferencedByPage, size int, want referencedByList) {
+	t.Helper()
+	if got, wanted := want.unaddressed(joined), want.unaddressed(want.edges); !reflect.DeepEqual(got, wanted) {
+		t.Fatalf("the pages joined hold\n  %s\nthe whole read's list is\n  %s%s", edgeNames(joined), edgeNames(want.edges), firstDifferingRow(got, wanted))
 	}
 	keys := map[string]bool{}
 	for at, source := range want.sources {
@@ -695,6 +685,17 @@ func requirePagesJoinTo(t *testing.T, ctx context.Context, q BatchQueryer, who m
 	if len(want.edges) > 0 && len(pages) != (len(want.edges)+size-1)/size {
 		t.Errorf("the list of %d rows took %d pages of %d", len(want.edges), len(pages), size)
 	}
+}
+
+func firstDifferingRow(got, wanted []Edge) string {
+	for at := range min(len(got), len(wanted)) {
+		if !reflect.DeepEqual(got[at], wanted[at]) {
+			gotRow, _ := json.Marshal(got[at].GraphEdge)
+			wantedRow, _ := json.Marshal(wanted[at].GraphEdge)
+			return fmt.Sprintf("\nrow %d is\n  %s\nthe whole read's is\n  %s", at, gotRow, wantedRow)
+		}
+	}
+	return ""
 }
 
 func joinPages(t *testing.T, ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, size int) ([]Edge, []ReferencedByPage) {
@@ -742,28 +743,26 @@ func (l referencedByList) unaddressed(edges []Edge) []Edge {
 
 func referencedByOracle(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery) referencedByList {
 	t.Helper()
-	return referencedByOracleWithout(t, q, who, query, referencedByWithheld{})
+	return referencedByOracleWithout(t, q, who, query, nil)
 }
 
-type referencedByWithheld struct {
-	rows, documents, names, excerpts []string
-}
-
-func (w referencedByWithheld) holds(node model.GraphNode) bool {
-	return slices.Contains(w.rows, node.ID) || node.Document != "" && slices.Contains(w.documents, node.Document)
-}
-
-func (w referencedByWithheld) unnamed(node model.GraphNode) model.GraphNode {
-	if node.Parent != nil && slices.Contains(w.names, node.Parent.ID) {
+func referencedByUnnamed(node model.GraphNode, names []string) model.GraphNode {
+	if node.Parent != nil && slices.Contains(names, node.Parent.ID) {
+		throughItem := node.Parent.Kind != BlockNodeKind || slices.ContainsFunc(itemKinds, func(kind ItemKind) bool {
+			return strings.HasPrefix(node.Parent.ID, string(kind)+"/")
+		})
 		node.Parent, node.ParentVersion = nil, nil
+		if throughItem && (node.Kind == graphstore.KindLens || node.Kind == graphstore.KindRisk || node.Kind == graphstore.KindConstraint) {
+			node.IssueKey = nil
+		}
 	}
-	if node.IssueKey != nil && slices.Contains(w.names, *node.IssueKey) {
+	if node.IssueKey != nil && slices.Contains(names, *node.IssueKey) {
 		node.IssueKey = nil
 	}
 	return node
 }
 
-func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, withheld referencedByWithheld) referencedByList {
+func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, names []string) referencedByList {
 	t.Helper()
 	whole, err := Edges(context.Background(), q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
@@ -784,10 +783,7 @@ func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, qu
 				continue
 			}
 		}
-		if withheld.holds(edge.Node) {
-			continue
-		}
-		if node := withheld.unnamed(edge.Node); node.Parent != edge.Node.Parent || node.IssueKey != edge.Node.IssueKey {
+		if node := referencedByUnnamed(edge.Node, names); node.Parent != edge.Node.Parent || node.IssueKey != edge.Node.IssueKey {
 			named[rowOf(edge)] = true
 			edge.Node = node
 		}
@@ -835,7 +831,7 @@ func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 	return nil
 }
 
-func oracleFootnoteDocuments(t *testing.T, q BatchQueryer, who model.Actor, issue string, max int, withheld referencedByWithheld) []string {
+func oracleFootnoteDocuments(t *testing.T, q BatchQueryer, who model.Actor, issue string, max int) []string {
 	t.Helper()
 	ctx := context.Background()
 	query := Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: issue}
@@ -849,8 +845,7 @@ func oracleFootnoteDocuments(t *testing.T, q BatchQueryer, who model.Actor, issu
 	documents := []string{}
 	for _, edge := range whole {
 		excerpt := edge.Excerpt
-		if excerpt == nil || !strings.Contains(excerpt.Text, "[^") || withheld.holds(edge.Node) ||
-			isDocumentMention(edge.GraphEdge) && slices.Contains(withheld.excerpts, edge.Node.ID) {
+		if excerpt == nil || !strings.Contains(excerpt.Text, "[^") {
 			continue
 		}
 		var document string
@@ -875,4 +870,35 @@ func edgeNames(edges []Edge) string {
 		names[index] = fmt.Sprintf("%s %s/%s %s", edge.Kind, edge.Node.Kind, edge.Node.ID, edge.CreatedAt.Format("15:04"))
 	}
 	return "[" + strings.Join(names, ", ") + "]"
+}
+
+func writerBitmapKeyedBySource(scan explaintest.BitmapHeapScan) bool {
+	return len(scan.BitmapIndexScans) > 0 && !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool {
+		return !condKeysLinkSource.MatchString(index.IndexCond)
+	})
+}
+
+// A bitmap read of a block link's writer passes the count's plan check only when every child is
+// keyed by the link's source: a BitmapAnd of a source-keyed child and a child keyed by the target
+// alone (block_refs_to_source), the plan 20261218043224 records, fails it, and so does a bitmap of
+// no child.
+func TestTheCountsPlanCheckRefusesAWriterBitmapWithATargetWideChild(t *testing.T) {
+	t.Parallel()
+	source := explaintest.Node{Type: "Bitmap Index Scan", Index: "block_refs_node_address", IndexCond: "((node_kind = 'block'::text) AND (node_address = e.other_id))"}
+	byNode := explaintest.Node{Type: "Bitmap Index Scan", Index: "block_refs_from_node", IndexCond: "(from_node = e.other_id)"}
+	target := explaintest.Node{Type: "Bitmap Index Scan", Index: "block_refs_to_source", IndexCond: "((to_kind = 'issue'::text) AND (to_id = $1))"}
+	for _, read := range []struct {
+		name    string
+		scan    explaintest.BitmapHeapScan
+		allowed bool
+	}{
+		{"one source-keyed child", explaintest.BitmapHeapScan{BitmapIndexScans: []explaintest.Node{source}}, true},
+		{"a BitmapOr of the two source keys", explaintest.BitmapHeapScan{Bitmap: explaintest.Node{Type: "BitmapOr"}, BitmapIndexScans: []explaintest.Node{source, byNode}}, true},
+		{"a BitmapAnd with a target-wide child", explaintest.BitmapHeapScan{Bitmap: explaintest.Node{Type: "BitmapAnd"}, BitmapIndexScans: []explaintest.Node{source, target}}, false},
+		{"no child", explaintest.BitmapHeapScan{}, false},
+	} {
+		if got := writerBitmapKeyedBySource(read.scan); got != read.allowed {
+			t.Errorf("%s: the plan check allows it %t; want %t", read.name, got, read.allowed)
+		}
+	}
 }

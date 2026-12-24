@@ -27,7 +27,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newReferencedByFixture(t, false)
-	requireCountsAreTheRowsTheirPagesHold(t, referencedByFirstReaders, referencedByCountSeed{"main", fixture.database, fixture.issue, fixture.withheld})
+	requireCountsAreTheRowsTheirPagesHold(t, referencedByFirstReaders, referencedByCountSeed{"main", fixture.database, fixture.issue, fixture.items})
 	t.Run("one statement, which reads no node", func(t *testing.T) {
 		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
 			recorder := &recordingQueryer{inner: fixture.database.Pool}
@@ -57,7 +57,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 func TestReferencedByCountOfTheOtherReadersIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
-	requireCountsAreTheRowsTheirPagesHold(t, referencedByOtherReaders, referencedByCountSeed{"main", fixture.database, fixture.issue, fixture.withheld})
+	requireCountsAreTheRowsTheirPagesHold(t, referencedByOtherReaders, referencedByCountSeed{"main", fixture.database, fixture.issue, fixture.items})
 }
 
 // The count of each surface's list is the rows its pages hold, as
@@ -104,7 +104,7 @@ type referencedByCountSeed struct {
 	name     string
 	database *store.Store
 	issue    string
-	withheld func(model.Actor, model.Viewer) referencedByWithheld
+	items    []referencedByItem
 }
 
 func requireCountsAreTheRowsTheirPagesHold(t *testing.T, readers []referencedByReader, seeds ...referencedByCountSeed) {
@@ -115,11 +115,7 @@ func requireCountsAreTheRowsTheirPagesHold(t *testing.T, readers []referencedByR
 				for _, kinds := range referencedByCountDrawn {
 					t.Run(seed.name+"/"+string(surface)+"/"+reader.name+"/"+kinds.name, func(t *testing.T) {
 						query := kinds.query(referencedByQueryFor(seed.issue, surface, reader))
-						var withheld referencedByWithheld
-						if seed.withheld != nil {
-							withheld = seed.withheld(reader.who, reader.viewer)
-						}
-						requireCountIsTheRowsItsPagesHold(t, seed.database, reader.who, query, referencedByOracleWithout(t, seed.database.Pool, reader.who, query, withheld))
+						requireCountIsTheRowsItsPagesHold(t, seed.database, reader.who, query, referencedByR3(t, seed.database.Pool, reader, query, 0, seed.items...).list)
 					})
 				}
 			}

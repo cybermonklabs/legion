@@ -78,7 +78,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		if footnoted, err = footnotedEdges(ctx, tx, who, listing, page.Edges); err != nil {
 			return err
 		}
-		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, page.Edges)
+		list.texts, err = pageExcerptBlockTexts(ctx, tx, page.Edges)
 		return err
 	})
 	if err != nil {

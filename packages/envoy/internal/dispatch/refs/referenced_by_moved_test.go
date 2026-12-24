@@ -2,6 +2,8 @@ package refs
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,7 +21,7 @@ type movedDocumentSeed struct {
 	stated    []string
 	listed    func(who model.Actor) []string
 	footnotes int
-	unread    func(reader referencedByReader) []string
+	items     []referencedByItem
 }
 
 const movedDocumentEpoch = `timestamptz '2026-11-01 00:00:00+00'`
@@ -28,6 +30,16 @@ var (
 	movedDocumentBlocks   = []string{"MOV-1/moved#b1", "MOV-1/moved#b2", "MOV-1/moved#b3"}
 	stayingDocumentBlocks = []string{"MOV-1/stays#b1", "MOV-1/stays#b2", "MOV-1/stays#b3"}
 )
+
+func movedDocumentID(name string) string {
+	sum := md5.Sum([]byte(name))
+	id := hex.EncodeToString(sum[:])
+	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
+}
+
+func readsPRIVNot(reader referencedByReader) bool {
+	return !reader.viewer.All && !slices.Contains(reader.viewer.Sees, "PRIV")
+}
 
 func listedForEveryReader(ids ...[]string) func(model.Actor) []string {
 	listed := slices.Concat(ids...)
@@ -99,12 +111,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 				}
 				return nil
 			},
-			unread: func(reader referencedByReader) []string {
-				if reader.who == privateAuthor {
-					return nil
-				}
-				return stays[:1]
-			},
+			items: []referencedByItem{referencedByHiddenBlock("the block MOV-1/stays#b1 reserved for alice", reservedForAlice, movedDocumentID("mov-doc-stays"), "b1")},
 		},
 		{
 			name: "a block of the moved document beside a newer block reserved for alice",
@@ -118,12 +125,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 				}
 				return nil
 			},
-			unread: func(reader referencedByReader) []string {
-				if reader.who == privateAuthor {
-					return nil
-				}
-				return stays[:1]
-			},
+			items: []referencedByItem{referencedByHiddenBlock("the block MOV-1/stays#b1 reserved for alice", reservedForAlice, movedDocumentID("mov-doc-stays"), "b1")},
 		},
 		{
 			name: "a block of the moved document beside a newer block reserved for alice under its new ref_key",
@@ -142,12 +144,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 				}
 				return moved[:1]
 			},
-			unread: func(reader referencedByReader) []string {
-				if reader.who == privateAuthor {
-					return nil
-				}
-				return []string{"MOV-2/moved#b9"}
-			},
+			items: []referencedByItem{referencedByHiddenBlock("the block MOV-2/moved#b9 reserved for alice", reservedForAlice, movedDocumentID("mov-doc-moved"), "b9")},
 		},
 		{
 			name: "a block of the moved document beside a block of a private project's document",
@@ -163,24 +160,14 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 				`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 				select id, 'b1', ref_key || '#b1', 'issue', 'MOV-1', 'mentions', 1 from artifacts where project_key = 'PRIV'`),
 			stated: []string{moved[0], "PRIV/secret#b1"}, listed: every([]string{"PRIV/secret#b1"}),
-			unread: func(reader referencedByReader) []string {
-				if reader.viewer.All || slices.Contains(reader.viewer.Sees, "PRIV") {
-					return nil
-				}
-				return []string{"PRIV/secret#b1"}
-			},
+			items: []referencedByItem{referencedByHiddenDocument("the document PRIV/secret of the private project", readsPRIVNot, movedDocumentID("priv-doc-secret"))},
 		},
 		{
 			name: "a block of the moved document beside a block of a document reserved for alice",
 			database: shapeMovedDocument(t, map[string][]string{"artifact": {"MOV-1/stays"}},
 				`delete from block_refs where from_node not in ('MOV-1/moved#b1', 'MOV-1/stays#b1')`),
 			stated: []string{moved[0], stays[0]}, listed: every(stays[:1]),
-			unread: func(reader referencedByReader) []string {
-				if reader.who == privateAuthor {
-					return nil
-				}
-				return stays[:1]
-			},
+			items: []referencedByItem{referencedByHiddenDocument("the document MOV-1/stays reserved for alice", reservedForAlice, movedDocumentID("mov-doc-stays"))},
 		},
 		{
 			name: "a block of the moved document reserved for alice under the old ref_key a readable document reuses",
@@ -193,12 +180,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 				`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 				values (md5('mov-doc-reused')::uuid, 'b1', 'MOV-1/moved#b1', 'paragraph', 'sha', 'Block 1', 1, now())`),
 			stated: moved[:1], listed: every(moved[:1]),
-			unread: func(reader referencedByReader) []string {
-				if reader.who == privateAuthor {
-					return nil
-				}
-				return moved[:1]
-			},
+			items: []referencedByItem{referencedByHiddenDocument("the document MOV-2/moved reserved for alice", reservedForAlice, movedDocumentID("mov-doc-moved"))},
 		},
 		{
 			name: "a block of the moved document beside a block of the kind depends_on",
@@ -294,24 +276,7 @@ func requireMovedShape(t *testing.T, seed movedDocumentSeed, who model.Actor) {
 
 func movedDocumentOracle(t *testing.T, seed movedDocumentSeed, reader referencedByReader, query ReferencedByQuery) referencedByList {
 	t.Helper()
-	var unread []string
-	if seed.unread != nil {
-		unread = seed.unread(reader)
-	}
-	if len(unread) == 0 {
-		return referencedByOracle(t, seed.database.Pool, reader.who, query)
-	}
-	ctx := context.Background()
-	tx, err := seed.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read without %v: %v", unread, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	deleted, err := tx.Exec(ctx, `delete from block_refs where from_node = any($1::text[])`, unread)
-	if err != nil || deleted.RowsAffected() != int64(len(unread)) {
-		t.Fatalf("delete the links of %v: %d deleted, %v", unread, deleted.RowsAffected(), err)
-	}
-	return referencedByOracle(t, tx, reader.who, query)
+	return referencedByR3(t, seed.database.Pool, reader, query, 0, seed.items...).list
 }
 
 func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
@@ -319,29 +284,50 @@ func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
 	return query
 }
 
-// The pages of each moved-document seed of a few links (newMovedDocumentSeeds), for each surface
-// and each reader of referencedByFirstReaders (alice, a proven session whose list does not name
+// The pages of today's surface of each moved-document seed of a few links (newMovedDocumentSeeds),
+// for each reader of referencedByFirstReaders (alice, a proven session whose list does not name
 // PRIV, and bob whose viewer reads every row), of every kind and of no depends_on, at 20 and 3
-// rows, join to the rows of the surface's list of the whole read without the links of the blocks
-// the reader may not read (movedDocumentOracle), and the moved document's rows are one source whose
-// count of citing nodes is their number, as the whole read groups them.
-// TestReferencedByPagesOfTheOtherReadersOfAListWithAMovedDocumentJoinToTheWholeRead holds the same
-// seeds for referencedByOtherReaders, and
+// rows, join to R3's rows of the surface's list (movedDocumentOracle), and the moved document's rows
+// are one source whose count of citing nodes is their number, as the whole read groups them.
+// TestReferencedByDetailsPagesOfAListWithAMovedDocumentJoinToTheWholeRead holds the details
+// surface alike, TestReferencedByPagesOfTheOtherReadersOfAListWithAMovedDocumentJoinToTheWholeRead
+// and TestReferencedByDetailsPagesOfTheOtherReadersOfAListWithAMovedDocumentJoinToTheWholeRead the
+// same seeds for referencedByOtherReaders, and
 // TestReferencedByOneRowPagesOfAListWithAMovedDocumentJoinToTheWholeRead bob's pages of one row.
 func TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead(t *testing.T) {
 	t.Parallel()
-	requireMovedDocumentPagesJoin(t, newMovedDocumentSeeds(t), referencedBySurfaces, movedDocumentReadersOf(referencedByFirstReaders...), []int{20, 3},
-		everyKindDrawn, noDependsOnDrawn)
+	requireMovedDocumentPagesJoin(t, newMovedDocumentSeeds(t), []ReferencedBySurface{ReferencedByHeader},
+		movedDocumentReadersOf(referencedByFirstReaders...), []int{20, 3}, everyKindDrawn, noDependsOnDrawn)
 }
 
-// The pages of each moved-document seed of a few links (newMovedDocumentSeeds) join as
-// TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead's do, for each surface and each
-// reader of referencedByOtherReaders (bob, a proven session whose list names PRIV, and alice whose
-// viewer reads every row), of every kind and of no depends_on, at 20 and 3 rows.
+// The pages of the details surface of each moved-document seed of a few links
+// (newMovedDocumentSeeds) join as TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead
+// holds today's surface's, for each reader of referencedByFirstReaders, of every kind and of no
+// depends_on, at 20 and 3 rows.
+func TestReferencedByDetailsPagesOfAListWithAMovedDocumentJoinToTheWholeRead(t *testing.T) {
+	t.Parallel()
+	requireMovedDocumentPagesJoin(t, newMovedDocumentSeeds(t), []ReferencedBySurface{ReferencedByDetails},
+		movedDocumentReadersOf(referencedByFirstReaders...), []int{20, 3}, everyKindDrawn, noDependsOnDrawn)
+}
+
+// The pages of today's surface of each moved-document seed of a few links (newMovedDocumentSeeds)
+// join as TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead's do, for each reader of
+// referencedByOtherReaders (bob, a proven session whose list names PRIV, and alice whose viewer
+// reads every row), of every kind and of no depends_on, at 20 and 3 rows.
 func TestReferencedByPagesOfTheOtherReadersOfAListWithAMovedDocumentJoinToTheWholeRead(t *testing.T) {
 	t.Parallel()
-	requireMovedDocumentPagesJoin(t, newMovedDocumentSeeds(t), referencedBySurfaces, movedDocumentReadersOf(referencedByOtherReaders...), []int{20, 3},
-		everyKindDrawn, noDependsOnDrawn)
+	requireMovedDocumentPagesJoin(t, newMovedDocumentSeeds(t), []ReferencedBySurface{ReferencedByHeader},
+		movedDocumentReadersOf(referencedByOtherReaders...), []int{20, 3}, everyKindDrawn, noDependsOnDrawn)
+}
+
+// The pages of the details surface of each moved-document seed of a few links
+// (newMovedDocumentSeeds) join as TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead's
+// do, for each reader of referencedByOtherReaders, of every kind and of no depends_on, at 20 and 3
+// rows.
+func TestReferencedByDetailsPagesOfTheOtherReadersOfAListWithAMovedDocumentJoinToTheWholeRead(t *testing.T) {
+	t.Parallel()
+	requireMovedDocumentPagesJoin(t, newMovedDocumentSeeds(t), []ReferencedBySurface{ReferencedByDetails},
+		movedDocumentReadersOf(referencedByOtherReaders...), []int{20, 3}, everyKindDrawn, noDependsOnDrawn)
 }
 
 // Bob's pages of one row on today's surface of each moved-document seed of a few links
@@ -456,19 +442,30 @@ func requireMovedDocumentPagesJoin(t *testing.T, seeds []movedDocumentSeed, surf
 }
 
 // The count of today's surface's list over each moved-document seed is the number of rows its
-// pages hold joined, which is the number of rows of the surface's list of the whole read without
-// the links of the blocks the reader may not read (movedDocumentOracle), read by every kind the
-// page draws and by no depends_on: over each seed of a few links (newMovedDocumentSeeds) for each
-// reader, and over the two long seeds, which reserve nothing (newLongMovedDocumentSeed,
-// newMovedDocumentInOtherBatchesSeed), for bob, a proven session whose list does not name PRIV and
-// bob whose viewer reads every row. The count's filter of the edge and node kinds a page draws is
-// held over the fixtures of TestReferencedByCountIsTheRowsItsPagesHold and
-// TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold, and the details
-// surface's count over the same seeds by
-// TestReferencedByDetailsCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold.
+// pages hold joined, which is the number of R3's rows of the surface's list (movedDocumentOracle),
+// read by every kind the page draws and by no depends_on: over each seed of a few links
+// (newMovedDocumentSeeds) for each reader of referencedByFirstReaders, and over the two long seeds,
+// which reserve nothing (newLongMovedDocumentSeed, newMovedDocumentInOtherBatchesSeed), for bob, a
+// proven session whose list does not name PRIV and bob whose viewer reads every row. The count's
+// filter of the edge and node kinds a page draws is held over the fixtures of
+// TestReferencedByCountIsTheRowsItsPagesHold and
+// TestReferencedByCountOfEveryArmAndOfRowsANodeReadDecidesIsTheRowsItsPagesHold;
+// TestReferencedByCountOfTheOtherReadersOfAListWithAMovedDocumentIsTheRowsItsPagesHold counts the
+// seeds of a few links for referencedByOtherReaders, and
+// TestReferencedByDetailsCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold and
+// TestReferencedByDetailsCountOfTheOtherReadersOfAListWithAMovedDocumentIsTheRowsItsPagesHold the
+// details surface alike.
 func TestReferencedByCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
-	requireMovedDocumentCountsAreTheRowsTheirPagesHold(t, ReferencedByHeader)
+	requireMovedDocumentCountsAreTheRowsTheirPagesHold(t, ReferencedByHeader, movedDocumentReadersOf(referencedByFirstReaders...), true)
+}
+
+// The count of today's surface's list over each moved-document seed of a few links is the rows its
+// pages hold, as TestReferencedByCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold holds it, for
+// each reader of referencedByOtherReaders.
+func TestReferencedByCountOfTheOtherReadersOfAListWithAMovedDocumentIsTheRowsItsPagesHold(t *testing.T) {
+	t.Parallel()
+	requireMovedDocumentCountsAreTheRowsTheirPagesHold(t, ReferencedByHeader, movedDocumentReadersOf(referencedByOtherReaders...), false)
 }
 
 // The count of the details surface's list over each moved-document seed is the rows its pages
@@ -476,10 +473,18 @@ func TestReferencedByCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold(t *test
 // surface's, over the same seeds, readers and reads.
 func TestReferencedByDetailsCountOfAListWithAMovedDocumentIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
-	requireMovedDocumentCountsAreTheRowsTheirPagesHold(t, ReferencedByDetails)
+	requireMovedDocumentCountsAreTheRowsTheirPagesHold(t, ReferencedByDetails, movedDocumentReadersOf(referencedByFirstReaders...), true)
 }
 
-func requireMovedDocumentCountsAreTheRowsTheirPagesHold(t *testing.T, surface ReferencedBySurface) {
+// The count of the details surface's list over each moved-document seed of a few links is the
+// rows its pages hold, as TestReferencedByCountOfTheOtherReadersOfAListWithAMovedDocumentIsTheRowsItsPagesHold
+// holds today's surface's, for each reader of referencedByOtherReaders.
+func TestReferencedByDetailsCountOfTheOtherReadersOfAListWithAMovedDocumentIsTheRowsItsPagesHold(t *testing.T) {
+	t.Parallel()
+	requireMovedDocumentCountsAreTheRowsTheirPagesHold(t, ReferencedByDetails, movedDocumentReadersOf(referencedByOtherReaders...), false)
+}
+
+func requireMovedDocumentCountsAreTheRowsTheirPagesHold(t *testing.T, surface ReferencedBySurface, readers []referencedByReader, longSeeds bool) {
 	t.Helper()
 	type countedSeed struct {
 		seed    movedDocumentSeed
@@ -487,10 +492,12 @@ func requireMovedDocumentCountsAreTheRowsTheirPagesHold(t *testing.T, surface Re
 	}
 	var seeds []countedSeed
 	for _, seed := range newMovedDocumentSeeds(t) {
-		seeds = append(seeds, countedSeed{seed, movedDocumentReaders()})
+		seeds = append(seeds, countedSeed{seed, readers})
 	}
-	for _, seed := range []movedDocumentSeed{newLongMovedDocumentSeed(t), newMovedDocumentInOtherBatchesSeed(t)} {
-		seeds = append(seeds, countedSeed{seed, movedDocumentReadersOfAnUnreservedSeed()})
+	if longSeeds {
+		for _, seed := range []movedDocumentSeed{newLongMovedDocumentSeed(t), newMovedDocumentInOtherBatchesSeed(t)} {
+			seeds = append(seeds, countedSeed{seed, movedDocumentReadersOfAnUnreservedSeed()})
+		}
 	}
 	for _, counted := range seeds {
 		for _, reader := range counted.readers {
@@ -540,8 +547,9 @@ func TestAPageOfAListWithAMovedDocumentReadsNoWholeStatement(t *testing.T) {
 }
 
 // The documents a page read gives footnotes to over each moved-document seed
-// (everyMovedDocumentSeed) are the whole read's: the moved document's footnoted blocks under its old
-// ref_key give it footnotes where the whole read answers them.
+// (everyMovedDocumentSeed) are R3's (referencedByR3): the whole read's with every item the reader
+// may not read taken away. The moved document's footnoted blocks under its old ref_key give it
+// footnotes where that read answers them.
 func TestReferencedByFootnoteDocumentsOfAListWithAMovedDocumentAreTheWholeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -549,135 +557,17 @@ func TestReferencedByFootnoteDocumentsOfAListWithAMovedDocumentAreTheWholeReads(
 		for _, reader := range movedDocumentReaders() {
 			t.Run(seed.name+"/"+reader.name, func(t *testing.T) {
 				requireMovedShape(t, seed, reader.who)
-				want := oracleFootnoteDocuments(t, seed.database.Pool, reader.who, "MOV-1", 16, referencedByWithheld{})
+				query := referencedByQueryFor("MOV-1", ReferencedByDetails, reader)
+				want := referencedByR3(t, seed.database.Pool, reader, query, 16, seed.items...).footnotes
 				if len(want) != seed.footnotes {
-					t.Fatalf("the whole read gives footnotes to %d documents; the seed means %d", len(want), seed.footnotes)
+					t.Fatalf("R3 gives footnotes to %d documents; the seed means %d", len(want), seed.footnotes)
 				}
-				got, err := ReferencedByFootnoteDocuments(ctx, seed.database.Pool, reader.who, referencedByQueryFor("MOV-1", ReferencedByDetails, reader), 16)
+				got, err := ReferencedByFootnoteDocuments(ctx, seed.database.Pool, reader.who, query, 16)
 				if err != nil {
 					t.Fatalf("read the footnote documents: %v", err)
 				}
 				if !slices.Equal(got, want) {
-					t.Errorf("the page read's footnote documents are %v; the whole read's are %v", got, want)
-				}
-			})
-		}
-	}
-}
-
-type writtenLinkCase struct {
-	name, issue, row string
-	pinned           bool
-	withheld         referencedByWithheld
-}
-
-func newWrittenLinkSeed(t *testing.T) (*store.Store, []writtenLinkCase) {
-	t.Helper()
-	database := storetest.Open(t)
-	s := beginReferencedBySeed(t, database)
-	createReferenceProject(t, s.tx, "ACME")
-	for _, key := range []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-11", "ACME-12", "ACME-13", "ACME-21", "ACME-22", "ACME-31", "ACME-32",
-		"ACME-41", "ACME-42", "ACME-43"} {
-		s.issue(key, nil, s.at(0))
-	}
-
-	held, _ := s.document("ACME-11", "moved-md", s.at(1))
-	s.blockRow(held, "b1", "ACME-11/moved-md#b1", "A held note[^1].", s.at(1))
-	s.moveDocument(held, "ACME-12")
-	writer, _ := s.document("ACME-13", "moved-md", s.at(2))
-	s.blockRow(writer, "b1", "ACME-13/moved-md#b1", "A written note.", s.at(2))
-	reserveForAuthor(t, s.tx, graphstore.KindArtifact, s.moveDocument(writer, "ACME-11"))
-	s.blockLink(writer, "b1", "ACME-11/moved-md#b1", "ACME-1", s.at(3))
-
-	away, _ := s.document("ACME-21", "reused-md", s.at(4))
-	s.blockRow(away, "b1", "ACME-21/reused-md#b1", "A note moved away.", s.at(4))
-	reserveForAuthor(t, s.tx, graphstore.KindArtifact, s.moveDocument(away, "ACME-22"))
-	reusing, _ := s.document("ACME-21", "reused-md", s.at(5))
-	s.blockRow(reusing, "b1", "ACME-21/reused-md#b1", "A note under the reused address.", s.at(5))
-	s.blockLink(reusing, "b1", "ACME-21/reused-md#b1", "ACME-2", s.at(6))
-
-	kept, _ := s.document("ACME-41", "kept-md", s.at(4))
-	s.blockRow(kept, "b1", "ACME-41/kept-md#b1", "A kept note.", s.at(4))
-	s.moveDocument(kept, "ACME-42")
-	reservedWriter, _ := s.document("ACME-43", "kept-md", s.at(5))
-	s.blockRow(reservedWriter, "b1", "ACME-43/kept-md#b1", "A note reserved for alice.", s.at(5))
-	reserveForAuthor(t, s.tx, BlockNodeKind, "ACME-43/kept-md#b1")
-	execFixture(t, s.tx, "make alice the author of ACME-43/kept-md#b1", `
-		update graph_nodes set made_by = '{"kind":"user","id":"alice"}' where kind = 'block' and id = 'ACME-43/kept-md#b1'`)
-	s.moveDocument(reservedWriter, "ACME-41")
-	s.blockLink(reservedWriter, "b1", "ACME-41/kept-md#b1", "ACME-4", s.at(6))
-
-	pinned, _ := s.document("ACME-31", "pinned-md", s.at(7))
-	s.blockRow(pinned, "b1", "ACME-31/pinned-md#b1", "A pinned note.", s.at(7))
-	s.moveDocument(pinned, "ACME-32")
-	retired, retiredKey := s.document("ACME-31", "pinned-md", s.at(8))
-	execFixture(t, s.tx, "version the retired document twice", `
-		insert into artifact_versions (artifact_id, number, authors) values ($1::uuid, 1, '[]'), ($1::uuid, 2, '[]')`, retired)
-	execFixture(t, s.tx, "retire the document", `insert into artifact_retirements (artifact_id) values ($1::uuid)`, retired)
-	reserveForAuthor(t, s.tx, graphstore.KindArtifact, retiredKey)
-	const risk = "55555555-5555-4555-8555-555555555551"
-	s.storeNode(graphstore.KindRisk, risk, "ACME", s.at(9))
-	s.storeTuple(graphstore.KindRisk, risk, graphstore.TuplePartOf, BlockNodeKind, "ACME-31/pinned-md#b1", s.at(9))
-	s.mention(graphstore.KindRisk, risk, "ACME-3", s.at(9))
-	s.commit()
-	return database, []writtenLinkCase{
-		{name: "a link a reserved document wrote from the old address of a readable one after two moves", issue: "ACME-1",
-			row: "ACME-11/moved-md#b1", withheld: referencedByWithheld{rows: []string{"ACME-11/moved-md#b1"}}},
-		{name: "a link a readable document wrote from the address a reserved one held before it moved", issue: "ACME-2",
-			row: "ACME-21/reused-md#b1", withheld: referencedByWithheld{names: []string{away}}},
-		{name: "a risk pinned through a reused address to a retired document reserved for alice", issue: "ACME-3",
-			row: risk, pinned: true, withheld: referencedByWithheld{names: []string{"ACME-31/pinned-md#b1"}}},
-		{name: "a link a readable document wrote from its block reserved for alice under the old address of a readable one", issue: "ACME-4",
-			row: "ACME-41/kept-md#b1", withheld: referencedByWithheld{rows: []string{"ACME-41/kept-md#b1"}}},
-	}
-}
-
-// The pages, the count and the footnote documents decide each block link by the document and the
-// block row that wrote it (block_refs' artifact_id and block_id), and a pinned parent by the
-// document it pins, never by the address a block's id spells, which moves keep and later writes
-// and documents reuse (newWrittenLinkSeed): a link a document reserved for alice wrote, after two
-// moves, from the address a readable document's block still holds is withheld from bob with its
-// footnote; a link a readable document wrote from the address a document reserved for alice held
-// before it moved is bob's; a readable risk pinned, through an address a retired document reserved
-// for alice reuses, to that document's last version answers bob with no parent; and a link a
-// readable document wrote, after a move, from its block reserved for alice under the address a
-// readable document's block still holds is withheld from bob. For each reader the pages join to the
-// whole read less what the reader may not read, and the count is their rows.
-func TestReferencedByPagesAndCountDecideEachBlockLinkByItsWriter(t *testing.T) {
-	t.Parallel()
-	database, cases := newWrittenLinkSeed(t)
-	ctx := context.Background()
-	for _, written := range cases {
-		for _, reader := range []referencedByReader{referencedByAlice, referencedByBob} {
-			t.Run(written.name+"/"+reader.name, func(t *testing.T) {
-				whole, err := Edges(ctx, database.Pool, reader.who, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: written.issue})
-				if err != nil {
-					t.Fatalf("read the whole list of %s: %v", written.issue, err)
-				}
-				at := slices.IndexFunc(whole, func(edge Edge) bool { return edge.Node.ID == written.row })
-				if at < 0 || written.pinned && whole[at].Node.ParentVersion == nil {
-					t.Fatalf("the whole read of %s answers %s; the seed means a row of %s, pinned %t", written.issue, edgeNames(whole), written.row, written.pinned)
-				}
-				var withheld referencedByWithheld
-				if reader.who != privateAuthor {
-					withheld = written.withheld
-				}
-				query := referencedByQueryFor(written.issue, ReferencedByHeader, reader)
-				want := referencedByOracleWithout(t, database.Pool, reader.who, query, withheld)
-				requirePagesJoinTo(t, ctx, database.Pool, reader.who, query, 20, want)
-				count, err := ReferencedByCount(ctx, database.Pool, reader.who, query)
-				if err != nil {
-					t.Fatalf("count the list: %v", err)
-				}
-				if count != len(want.edges) {
-					t.Errorf("the count is %d; the whole read's list less what %s may not read holds %d", count, reader.name, len(want.edges))
-				}
-				footnotes, err := ReferencedByFootnoteDocuments(ctx, database.Pool, reader.who, query, 16)
-				if err != nil {
-					t.Fatalf("read the footnote documents: %v", err)
-				}
-				if wantFootnotes := oracleFootnoteDocuments(t, database.Pool, reader.who, written.issue, 16, withheld); !slices.Equal(footnotes, wantFootnotes) {
-					t.Errorf("the page read's footnote documents are %v; the whole read's less what %s may not read are %v", footnotes, reader.name, wantFootnotes)
+					t.Errorf("the page read's footnote documents are %v; R3's are %v", got, want)
 				}
 			})
 		}
@@ -687,9 +577,15 @@ func TestReferencedByPagesAndCountDecideEachBlockLinkByItsWriter(t *testing.T) {
 // A reasoning node's place among the blocks of a document that moved is decided as the whole
 // read decides it, from every placement of its kind in the list, whatever candidates a page's
 // batches hold: a risk on a block a moved document keeps under its old address and a risk on a
-// block of a document that stays, 31 comments reserved for alice between them, which put the
-// first risk alone in the first batch of a page of 20, answer each reader with the parents the
-// whole read gives them.
+// block, reserved for alice, of a document that stays, 31 comments reserved for alice between
+// them, which put the first risk alone in the first batch of a page of 20. The blocks and moves
+// are written through the block index. Each reader's pages, count and footnote documents are R3's
+// (referencedByR3): the whole read's with every item the reader may not read taken away, with what
+// it wrote, and every readable item's own tuples kept. For bob, who may not read the block that
+// stays, that takes away the block and the comments and keeps both risks' placements, so his
+// pages give the moved risk no parent, as the whole list's two placements do, and the risk on the
+// block that stays no parent and the issue key of the document its address names. Alice's whole
+// read gives the risk on the moved block no parent and the risk on the block that stays its block.
 func TestReferencedByPagesPlaceAReasoningNodeAsTheWholeListPlacesIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -698,11 +594,10 @@ func TestReferencedByPagesPlaceAReasoningNodeAsTheWholeListPlacesIt(t *testing.T
 	for _, key := range []string{"ACME-1", "ACME-2", "ACME-11", "ACME-12", "ACME-13"} {
 		s.issue(key, nil, s.at(0))
 	}
-	moved, _ := s.document("ACME-11", "moved-md", s.at(1))
-	s.blockRow(moved, "b1", "ACME-11/moved-md#b1", "A moved note.", s.at(1))
+	moved, _ := s.indexedDocument("ACME-11", "moved-md", s.at(1), "A moved note.\n")
 	s.moveDocument(moved, "ACME-12")
-	stays, _ := s.document("ACME-13", "stays-md", s.at(2))
-	s.blockRow(stays, "b1", "ACME-13/stays-md#b1", "A note that stays.", s.at(2))
+	s.indexedBlockLinks(moved, 2, s.at(2), "A moved note, indexed again.\n")
+	stays, _ := s.indexedDocument("ACME-13", "stays-md", s.at(2), "A note that stays.\n")
 	const onMoved, onStays = "55555555-5555-4555-8555-555555555561", "55555555-5555-4555-8555-555555555562"
 	for _, placed := range []struct {
 		risk, block string
@@ -712,26 +607,31 @@ func TestReferencedByPagesPlaceAReasoningNodeAsTheWholeListPlacesIt(t *testing.T
 		s.storeTuple(graphstore.KindRisk, placed.risk, graphstore.TuplePartOf, BlockNodeKind, placed.block, s.at(placed.minute))
 		s.mention(graphstore.KindRisk, placed.risk, "ACME-1", s.at(placed.minute))
 	}
+	items := []referencedByItem{s.reserveBlock(stays, "b1")}
 	for minute := 99; minute > 68; minute-- {
 		comment := s.comment("ACME-2", nil, s.at(minute))
 		s.mention("comment", comment, "ACME-1", s.at(minute))
 		reserveForAuthor(t, s.tx, "comment", comment)
+		items = append(items, referencedByItem{name: "the comment " + comment + " reserved for alice", hidden: reservedForAlice, removal: []referencedByRemoval{
+			{`delete from refs where from_kind = 'comment' and from_id = $1`, []any{comment}},
+			{`delete from graph_nodes where kind = 'comment' and id = $1`, []any{comment}},
+			{`delete from comments where id = $1::uuid`, []any{comment}},
+		}})
 	}
 	s.commit()
 	ctx := context.Background()
+	parents := map[string]*model.NodeParent{}
+	for _, edge := range referencedByOracle(t, database.Pool, privateAuthor, referencedByQueryFor("ACME-1", ReferencedByHeader, referencedByAlice)).edges {
+		parents[edge.Node.ID] = edge.Node.Parent
+	}
+	if parents[onMoved] != nil || parents[onStays] == nil {
+		t.Fatalf("alice's whole read places the risk on the moved block %v and the risk on the block that stays %v; the seed means none and one",
+			parents[onMoved], parents[onStays])
+	}
 	for _, reader := range []referencedByReader{referencedByAlice, referencedByBob} {
 		t.Run(reader.name, func(t *testing.T) {
 			query := referencedByQueryFor("ACME-1", ReferencedByHeader, reader)
-			want := referencedByOracle(t, database.Pool, reader.who, query)
-			parents := map[string]bool{}
-			for _, edge := range want.edges {
-				parents[edge.Node.ID] = edge.Node.Parent != nil
-			}
-			if parents[onMoved] || !parents[onStays] {
-				t.Fatalf("the whole read places the risk on the moved block %t and the risk on the block that stays %t; the seed means false and true",
-					parents[onMoved], parents[onStays])
-			}
-			requirePagesJoinTo(t, ctx, database.Pool, reader.who, query, 20, want)
+			requireR3(t, ctx, database.Pool, reader, query, 20, 16, referencedByR3(t, database.Pool, reader, query, 16, items...))
 		})
 	}
 }

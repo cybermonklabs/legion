@@ -89,10 +89,10 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 					t.Errorf("the page of %d rows at %d of the %d rows %s reads holds %d rows and says more %t; want a full page and no row to follow",
 						size, len(notReadsJoined)-size, len(notReadsJoined), notReads.name, len(last.Edges), last.More)
 				}
-				notReadsWant := referencedByOracleWithout(t, fixture.database.Pool, privateAuthor, notReadsQuery, fixture.withheld(privateAuthor, notReads.viewer))
-				if !reflect.DeepEqual(notReadsWant.unaddressed(notReadsJoined), notReadsWant.unaddressed(notReadsWant.edges)) {
-					t.Errorf("the pages %s joins hold\n  %s\nwant the list less PRIV's rows, naming no document of PRIV\n  %s",
-						notReads.name, edgeNames(notReadsJoined), edgeNames(notReadsWant.edges))
+				notReadsWant := fixture.oracle(t, referencedByReader{notReads.name + " as alice", privateAuthor, notReads.viewer}, notReadsQuery)
+				if got, wanted := notReadsWant.unaddressed(notReadsJoined), notReadsWant.unaddressed(notReadsWant.edges); !reflect.DeepEqual(got, wanted) {
+					t.Errorf("the pages %s joins hold\n  %s\nwant the list less PRIV's rows, naming no document of PRIV\n  %s%s",
+						notReads.name, edgeNames(notReadsJoined), edgeNames(notReadsWant.edges), firstDifferingRow(got, wanted))
 				}
 				for _, read := range []struct {
 					reader referencedByReader
@@ -140,10 +140,10 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 					t.Errorf("the pages joined answer the comment anchored to a document of PRIV with the parent %+v (a row %t); want that document at version 1",
 						node.Parent, found)
 				}
-				want := referencedByOracleWithout(t, fixture.database.Pool, reader.who, query, fixture.withheld(reader.who, reader.viewer))
-				if !reflect.DeepEqual(want.unaddressed(joined), want.unaddressed(want.edges)) {
-					t.Errorf("the pages joined hold\n  %s\nwant the whole read's list less what the seed reserves for alice from another reader\n  %s",
-						edgeNames(joined), edgeNames(want.edges))
+				want := fixture.oracle(t, reader, query)
+				if got, wanted := want.unaddressed(joined), want.unaddressed(want.edges); !reflect.DeepEqual(got, wanted) {
+					t.Errorf("the pages joined hold\n  %s\nwant the whole read's list less what the seed reserves for alice from another reader\n  %s%s",
+						edgeNames(joined), edgeNames(want.edges), firstDifferingRow(got, wanted))
 				}
 				count, err := ReferencedByCount(ctx, fixture.database.Pool, reader.who, query)
 				if err != nil {
@@ -166,7 +166,7 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 				t.Fatalf("read the first page of %s for %s: %v", fixture.privateIssue, read.reader.name, err)
 			}
 			node := page.Node.ID == fixture.privateIssue
-			walked := slices.ContainsFunc(recorder.statements, func(statement recordedStatement) bool { return statement.sql == candidatesStatement })
+			walked := slices.ContainsFunc(recorder.statements, func(statement recordedStatement) bool { return statement.sql == candidatesStatement() })
 			if node != read.reads || walked != read.reads {
 				t.Errorf("the page of %s for %s holds its node %v and read its candidates %v; want %v and %v",
 					fixture.privateIssue, read.reader.name, node, walked, read.reads, read.reads)

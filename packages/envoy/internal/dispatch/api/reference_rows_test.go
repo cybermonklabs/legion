@@ -497,7 +497,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 			t.Errorf("GET %s as bob, who may not read PRIV: status=%d body=%s, want 404", refused, response.Code, response.Body.String())
 		}
 		pageStatement := func(sql string) bool {
-			return strings.HasPrefix(sql, "select kind, from_kind, from_id, ref_key from (") || strings.HasPrefix(sql, "select "+refs.EdgesTag)
+			return strings.HasPrefix(sql, "select kind, from_kind, from_id, ref_key, ") || strings.HasPrefix(sql, "select "+refs.EdgesTag)
 		}
 		if walked := slices.IndexFunc(statements, pageStatement); walked >= 0 {
 			t.Errorf("GET %s as bob, who may not read PRIV, sent %.120q, a statement of the page over the links into the issue, before its 404",

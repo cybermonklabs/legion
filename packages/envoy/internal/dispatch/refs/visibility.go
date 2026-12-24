@@ -189,7 +189,7 @@ func init() {
 		"comment":       resolvedKind(loadCommentNodes).asSource(referencedByItemTest(ItemComment), itemSourceReadable(ItemComment)),
 		"message":       resolvedKind(loadMessageNodes).asSource(referencedByItemTest(ItemMessage), itemSourceReadable(ItemMessage)),
 		"component":     resolvedKind(loadComponentNodes).asSource(referencedByComponentTest, componentSourceReadable),
-		"block":         resolvedKind(loadBlockNodes).asSource(referencedByBlockTest, blockSourceReadable),
+		"block":         resolvedKind(loadBlockNodes).asSource(referencedByBlockTest, readableBlock),
 		"ask_block":     resolvedKind(loadAskBlockNodes).asSource(referencedByItemBlockTest(ItemAsk), itemBlockSourceReadable(ItemAsk)),
 		"comment_block": resolvedKind(loadCommentBlockNodes).asSource(referencedByItemBlockTest(ItemComment), itemBlockSourceReadable(ItemComment)),
 		"message_block": resolvedKind(loadMessageBlockNodes).asSource(referencedByItemBlockTest(ItemMessage), itemBlockSourceReadable(ItemMessage)),

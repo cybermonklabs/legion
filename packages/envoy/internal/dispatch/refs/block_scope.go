@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,28 +17,46 @@ import (
 type blockScope struct {
 	alone     bool
 	documents []string
-	rows      bool
-	placed    map[string]blockScope
 }
 
 func blockScopeOf(ids []string) blockScope {
 	return blockScope{alone: len(ids) == 1}
 }
 
-func (s *blockScope) registry() map[string]nodeKind {
+type listScope struct {
+	viewer *model.Viewer
+	moved  *blockScope
+	placed map[string]placedParents
+}
+
+type placedParents []string
+
+func (p placedParents) blocks() blockScope {
+	return blockScope{alone: len(p) == 1, documents: blockDocuments(p)}
+}
+
+func (s *listScope) registry() map[string]nodeKind {
 	if s == nil {
 		return nodeRegistry
 	}
 	loaders := map[string]nodeLoader{}
-	if s.rows {
-		scope := *s
+	viewer, moved := s.viewer, s.moved
+	if viewer != nil || moved != nil {
 		loaders[BlockNodeKind] = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-			return loadBlockNodesIn(ctx, q, who, ids, scope, nodes)
+			scope := blockScopeOf(ids)
+			if moved != nil {
+				scope = *moved
+			}
+			return loadBlockNodesIn(ctx, q, who, ids, scope, viewer, nodes)
 		}
 	}
-	for kind, parents := range s.placed {
+	for _, kind := range placedReasoningKinds {
+		parents, placed := s.placed[kind]
+		if !placed && viewer == nil {
+			continue
+		}
 		loaders[kind] = func(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-			return loadPlacedReasoningNodes(ctx, q, who, kind, ids, &parents, nodes)
+			return loadPlacedReasoningNodes(ctx, q, who, kind, ids, parents, viewer, nodes)
 		}
 	}
 	return withLoaders(loaders)
@@ -95,7 +114,7 @@ func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, viewe
 			return nil, err
 		}
 	}
-	scope := &blockScope{alone: blocks == 1, rows: true}
+	scope := &blockScope{alone: blocks == 1}
 	for _, document := range documents {
 		if refKeys[document] {
 			scope.documents = append(scope.documents, document)
@@ -108,57 +127,18 @@ func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, viewe
 const referencedByScopeChecks = 32
 
 func readableScope(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, issue string, keys []inEdgeKey) (int, []string, error) {
-	query := Query{Direction: "in", Kind: "issue", ID: issue, onlyEdges: keys}
-	rows, args, seen, _, err := edgeRowsStatement(who, query)
+	query := Query{Direction: "in", Kind: "issue", ID: issue, onlyEdges: keys, viewer: &viewer}
+	rows, args, _, _, err := edgeRowsStatement(who, query)
 	if err != nil {
 		return 0, nil, err
 	}
-	statement := blockScopeSelect(rows, `'issue'`, `$1`, seen, readerArgument(binder(&args), viewer))
+	statement := blockScopeSelect(rows, everyRowTrue)
 	var blocks int
 	var documents []string
 	if err := q.QueryRow(ctx, statement, plannedWithValues(args)...).Scan(&blocks, &documents); err != nil {
 		return 0, nil, fmt.Errorf("read the scope of %s's blocks for %s: %w", issue, who.ID, err)
 	}
 	return blocks, documents, nil
-}
-
-func readPlacedScopes(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, issue string, keys []inEdgeKey) (map[string]blockScope, error) {
-	query := Query{Direction: "in", Kind: "issue", ID: issue, onlyEdges: keys, viewer: &viewer}
-	rows, args, seen, _, err := edgeRowsStatement(who, query)
-	if err != nil {
-		return nil, err
-	}
-	placed := `(` + CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TuplePartOf) + `)`
-	statement := `select e.other_kind, array_agg(distinct placed.to_id)
-		from (` + rows + `) as e
-		join graph_nodes held on held.kind = ` + storedKindSQL(`e.other_kind`) + ` and held.id = e.other_id
-		cross join lateral ` + placed + ` placed
-		left join lateral (
-			select parent_row.state from graph_nodes parent_row where parent_row.kind = placed.to_kind and parent_row.id = placed.to_id offset 0
-		) placed_parent on true
-		left join lateral (` + pinnedParentSQL(`placed.to_kind`, `placed.to_id`) + `) pinned on true
-		where e.other_kind in (` + store.QuoteLiterals(placedReasoningKinds) + `) and held.state <> '` + graphstore.StateGone + `'
-			and ` + VisibleRow("held", seen) + ` and ` + documentBlockAddress(`placed.to_kind`, `placed.to_id`) + `
-			and placed_parent.state is distinct from '` + graphstore.StateGone + `' and pinned.version is null
-		group by e.other_kind`
-	scanned, err := q.Query(ctx, statement, plannedWithValues(args)...)
-	if err != nil {
-		return nil, fmt.Errorf("read the placements of %s's reasoning nodes for %s: %w", issue, who.ID, err)
-	}
-	defer scanned.Close()
-	scopes := map[string]blockScope{}
-	for scanned.Next() {
-		var kind string
-		var parents []string
-		if err := scanned.Scan(&kind, &parents); err != nil {
-			return nil, fmt.Errorf("scan the placements of %s's reasoning nodes: %w", issue, err)
-		}
-		scopes[kind] = blockScope{alone: len(parents) == 1, documents: blockDocuments(parents)}
-	}
-	if err := scanned.Err(); err != nil {
-		return nil, fmt.Errorf("read the placements of %s's reasoning nodes for %s: %w", issue, who.ID, err)
-	}
-	return scopes, nil
 }
 
 func documentBlockAddress(kindExpr, idExpr string) string {
@@ -170,44 +150,118 @@ func documentBlockAddress(kindExpr, idExpr string) string {
 		and split_part(` + idExpr + `, '/', 1) not in (` + store.QuoteLiterals(items) + `))`
 }
 
-func pinnedBlockReadable(id, seen string, viewer func() string) string {
-	return `exists (select 1 from (` + pinnedParentSQL(`'`+BlockNodeKind+`'`, id) + `) pinned_parent
-		join artifacts pinned_owner on pinned_owner.id = pinned_parent.id where ` + documentReadable("pinned_owner", seen, viewer) + `)`
-}
-
 func readableBlock(id, seen string, viewer func() string) string {
-	return `not exists (select 1 from document_blocks withheld_block where withheld_block.node_id = ` + id + `
-		and not ` + documentBlockReadable("withheld_block", seen, viewer) + `)`
+	return `(not exists (select 1 from document_blocks addressed_block where addressed_block.node_id = ` + id + `)
+		or exists (select 1 from document_blocks readable_block where readable_block.node_id = ` + id + `
+			and ` + documentBlockReadable("readable_block", seen, viewer) + `))`
 }
 
 func documentBlockReadable(block, seen string, viewer func() string) string {
-	return `(exists (select 1 from artifacts block_document where block_document.id = ` + block + `.artifact_id
-		and ` + documentReadable("block_document", seen, viewer) + ` offset 0) and ` + unhiddenKind(BlockNodeKind, block+`.node_id`, seen) + `)`
+	return `(` + documentOfBlockReadable(block+`.artifact_id`, seen, viewer) + ` and ` + unhiddenKind(BlockNodeKind, blockStoreAddress(block), seen) + `)`
 }
 
-func documentBlockRowReadable(artifactID, blockID, seen string, viewer func() string) string {
-	return `exists (select 1 from document_blocks block_row where block_row.artifact_id = ` + artifactID + `
-		and block_row.block_id = ` + blockID + ` and ` + documentBlockReadable("block_row", seen, viewer) + `)`
+func blockStoreAddress(block string) string {
+	return `coalesce(` + block + `.node_address, ` + block + `.node_id)`
+}
+
+func loaderAdmits(block, document, address, alone, documents string) string {
+	return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)
+			and (` + document + `.ref_key = split_part(` + address + `, '#', 1) or ` + alone + ` or ` + document + `.ref_key = any(` + documents + `))`
+}
+
+func documentOfBlockReadable(artifactID, seen string, viewer func() string) string {
+	return `exists (select 1 from artifacts block_document where block_document.id = ` + artifactID + `
+		and ` + documentReadable("block_document", seen, viewer) + ` offset 0)`
 }
 
 func writtenBlockReadable(artifactID, blockID, seen string, viewer func() string) string {
-	return `(exists (select 1 from artifacts written_document where written_document.id = ` + artifactID + `
-			and ` + documentReadable("written_document", seen, viewer) + ` offset 0)
+	return `(` + documentOfBlockReadable(artifactID, seen, viewer) + `
 		and not exists (select 1 from document_blocks written_block where written_block.artifact_id = ` + artifactID + `
-			and written_block.block_id = ` + blockID + ` and not ` + unhiddenKind(BlockNodeKind, "written_block.node_id", seen) + `))`
+			and written_block.block_id = ` + blockID + ` and not ` + unhiddenKind(BlockNodeKind, blockStoreAddress("written_block"), seen) + `))`
 }
 
-func blockLinkReadable(row, toKind, toID, seen string, viewer func() string) string {
-	return blockLinkWriters(row, toKind, toID, writtenBlockReadable(`link_writer.artifact_id`, `link_writer.block_id`, seen, viewer))
+func linkReadable(row, seen string, viewer func() string) string {
+	return linkWritten(row, writtenBlockReadable(`row_writer.artifact_id`, `row_writer.block_id`, seen, viewer))
 }
 
-func blockLinkWriters(row, toKind, toID, condition string) string {
-	writer := func(spelled string) string {
-		return `exists (select 1 from block_refs link_writer where ` + spelled + ` and link_writer.kind = ` + row + `.kind
-			and link_writer.to_kind = ` + toKind + ` and link_writer.to_id = ` + toID + ` and ` + condition + `)`
+func linkWritten(row, condition string) string {
+	return `exists (select 1 from unnest(` + row + `.artifact_ids, ` + row + `.block_ids) as row_writer (artifact_id, block_id) where ` + condition + `)`
+}
+
+func blockLinkRows(toKind, toID, seen string, viewer func() string) string {
+	return `select link.kind, link.from_id, link.at, link.seq,
+				array_agg(link.artifact_id order by link.artifact_id, link.block_id) as artifact_ids,
+				array_agg(link.block_id order by link.artifact_id, link.block_id) as block_ids
+			from (` + rowArmLinks(toKind, toID) + `
+				union all
+				` + tupleArmLinks(toKind, toID, seen, viewer) + `) link
+			group by link.kind, link.from_id, link.at, link.seq`
+}
+
+func rowArmLinks(toKind, toID string) string {
+	return `select unnoded.kind, unnoded.from_node as from_id, unnoded.created_at as at, unnoded.source_seq as seq, unnoded.artifact_id, unnoded.block_id
+				from block_refs unnoded
+				where unnoded.to_kind = ` + toKind + ` and unnoded.to_id = ` + toID + ` and ` + rowNamesNoNode(`unnoded.node_kind`) + `
+					and ` + blockRefListed("unnoded", "unnoded.to_id")
+}
+
+func tupleArmLinks(toKind, toID, seen string, viewer func() string) string {
+	sameLink := `link_writer.kind = t.kind and link_writer.to_kind = t.to_kind and link_writer.to_id = t.to_id`
+	byEvent := `(select not (` + documentReadable("writing_document", seen, viewer) + `) from events writing_event
+						join artifacts writing_document on writing_document.id = coalesce(` + store.CastableUUID(`case writing_event.type
+							when 'artifact.version' then writing_event.payload->>'artifact_id' when 'artifact.created' then writing_event.payload->'artifact'->>'id' end`) + `,
+							(select primary_document.id from artifacts primary_document
+								where writing_event.type = 'issue.created' and primary_document.issue_key = writing_event.issue_key and primary_document.is_primary))
+						where writing_event.id = t.source_event and writing_event.type in ('artifact.version', 'artifact.created', 'issue.created'))`
+	byRows := `t.asserted
+						and exists (select 1 from ` + addressWriters(`t.from_id`) + ` where ` + sameLink + ` and link_writer.created_at <> t.at)
+						and coalesce((select bool_and(not ` + writtenBlockReadable(`link_writer.artifact_id`, `link_writer.block_id`, seen, viewer) + `)
+							from ` + addressWriters(`t.from_id`) + ` where ` + sameLink + ` and link_writer.created_at = t.at), false)`
+	skipped := `coalesce(` + byEvent + `,
+						` + byRows + `)`
+	narrow := `t.to_kind = ` + toKind + ` and t.to_id = ` + toID + ` and t.from_kind = '` + BlockNodeKind + `' and not ` + graphstore.FindingIDSQL(`t.from_id`) + `
+					and t.kind <> '` + TupleInDocument + `' and t.kind <> '` + graphstore.TuplePartOf + `'
+					and not ` + skipped
+	return `select newest.kind, newest.from_id, newest.at, newest.legacy_source_seq, link_writer.artifact_id, link_writer.block_id
+				from (` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`, narrow) + `) newest
+				cross join lateral ` + addressWriters(`newest.from_id`) + `
+				where newest.asserted
+					and link_writer.kind = newest.kind and link_writer.to_kind = ` + toKind + ` and link_writer.to_id = ` + toID + `
+					and (newest.kind = 'mentions' or block_ref_listed(block_pointer_targets(newest.from_id, newest.kind), ` + toID + `))
+					and exists (select 1 from graph_nodes live
+						where live.kind = '` + BlockNodeKind + `' and live.id = newest.from_id and live.state <> '` + graphstore.StateGone + `' offset 0)`
+}
+
+func addressWriters(address string) string {
+	return `(select * from block_refs link_writer
+					where link_writer.node_kind = '` + BlockNodeKind + `' and link_writer.node_address = ` + address + ` offset 0) link_writer`
+}
+
+func readableLinks(toKind, toID, seen string, viewer func() string) string {
+	return `select link.kind, link.from_id, link.at, link.seq from (` + blockLinkRows(toKind, toID, seen, viewer) + `) link
+			where ` + linkReadable("link", seen, viewer)
+}
+
+func namedLinks(bind func(any) string, edges []inEdgeKey, seen string, viewer func() string) string {
+	var kinds, fromIDs, artifactIDs, blockIDs []string
+	var ats []time.Time
+	var seqs []*int64
+	for _, edge := range edges {
+		if edge.link == nil {
+			continue
+		}
+		for range edge.link.artifactIDs {
+			kinds, fromIDs, ats, seqs = append(kinds, edge.kind), append(fromIDs, edge.fromID), append(ats, edge.link.at), append(seqs, edge.link.seq)
+		}
+		artifactIDs, blockIDs = append(artifactIDs, edge.link.artifactIDs...), append(blockIDs, edge.link.blockIDs...)
 	}
-	return `(` + writer(`link_writer.from_node = `+row+`.other_id and link_writer.created_at = `+row+`.created_at`) +
-		` or ` + writer(`link_writer.node_kind = '`+BlockNodeKind+`' and link_writer.node_address = `+row+`.other_id`) + `)`
+	if len(kinds) == 0 {
+		return ""
+	}
+	return `select named_writer.kind, named_writer.from_id, named_writer.at, named_writer.seq
+			from unnest(` + bind(kinds) + `::text[], ` + bind(fromIDs) + `::text[], ` + bind(ats) + `::timestamptz[], ` + bind(seqs) + `::bigint[], ` +
+		bind(artifactIDs) + `::uuid[], ` + bind(blockIDs) + `::text[]) as named_writer (kind, from_id, at, seq, artifact_id, block_id)
+			where ` + writtenBlockReadable(`named_writer.artifact_id`, `named_writer.block_id`, seen, viewer)
 }
 
 func referencedByBlockKeys(candidates []referencedByCandidate) []inEdgeKey {
@@ -220,9 +274,9 @@ func referencedByBlockKeys(candidates []referencedByCandidate) []inEdgeKey {
 	return keys
 }
 
-func blockScopeSelect(rows, toKind, toID, seen string, viewer func() string) string {
+func blockScopeSelect(rows, readable string) string {
 	return `select count(distinct b.other_id), coalesce(array_agg(distinct split_part(b.other_id, '#', 1)), '{}')
-		from (` + rows + `) as b where b.other_kind = '` + BlockNodeKind + `' and ` + blockLinkReadable("b", toKind, toID, seen, viewer)
+		from (` + rows + `) as b where b.other_kind = '` + BlockNodeKind + `' and ` + readable
 }
 
 func referencedByKeyAliases(moved map[string][]string) map[string]string {

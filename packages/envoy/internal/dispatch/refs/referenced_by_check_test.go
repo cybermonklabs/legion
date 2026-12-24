@@ -30,7 +30,7 @@ func TestTheCheckOfEverySourceKindAnswersTheWholeReadsRows(t *testing.T) {
 	seed.commit()
 	ctx := context.Background()
 	query := referencedByQueryFor(fixture.issue, ReferencedByDetails, referencedByBob)
-	candidates, err := readReferencedByCandidates(ctx, fixture.database.Pool, candidatesStatement, fixture.issue)
+	candidates, err := readReferencedByCandidates(ctx, fixture.database.Pool, candidatesStatement(), fixture.issue, candidateReader(referencedByBob.who, query.Viewer))
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
@@ -64,20 +64,19 @@ func checkedRows(t *testing.T, ctx context.Context, fixture referencedByArmsFixt
 	return rows
 }
 
-// The check of a batch reads the store's tuples of the sources it names alone above the tuple
-// arm's distinct on: over the probe fixture (seedBlockRefProbe), whose issue 1,700 blocks mention
-// by a tuple of the store each, the scan of graph_tuples under that distinct on answers at most
-// one tuple for each of a batch of 32 of those blocks, so the arm sorts out the current tuple,
-// joins the node and probes block_refs for those alone, in the plan Postgres builds for the
-// statement's values and in its generic plan. With the batch named on other_id alone, which is no
-// key of the distinct on, the scan answers all 1,700.
+// The check of a batch reads at most one of the store's tuples for each source it names: over the
+// probe fixture (seedBlockRefProbe), whose issue 1,700 blocks mention by a tuple of the store each,
+// the scans of graph_tuples in the check of a batch of 32 of those blocks answer at most 32 tuples,
+// none where the check takes the blocks' rows from the rows the batch carries, in the plan Postgres
+// builds for the statement's values and in its generic plan. A check that reads the issue's whole
+// tuple arm answers all 1,700.
 func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedBlockRefProbe(t, ctx, database.Pool)
 	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}
-	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement, "PROBE-1")
+	candidates, err := readReferencedByCandidates(ctx, database.Pool, candidatesStatement(), "PROBE-1", candidateReader(model.Actor{Kind: "user", ID: "alice"}, viewer))
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
@@ -100,7 +99,7 @@ func TestTheCheckReadsTheTuplesOfTheSourcesItNames(t *testing.T) {
 				scanned += node.Rows * node.Loops
 			}
 		}
-		if scanned == 0 || scanned > float64(len(keys)) {
+		if scanned > float64(len(keys)) {
 			t.Errorf("under %s the tuple arm's scan of graph_tuples answers %.0f tuples for a batch of %d sources; want at most one each:\n%s",
 				mode, scanned, len(keys), explaintest.Outline(t, plan))
 		}

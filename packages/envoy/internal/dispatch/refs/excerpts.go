@@ -245,21 +245,17 @@ func readStoredExcerpts(ctx context.Context, q store.Queryer, statement string, 
 }
 
 func storedExcerptsStatement() string {
-	return storedExcerptsSelect("", VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3"))
+	return storedExcerptsSelect(VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3"))
 }
 
 func pageStoredExcerptsStatement(viewer func() string) string {
-	return storedExcerptsSelect(`
-		left join document_blocks excerpt_block on excerpt_block.artifact_id = a.id and excerpt_block.block_id = r.excerpt_block_id`,
-		`(coalesce(r.excerpt_block_id, '') = '' or case when excerpt_block.node_id is null
-			then `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
-			else `+documentBlockReadable("excerpt_block", "$3", viewer)+` end)`)
+	return storedExcerptsSelect(`(coalesce(r.excerpt_block_id, '') = '' or ` + writtenBlockReadable("a.id", "r.excerpt_block_id", "$3", viewer) + `)`)
 }
 
-func storedExcerptsSelect(join, block string) string {
+func storedExcerptsSelect(block string) string {
 	return `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid` + join + `
+		join artifacts a on a.id = r.from_id::uuid
 		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.from_id = any($4)
 		  and r.excerpt_text is not null and r.excerpt_version is not null
@@ -285,11 +281,10 @@ func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.
 
 // SetPageMentionExcerpts is SetDocumentMentionExcerpts for edges of a page of listing's list
 // (ReferencedByRows): each document's mention takes the excerpt stored on it only where who and
-// the reader (listing.Viewer) may read the block the excerpt was cut from, read as the document's
-// own document_blocks row of that block id holds it - that row's own reservation and the
-// document's rule (documentBlockReadable) - never by the address its node id spells, which moves
-// keep and other documents reuse. A block no row of the document holds now is tested as the whole
-// read tests it, by the address the document's ref_key gives it.
+// the reader (listing.Viewer) may read the block the excerpt was cut from (writtenBlockReadable):
+// the document's own document_blocks row of that block id - that row's own reservation and the
+// document's rule - never by the address its node id spells, which moves keep and other documents
+// reuse, and a block no row of the document holds now by the document's rule alone.
 func SetPageMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, listing ReferencedByQuery, edges []Edge) error {
 	documents := mentioningDocuments(edges)
 	if len(documents) == 0 {
@@ -636,4 +631,22 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 		return nil, 0, err
 	}
 	return documents, owed, nil
+}
+
+func heldByAReadableBlock(alias, seen string, reader func() string) string {
+	onTarget := func(table string) string {
+		return table + `.to_kind = ` + alias + `.to_kind and ` + table + `.to_id = ` + alias + `.to_id`
+	}
+	readableHolder := `exists (select 1 from block_refs readable_holder where ` + onTarget("readable_holder") +
+		` and readable_holder.artifact_id::text = ` + alias + `.from_id and ` +
+		writtenBlockReadable("readable_holder.artifact_id", "readable_holder.block_id", seen, reader) + `)`
+	shownByItsExcerpt := `exists (select 1 from refs excerpt_ref where excerpt_ref.from_kind = 'artifact'
+		and excerpt_ref.from_id = ` + alias + `.from_id and ` + onTarget("excerpt_ref") + ` and case
+		when excerpt_ref.excerpt_block_id is null then false
+		when exists (select 1 from block_refs excerpt_holder where excerpt_holder.artifact_id = excerpt_ref.from_id::uuid
+			and excerpt_holder.block_id = excerpt_ref.excerpt_block_id and ` + onTarget("excerpt_holder") + `) then false
+		when not ` + writtenBlockReadable("excerpt_ref.from_id::uuid", "excerpt_ref.excerpt_block_id", seen, reader) + ` then false
+		else not ` + readableHolder + ` end)`
+	holds := blockHolds(alias, "artifact", "block_refs", "artifact_id")
+	return mentionHeld(alias, `(`+holds+` and not `+shownByItsExcerpt+`)`)
 }

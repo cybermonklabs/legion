@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,7 +29,7 @@ type referencedByFixture struct {
 	privateDocument, privateReply   string
 	reservedDocument, movedDocument string
 	everyReadersPerson              string
-	reserved                        referencedByWithheld
+	items                           []referencedByItem
 	reservedRows                    []referencedByReply
 	replies                         []referencedByReply
 }
@@ -104,6 +104,8 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		values ('artifact', $1, 'issue', 'ACME-1', 'mentions', $2, 'b1', 'Its own note[^2] cites dispatch://ACME-1.', 1)`, mentioning, seed.at(50))
 
 	fixture := referencedByFixture{database: database, issue: "ACME-1"}
+	fixture.items = append(fixture.items, referencedByItem{name: "the comment " + reserved + " reserved for alice", hidden: reservedForAlice,
+		removal: referencedByHiddenPost(ItemComment, reserved)})
 	seed.reservedForAlice(&fixture)
 	if private {
 		createPrivateReferenceProject(t, seed.tx, "PRIV")
@@ -134,19 +136,33 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		for at, row := range fixture.privateRows[2:] {
 			seed.mention(row.nodeKind, row.nodeID, "ACME-1", seed.at(171+at))
 		}
+		privateAsk, privateMessage := seed.ask("PRIV-2", seed.at(177)), seed.message("PRIV-2", seed.at(178))
 		fixture.privateRows = append(fixture.privateRows,
-			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemAsk, seed.ask("PRIV-2", seed.at(177)), "b1", 0, "ACME-1", seed.at(177))},
-			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemMessage, seed.message("PRIV-2", seed.at(178)), "b1", 0, "ACME-1", seed.at(178))})
+			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemAsk, privateAsk, "b1", 0, "ACME-1", seed.at(177))},
+			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemMessage, privateMessage, "b1", 0, "ACME-1", seed.at(178))})
+		private := referencedByItem{name: "the project PRIV", hidden: readsPRIVNot, names: []string{fixture.privateDocument}}
+		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, privateComment)...)
+		private.removal = append(private.removal, referencedByHiddenPost(ItemAsk, fixture.privateRows[3].nodeID)...)
+		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, fixture.privateRows[4].nodeID)...)
+		private.removal = append(private.removal, referencedByHiddenPost(ItemMessage, fixture.privateRows[5].nodeID)...)
+		private.removal = append(private.removal, referencedByHiddenPost(ItemAsk, privateAsk)...)
+		private.removal = append(private.removal, referencedByHiddenPost(ItemMessage, privateMessage)...)
+		private.removal = append(private.removal, referencedByHiddenDocumentLinks("", nil, fixture.privateDocument).removal...)
+		private.removal = append(private.removal,
+			referencedByRemoval{`delete from refs where from_kind = 'component' and from_id = 'PRIV/core'`, nil},
+			referencedByRemoval{`delete from components where project_key = 'PRIV' and id = 'core'`, nil})
 		for at, kind := range []string{graphstore.KindLens, graphstore.KindConstraint, graphstore.KindRisk} {
 			id := "88888888-8888-4888-8888-88888888888" + strconv.Itoa(at+1)
 			seed.storeNode(kind, id, "PRIV", seed.at(179+at))
 			seed.storeTuple(kind, id, graphstore.TuplePartOf, "issue", "ACME-1", seed.at(179+at))
 			fixture.privateRows = append(fixture.privateRows, referencedByArmRow{graphstore.TuplePartOf, kind, id})
+			private.removal = append(private.removal, referencedByHiddenNode("", nil, kind, id).removal...)
 		}
 		privateFinding := graphstore.FindingID("88888888-8888-4888-8888-888888888881", "f1")
 		seed.storeNode(StoredKindOf(graphstore.KindLensBlock), privateFinding, "PRIV", seed.at(184))
 		seed.storeTuple(StoredKindOf(graphstore.KindLensBlock), privateFinding, graphstore.TuplePartOf, "issue", "ACME-1", seed.at(184))
 		fixture.privateRows = append(fixture.privateRows, referencedByArmRow{graphstore.TuplePartOf, graphstore.KindLensBlock, privateFinding})
+		private.removal = append(private.removal, referencedByHiddenNode("", nil, StoredKindOf(graphstore.KindLensBlock), privateFinding).removal...)
 		const conversation = "session-of-alice"
 		execFixture(t, seed.tx, "place "+conversation+" in PRIV", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, conversation)
 		execFixture(t, seed.tx, "tie "+conversation+" to alice", `insert into session_owners (session_id, login) values ($1, 'alice')`, conversation)
@@ -158,6 +174,8 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		fixture.privateRows = append(fixture.privateRows,
 			referencedByArmRow{"mentions", BlockNodeKind, seed.blockNode(file, "b1")},
 			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemComment, fileComment, "b1", 0, "ACME-1", seed.at(183))})
+		private.removal = append(private.removal, referencedByHiddenPost(ItemComment, fileComment)...)
+		private.removal = append(private.removal, referencedByHiddenDocument("", nil, file, seed.written[file]...).removal...)
 		const privateRole, privateSession = "legion-priv-planner", "session-of-priv"
 		execFixture(t, seed.tx, "place "+privateSession+" in PRIV", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, privateSession)
 		for at, source := range []struct{ kind, id string }{
@@ -169,6 +187,7 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 			seed.storeNode(source.kind, source.id, "", seed.at(185+at))
 			seed.mention(source.kind, source.id, "ACME-1", seed.at(185+at))
 			fixture.privateRows = append(fixture.privateRows, referencedByArmRow{"mentions", source.kind, source.id})
+			private.removal = append(private.removal, referencedByHiddenNode("", nil, source.kind, source.id).removal...)
 		}
 		fixture.everyReadersPerson = "erin@example.com"
 		seed.storeNode(graphstore.KindPerson, fixture.everyReadersPerson, "", seed.at(189))
@@ -176,10 +195,15 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		blockDocument, _ := seed.documentIn("PRIV", "", "secret-blocks-md", seed.at(190))
 		seed.indexedBlockLinks(blockDocument, 1, seed.at(190), "The private document cites dispatch://ACME-1.\n")
 		fixture.privateRows = append(fixture.privateRows, referencedByArmRow{"mentions", BlockNodeKind, seed.blockNode(blockDocument, "b1")})
+		private.removal = append(private.removal, referencedByHiddenDocument("", nil, blockDocument, seed.written[blockDocument]...).removal...)
 		seed.issue("PRIV-3", nil, seed.at(2))
 		execFixture(t, seed.tx, "block ACME-1 from PRIV-3", `insert into issue_links (issue_key, kind, target_key, created_at) values ('PRIV-3', 'blocked_by', 'ACME-1', $1)`, seed.at(5))
 		fixture.privateEnd = referencedByArmRow{"blocked_by", "issue", "PRIV-3"}
 		fixture.privateRows = append(fixture.privateRows, fixture.privateEnd)
+		private.removal = append(private.removal,
+			referencedByRemoval{`delete from issue_links where issue_key in ('PRIV-1', 'PRIV-3')`, nil},
+			referencedByRemoval{`delete from issues where key in ('PRIV-1', 'PRIV-3')`, nil})
+		fixture.items = append(fixture.items, private)
 	}
 
 	var footnoted int
@@ -310,7 +334,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 			t.Fatalf("nodeRegistry resolves %q and referencedByMissingSource names no source of it: name one that names no node", kind)
 		}
 		seed.mention(kind, id, "ACME-1", next())
-		dropped = append(dropped, inEdgeKey{"mentions", kind, id})
+		dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: kind, fromID: id})
 	}
 
 	for _, person := range []struct{ id, state string }{{"carol", graphstore.StateLive}, {"dave", graphstore.StateGone}} {
@@ -320,7 +344,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 			graphstore.KindPerson, person.id, graphstore.VisibilityProject, person.state, seed.at(2))
 		seed.mention(graphstore.KindPerson, person.id, "ACME-1", next())
 	}
-	dropped = append(dropped, inEdgeKey{"mentions", graphstore.KindPerson, "dave"})
+	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: graphstore.KindPerson, fromID: "dave"})
 
 	items := map[ItemKind]func(issue string, at time.Time) string{
 		ItemAsk:     seed.ask,
@@ -333,7 +357,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 		removed := seed.itemBlock(kind, item, "b2", nil, seed.at(3))
 		seed.mention(kind.BlockKind(), current, "ACME-1", next())
 		seed.mention(kind.BlockKind(), removed, "ACME-1", next())
-		dropped = append(dropped, inEdgeKey{"mentions", kind.BlockKind(), removed})
+		dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: kind.BlockKind(), fromID: removed})
 	}
 
 	direct := scanFixture(t, seed.tx, "send a direct message", `
@@ -341,7 +365,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:s1', $1) returning id::text`, seed.at(4))
 	directBlock := seed.itemBlock(ItemMessage, direct, "b1", new(0), seed.at(4))
 	seed.mention(ItemMessage.BlockKind(), directBlock, "ACME-1", next())
-	dropped = append(dropped, inEdgeKey{"mentions", ItemMessage.BlockKind(), directBlock})
+	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: ItemMessage.BlockKind(), fromID: directBlock})
 
 	gone := seed.comment("ACME-2", nil, seed.at(5))
 	goneAt := next()
@@ -368,7 +392,7 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	execFixture(t, seed.tx, "delete the document", `
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, $2, '{"kind":"user","id":"alice"}')`, deleted, seed.at(8))
 	seed.mention(BlockNodeKind, deletedRefKey+"#b1", "ACME-1", next())
-	dropped = append(dropped, inEdgeKey{"mentions", BlockNodeKind, deletedRefKey + "#b1"})
+	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: BlockNodeKind, fromID: deletedRefKey + "#b1"})
 
 	ownComment := seed.comment("ACME-1", nil, seed.at(9))
 	seed.mention("comment", ownComment, "ACME-1", next())
@@ -405,9 +429,10 @@ func createPrivateReferenceProject(t *testing.T, tx pgx.Tx, key string) {
 }
 
 type referencedBySeed struct {
-	t   *testing.T
-	ctx context.Context
-	tx  pgx.Tx
+	t       *testing.T
+	ctx     context.Context
+	tx      pgx.Tx
+	written map[string][]referencedByTuples
 }
 
 func beginReferencedBySeed(t *testing.T, database *store.Store) *referencedBySeed {
@@ -418,7 +443,7 @@ func beginReferencedBySeed(t *testing.T, database *store.Store) *referencedBySee
 		t.Fatalf("begin the seed: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(ctx) })
-	return &referencedBySeed{t: t, ctx: ctx, tx: tx}
+	return &referencedBySeed{t: t, ctx: ctx, tx: tx, written: map[string][]referencedByTuples{}}
 }
 
 func (s *referencedBySeed) at(minute int) time.Time {
@@ -457,8 +482,40 @@ func (s *referencedBySeed) documentIn(project, issue, slug string, at time.Time)
 	return id, refKey
 }
 
+func (s *referencedBySeed) documentWithID(id, issue, slug string, at time.Time) string {
+	s.t.Helper()
+	execFixture(s.t, s.tx, "create document "+slug+" as "+id, `
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ($1::uuid, $2, 'ACME', $3, $3, 'doc', '{"kind":"user","id":"alice"}', $4)`, id, issue, slug, at)
+	return id
+}
+
 func (s *referencedBySeed) indexedBlockLinks(document string, version int, at time.Time, paragraphs ...string) {
 	s.t.Helper()
+	s.indexBlockLinks(document, version, at, nil, paragraphs)
+}
+
+func (s *referencedBySeed) causedBlockLinks(document string, version int, at time.Time, paragraphs ...string) {
+	s.t.Helper()
+	issue := scanFixture(s.t, s.tx, "read the issue of "+document, `select issue_key from artifacts where id = $1::uuid`, document)
+	written := model.Event{IssueKey: &issue, Type: "artifact.version", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"artifact_id": document, "version": map[string]any{"number": version}}}
+	if version == 1 {
+		written.Type, written.Payload = "artifact.created", map[string]any{"artifact": map[string]any{"id": document}}
+	}
+	s.indexBlockLinks(document, version, at, &written, paragraphs)
+}
+
+func (s *referencedBySeed) issueCreatedBlockLinks(document string, at time.Time, paragraphs ...string) {
+	s.t.Helper()
+	issue := scanFixture(s.t, s.tx, "read the issue of "+document, `select issue_key from artifacts where id = $1::uuid`, document)
+	s.indexBlockLinks(document, 1, at, &model.Event{IssueKey: &issue, Type: "issue.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"key": issue}}, paragraphs)
+}
+
+func (s *referencedBySeed) indexBlockLinks(document string, version int, at time.Time, written *model.Event, paragraphs []string) {
+	s.t.Helper()
+	after := s.lastTupleSeq()
 	markdown := strings.Join(paragraphs, "\n")
 	var blocks []model.ArtifactBlock
 	from := 0
@@ -471,9 +528,39 @@ func (s *referencedBySeed) indexedBlockLinks(document string, version int, at ti
 	if err != nil || !won {
 		s.t.Fatalf("index version %d of %s (won %v): %v", version, document, won, err)
 	}
-	if err := graphstore.Caused(s.ctx, s.tx, write, graphstore.NoEvent); err != nil {
+	event := graphstore.NoEvent
+	if written != nil {
+		if err := store.RunWrite(s.ctx, s.tx, func(b *store.WriteBatch) error {
+			if err := events.NewBroker().QueueAppend(b, *written, func(model.Event) {}); err != nil {
+				return err
+			}
+			QueueStamp(b, "artifact", document)
+			return nil
+		}); err != nil {
+			s.t.Fatalf("append the event of version %d of %s: %v", version, document, err)
+		}
+		event = graphstore.LatestEvent
+	}
+	if err := graphstore.Caused(s.ctx, s.tx, write, event); err != nil {
 		s.t.Fatalf("append what version %d of %s stated: %v", version, document, err)
 	}
+	s.written[document] = append(s.written[document], referencedByTuples{after: after, through: s.lastTupleSeq()})
+}
+
+func (s *referencedBySeed) lastTupleSeq() int64 {
+	s.t.Helper()
+	var seq int64
+	if err := s.tx.QueryRow(s.ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&seq); err != nil {
+		s.t.Fatalf("read the last tuple's seq: %v", err)
+	}
+	return seq
+}
+
+func (s *referencedBySeed) indexedDocument(issue, slug string, at time.Time, paragraphs ...string) (string, string) {
+	s.t.Helper()
+	id, refKey := s.document(issue, slug, at)
+	s.indexedBlockLinks(id, 1, at, paragraphs...)
+	return id, refKey
 }
 
 func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issue string, at time.Time) {
@@ -487,24 +574,123 @@ func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issu
 		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, refKey+"#"+blockID, issue, at)
 }
 
-func (s *referencedBySeed) blockRow(document, blockID, node, excerpt string, at time.Time) {
-	s.t.Helper()
-	execFixture(s.t, s.tx, "index block "+blockID+" of "+document+" as "+node, `
-		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, created_at)
-		values ($1::uuid, $2, $3, 'paragraph', 'sha', $4, 1, $5, $5)`, document, blockID, node, excerpt, at)
-}
-
-func (s *referencedBySeed) blockLink(document, blockID, fromNode, issue string, at time.Time) {
-	s.t.Helper()
-	execFixture(s.t, s.tx, "cite "+issue+" from block "+blockID+" of "+document+" as "+fromNode, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, created_at)
-		values ($1::uuid, $2, $3, 'issue', $4, 'mentions', 1, $5)`, document, blockID, fromNode, issue, at)
-}
-
 func (s *referencedBySeed) moveDocument(document, issue string) string {
 	s.t.Helper()
 	return scanFixture(s.t, s.tx, "move "+document+" to "+issue, `
 		update artifacts set issue_key = $2 where id = $1::uuid returning ref_key`, document, issue)
+}
+
+func (s *referencedBySeed) reserveDocument(document string) referencedByItem {
+	s.t.Helper()
+	refKey := scanFixture(s.t, s.tx, "read the ref_key of "+document, `select ref_key from artifacts where id = $1::uuid`, document)
+	reserveForAuthor(s.t, s.tx, graphstore.KindArtifact, refKey)
+	return referencedByHiddenDocument("the document "+refKey+" reserved for alice", reservedForAlice, document, s.written[document]...)
+}
+
+func (s *referencedBySeed) reserveBlock(document, blockID string) referencedByItem {
+	s.t.Helper()
+	address := scanFixture(s.t, s.tx, "read the address of block "+blockID+" of "+document, `
+		select coalesce(node_address, node_id) from document_blocks where artifact_id = $1::uuid and block_id = $2`, document, blockID)
+	reserveForAuthor(s.t, s.tx, BlockNodeKind, address)
+	execFixture(s.t, s.tx, "make alice the author of "+address, `
+		update graph_nodes set made_by = '{"kind":"user","id":"alice"}' where kind = 'block' and id = $1`, address)
+	return referencedByHiddenBlock("the block "+address+" reserved for alice", reservedForAlice, document, blockID, s.written[document]...)
+}
+
+type referencedByItem struct {
+	name    string
+	hidden  func(reader referencedByReader) bool
+	removal []referencedByRemoval
+	names   []string
+}
+
+type referencedByRemoval struct {
+	sql  string
+	args []any
+}
+
+type referencedByTuples struct{ after, through int64 }
+
+func reservedForAlice(reader referencedByReader) bool { return reader.who != privateAuthor }
+
+func referencedByHiddenDocument(name string, hidden func(referencedByReader) bool, document string, written ...referencedByTuples) referencedByItem {
+	item := referencedByItem{name: name, hidden: hidden}
+	for _, tuples := range written {
+		item.removal = append(item.removal, referencedByWrittenTuples(tuples))
+	}
+	item.removal = append(item.removal,
+		referencedByRemoval{`delete from refs where from_kind = 'artifact' and from_id = $1`, []any{document}},
+		referencedByRemoval{`delete from graph_nodes where kind = 'artifact' and id = (select ref_key from artifacts where id = $1::uuid)`, []any{document}},
+		referencedByRemoval{`delete from artifact_versions where artifact_id = $1::uuid`, []any{document}},
+		referencedByRemoval{`delete from artifacts where id = $1::uuid`, []any{document}},
+	)
+	return item
+}
+
+func referencedByHiddenDocumentLinks(name string, hidden func(referencedByReader) bool, document string, written ...referencedByTuples) referencedByItem {
+	item := referencedByItem{name: name, hidden: hidden}
+	for _, tuples := range written {
+		item.removal = append(item.removal, referencedByWrittenTuples(tuples))
+	}
+	item.removal = append(item.removal,
+		referencedByRemoval{`delete from refs where from_kind = 'artifact' and from_id = $1`, []any{document}},
+		referencedByRemoval{`delete from block_refs where artifact_id = $1::uuid`, []any{document}},
+	)
+	return item
+}
+
+func referencedByWrittenTuples(tuples referencedByTuples) referencedByRemoval {
+	return referencedByRemoval{`
+		delete from graph_tuples t where t.seq > $1 and t.seq <= $2 and ` + referencedByAttributed("t"), []any{tuples.after, tuples.through}}
+}
+
+func referencedByAttributed(tuple string) string {
+	return `(` + tuple + `.from_kind <> 'block' or ` + tuple + `.source_event <> 0 or ` + tuple + `.asserted and exists (select 1 from block_refs writer
+		where writer.node_kind = 'block' and writer.node_address = ` + tuple + `.from_id and writer.kind = ` + tuple + `.kind
+			and writer.to_kind = ` + tuple + `.to_kind and writer.to_id = ` + tuple + `.to_id and writer.created_at = ` + tuple + `.at))`
+}
+
+func referencedByHiddenBlock(name string, hidden func(referencedByReader) bool, document, blockID string, written ...referencedByTuples) referencedByItem {
+	item := referencedByItem{name: name, hidden: hidden}
+	for _, tuples := range written {
+		item.removal = append(item.removal, referencedByRemoval{`
+			delete from graph_tuples t using document_blocks d
+			where d.artifact_id = $1::uuid and d.block_id = $2 and t.from_kind = 'block' and t.from_id = coalesce(d.node_address, d.node_id)
+			  and t.seq > $3 and t.seq <= $4 and ` + referencedByAttributed("t"), []any{document, blockID, tuples.after, tuples.through}})
+	}
+	item.removal = append(item.removal,
+		referencedByRemoval{`
+			update graph_nodes n set visibility = 'project' from document_blocks d
+			where d.artifact_id = $1::uuid and d.block_id = $2 and n.kind = 'block' and n.id = coalesce(d.node_address, d.node_id)`, []any{document, blockID}},
+		referencedByRemoval{`
+			update refs set excerpt_block_id = null, excerpt_text = null, excerpt_version = null
+			where from_kind = 'artifact' and from_id = $1 and excerpt_block_id = $2`, []any{document, blockID}},
+		referencedByRemoval{`delete from block_refs where artifact_id = $1::uuid and block_id = $2`, []any{document, blockID}},
+		referencedByRemoval{`delete from document_blocks where artifact_id = $1::uuid and block_id = $2`, []any{document, blockID}},
+	)
+	return item
+}
+
+func referencedByHiddenNode(name string, hidden func(referencedByReader) bool, kind, id string) referencedByItem {
+	return referencedByItem{name: name, hidden: hidden, removal: []referencedByRemoval{
+		{`delete from refs where from_kind = $1 and from_id = $2`, []any{kind, id}},
+		{`delete from graph_tuples where from_kind = $1 and from_id = $2`, []any{kind, id}},
+		{`delete from graph_nodes where kind = $1 and id = $2`, []any{kind, id}},
+	}}
+}
+
+func referencedByHiddenItemLinks(kind ItemKind, item string) []referencedByRemoval {
+	tables, _ := kind.tables()
+	return []referencedByRemoval{{`delete from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid`, []any{item}}}
+}
+
+func referencedByHiddenPost(kind ItemKind, item string) []referencedByRemoval {
+	tables, _ := kind.tables()
+	return append(referencedByHiddenItemLinks(kind, item),
+		referencedByRemoval{`delete from ` + tables.blocks + ` where ` + tables.item + ` = $1::uuid`, []any{item}},
+		referencedByRemoval{`delete from refs where from_kind = $1 and from_id = $2`, []any{string(kind), item}},
+		referencedByRemoval{`delete from graph_nodes where kind = $1 and id = $2`, []any{string(kind), item}},
+		referencedByRemoval{`delete from ` + tables.items + ` where id = $1::uuid`, []any{item}})
 }
 
 func (s *referencedBySeed) mention(fromKind, fromID, issue string, at time.Time) {
@@ -749,14 +935,30 @@ func (s *referencedBySeed) reservedForAlice(fixture *referencedByFixture) {
 		s.mention(reply.kind, reply.id, "ACME-1", s.at(134+at))
 	}
 	fixture.reservedDocument, fixture.movedDocument, fixture.replies = document, moving, replies
-	fixture.reserved = referencedByWithheld{
-		documents: []string{ArtifactRef(nil, "ACME", nil, "reserved-md", "doc", false)},
-		names: []string{head, ask, message, headBlock, askBlock, messageBlock, document, documentBlock, "ACME-6", session, "ACME/core", lens,
-			findingRow, reservedRisk, pinnedBlock},
-		excerpts: []string{moving},
-	}
-	for _, row := range fixture.reservedRows[1:] {
-		fixture.reserved.rows = append(fixture.reserved.rows, row.id)
+	documentItem := referencedByHiddenDocumentLinks("the document reserved-md reserved for alice", reservedForAlice, document, s.written[document]...)
+	documentItem.names = []string{document, documentBlock}
+	pinnedItem := referencedByHiddenDocument("the document pinned-md reserved for alice", reservedForAlice, pinned, s.written[pinned]...)
+	pinnedItem.names = []string{pinnedBlock}
+	lensItem := referencedByHiddenNode("the lens "+lens+" reserved for alice", reservedForAlice, graphstore.KindLens, lens)
+	lensItem.names = []string{lens}
+	fixture.items = append(fixture.items, documentItem, pinnedItem, lensItem,
+		referencedByHiddenBlock("the block "+publicBlock+" reserved for alice", reservedForAlice, public, "b1", s.written[public]...),
+		referencedByHiddenBlock("the block "+movingKey+"#b1 reserved for alice", reservedForAlice, moving, "b1"),
+		referencedByItem{name: "the comment " + head + " reserved for alice", hidden: reservedForAlice,
+			removal: referencedByHiddenItemLinks(ItemComment, head), names: []string{head, headBlock}},
+		referencedByItem{name: "the ask " + ask + " reserved for alice", hidden: reservedForAlice,
+			removal: referencedByHiddenItemLinks(ItemAsk, ask), names: []string{ask, askBlock}},
+		referencedByItem{name: "the message " + message + " reserved for alice", hidden: reservedForAlice,
+			removal: referencedByHiddenItemLinks(ItemMessage, message), names: []string{message, messageBlock}},
+		referencedByItem{name: "the issue ACME-6 reserved for alice", hidden: reservedForAlice, names: []string{"ACME-6"}},
+		referencedByItem{name: "the session " + session + " reserved for alice", hidden: reservedForAlice, names: []string{session}},
+		referencedByItem{name: "the component ACME/core reserved for alice", hidden: reservedForAlice, names: []string{"ACME/core"}},
+		referencedByHiddenNode("the page of the session reserved for alice", reservedForAlice, graphstore.KindPage, sessionPage),
+		referencedByHiddenNode("the page of the role reserved for alice", reservedForAlice, graphstore.KindPage, rolePage))
+	for _, row := range fixture.reservedRows[5:9] {
+		item := referencedByHiddenNode(row.what, reservedForAlice, StoredKindOf(row.kind), row.id)
+		item.names = []string{row.id}
+		fixture.items = append(fixture.items, item)
 	}
 }
 
@@ -774,21 +976,9 @@ func (s *referencedBySeed) anchoredComment(issue, document string, at time.Time)
 		returning id::text`, issue, document, at)
 }
 
-func (f referencedByFixture) withheld(who model.Actor, viewer model.Viewer) referencedByWithheld {
-	var withheld referencedByWithheld
-	if who != privateAuthor {
-		withheld.rows = append(withheld.rows, f.reserved.rows...)
-		withheld.documents = append(withheld.documents, f.reserved.documents...)
-		withheld.names = append(withheld.names, f.reserved.names...)
-		withheld.excerpts = append(withheld.excerpts, f.reserved.excerpts...)
-	}
-	if f.privateIssue != "" && !viewer.All && !slices.Contains(viewer.Sees, "PRIV") {
-		for _, row := range f.privateRows {
-			withheld.rows = append(withheld.rows, row.nodeID)
-		}
-		withheld.names = append(withheld.names, f.privateDocument)
-	}
-	return withheld
+func (f referencedByFixture) oracle(t *testing.T, reader referencedByReader, query ReferencedByQuery) referencedByList {
+	t.Helper()
+	return referencedByR3(t, f.database.Pool, reader, query, 0, f.items...).list
 }
 
 func writeFirstPageSeed(t *testing.T, pool *store.Pool) {

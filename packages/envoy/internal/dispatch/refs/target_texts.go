@@ -34,6 +34,44 @@ func FootnotedDocumentBlock(edge model.GraphEdge) (DocumentBlock, bool) {
 	return GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID)
 }
 
+const newestDocumentBlockText = `select t.text from document_block_texts t
+				where t.artifact_id = d.artifact_id and t.block_id = d.block_id
+				order by t.version desc limit 1`
+
+// DocumentBlockTexts is the whole text each of blocks holds now, read by the block's own document
+// and block id, never by the address its node id spells, which moves keep and other documents
+// reuse. A block no document holds now, or whose text no version recorded, is absent.
+func DocumentBlockTexts(ctx context.Context, q store.Queryer, blocks []DocumentBlock) (map[DocumentBlock]string, error) {
+	texts := make(map[DocumentBlock]string, len(blocks))
+	if len(blocks) == 0 {
+		return texts, nil
+	}
+	artifacts, ids := make([]string, len(blocks)), make([]string, len(blocks))
+	for index, block := range blocks {
+		artifacts[index], ids[index] = block.ArtifactID, block.BlockID
+	}
+	rows, err := q.Query(ctx, `
+		select d.artifact_id::text, d.block_id, held.text
+		from unnest($1::uuid[], $2::text[]) as named (artifact_id, block_id)
+		join document_blocks d on d.artifact_id = named.artifact_id and d.block_id = named.block_id
+		join lateral (
+			`+newestDocumentBlockText+`
+		) held on true
+		where held.text is not null`, artifacts, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the texts of document blocks by their documents: %w", err)
+	}
+	var block DocumentBlock
+	var text string
+	if _, err := pgx.ForEachRow(rows, []any{&block.ArtifactID, &block.BlockID, &text}, func() error {
+		texts[block] = text
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the texts of document blocks by their documents: %w", err)
+	}
+	return texts, nil
+}
+
 func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets []Target) (map[Target]string, map[Target]DocumentBlock, error) {
 	ids := map[string][]string{}
 	for _, target := range targets {
@@ -46,9 +84,7 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 			select d.node_id, d.artifact_id::text, d.block_id, held.text
 			from document_blocks d
 			join lateral (
-				select t.text from document_block_texts t
-				where t.artifact_id = d.artifact_id and t.block_id = d.block_id
-				order by t.version desc limit 1
+				`+newestDocumentBlockText+`
 			) held on true
 			where d.node_id = any($1) and held.text is not null`, nodes)
 		if err != nil {
