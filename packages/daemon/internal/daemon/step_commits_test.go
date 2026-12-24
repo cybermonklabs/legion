@@ -13,12 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// commitsPut is one write of a step record's commits route as Dispatch received it: the record's
-// write, out of which the client sends the run's identity, and the commits.
 type commitsPut struct {
 	Issue   string
 	ID      string
@@ -26,10 +25,6 @@ type commitsPut struct {
 	Commits dispatch.StepCommits
 }
 
-// commitsDispatch is Dispatch as the record lane meets it (stepRecordDispatch) with the record's
-// commits route beside its step, rating and experiment routes: it keeps each write of the commits
-// route, and the order the four routes were written in. refuse is what the commits route answers;
-// nil is the commits Dispatch stored.
 type commitsDispatch struct {
 	*stepRecordDispatch
 	refuse  error
@@ -73,8 +68,6 @@ func (d *commitsDispatch) written() ([]string, []commitsPut) {
 	return slices.Clone(d.routes), slices.Clone(d.commits)
 }
 
-// newCommitsRig is the step record rig with rec queued and Dispatch's commits route beside its
-// other routes, answering refuse to every write of the commits.
 func newCommitsRig(t *testing.T, rec record.StepRecord, refuse error) (*stepRecordRig, *commitsDispatch) {
 	t.Helper()
 	rig := newStepRecordRigOf(t, rec, nil)
@@ -83,22 +76,11 @@ func newCommitsRig(t *testing.T, rec record.StepRecord, refuse error) (*stepReco
 	return rig, client
 }
 
-// inAnExperiment is rec as the record of an issue a draw put in an experiment: it names the
-// experiment and the variant, which go to Dispatch on the record's experiment route.
 func inAnExperiment(rec record.StepRecord) record.StepRecord {
 	rec.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	return rec
 }
 
-// A step record's commits go to Dispatch on the record's commits route, after the record's own
-// write and before the experiment and the variant: a record naming either is written on the step
-// route, then on the commits route, with the record's identity and its value of each, then, where
-// it names its experiment, on the experiment route, and a record naming none is written on the
-// step route alone. Every field of the record that is no field of the step write, its id and the
-// two embedded values each route of its own carries aside (PlanRating, StepExperiment), is a field
-// of the commits write under the same name, so a commit added to the record and left out of the
-// commits write fails here. Its red is the commits write taken out of the run (outbox.run): the
-// routes written are then the step route alone.
 func TestARecordWithCommitsWritesThemAfterTheRecord(t *testing.T) {
 	t.Parallel()
 	recordType := reflect.TypeFor[record.StepRecord]()
@@ -180,13 +162,6 @@ func TestARecordWithCommitsWritesThemAfterTheRecord(t *testing.T) {
 	})
 }
 
-// A Dispatch older than the commits route takes the record's own write and answers the commits
-// write with its router's 404 NOT_FOUND "no route for …". The row waits rather than fails or
-// drops: each run sends the record again, which changes nothing Dispatch holds, and then the
-// commits, and keeps the row, logged as a wait and never as an error or a drop. Once Dispatch
-// serves the route, the next run writes the commits and ends the row. The stand-in answers as the
-// router does, through the daemon's real HTTP client, so the client's reading of that body is what
-// decides, and the body the route takes is read as Dispatch reads it.
 func TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 	t.Parallel()
 	rig := newStepRecordRig(t, nil)
@@ -223,7 +198,7 @@ func TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	rig.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil))
+	rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
 
 	const tries = 3
 	for try := 1; try <= tries; try++ {
@@ -266,17 +241,6 @@ func TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 	rig.waitedNeverFailed(stepRefusedLine, []string{"INFO", "DEBUG", "DEBUG"})
 }
 
-// Dispatch refuses a record's commits for good where its commits route answers every attempt the
-// same way (recordRefused): a commit that is not 40 lowercase hexadecimal digits (400 STEP_INPUT),
-// or a writer the route refuses (403 STEP_WRITER). Dispatch holds the record by then, so the
-// refusal costs it neither its experiment nor its variant: the run sends the pair after the
-// refusal, the row ends, and the one warning logged is the commits' own (stepCommitsDroppedLine),
-// naming the record and Dispatch's refusal, never the line of a record Dispatch does not hold
-// (stepRefusedLine), and no attempt is logged as failed. Its red is the refusal returned at once,
-// as any other failure of the commits is: the pair is then never sent, and the row ends on the
-// record's line. The controls: a commits write that fails in a way a retry may repair (503) keeps
-// the row, with the pair still to send at its next run; and a record Dispatch refuses its own
-// write of ends on the record's line, with neither its commits nor its pair sent.
 func TestACommitsRefusalForGoodStillSendsTheVariant(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []*dispatch.Error{

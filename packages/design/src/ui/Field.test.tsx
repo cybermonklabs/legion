@@ -1,0 +1,57 @@
+import { expect, test } from "bun:test";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { createRef } from "react";
+import { Field, Input, Textarea } from "./Field";
+
+test("a field's label names its input, and its description and error describe it", () => {
+  render(
+    <Field description="Three to six letters" error="A key is capital letters" label="Key">
+      <Input defaultValue="infra" />
+    </Field>
+  );
+  const input = screen.getByRole("textbox", { name: "Key" });
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  const described = (input.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .map((id) => document.getElementById(id)?.textContent);
+  expect(described).toEqual(["Three to six letters", "A key is capital letters"]);
+});
+
+test("a field with no error is valid and has no description", () => {
+  render(
+    <Field label="Title">
+      <Input />
+    </Field>
+  );
+  const input = screen.getByRole("textbox", { name: "Title" });
+  expect(input.hasAttribute("aria-invalid")).toBe(false);
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+});
+
+test("a textarea takes its field's name and three lines", () => {
+  render(
+    <Field label="Summary">
+      <Textarea />
+    </Field>
+  );
+  expect(screen.getByRole("textbox", { name: "Summary" }).getAttribute("rows")).toBe("3");
+});
+
+test("a press on the input's frame puts the focus in the input, and the caller's ref reaches it", () => {
+  const ref = createRef<HTMLInputElement>();
+  render(
+    <Field label="Title">
+      <Input ref={ref} />
+    </Field>
+  );
+  const input = screen.getByRole("textbox", { name: "Title" });
+  expect(ref.current).toBe(input as HTMLInputElement);
+  const frame = input.parentElement;
+  if (frame === null) throw new Error("the input has no frame");
+  fireEvent.mouseDown(frame);
+  expect(document.activeElement).toBe(input);
+});
+
+test("an input outside a field is refused", () => {
+  expect(() => render(<Input />)).toThrow("an Input or Textarea is drawn inside a Field");
+});
