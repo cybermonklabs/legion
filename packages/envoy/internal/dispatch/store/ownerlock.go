@@ -115,6 +115,11 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 }
 
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
+	defer func() {
+		if ZZOwnerLocked != nil {
+			ZZOwnerLocked(owners)
+		}
+	}()
 	keys := lockKeys(owners)
 	if level.skips {
 		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
