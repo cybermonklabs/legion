@@ -23,15 +23,16 @@ const (
 	idleMemory = 64 << 20
 	// turnFixed and turnPerToken are what one running turn may add to a driver's resident memory at
 	// its peak, for a window of a given size in estimated tokens, from the largest of five repeats
-	// in A40's worker run at bd511af501a9 (default collection). Split driver at 200,000 tokens:
-	// 378.57 MiB resident with 32 turns, 695.29 with 64 and 994.81 with 112, so 9.87 MiB a turn
-	// beside idleMemory covers each. One process with 112 turns: 477.41, 706.80 and 946.38 MiB at
-	// 30,000, 100,000 and 200,000 tokens, at most 30.7 bytes more a turn for each token.
-	turnFixed    = 4_150_000
-	turnPerToken = 31
+	// in A40's worker run at 6723e061e764 (split driver, default collection), with 5% added. At
+	// 200,000 tokens: 340.02 MiB resident with 32 turns, 602.17 with 64 and 882.55 with 112, at most
+	// 8.63 MiB a turn beside idleMemory; 9.06 MiB with the margin, so 49 such turns fit 512 MiB.
+	// With 112 turns: 421.62, 613.98 and 882.55 MiB at 30,000, 100,000 and 200,000 tokens, 26 bytes
+	// more a turn for each token, 28 with the margin.
+	turnFixed    = 3_900_000
+	turnPerToken = 28
 	// heldByteMemory is what one running turn may add for each byte its window holds as the log
-	// encodes it: turnPerToken over the four bytes a token is estimated at, rounded up.
-	heldByteMemory = 8
+	// encodes it: turnPerToken over the four bytes a token is estimated at.
+	heldByteMemory = 7
 	// unknownWindow is the window reserved for a model whose catalog entry gives none.
 	unknownWindow = 200_000
 )
