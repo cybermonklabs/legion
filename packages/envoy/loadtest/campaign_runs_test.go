@@ -240,6 +240,15 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 				t.Errorf("%s's %s run takes %s %q, want %q", j.Shape, j.Kind, flag, got, want)
 			}
 		}
+		// A window of the whole hour starts at its first minute, whichever minute is the busiest.
+		if kept := filepath.Join(tc.state, "inputs", testScheduleName); argAfter(args, "--schedule") != kept || argAfter(args, "--schedule-start-minute") != "0" {
+			t.Errorf("%s's %s run takes --schedule %q from minute %q, want the kept %s from minute 0", j.Shape, j.Kind, argAfter(args, "--schedule"),
+				argAfter(args, "--schedule-start-minute"), kept)
+		}
+		if shape, _ := (&campaign{table: tc.table()}).shapeOf(j.Shape); (argAfter(args, "--neighbour-start-minute") == "0") != (shape.Case == shapeShared) {
+			t.Errorf("%s's %s run, of the %s case, takes --neighbour-start-minute %q, want 0 on a shared run alone", j.Shape, j.Kind, shape.Case,
+				argAfter(args, "--neighbour-start-minute"))
+		}
 		if !slices.Contains(args, "--warmup") || (j.Kind == shapeKindFirst && (!slices.Contains(args, "--prewarm-at") || !slices.Contains(args, "--headroom-duration"))) {
 			t.Errorf("%s's %s run takes no --warmup, or as a first run no --prewarm-at or --headroom-duration: %v", j.Shape, j.Kind, args)
 		}
@@ -393,6 +402,24 @@ func TestCampaignRunsTheFirstRunsThenTheSecondRunsWithTheirControlsAndNamesAShap
 	for _, name := range []string{campaignResultFile, campaignPostDatabase, campaignPostStorage, campaignEstimateFile} {
 		if _, err := os.Stat(filepath.Join(tc.state, name)); err != nil {
 			t.Errorf("the campaign wrote no %s: %v", name, err)
+		}
+	}
+	for _, args := range tc.tools.reports {
+		if slices.Contains(args, "-rehearsal") {
+			t.Errorf("a campaign that is no rehearsal ran shapes-report with -rehearsal: %v", args)
+		}
+	}
+	sched, err := readMixSchedule(filepath.Join(tc.state, "inputs", testScheduleName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{testScheduleName, sched.sha256, "busiest minute 46 (200 requests)", "total 6100", "from minute 0", testScheduleFullCount} {
+		if !strings.Contains(string(result), want) {
+			t.Errorf("the result does not post the schedule's %q beside the full count of the hour:\n%s", want, result)
 		}
 	}
 }

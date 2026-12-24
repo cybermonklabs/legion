@@ -541,6 +541,36 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, searchDegradedField},
+		{"no schedule", func(c *testCampaign) { c.start = dropFlags(c.start, "-schedule") }, "-schedule FILE is required"},
+		{"a full count with no schedule", func(c *testCampaign) {
+			c.start = append(dropFlags(testDryRunStart(c.start), "-schedule"), "-rehearsal", "no schedule yet")
+		}, "-schedule-full-count goes with -schedule"},
+		{"a rehearsal that is no dry run", func(c *testCampaign) {
+			c.start = append(dropFlags(c.start, "-schedule", "-schedule-full-count"), "-rehearsal", "no schedule yet")
+		}, "-rehearsal goes with -dry-run"},
+		{"a schedule of an hour not wholly read", func(c *testCampaign) {
+			doc := testSchedule(46)
+			doc.Source.Complete = false
+			b, err := json.Marshal(doc)
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-schedule"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "source.complete"},
+		{"a scheduled window past the hour", func(c *testCampaign) { c.start[slices.Index(c.start, "-window")+1] = "61m" }, "-window 1h1m0s"},
+		{"a scheduled window of part of a minute", func(c *testCampaign) { c.start[slices.Index(c.start, "-window")+1] = "90s" }, "-window 1m30s"},
+		{"a schedule start minute among the replay's flags", func(c *testCampaign) {
+			b, err := json.Marshal([]string{"--mix", "/example/mix.json", "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak",
+				"--schedule-start-minute", "3"})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-replay-args"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "--schedule-start-minute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTestCampaign(t, nil)
@@ -553,6 +583,58 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Errorf("the campaign with %s made %v", tc.name, c.cluster.creates)
 			}
 		})
+	}
+}
+
+// A scheduled window holds the schedule's busiest minute as its eighth, or as its last where it is
+// shorter, moved to stay inside the hour.
+func TestCampaignScheduledWindowHoldsTheBusiestMinuteEighth(t *testing.T) {
+	for _, c := range []struct {
+		busiest int
+		window  time.Duration
+		want    int
+	}{{46, 15 * time.Minute, 39}, {3, 15 * time.Minute, 0}, {58, 15 * time.Minute, 45}, {46, time.Hour, 0}, {20, 5 * time.Minute, 16}, {59, time.Minute, 59}} {
+		if got := scheduleWindowStart(c.busiest, c.window); got != c.want {
+			t.Errorf("a %s window around the busiest minute %d starts at minute %d, want %d", c.window, c.busiest, got, c.want)
+		}
+	}
+}
+
+// A dry run started as a rehearsal runs with no schedule, and hands the rehearsal to every shapes
+// report and to its result, so no record of it reads as the dry run's own.
+func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	why := "the head carries no pass indexes yet"
+	tc.start = append(dropFlags(testDryRunStart(tc.start), "-schedule", "-schedule-full-count"), "-rehearsal", why)
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the rehearsal ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	if st.Config.Rehearsal != why || st.Config.Schedule != "" {
+		t.Errorf("the rehearsal's state records the rehearsal %q and the schedule %q, want %q and none", st.Config.Rehearsal, st.Config.Schedule, why)
+	}
+	runs := 0
+	for _, j := range st.Jobs {
+		if j.Role != campaignRoleShape {
+			continue
+		}
+		runs++
+		for _, flag := range []string{"--schedule", "--schedule-start-minute", "--neighbour-start-minute"} {
+			if slices.Contains(tc.cluster.jobs[j.Name].args, flag) {
+				t.Errorf("the rehearsal's run %s takes %s: %v", j.Name, flag, tc.cluster.jobs[j.Name].args)
+			}
+		}
+	}
+	if runs == 0 || len(tc.tools.reports) == 0 {
+		t.Fatalf("the rehearsal made %d runs and %d shapes reports, want some of each", runs, len(tc.tools.reports))
+	}
+	for _, args := range tc.tools.reports {
+		if argAfter(args, "-rehearsal") != why {
+			t.Errorf("the rehearsal's shapes report took %v, want -rehearsal %q", args, why)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(tc.state, campaignResultFile)); err != nil || !strings.Contains(string(b), "a rehearsal ("+why+")") {
+		t.Errorf("the rehearsal's %s does not say it is one: %v\n%s", campaignResultFile, err, b)
 	}
 }
 

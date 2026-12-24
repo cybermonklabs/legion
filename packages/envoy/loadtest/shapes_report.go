@@ -19,11 +19,11 @@ import (
 
 // loadgen shapes-report reads each judged run of each candidate Cloud SQL shape and names the
 // shape production should take: the cheapest whose counted runs, at least two, all pass. A run
-// directory holds cluster.sh shape's run.json, the judge's report.json, the scratch instance's
-// instance.json (the scratch tool's instance line), shape-price's price.json, graph-walkable's
-// graphs-warm.json from before the warm-up and, for a shape that shares its instance, the
-// neighbour load's neighbour.json. A run whose meaning graphs never became walkable, or became
-// walkable too late, replayed nothing, so it holds no report.json.
+// directory holds cluster.sh shape's run.json, the judge's report.json, the measured replay's
+// summary.json, the scratch instance's instance.json (the scratch tool's instance line),
+// shape-price's price.json, graph-walkable's graphs-warm.json from before the warm-up and, for a
+// shape that shares its instance, the neighbour load's neighbour.json. A run whose meaning graphs
+// never became walkable, or became walkable too late, replayed nothing, so it holds no report.json.
 
 const (
 	shapesReportFile         = "shapes.json"
@@ -699,10 +699,12 @@ type shapeLine struct {
 // passed on its server commit yet (Pending says so); LateRule is what the campaign's late-run
 // rule made of it, and Counted is whether it counts. A counted run passes when its database CPU
 // lines and its search lines pass and its case holds. Neighbour and Prewarm carry its
-// neighbour-cpu.json and prewarm-<step>.json. A run whose Job ended after its step 2 (JobEnded
-// says why) keeps its verdict, and Lost names the readings it did not ship; the result reads them
-// from ReadFrom, the later run of its shape and kind that shipped them, whose ForLost names the run
-// it was owed for. LateCause is a late run's cause (shape.json's late.cause), and
+// neighbour-cpu.json and prewarm-<step>.json, Schedule its measured replay's summary.json
+// mix.schedule as written (null where the replay wrote none) and MixSHA256 that mix's hash. A run
+// whose Job ended after its step 2 (JobEnded says why) keeps its verdict, and Lost names the
+// readings it did not ship; the result reads them from ReadFrom, the later run of its shape and
+// kind that shipped them, whose ForLost names the run it was owed for. LateCause is a late run's
+// cause (shape.json's late.cause), and
 // CopyBuildStartedAt, CopyReadyAt and RunStartedAt are shape.json's times its window is judged on,
 // and StartBy its start-by, posted beside the judge's lines, measured or not, JudgeCopyBuild
 // (copy.snapshot_to_build_hours) and JudgeRunStart (run.ready_to_start_hours); CopySourceKind is its
@@ -740,6 +742,8 @@ type shapeRun struct {
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
 	Prewarm            []shapePrewarmRow       `json:"prewarm,omitempty"`
+	Schedule           *mixScheduleRecord      `json:"schedule"`
+	MixSHA256          string                  `json:"mix_sha256,omitempty"`
 	StillCold          *shapeStillCold         `json:"still_cold,omitempty"`
 	JobEnded           string                  `json:"job_ended,omitempty"`
 	Lost               []string                `json:"lost,omitempty"`
@@ -762,6 +766,11 @@ const (
 	voidInstanceDiffers = "instance_differs"
 	voidRecall          = "recall"
 )
+
+// scheduleMinuteSentFloor is the share of what each minute of the replay's schedule offered that
+// the replay must send: the judge's load.sent_over_offered holds the whole window to that share,
+// where a minute sent short hides among full ones.
+const scheduleMinuteSentFloor = 0.95
 
 // shapeResult is one shape in shapes.json, with its runs in the order given. A shape alone's prices
 // include ExtrasRegionalUSD and ExtrasZonalUSD, the instances its neighbours would take, and
@@ -857,8 +866,10 @@ type shapeCaseResult struct {
 // recall checks or every case naming none stopped the campaign, and then nothing is named and
 // nothing runs next (a case whose tier a stop blocks waits instead). NearMisses are the counted
 // runs' lines that missed their limit by less than 10%, and Limits the limits this judgement took
-// in place of the stored ones.
+// in place of the stored ones. Rehearsal, where given (-rehearsal), says why the report is of a
+// rehearsal, which writes no counted run and whose records are not the dry run's record.
 type shapesSummary struct {
+	Rehearsal       string               `json:"rehearsal,omitempty"`
 	Rule            string               `json:"rule"`
 	Limits          map[string]float64   `json:"limits,omitempty"`
 	Shapes          []shapeResult        `json:"shapes"`
@@ -898,7 +909,8 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"start lies within 60 s of it, a wider gap being a harness fault for the architect that leaves the run pending, and shape.json's times where the judge " +
 	"left the line unmeasured, as on a seed's dry run), when a void.* line does not " +
 	"pass or the report holds none, when its instance differs from its shape in the shape table, or when it is short (a gated run.* " +
-	"or load.* line does not pass, or a shared run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute) and no CPU or search " +
+	"or load.* line does not pass, a shared run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute, or " +
+	"any minute of its replay's schedule sent under 0.95 of what that minute offered) and no CPU or search " +
 	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
 	"(db.cpu.p95_1m at most 0.65, db.cpu.max_1m at most 0.85), every gated search line passes (the search family's lines and the " +
 	"route lines of search routes) and its case holds (a shared shape's run recorded its neighbour load, a shape alone's recorded " +
@@ -1220,6 +1232,18 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if err != nil {
 		return run, price, where(err)
 	}
+	replay, _, err := readStepFile[struct {
+		Mix *struct {
+			MixSHA256 string             `json:"mix_sha256"`
+			Schedule  *mixScheduleRecord `json:"schedule"`
+		} `json:"mix"`
+	}](filepath.Join(arg.Dir, summaryFileName), "summary", "a run summary", true)
+	if err != nil {
+		return run, price, where(err)
+	}
+	if replay.Mix != nil {
+		run.MixSHA256, run.Schedule = replay.Mix.MixSHA256, replay.Mix.Schedule
+	}
 
 	run.CPU, run.Search = true, true
 	var cpuLines, searchLines, voidLines int
@@ -1277,6 +1301,24 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	if arg.Case == shapeShared && neighbours && load.ScheduleLowestMinuteShare < neighbourMinuteSentFloor {
 		short = append(short, fmt.Sprintf("the neighbour load sent %.3f of its calibrated schedule in its lowest measured minute, under %.2f",
 			load.ScheduleLowestMinuteShare, neighbourMinuteSentFloor))
+	}
+	if s := run.Schedule; s != nil {
+		var low *mixScheduleMinute
+		under := 0
+		for i, m := range s.Minutes {
+			if m.Offered <= 0 || float64(m.Sent) >= scheduleMinuteSentFloor*float64(m.Offered) {
+				continue
+			}
+			under++
+			if low == nil || float64(m.Sent)/float64(m.Offered) < float64(low.Sent)/float64(low.Offered) {
+				low = &s.Minutes[i]
+			}
+		}
+		if low != nil {
+			short = append(short, fmt.Sprintf("the replay sent under %.2f of what its schedule offered in %d of its %d minutes, the lowest source minute %d with %d sent of %d offered",
+				scheduleMinuteSentFloor, under, len(s.Minutes), low.Minute, low.Sent, low.Offered))
+			shortClass = voidShort
+		}
 	}
 	if voidLines == 0 {
 		void(voidNoVoidLines, "the report holds no "+shapeVoidPrefix+"* line, so nothing shows its stand-ins and servers were sound")
@@ -2744,6 +2786,9 @@ func nextShapeRuns(sum shapesSummary) string {
 
 func renderShapesMarkdown(sum shapesSummary) string {
 	var b strings.Builder
+	if sum.Rehearsal != "" {
+		fmt.Fprintf(&b, "**This report is of a rehearsal (%s), which writes no counted run and whose records are not the dry run's record.**\n\n", sum.Rehearsal)
+	}
 	b.WriteString("# Candidate shapes at ten times\n\n")
 	fmt.Fprintf(&b, "Rule: %s.\n\n", sum.Rule)
 	fmt.Fprintf(&b, "**Decision: %s.**\n\n", shapesDecision(sum))
@@ -3032,11 +3077,13 @@ func renderShapesMarkdown(sum shapesSummary) string {
 }
 
 func runShapesReport(args []string) error {
-	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-recall-not-gating] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
+	fs := newCommandFlagSet("shapes-report", "-out <dir> -run NAME:shared|alone:DIR [-run ...] [-recall COPY=FILE ...] [-host-lost COPY@SNAPSHOT ...] [-recall-not-gating] [-table <shape table>] [-alone-extra <price.json> ...] [-stopped NAME=REASON ...] [-stop-resolution NAME=REFERENCE ...] [-case-none CASE=REFERENCE ...] [-job-ended DIR=REASON ...] [-second-run NAME ...] [-prepared <prepare.json> ...] [-copy-died COPY@SNAPSHOT ...] [-derived <derive.json> ...] [-plan <plan.json> ...] [-held-ruling SHAPE=RULING:REFERENCE ...] [-window-ruling SHAPE=RULING:REFERENCE ...] [-taken NAME] [-rehearsal WHY] [-cpu-p95-limit F] [-cpu-max-limit F] [-search-p95-limit S] [-search-p99-limit S] [-search-5xx-limit F]",
 		`Names the candidate Cloud SQL shape production should take, from each judged run of each shape.
 A run's directory holds cluster.sh shape's run.json (dump_snapshot, copy, wave, kind: first, second,
 control, control-delay, rerun or ladder, layout: A or A', replay_start, server_commit,
 harness_commit and fleet) and shape.json (its server settings), the judge's report.json, the
+measured replay's summary.json (its mix's mix_sha256 and schedule, the replay's count of each
+minute of the schedule: none where the run replayed nothing or its replay ran no schedule), the
 scratch instance's instance.json (the scratch tool's instance line), shape-price's price.json (none
 for a control), graph-walkable's graphs-warm.json, the prewarm's prewarm-log.txt, each
 prewarm-<step>.json, and, for a shared shape, the neighbour load's neighbour.json (neighbour-drive's)
@@ -3062,10 +3109,12 @@ A run is void, and counts for nothing, when:
   - with -table, its instance differs from its shape's: tier, edition, disk type and size, on
     Hyperdisk its provisioned IOPS and MiB/s, its data cache, and each server setting and the
     prewarm scope the table names, against shape.json;
-  - it is short: a gated run.* or load.* line does not pass (no run at ten times), or a shared
+  - it is short: a gated run.* or load.* line does not pass (no run at ten times), a shared
     run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute
-    (neighbour.json's schedule_lowest_minute_share, a file that holds no such field read as 0); a
-    short run that already misses a CPU or search limit fails instead.
+    (neighbour.json's schedule_lowest_minute_share, a file that holds no such field read as 0), or
+    any minute of its replay's schedule (summary.json's mix.schedule minutes, by source minute)
+    sent under 0.95 of what that minute offered; a short run that already misses a CPU or search
+    limit fails instead.
 A counted run passes when both database CPU lines pass, every gated search line passes (the search
 family's lines and the route lines of search routes) and its case holds: a shared shape's run
 recorded its neighbour load and a shape alone's recorded none. An unmeasured line never passes.
@@ -3213,10 +3262,13 @@ shapes.json (beside the shapes: cases, each with its shapes in the order the cho
 and price_regional_usd_month, its named shape's, the alone case's with the other databases' own
 instance; controls, near_misses, the counted runs' lines that missed
 their limit by less than 10%, pending, harness_faults, recalls, next_dump, next_dump_routes,
-copies_stopped, copies_held_check, limits, taken, take_again and campaign_stopped; each shape's layout, its
+copies_stopped, copies_held_check, limits, taken, take_again, campaign_stopped and, with
+-rehearsal, rehearsal; each shape's layout, its
 price_record, its first run's price.json as written, its cpu_p95, the highest of its counted
 runs, its state (pending, late, passed, failed, stopped or held), and each run's counted, its
-neighbour load reached against its targets and its prewarm steps) and SHAPES.md, whose row for
+neighbour load reached against its targets, its prewarm steps, its schedule, summary.json's
+mix.schedule as written (null where the replay wrote none), and its mix_sha256) and SHAPES.md,
+which a rehearsal's report opens with a line saying so, whose row for
 each shape also posts each counted run's verdict and CPU p95, its state and its stop's posted
 resolution, with the prices, the CPU p95s and the lines as stored, and exits 0
 when a shape is named and 1 when
@@ -3236,6 +3288,14 @@ none is.`)
 	jobEnded := shapeTexts{flag: "job-ended", key: "DIR", text: "REASON", by: map[string]string{}}
 	fs.Var(&jobEnded, "job-ended", "a -run's directory whose Job ended after its step 2, before its verdict or after it, as DIR=REASON: the run keeps its verdict, taken once its copy's recall check is done, counts toward no stop and posts the readings it lost (lost; needs -table), and a run of the taken shape that lost some is owed once more on the next dump, of its kind, on steps 1, 2 and the lost steps; repeated for each")
 	taken := fs.String("taken", "", "the shape the database owner took for the layout and search-load runs, where it took another than the named one (default: the named shape); where that shape failed a counted second run or a run owed for its lost readings, or is stopped, take_again says the owner takes a shape again")
+	var rehearsal string
+	fs.Func("rehearsal", "why the report is of a rehearsal (`WHY`), which writes no counted run and whose records are not the dry run's record: shapes.json carries it as rehearsal and SHAPES.md opens with a line saying so (default: none, a report of counted runs)", func(v string) error {
+		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n") {
+			return errors.New("WHY is blank or holds a line break: give one line saying why the report is of a rehearsal")
+		}
+		rehearsal = v
+		return nil
+	})
 	heldRulings := shapeRulings{flag: "held-ruling", rulings: []string{shapeHeldStop, shapeHeldFirst, shapeHeldWindow}, by: map[string][]shapeHeldRuling{}}
 	fs.Var(&heldRulings, "held-ruling", "the database owner's ruling on a held shape as SHAPE=RULING:REFERENCE, RULING stop (it stays out), first (it runs first on the next dump, pending again) or window (its window goes to the window's ruling, -window-ruling, and it runs on no dump until that ruling), REFERENCE the ruling's; repeated, each of a shape's holds taking the next")
 	windowRulings := shapeRulings{flag: "window-ruling", rulings: []string{shapeHeldFirst, shapeHeldStop}, by: map[string][]shapeHeldRuling{}}
@@ -3295,6 +3355,7 @@ none is.`)
 	if err != nil {
 		return err
 	}
+	sum.Rehearsal = rehearsal
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}

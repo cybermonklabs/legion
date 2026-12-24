@@ -33,6 +33,12 @@ body: |-
   A neighbour window starts at a selected minute of the replayed hour and keeps that hour's
   labels in its schedule, readings and comparison; only its measured minutes decide its sent
   share and CPU and block ratios. Calibration still measures the whole hour.
+  `loadgen campaign -schedule FILE` replays the hour minute by minute in every run's measured step,
+  from the minute that puts the busiest one eighth in its window, with the neighbour load from the
+  same minute; the other steps run at the hour's mean rate, and shape.json names the schedule. A
+  dry run with no schedule is a rehearsal (`-rehearsal WHY`), which its result and shapes reports
+  name. shapes-report records each run's minutes as the replay counted them and voids a run that
+  sent under 95% of a minute's offered requests.
   The judge reports the database's reads, the hot set, disk rates against their
   limits, memory, the data cache, the resource that limits the shape, the related checks'
   cross-project leg, and counts every degraded search answer above every search limit. `loadgen

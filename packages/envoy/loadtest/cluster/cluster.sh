@@ -1096,7 +1096,11 @@
 #       it gets a SIGTERM at the window's end; the headroom and prewarm steps run without it)
 #       and --drop-neighbours (alone: each database
 #       loadtest_neighbour_* of the clone dropped with (force) after start --reuse-copy's guard,
-#       before the replay). A second run, a control and a control-delay run (--run-kind second,
+#       before the replay). With replay-mix's --schedule FILE and --schedule-start-minute M, the
+#       measured step alone replays the schedule from minute M; the headroom, restart, prewarm and
+#       past-60 steps run at the hour's mean rate. A shared run's --neighbour-start-minute must be M,
+#       refused before the clone otherwise, and shape.json's schedule gives {file, start_minute,
+#       steps: the steps it ran in} (null without it). A second run, a control and a control-delay run (--run-kind second,
 #       control, control-delay) take no --headroom and no --prewarm: they hold the warm-up, the
 #       graph wait and the measured hour alone. control-delay is the head's run with a delay on the
 #       search route, and needs --fault-delay. run.json in the shape step, which job-files ships with verbs.json and
@@ -2032,10 +2036,11 @@ declare -A PREWARM_KIND=() PREWARM_SETTING=() PREWARM_ITEM=()
 SHAPE_PAST_60="" SHAPE_PAST_60_SIZE_SECONDS=0 SHAPE_SCOPE_BYTES=0 SHAPE_PAST_60_LIFE_END=0 SHAPE_PAST_60_DURATION=""
 SHAPE_PAST_60_ENDED="" SHAPE_PAST_60_AT="" SHAPE_PAST_60_WRC=null REPLAY_WINDOW_END_FILE=""
 # shape --pause-after-measured: --pause-max's seconds and the pause's record (shape_pause), null
-# without the flag; SHAPE_PAUSE_SKIP_WHY, why a run with no measured step takes none; and the hub
-# claims' sizing shape.json records (SHAPE_HUB_CLAIM).
+# without the flag; SHAPE_PAUSE_SKIP_WHY, why a run with no measured step takes none; the hub
+# claims' sizing shape.json records (SHAPE_HUB_CLAIM); and the schedule's record (shape_unschedule),
+# null without --schedule.
 SHAPE_PAUSE_SKIP_WHY="the measured step replayed nothing (void or late), so the run hosts no recall check"
-SHAPE_PAUSE_MAX_SECONDS=0 SHAPE_PAUSE=null SHAPE_PAUSE_POLL_SECONDS=10 SHAPE_HUB_CLAIM=null
+SHAPE_PAUSE_MAX_SECONDS=0 SHAPE_PAUSE=null SHAPE_PAUSE_POLL_SECONDS=10 SHAPE_HUB_CLAIM=null SHAPE_SCHEDULE=null
 CI_LANE_FILE=ci-lane.json
 CI_LANE_DISPATCH=/usr/local/bin/envoy-dispatch
 CI_LANE_CONTROL_SECONDS=300
@@ -10939,6 +10944,8 @@ cmd_shape() {
       die "shape: --duration '${OPT[duration]}' with --neighbour-profile must be whole minutes from 1m to 1h"
     ((neighbour_start + neighbour_seconds / 60 <= 60)) ||
       die "shape: --neighbour-start-minute $neighbour_start and --duration ${OPT[duration]} run past the replayed hour's last minute, 59"
+    [ -z "${OPT[schedule]:-}" ] || [ "$neighbour_start" = "${OPT[schedule-start-minute]-0}" ] ||
+      die "shape: --neighbour-start-minute $neighbour_start differs from --schedule-start-minute ${OPT[schedule-start-minute]-0}: the neighbour load and the scheduled replay measure the same minutes of the hour"
   elif [ -z "${OPT[drop-neighbours]:-}" ]; then
     die "shape: --neighbour-profile FILE (a shared run: loadgen neighbour-drive beside the measured replay) or --drop-neighbours (an alone run: the clone's neighbour databases dropped) is required"
   else
@@ -11206,6 +11213,7 @@ shape_run() {
     replay_mix_run shape "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "${OPT[duration]}" "${OPT[probe]:-}"
   fi
   OPT[warmup]=$warmup REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE=""
+  shape_unschedule
   shape_run_json "$prepared" "$reuse" "$REPLAY_STARTED_AT"
   [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause
   REPLAY_STEP_FILES=() REPLAY_NEIGHBOUR_PROFILE=""
@@ -11283,6 +11291,20 @@ shape_pause() {
   note "shape: the pause after the measured step ended ($ended_by): $SHAPE_PAUSE"
 }
 
+# shape_unschedule: the measured step alone runs --schedule. The steps after it (headroom, restart,
+# prewarm and past 60 minutes) run at the hour's mean rate, so a headroom step's multiple means what
+# it says. SHAPE_SCHEDULE is shape.json's record: the schedule's file name, its start minute and the
+# steps it ran in, none where the measured step replayed nothing.
+shape_unschedule() {
+  [ -n "${OPT[schedule]:-}" ] || return 0
+  local steps='[]'
+  [ -z "$REPLAY_STARTED_AT" ] || steps='["shape"]'
+  # shellcheck disable=SC2016 # $f, $m and $s are jq's variables
+  SHAPE_SCHEDULE=$(jq -cn --arg f "${OPT[schedule]##*/}" --argjson m "${OPT[schedule-start-minute]-0}" --argjson s "$steps" \
+    '{file: $f, start_minute: $m, steps: $s}') || die "shape: recording the schedule failed"
+  unset 'OPT[schedule]' 'OPT[schedule-start-minute]'
+}
+
 # shape_record: shape.json: the run's --dispatch-env and each --graph-bound as given (null on the
 # base's build, which runs no graph wait), the neighbour load's connections (null for an alone run),
 # each graph wait's start and end (SCRATCH_STEPS, graphs-warm-<step>), the void step or null, the
@@ -11294,7 +11316,7 @@ shape_pause() {
 # its basis, hub_claim_bytes or every_byte_sent, its bytes and each claim's GiB), the pause after the
 # measured step (SHAPE_PAUSE, null without --pause-after-measured), the GitHub fake's latency and image
 # and --merges-per-day (each null without it), so a seed run's record shows the merges its copy
-# needs were driven, and the measured warm-up: whether the
+# needs were driven, the schedule (SHAPE_SCHEDULE), and the measured warm-up: whether the
 # clone's data cache is on, the file that ends it then, its least and most seconds, and the measured
 # replay's own record of it (summary.json's warmup: its start, its end and what ended it), null
 # where the replay wrote none; with the copy's build start, ready time and source's kind as its
@@ -11305,18 +11327,18 @@ shape_record() {
   [ -z "$SHAPE_CACHE_ON" ] || max=$SHAPE_CACHE_WARMUP_SECONDS
   bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
   record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
-  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $gf, $mpd, $cache, $end, $min, $max, $r, $cb, $cr, $ck and $sb are jq's variables
+  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $gf, $mpd, $sch, $cache, $end, $min, $max, $r, $cb, $cr, $ck and $sb are jq's variables
   jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
     --argjson gf "$(jq -c '.github_fake // null | if . == null then null else {latency, image} end' "$STATE")" --arg mpd "${OPT[merges-per-day]:-}" \
     --argjson steps "$SCRATCH_STEPS" --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
     --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
     --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
-    --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" \
+    --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" --argjson sch "$SHAPE_SCHEDULE" \
     --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg ck "$SHAPE_COPY_SOURCE_KIND" --arg sb "$SHAPE_START_BY" \
     '{dispatch_env: $e, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
-      hub_claim: $hub, pause: $pause, github_fake: $gf, merges_per_day: (if $mpd == "" then null else ($mpd | tonumber) end),
+      hub_claim: $hub, pause: $pause, github_fake: $gf, merges_per_day: (if $mpd == "" then null else ($mpd | tonumber) end), schedule: $sch,
       warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r},
       copy_build_started_at: (if $cb == "" then null else $cb end), copy_ready_at: (if $cr == "" then null else $cr end),
       copy_source_kind: (if $ck == "" then null else $ck end),

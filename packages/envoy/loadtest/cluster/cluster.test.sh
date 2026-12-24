@@ -98,6 +98,7 @@ readonly -a cluster_test_parts_cloudsql=(
   shape-refusals
   shape-prewarm
   shape-neighbour-minutes
+  shape-schedule
   shape-past-60-yield
   shape-prewarm-yield
   shape-void-late
@@ -8711,7 +8712,7 @@ jq -e --slurpfile c "$reuse" '.prewarm == ["restart", "restart:DISPATCH_MEANING_
   and all(.prewarm_steps[]; (.restart_at | test("^[0-9]{4}-")) and (.accepting_at | test("^[0-9]{4}-")) and .restart_to_accepting_s > 5)
   and .dispatch_env == {DISPATCH_MEANING_VECTOR_ARMS: "on", DISPATCH_ARMS_NOTE: "a=b"}
   and .graph_bound == ["ask_part>10000", "comment_block>10000", "document_block>10000", "issue>=5100", "message_block>10000"] and (has("graph_start_bound") | not)
-  and .neighbour_conns == 64 and .merges_per_day == null and .github_fake == null and .settings.track_io_timing == "on" and (.settings.show_all_sha256 | test("^[0-9a-f]{64}$"))
+  and .neighbour_conns == 64 and .merges_per_day == null and .github_fake == null and .schedule == null and .settings.track_io_timing == "on" and (.settings.show_all_sha256 | test("^[0-9a-f]{64}$"))
   and .warmup == {data_cache: false, end_file: null, min_s: 1800, max_s: 1800, replay: null}
   and ([.steps[].step] == ["graphs-warm-shape", "graphs-warm-headroom-1.2", "graphs-warm-headroom-1.5"])
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")))
@@ -8751,6 +8752,38 @@ for span in "59 1m 1 1980" "0 1h 60 5520"; do
     fail "shape did not select neighbour start $start and $minutes minutes: $(grep '^neighbour-' "$fake/runner-starts")"
 done
 pass "shape replays beside the neighbour load (a shared run) from --neighbour-start-minute, minute 0 without it, for the window's minutes after its warm-up: a 1-minute window from minute 59 and a whole hour from minute 0"
+}
+
+part_shape_schedule() {
+
+local sched_path=/work/steps/shape/schedule/${replay_schedule_file##*/} measured headroom
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-schedule-refusals
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#2m/15m}" --neighbour-profile "$nprofile" \
+  --schedule "$replay_schedule_file" --schedule-start-minute 39
+((RC == 1)) && grep -qF -- "--neighbour-start-minute 0 differs from --schedule-start-minute 39" "$tmp/out" && [ -z "$(scratch_verbs)" ] ||
+  fail "shape with a neighbour start minute other than the schedule's did not stop before its clone, naming both: exit $RC: $(cat "$tmp/out"), verbs $(scratch_verbs)"
+reset_fake
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#2m/15m}" --drop-neighbours \
+  --schedule "$replay_schedule_file" --schedule-start-minute 50
+((RC == 1)) && grep -qF -- "--duration '15m' from --schedule-start-minute 50 crosses the end of --schedule" "$tmp/out" && [ -z "$(scratch_verbs)" ] ||
+  fail "shape whose scheduled window crosses the hour did not stop before its clone, naming it: exit $RC: $(cat "$tmp/out"), verbs $(scratch_verbs)"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-schedule
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#2m/15m}" --neighbour-profile "$nprofile" --neighbour-start-minute 39 \
+  --schedule "$replay_schedule_file" --schedule-start-minute 39 --headroom 1.2 --headroom-duration 1m
+((RC == 0)) || fail "scheduled shape exited $RC: $(cat "$tmp/out")"
+measured=$(grep '^replay-mix-shape ' "$fake/runner-starts") || fail "the scheduled shape's measured replay never started"
+headroom=$(grep '^replay-mix-headroom-1.2 ' "$fake/runner-starts") || fail "the scheduled shape's headroom step never started"
+[[ $measured == *" -schedule $sched_path -schedule-start-minute 39 "* ]] ||
+  fail "the measured replay does not run the schedule from minute 39: $measured"
+[[ $headroom != *" -schedule "* ]] || fail "the headroom step ran the schedule, not the hour's mean rate: $headroom"
+grep -qE "^neighbour-shape .* -start-minute 39 -minutes 15 " "$fake/runner-starts" ||
+  fail "the neighbour load did not start at minute 39 for 15 minutes: $(grep '^neighbour-' "$fake/runner-starts")"
+jq -e --arg f "${replay_schedule_file##*/}" '.schedule == {file: $f, start_minute: 39, steps: ["shape"]}' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
+  fail "shape.json does not name the schedule and its one scheduled step, the measured one: $(jq -c .schedule "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+pass "shape refuses before its clone a neighbour start minute other than the schedule's and a scheduled window past the hour's end; a scheduled shape runs the schedule in its measured step alone, from its start minute, with the neighbour load from the same minute, its headroom step at the hour's mean rate, and shape.json names the schedule and that step"
 }
 
 part_shape_past_60_yield() {

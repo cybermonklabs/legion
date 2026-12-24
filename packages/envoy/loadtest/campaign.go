@@ -180,6 +180,16 @@ type campaignConfig struct {
 	Clone          campaignDuration `json:"clone"`
 	Warmup         campaignDuration `json:"warmup"`
 	Window         campaignDuration `json:"window"`
+	// Schedule is loadgen mix-fetch -schedule-hours's schedule of the replayed hour (-schedule), kept
+	// under its own name, which every run's measured step replays minute by minute from
+	// ScheduleStart, the window's first minute (scheduleWindowStart); ScheduleFullCount is where the
+	// hour's full count is posted, which the result names beside the schedule's counts. Rehearsal says
+	// why this dry run is a rehearsal, which runs with no schedule and whose records are not the dry
+	// run's.
+	Schedule          string `json:"schedule,omitempty"`
+	ScheduleStart     int    `json:"schedule_start_minute"`
+	ScheduleFullCount string `json:"schedule_full_count,omitempty"`
+	Rehearsal         string `json:"rehearsal,omitempty"`
 	// ScopeBytes is the copy's bytes in each shape's prewarm scope, and ColdReadRate the dry run's
 	// cold read rate of each, in bytes a second: a run's planned prewarm is the one over the other.
 	ScopeBytes       campaignPerShape `json:"scope_bytes"`
@@ -2220,7 +2230,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
 	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
-	"--start-by"}
+	"--start-by", "--schedule", "--schedule-start-minute", "--neighbour-start-minute"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -4789,6 +4799,9 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 		if c.st.Config.DryRun {
 			args = append(args, "-recall-not-gating")
 		}
+		if r := c.st.Config.Rehearsal; r != "" {
+			args = append(args, "-rehearsal", r)
+		}
 		for _, name := range slices.Sorted(maps.Keys(c.st.FailureStops)) {
 			if judged[name] {
 				args = append(args, "-stopped", name+"="+c.st.FailureStops[name])
@@ -5785,6 +5798,13 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 	args = append(args, f.Args...)
 	args = append(args, cfg.UpArgs...)
 	args = append(args, "--warmup", clusterSeconds(cfg.Warmup), "--duration", clusterSeconds(cfg.Window))
+	if cfg.Schedule != "" {
+		start := strconv.Itoa(cfg.ScheduleStart)
+		args = append(args, "--schedule", cfg.Schedule, "--schedule-start-minute", start)
+		if shape.Case == shapeShared {
+			args = append(args, "--neighbour-start-minute", start)
+		}
+	}
 	if r.Kind == shapeKindControlDelay {
 		args = append(args, "--fault-delay", campaignDelayFault)
 	}
@@ -5801,6 +5821,14 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		args = append(args, "--prewarm-past-60-size", clusterSeconds(campaignDuration(size)))
 	}
 	return args, p.sessions, p.step4, nil
+}
+
+// scheduleWindowStart is the first minute of a scheduled window of window's whole minutes: the
+// schedule's busiest minute its eighth, or its last where it holds fewer, the window moved to stay
+// inside the hour.
+func scheduleWindowStart(busiest int, window time.Duration) int {
+	minutes := int(window / time.Minute)
+	return min(max(busiest-min(7, minutes-1), 0), 60-minutes)
 }
 
 // clusterSeconds is d as cluster.sh takes a duration, a number of one unit: whole seconds, rounded up.
@@ -5922,7 +5950,11 @@ func (c *campaign) writeResults() error {
 	}
 
 	var b strings.Builder
-	b.WriteString("# Candidate Cloud SQL shapes at ten times: the result\n\n" + outcome + "\n\n## Stops for the architect\n\n")
+	b.WriteString("# Candidate Cloud SQL shapes at ten times: the result\n\n")
+	if r := c.st.Config.Rehearsal; r != "" {
+		b.WriteString("This campaign is a rehearsal (" + r + "): it writes no counted run, and its records are not the dry run's.\n\n")
+	}
+	b.WriteString(outcome + "\n\n## Stops for the architect\n\n")
 	if len(c.st.Stops) == 0 {
 		b.WriteString("None.\n")
 	}
@@ -5942,6 +5974,22 @@ func (c *campaign) writeResults() error {
 		for _, q := range c.st.WindowQuestions {
 			fmt.Fprintf(&b, "\n- %s (%s)\n  - At multiple 1, the dry run's (%s): %s\n  - At ten times (%s): %s\n",
 				q.Question, stampUTC(q.At), q.DryRunFrom, stepsText(q.DryRun), q.TenTimesFrom, stepsText(q.TenTimes))
+		}
+	}
+	if cfg := c.st.Config; cfg.Schedule != "" {
+		sched, err := readMixSchedule(cfg.Schedule)
+		if err != nil {
+			return err
+		}
+		d := sched.doc
+		counts := make([]string, len(d.Counts))
+		for i, n := range d.Counts {
+			counts[i] = strconv.FormatInt(n, 10)
+		}
+		fmt.Fprintf(&b, "\n## The schedule each run's measured step replays\n\n`%s` (sha256 `%s`), the hour %s, from minute %d for %s; busiest minute %d (%d requests); total %d.\n\nRequests by minute: %s.\n",
+			sched.name, sched.sha256, stampUTC(d.Hour), cfg.ScheduleStart, time.Duration(cfg.Window), d.BusiestMinute, d.Counts[d.BusiestMinute], d.Total, strings.Join(counts, ", "))
+		if cfg.ScheduleFullCount != "" {
+			fmt.Fprintf(&b, "\nThe full count of the hour, beside these counts: %s.\n", cfg.ScheduleFullCount)
 		}
 	}
 	degradedFile := cmp.Or(c.st.Config.DegradedCauses, c.path(campaignDegradedFile))
@@ -6557,6 +6605,9 @@ server-code fix, with the version flags of the check their commit carries.`)
 	dryRunSteps := fs.String("dry-run-steps", "", "the dry run's prepared copy's prepare.json, each step's start and end at multiple 1, posted beside each question for the window's ruling (required but with -dry-run, whose own prepared copy's are)")
 	tenTimesSteps := fs.String("ten-times-steps", "", "the record of a copy made at ten times, its steps as prepare.json gives them, such as the harness's own ten-times copy's where it has run, posted beside each question for the window's ruling (default: the dump's prepared copy's own)")
 	dryRun := fs.Bool("dry-run", false, "this campaign is the dry run: its runs' hub claims are sized from every byte sent, and each run that replays must measure the hub store's growth by stream, posted in hub-growth.json")
+	schedule := fs.String("schedule", "", "loadgen mix-fetch -schedule-hours's schedule of the replayed hour, schedule-<day>T<HH>.json, whose minutes every run's measured step replays from the window's first minute: the busiest minute its eighth, or its last in a shorter window, the window inside the hour (required but with -rehearsal)")
+	scheduleFullCount := fs.String("schedule-full-count", "", "where the hour's full count of request lines is posted, which the result names beside the schedule's counts (with -schedule)")
+	rehearsal := fs.String("rehearsal", "", "with -dry-run, why this dry run is a rehearsal: it runs with no -schedule, and its result and shapes reports say so, so none of its records is the dry run's")
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	clusterSh := fs.String("cluster-sh", "", "the cluster.sh whose run-job --create makes each Job (required)")
 	image := fs.String("image", "", "the loadtest image the Jobs run, REF@sha256:<digest> (required)")
@@ -6989,6 +7040,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, Namespace: *namespace, ClusterSh: *clusterSh,
 				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
+				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
 				NeighbourTier: *neighbourTier, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
@@ -7064,6 +7116,24 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	var err error
 	if cfg.StorageCap, cfg.StorageCapSource, err = campaignStorageCap(in.storageCap, in.storageCapSource); err != nil {
 		return err
+	}
+	switch {
+	case cfg.Schedule == "" && cfg.Rehearsal == "":
+		return errors.New("-schedule FILE is required: every run's measured step replays the hour minute by minute from loadgen mix-fetch -schedule-hours's schedule; a dry run with none is a rehearsal (-rehearsal WHY)")
+	case cfg.Rehearsal != "" && !cfg.DryRun:
+		return errors.New("-rehearsal goes with -dry-run: a rehearsal writes no counted run")
+	case cfg.Schedule == "" && cfg.ScheduleFullCount != "":
+		return errors.New("-schedule-full-count goes with -schedule: it is posted beside the schedule's counts")
+	}
+	if cfg.Schedule != "" {
+		sched, err := readMixSchedule(cfg.Schedule)
+		if err != nil {
+			return err
+		}
+		if cfg.Window%campaignDuration(time.Minute) != 0 || cfg.Window > campaignDuration(time.Hour) {
+			return fmt.Errorf("-window %s is not whole minutes up to 1h: the measured step replays minutes of the schedule's one hour", time.Duration(cfg.Window))
+		}
+		cfg.ScheduleStart = scheduleWindowStart(sched.doc.BusiestMinute, time.Duration(cfg.Window))
 	}
 	switch {
 	case cfg.RecallOnly && !cfg.DryRun:
@@ -7252,6 +7322,9 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		}
 		dump.Snapshot, dump.SeedIssue, dump.SeedSHA256 = m.Window.To.UTC(), in.seedIssue, m.Seed.DumpSHA256
 	}
+	if cfg.Rehearsal != "" {
+		c.say("a rehearsal (%s): it runs with no schedule, writes no counted run, and its records are not the dry run's", cfg.Rehearsal)
+	}
 	inputs := filepath.Join(dir, "inputs")
 	if err := os.MkdirAll(inputs, 0o755); err != nil {
 		return err
@@ -7305,6 +7378,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return err
 	}
 	if cfg.GuardSQL, err = keep(cfg.GuardSQL, "guard.sql"); err != nil {
+		return err
+	}
+	// Each run's shape.json names the schedule by its file name, so it is kept under its own.
+	if cfg.Schedule, err = keep(cfg.Schedule, filepath.Base(cfg.Schedule)); err != nil {
 		return err
 	}
 	// cluster.sh's prepare records the manifest by its file name, so it is kept under its own.

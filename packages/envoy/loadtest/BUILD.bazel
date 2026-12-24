@@ -1475,7 +1475,7 @@ tool_harness_test(
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts=cloudsql",
-    shard_count = 31,
+    shard_count = 32,
     tags = ["x86_64"],
     tools = [
         "helm",

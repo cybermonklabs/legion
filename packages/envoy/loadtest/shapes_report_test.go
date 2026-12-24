@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1665,6 +1666,34 @@ func TestShapesReportVoidsASharedRunWhoseNeighbourLoadFellShortInAMinute(t *test
 	}
 }
 
+func TestShapesReportVoidsARunWhoseReplaySentUnderItsScheduleInAMinute(t *testing.T) {
+	// fell-short's and fell-alone's replays sent 1880 of the 2000 requests source minute 37
+	// offered, 0.94 of them; held's sent 1920, 0.96; unscheduled's mix wrote no schedule.
+	fell := func(r testRun) testRun {
+		return withSchedule(r, "5ca1ab1e", scheduleMinute(36, 2000, 2000), scheduleMinute(37, 2000, 1880), scheduleMinute(38, 2000, 2000))
+	}
+	held := withSchedule(shared("held", 3500, passingLines()), "5ca1ab1e",
+		scheduleMinute(36, 2000, 2000), scheduleMinute(37, 2000, 1920), scheduleMinute(38, 2000, 2000))
+	sum, _ := runShapesReportOn(t, fell(shared("fell-short", 3000, passingLines())), fell(testRun{shape: "fell-alone", c: shapeAlone, regional: 3000, measures: passingLines()}),
+		held, withSchedule(shared("unscheduled", 4000, passingLines()), "5ca1ab1e"))
+	for _, name := range []string{"fell-short", "fell-alone"} {
+		r := shapeNamed(t, sum, name).Runs[0]
+		if !r.Void || r.VoidClass != voidShort || len(r.VoidReasons) != 1 {
+			t.Fatalf("%s: void=%v class=%q reasons=%q, want void as %s alone: its replay sent 0.94 of a minute's schedule", name, r.Void, r.VoidClass, r.VoidReasons, voidShort)
+		}
+		for _, v := range []string{"37", "1880", "2000"} {
+			if !strings.Contains(r.VoidReasons[0], v) {
+				t.Errorf("%s's void reason %q does not name %s: it names source minute 37, its 1880 sent and 2000 offered", name, r.VoidReasons[0], v)
+			}
+		}
+	}
+	for _, name := range []string{"held", "unscheduled"} {
+		if s := shapeNamed(t, sum, name); s.Runs[0].Void || s.CountedPasses != 1 {
+			t.Errorf("%s: void=%v reasons=%q counted passes %d, want a counted pass: no minute of a schedule sent under 0.95 of what it offered", name, s.Runs[0].Void, s.Runs[0].VoidReasons, s.CountedPasses)
+		}
+	}
+}
+
 func TestShapesReportRefusesNeighbourFilesInFieldsTheirWritersDoNotWrite(t *testing.T) {
 	for name, files := range map[string]map[string]any{
 		shapeNeighbourFile:   {shapeNeighbourFile: map[string]any{"databases": []any{}, "sent_share": 1}},
@@ -1945,6 +1974,62 @@ func TestShapesReportCarriesTheFleetEachRunUsed(t *testing.T) {
 	}
 }
 
+func TestShapesReportCarriesEachRunsScheduleAndMixHashAsWritten(t *testing.T) {
+	// a's replay ran two minutes of the peak hour's schedule; b's directory holds no summary.json.
+	root := t.TempDir()
+	_, _ = runShapesReportIn(t, root, nil, withSchedule(shared("a", 3000, passingLines()), "5ca1ab1e", scheduleMinute(36, 2000, 1990), scheduleMinute(37, 2400, 2400)),
+		shared("b", 3500, passingLines()))
+	b, err := os.ReadFile(filepath.Join(root, "out", shapesReportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var posted struct {
+		Shapes []struct {
+			Name string                       `json:"name"`
+			Runs []map[string]json.RawMessage `json:"runs"`
+		} `json:"shapes"`
+	}
+	if err := json.Unmarshal(b, &posted); err != nil {
+		t.Fatal(err)
+	}
+	runs := map[string]map[string]json.RawMessage{}
+	for _, s := range posted.Shapes {
+		runs[s.Name] = s.Runs[0]
+	}
+	var dir string
+	if err := json.Unmarshal(runs["a"]["dir"], &dir); err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.ReadFile(filepath.Join(dir, summaryFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replay struct {
+		Mix struct {
+			Schedule json.RawMessage `json:"schedule"`
+		} `json:"mix"`
+	}
+	if err := json.Unmarshal(written, &replay); err != nil {
+		t.Fatal(err)
+	}
+	var want, got any
+	if err := json.Unmarshal(replay.Mix.Schedule, &want); err != nil || want == nil {
+		t.Fatalf("a's summary.json holds no schedule (%v): %s", err, written)
+	}
+	if err := json.Unmarshal(runs["a"]["schedule"], &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("a's run's schedule = %s (%v), want summary.json's mix.schedule as written: %s", runs["a"]["schedule"], err, replay.Mix.Schedule)
+	}
+	if h := string(runs["a"]["mix_sha256"]); h != `"5ca1ab1e"` {
+		t.Errorf("a's run's mix_sha256 = %s, want summary.json's mix hash \"5ca1ab1e\"", h)
+	}
+	if s, ok := runs["b"]["schedule"]; !ok || string(s) != "null" {
+		t.Errorf("b's run's schedule = %s (posted: %v), want null: its replay wrote none", s, ok)
+	}
+	if h, ok := runs["b"]["mix_sha256"]; ok {
+		t.Errorf("b's run posts mix_sha256 %s, want none: its directory holds no summary.json", h)
+	}
+}
+
 func TestShapesReportJudgesTheStoredReadingsAgainUnderGivenLimits(t *testing.T) {
 	runs := []testRun{shared("a", 3000, readingLines(0.60, 0.70, 0.5, 1.2)), shared("a", 3000, readingLines(0.60, 0.70, 0.5, 1.2))}
 	sum, err := runShapesReportIn(t, t.TempDir(), nil, runs...)
@@ -2079,6 +2164,47 @@ func TestShapesReportMarksTheShapeTheDatabaseOwnerTakes(t *testing.T) {
 	args := append([]string{"-out", filepath.Join(root, "out2"), "-alone-extra", writeAloneExtra(t, root), "-taken", "nowhere"}, runArgs(t, root, runs)...)
 	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "nowhere") {
 		t.Fatalf("err = %v, want a refusal naming the shape no run gives", err)
+	}
+}
+
+func TestShapesReportMarksARehearsalInShapesJSONAndTheOpeningLineOfSHAPESMD(t *testing.T) {
+	const why = "a harness fix tried on the seed before the dry run"
+	runs := []testRun{shared("a", 3000, passingLines())}
+	for _, flags := range [][]string{nil, {"-rehearsal", why}} {
+		root := t.TempDir()
+		_, _ = runShapesReportIn(t, root, flags, runs...)
+		b, err := os.ReadFile(filepath.Join(root, "out", shapesReportFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(b, &top); err != nil {
+			t.Fatal(err)
+		}
+		md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, posted := top["rehearsal"]
+		first, _, _ := strings.Cut(string(md), "\n")
+		if flags == nil {
+			if posted || strings.Contains(strings.ToLower(first), "rehearsal") {
+				t.Errorf("a report given no -rehearsal posts rehearsal %s in shapes.json or opens SHAPES.md with %q", raw, first)
+			}
+			continue
+		}
+		var rehearsal string
+		if err := json.Unmarshal(raw, &rehearsal); err != nil || rehearsal != why {
+			t.Errorf("shapes.json's rehearsal = %s (%v), want %q as -rehearsal gave it", raw, err, why)
+		}
+		if !strings.Contains(first, why) || !strings.Contains(strings.ToLower(first), "rehearsal") {
+			t.Errorf("SHAPES.md opens with %q, want a line saying it is of a rehearsal, %q", first, why)
+		}
+	}
+	for _, bad := range []string{" ", "a rehearsal\nof two lines"} {
+		if err := runShapesReport(append([]string{"-out", filepath.Join(t.TempDir(), "out"), "-rehearsal", bad}, runArgs(t, t.TempDir(), runs)...)); err == nil || !strings.Contains(err.Error(), "-rehearsal") {
+			t.Errorf("-rehearsal %q: err = %v, want it refused, naming -rehearsal: a rehearsal says why it is one, on the report's one opening line", bad, err)
+		}
 	}
 }
 

@@ -392,6 +392,27 @@ func shipping(r testRun, files ...string) testRun {
 	return r
 }
 
+// scheduleMinute is source minute n of the peak hour as the replay ran it: offered requests, of
+// which it sent sent and dropped the rest.
+func scheduleMinute(n int, offered, sent int64) mixScheduleMinute {
+	return mixScheduleMinute{Minute: n, At: time.Date(2026, 12, 1, 16, n, 0, 0, time.UTC), Factor: 1.25, Seconds: 60,
+		Offered: offered, Dropped: offered - sent, Sent: sent}
+}
+
+// withSchedule is r holding its measured replay's summary.json, whose mix of hash mixSHA ran the
+// peak hour's schedule from the first of minutes on; with no minutes, the mix wrote no schedule.
+func withSchedule(r testRun, mixSHA string, minutes ...mixScheduleMinute) testRun {
+	mix := &mixRecord{MixSHA256: mixSHA, CopySHA256: "copysha", CorpusMultiple: 10, RateMultiple: 10, SessionMultiple: 10}
+	if len(minutes) > 0 {
+		mix.Schedule = &mixScheduleRecord{Name: "peak-hour.json", SHA256: "5c4ed01e", Hour: time.Date(2026, 11, 30, 16, 0, 0, 0, time.UTC),
+			StartMinute: minutes[0].Minute, BusiestMinute: minutes[0].Minute, BusiestCount: minutes[0].Offered, BusiestFactor: minutes[0].Factor, Minutes: minutes}
+	}
+	files := map[string]any{summaryFileName: summary{Mix: mix}}
+	maps.Copy(files, r.files)
+	r.files = files
+	return r
+}
+
 // writeRecallForm writes a recall record of the form before outcome, exit_status and passed alone,
 // and returns its path.
 func writeRecallForm(t *testing.T, root string) string {

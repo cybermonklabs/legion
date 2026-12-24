@@ -1109,7 +1109,8 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-guard-sql", file("guard-g1.sql", []byte("select 'guard';\n")), "-guard-source", "dispatch://example/artifact/guard@v1",
 		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)),
 		"-degraded-causes", testDegradedCauses(t, root, map[string]int64{searchClassBusy: 5, searchClassEmbedderUnavailable: 2}),
-		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps})}
+		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps}),
+		"-schedule", file(testScheduleName, testSchedule(46)), "-schedule-full-count", testScheduleFullCount}
 	for _, name := range testCheckNames {
 		tc.start = append(tc.start, "-depth-constant", name+"=api."+name)
 	}
@@ -1139,6 +1140,26 @@ func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion, goTest 
 // inputs the dry run makes itself.
 func testDryRunStart(start []string) []string {
 	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps"), "-dry-run")
+}
+
+// testScheduleName is the test schedule's file name, as mix-fetch -schedule-hours names a
+// schedule, and testScheduleFullCount where a test campaign's full count of the hour is posted.
+const (
+	testScheduleName      = "schedule-2026-11-30T22.json"
+	testScheduleFullCount = "dispatch://example/comment/full-count"
+)
+
+// testSchedule is a schedule of the hour 22 whose minutes each hold 100 requests but busiest, which
+// holds 200.
+func testSchedule(busiest int) mixScheduleDocument {
+	d := mixScheduleDocument{Schema: mixScheduleSchema, Hour: time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC),
+		Source: mixScheduleSource{View: "example-view", PagesRead: 1, Lines: 6100, Complete: true}, Counts: make([]int64, 60)}
+	for i := range d.Counts {
+		d.Counts[i] = 100
+	}
+	d.Counts[busiest] = 200
+	d.derive()
+	return d
 }
 
 // testDryRunSteps are the steps of the dry run's prepared copy at multiple 1.
