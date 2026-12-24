@@ -1241,7 +1241,10 @@ _LAYOUT_SHARDS = range(1, 5)
             "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
             "--",
             "e2e/layout-shard-run.sh",
-            "--shard=%d/%d" % (shard, len(_LAYOUT_SHARDS)),
+            "--shard=%d/%d" % (
+                shard,
+                len(_LAYOUT_SHARDS),
+            ),
             "--project=chromium-layout",
         ],
         data = _LAYOUT_DATA,
