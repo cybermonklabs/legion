@@ -59,6 +59,7 @@ export type Route<T = unknown> = {
   /** The handler waits on the transcript store. The read pool runs fewer of these at once than it
    * has workers, so a slow store cannot hold every worker. */
   readsStore?: true;
+  usesSelection?: false;
 };
 
 export function defineRoute<T>(route: Route<T>): Route<T> {
@@ -71,7 +72,9 @@ export class HttpError extends Error {
     readonly code: string,
     message: string,
     /** Sent as `Retry-After`, for an answer that a later try can change. */
-    readonly retryAfterSeconds?: number
+    readonly retryAfterSeconds?: number,
+    /** The request field the error is about, for a body or query error. */
+    readonly field?: string
   ) {
     super(message);
   }
@@ -224,8 +227,13 @@ const genericFailures = {
   400: { description: "Invalid input", content: errorContent },
   401: { description: "No caller identity", content: errorContent },
   404: { description: "Not found", content: errorContent },
-  409: { description: "The selected generation changed", content: errorContent },
+  409: {
+    description: "The selected generation changed, or the request conflicts with the selection",
+    content: errorContent,
+  },
   416: { description: "Window unavailable", content: errorContent },
+  429: { description: "Too many active requests", content: errorContent },
+  499: { description: "The caller cancelled the request", content: errorContent },
   500: { description: "Internal error", content: errorContent },
   503: {
     description:
@@ -242,7 +250,7 @@ function routeOperation(route: Route): RouteOperation {
     operation: {
       ...(route.summary ? { summary: route.summary } : {}),
       parameters: [
-        ...(route.path === "/api/preview"
+        ...(route.path === "/api/preview" || route.usesSelection === false
           ? []
           : selectionParameters.filter(({ name }) => name !== "experiment" || route.experiments)),
         ...(route.parameters ?? []),
@@ -263,6 +271,14 @@ function routeOperation(route: Route): RouteOperation {
       responses: {
         200: { description: "Success", content: content(route.schema) },
         ...genericFailures,
+        ...(route.requestSchema
+          ? {
+              415: {
+                description: "Request body must use application/json",
+                content: errorContent,
+              },
+            }
+          : {}),
       },
     },
   };
@@ -273,7 +289,16 @@ function openApi(operations: readonly RouteOperation[]) {
   for (const { method, path, operation } of operations) {
     paths[path] = { ...paths[path], [method.toLowerCase()]: operation };
   }
-  return { openapi: "3.1.0", info: { title: "Legion Activity API", version: "1" }, paths };
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Legion Activity API",
+      version: "1",
+      description:
+        "Read GET /api for the agent guide: how to select work, read receipts and coverage, and ask questions.",
+    },
+    paths,
+  };
 }
 
 export function routeRunner(routes: readonly Route[]): RouteRunner {
@@ -294,7 +319,16 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
         if (!route.experiments && url.searchParams.has("experiment")) {
           throw new SelectionError("Remove the unsupported query parameter.", "experiment");
         }
-        const selection = selectionFrom(url.searchParams, route.parameters);
+        if (route.usesSelection === false) {
+          for (const field of url.searchParams.keys()) {
+            if (!route.parameters?.some(({ name }) => name === field))
+              throw new SelectionError("Remove the unsupported query parameter.", field);
+          }
+        }
+        const selection = selectionFrom(
+          route.usesSelection === false ? new URLSearchParams() : url.searchParams,
+          route.parameters
+        );
         const value = await Promise.race([
           route.handle({ request, url, signal, caller, selection }),
           cancelled,
@@ -320,7 +354,7 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
         if (signal.aborted) return abortedResult(signal);
         if (cause instanceof HttpError)
           return {
-            ...errorResult(cause.status, cause.code, cause.message),
+            ...errorResult(cause.status, cause.code, cause.message, cause.field),
             ...(cause.retryAfterSeconds !== undefined && {
               headers: { "Retry-After": String(cause.retryAfterSeconds) },
             }),
@@ -346,6 +380,7 @@ export type HandlerOptions = {
   revision?: string;
   /** The service's state; a service with no read pool is always ready. */
   health?: () => Health;
+  guide?: string;
 };
 
 export function createHandler(
@@ -401,6 +436,11 @@ export function createHandler(
     }
     const url = new URL(request.url);
     const path = url.pathname;
+    if (request.method === "GET" && path === "/api" && options.guide) {
+      return new Response(options.guide, {
+        headers: { ...jsonHeaders, "Content-Type": "text/markdown; charset=utf-8" },
+      });
+    }
     if (request.method === "GET" && path === "/api/openapi.json") {
       return Response.json(document, { headers: jsonHeaders });
     }

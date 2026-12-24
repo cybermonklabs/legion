@@ -128,11 +128,13 @@ function TimelineRows({
   groups,
   selection,
   reload,
+  ask,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
   reload: () => void;
+  ask: SurfaceProps["ask"];
 }) {
   const [expandedGroup, setExpandedGroup] = useState<Group>();
   const [role, setRole] = useState<string>();
@@ -449,6 +451,7 @@ function TimelineRows({
       selection={selection}
       receipt={first.receipt}
       reload={reload}
+      ask={ask}
       initialTab={inspector.tab}
       markerWindow={inspector.markerWindow}
       headingRef={heading}
@@ -552,7 +555,7 @@ function TimelineRows({
   );
 }
 
-function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
+function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
   const query = useActivityPages(
     timelinePath,
     timelineSchema,
@@ -738,6 +741,7 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
                   groups={groups}
                   selection={selection}
                   reload={reload}
+                  ask={ask}
                 />
                 {query.hasNextPage && !query.isFetchNextPageError && (
                   <div className="lane-message">

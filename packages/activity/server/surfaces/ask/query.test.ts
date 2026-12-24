@@ -1,0 +1,474 @@
+import { afterEach, expect, test } from "bun:test";
+import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askJobSchema } from "../../../shared/ask";
+import type { Selection } from "../../../shared/contract";
+import { callerHeader, createHandler } from "../../http";
+import { type Model, openModel } from "../../model";
+import { createSources } from "../../sources";
+import type { Params, StoreReader } from "../../sources/store";
+import type { SurfaceDependencies } from "../../surface-modules";
+import type { StoreTrace } from "./evidence";
+import { gatewayModel } from "./gateway";
+import { routes } from "./index";
+import { focusFor } from "./job";
+import { createQuery, type QueryRun } from "./query";
+import { parseQuestion } from "./question";
+import { ReaderError, type ReadRequest, readModel } from "./read";
+import { recordedDispatchEvent, recordedTreeKeys } from "./recorded-fixture";
+
+const window = { from: "2025-01-01T21:00:22.014Z", to: "2025-01-02T21:00:22.014Z" };
+const from = Date.parse(window.from);
+const to = Date.parse(window.to);
+const observedAt = to + 10_000;
+const selection: Selection = { scope: { kind: "roots", roots: ["DEMO-3", "DEMO-11"] }, window };
+const dispatchOrigin = "https://dispatch.example.test";
+const projects = new Set(["DEMO", "OUTSIDE"]);
+const host = "fixture-a";
+const session = "fixture-transcript";
+
+const noStore: StoreReader = () => {
+  throw new Error("Unexpected store read");
+};
+const noModel = async () => {
+  throw new Error("Unexpected model call");
+};
+
+const temp = temporaryDirectories("activity-ask-query");
+const models: Model[] = [];
+afterEach(() => {
+  for (const model of models.splice(0)) model.close();
+});
+
+function publish(model: Model, id: string) {
+  model.db.run(
+    "UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?, published_at = ?",
+    [id, from, to, observedAt, observedAt]
+  );
+}
+
+function fixture(store: StoreReader = noStore) {
+  const model = openModel(join(temp(), "model.sqlite"));
+  models.push(model);
+  const { db } = model;
+  publish(model, "recorded-ask");
+  for (const key of recordedTreeKeys)
+    db.run("INSERT INTO issues VALUES (?, 'DEMO', ?, 'testing')", [key, `Title of ${key}`]);
+  db.run("INSERT INTO issues VALUES ('OUTSIDE-1', 'OUTSIDE', 'Outside both roots', 'testing')");
+  for (const key of recordedTreeKeys)
+    if (key !== "DEMO-3" && key !== "DEMO-11")
+      db.run("INSERT INTO issue_ancestors VALUES ('DEMO-11', ?)", [key]);
+  db.run("INSERT INTO issue_ancestors VALUES ('DEMO-16', 'DEMO-17')");
+  db.run(
+    "INSERT INTO memberships VALUES ('DEMO-16', ?, ?, 'Known session', 'tester', ?, ?, 'title')",
+    [host, session, from, to]
+  );
+  db.run(
+    "INSERT INTO memberships VALUES ('DEMO-15', 'other-host', ?, 'Other selected session', 'tester', ?, ?, 'title')",
+    [session, from + 1, to]
+  );
+  db.run(
+    "INSERT INTO memberships VALUES ('OUTSIDE-1', 'wrong-host', ?, 'Wrong session', 'tester', ?, ?, 'title')",
+    [session, from + 1, to]
+  );
+  db.run("INSERT INTO activity VALUES (?, ?, ?, 3)", [host, session, from + 60_000]);
+  const event = recordedDispatchEvent;
+  db.run("INSERT INTO markers VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)", [
+    event.issueKey,
+    event.id,
+    event.at,
+    event.kind,
+    event.label,
+    event.href,
+  ]);
+  db.run(
+    "INSERT INTO markers VALUES ('DEMO-16', 'dispatch-378', ?, 'comment.created', 'At the exclusive end', ?, NULL, NULL)",
+    [to, event.href]
+  );
+  db.run(
+    "INSERT INTO markers VALUES ('OUTSIDE-1', 'dispatch-379', ?, 'comment.created', 'Outside the selection', ?, NULL, NULL)",
+    [event.at, event.href]
+  );
+  const deps: SurfaceDependencies = {
+    model,
+    sources: createSources({}, store),
+    store,
+    dispatchOrigin,
+  };
+  return { model, deps };
+}
+
+type Options = {
+  complete?: (system: string, input: string, signal: AbortSignal) => Promise<unknown>;
+  mode?: "scoped" | "exploratory";
+  prior?: { question: string; focus: string[] };
+  reader?: typeof readModel;
+  signal?: AbortSignal;
+};
+
+function ask(deps: SurfaceDependencies, question: string, options: Options = {}) {
+  const parsed = parseQuestion(question, projects, to);
+  const traces: StoreTrace[] = [];
+  const store: StoreReader = (sql, params, decode, signal, budget) => {
+    const queryId = `fixture-${traces.length + 1}`;
+    traces.push({ sql, params, queryId });
+    return deps.store(sql, params, decode, signal, budget, queryId);
+  };
+  const run: QueryRun = {
+    deps,
+    input: { question, mode: options.mode },
+    parsed,
+    selection,
+    focus: focusFor(parsed, options.prior),
+    prior: options.prior,
+    store,
+    sources: createSources({}, store),
+    traces,
+    signal: options.signal ?? new AbortController().signal,
+    onReading: () => undefined,
+  };
+  return createQuery({
+    complete: options.complete ?? noModel,
+    reader: options.reader ?? readModel,
+  })(run);
+}
+
+for (const question of [
+  "How many issues are in scope?",
+  "How many issues are in scope, not across all projects?",
+  "Count all issues in this tree, not only DEMO-16.",
+]) {
+  test(`counts the 45 selected issues of both roots without a model call: ${question}`, async () => {
+    const { deps } = fixture();
+    const result = await ask(deps, question);
+    expect(result.kind).toBe("verified");
+    expect(result.receipt.scope).toEqual(selection.scope);
+    expect(result.focus).toBeNull();
+    expect(result.text).toContain("45 distinct issues");
+    expect(result.queries[0]?.rows).toEqual([{ count: 45 }]);
+  });
+}
+
+test("a paraphrase goes through the planner and still counts only the bound selection", async () => {
+  const { deps } = fixture();
+  let planned = "";
+  const result = await ask(deps, "What is the size of this tree?", {
+    complete: async (_system, input) => {
+      planned = input;
+      return { read: "count" };
+    },
+  });
+  expect(JSON.parse(planned)).not.toHaveProperty("issueKeys");
+  expect(result.queries[0]?.rows).toEqual([{ count: 45 }]);
+});
+
+// Fails if a count with a filter takes the fixed whole-selection count.
+test("a count with a filter goes to the planner, not the fixed count", async () => {
+  const { deps } = fixture();
+  for (const question of [
+    "How many issues need review?",
+    "How many issues have a title that mentions initcalls?",
+    "How many distinct projects do the issues belong to, and which?",
+  ]) {
+    const planned: string[] = [];
+    await expect(
+      ask(deps, question, {
+        complete: async (system) => {
+          planned.push(system);
+          return { read: "unsupported" };
+        },
+      })
+    ).rejects.toMatchObject({ code: "unsupported_question" });
+    expect(planned).toHaveLength(1);
+  }
+});
+
+// Fails if a publish between the explore step's first read and its exploratory read fails the
+// question instead of reading the new snapshot once.
+test("a publish before the exploratory read is read again once, and the answer completes", async () => {
+  const { deps } = fixture();
+  let explores = 0;
+  const reader = (model: Parameters<typeof readModel>[0], request: ReadRequest) => {
+    if (request.explore && ++explores === 1)
+      throw new ReaderError("stale_generation", "The snapshot changed.");
+    return readModel(model, request);
+  };
+  const result = await ask(deps, "Which issue has the most session links?", {
+    mode: "exploratory",
+    reader,
+    complete: async (system) =>
+      system.startsWith("Write one SQLite")
+        ? { sql: "SELECT count(*) AS n FROM issues" }
+        : { text: "45 issues." },
+  });
+  expect(explores).toBe(2);
+  expect(result.kind).toBe("exploratory");
+  expect(result.queries.at(-1)?.rows).toEqual([{ n: 45 }]);
+});
+
+// Fails if exploratory mode can still return a fixed, verified answer.
+test("exploratory mode writes SQL even for a question with a fixed plan", async () => {
+  const { deps } = fixture();
+  const result = await ask(deps, "How many issues are in scope?", {
+    mode: "exploratory",
+    complete: async (system) =>
+      system.startsWith("Write one SQLite")
+        ? { sql: "SELECT count(*) AS n FROM issues" }
+        : { text: "45 issues." },
+  });
+  expect(result.kind).toBe("exploratory");
+  expect(result.queries.at(-1)?.rows).toEqual([{ n: 45 }]);
+});
+
+test("a count that names an issue counts that issue's subtree and reports the focus", async () => {
+  const { deps } = fixture();
+  const result = await ask(deps, "How many issues are under DEMO-16?");
+  expect(result.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
+  expect(result.queries[0]?.rows).toEqual([{ count: 2 }]);
+});
+
+const pullFixture = {
+  issueKey: "DEMO-3",
+  repo: "example/project",
+  number: "31",
+  kind: "merged",
+  at: String(from + 1),
+};
+
+test("keeps a same-source empty match from one bound and traced store read", async () => {
+  const seen: Params[] = [];
+  const store: StoreReader = async function* (sql, params, decode, _signal, executionSeconds) {
+    expect(sql).toContain("FROM events.issue_pull_requests_public");
+    expect(sql).toContain("issue_key IN {issueKeys:Array(String)}");
+    expect(executionSeconds).toBe(5);
+    seen.push(params);
+    if (params.number === 31) yield decode(pullFixture);
+  };
+  const { deps } = fixture(store);
+  const matched = await ask(deps, "Merged pull request number 31");
+  expect(matched.links).toEqual([
+    {
+      kind: "pull",
+      label: "example/project #31",
+      href: "https://github.com/example/project/pull/31",
+    },
+  ]);
+  seen.length = 0;
+  const empty = await ask(deps, "Merged pull request number 999999999");
+  expect(seen).toEqual([
+    {
+      allIssues: 0,
+      issueKeys: [...recordedTreeKeys].sort(),
+      number: 999999999,
+      mergedOnly: 1,
+      from,
+      to,
+      limit: 21,
+    },
+  ]);
+  const pulls = empty.queries.find(({ source }) => source === "events.issue_pull_requests_public");
+  expect(pulls).toMatchObject({ rows: [], truncated: false, queryId: "fixture-1" });
+  expect(empty.text).toContain("No merged pull requests for #999999999");
+  expect(empty.text).toContain("does not confirm complete coverage");
+  expect(empty.receipt.coverage).toContainEqual(
+    expect.objectContaining({ source: "pull requests (live read)", state: "unknown" })
+  );
+  expect(empty.links).toEqual([]);
+});
+
+for (const raw of [
+  { ...pullFixture, repo: null },
+  { ...pullFixture, issueKey: "OUTSIDE-1" },
+  { ...pullFixture, at: String(to) },
+]) {
+  test(`fails rather than inventing zero for a bad pull row (${JSON.stringify(raw)})`, async () => {
+    let attempts = 0;
+    const store: StoreReader = async function* (_sql, _params, decode) {
+      attempts++;
+      yield decode(raw);
+    };
+    const { deps } = fixture(store);
+    await expect(ask(deps, "Merged pull request number 31")).rejects.toMatchObject({
+      code: "source_unavailable",
+    });
+    expect(attempts).toBe(1);
+  });
+}
+
+test("cancellation reaches the running store reader", async () => {
+  const controller = new AbortController();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const store: StoreReader = async function* (_sql, _params, _decode, abort) {
+    const { promise: stopped, reject } = Promise.withResolvers<never>();
+    abort.addEventListener("abort", () => reject(abort.reason), { once: true });
+    entered.resolve(abort);
+    await stopped;
+  };
+  const { deps } = fixture(store);
+  const reason = new Error("Cancelled the fixture read.");
+  const run = ask(deps, "Merged pull request number 31", { signal: controller.signal });
+  expect(await entered.promise).toBe(controller.signal);
+  controller.abort(reason);
+  await expect(run).rejects.toBe(reason);
+});
+
+test("refuses a plan that carries model SQL", async () => {
+  const { deps } = fixture();
+  await expect(
+    ask(deps, "Explain the work in this scope.", {
+      complete: async () => ({ read: "issues", sql: "SELECT * FROM private_sessions" }),
+    })
+  ).rejects.toMatchObject({ code: "invalid_plan" });
+});
+
+test("a follow-up after a new snapshot reaches a Dispatch event and a transcript link that still opens", async () => {
+  const store: StoreReader = async function* (sql, params, decode) {
+    if (sql.includes("events.issue_pull_requests_public")) {
+      expect(params.issueKeys).toEqual(["DEMO-16", "DEMO-17"]);
+      return;
+    }
+    expect(sql).toContain("FROM transcripts.messages");
+    expect(params).toMatchObject({ host, session });
+    yield decode({
+      id: "native-entry-1",
+      kind: "assistant",
+      at: from + 1,
+      text: "Fixture transcript entry.",
+    });
+  };
+  const { model, deps } = fixture(store);
+  const question = "Investigate DEMO-16. Why are there many sessions but no linked pull request?";
+  const first = await ask(deps, question);
+  expect(first.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
+  expect(first.text).toContain("1 recorded issue–session link overlaps the window");
+  expect(first.text).toContain("No pull request events matched");
+
+  publish(model, "next-snapshot");
+  const follow = await ask(deps, "Show the source evidence and links.", {
+    prior: { question, focus: ["DEMO-16"] },
+  });
+  expect(follow.receipt.generation).toBe("next-snapshot");
+  expect(follow.queries[0]?.rows.map(({ id }) => id)).toEqual([recordedDispatchEvent.id]);
+  expect(follow.links.find(({ kind }) => kind === "dispatch")?.href).toBe(
+    `${dispatchOrigin}/issues/DEMO-16/comments/00000000-0000-4000-8000-000000000001`
+  );
+  const href = follow.links.find(({ kind }) => kind === "transcript")?.href;
+  expect(href).toStartWith("/api/ask/transcript?");
+  expect(href).not.toContain("generation");
+  expect(follow.queries.at(-1)?.queryId).toBeString();
+
+  publish(model, "third-snapshot");
+  const handle = createHandler(routes(deps));
+  const delivered = await handle(
+    new Request(`http://localhost${href}`, { headers: { [callerHeader]: "reader@example.test" } })
+  );
+  expect(delivered.status).toBe(200);
+  expect(await delivered.json()).toMatchObject({
+    issue: "DEMO-16",
+    entries: [{ id: "native-entry-1", text: "Fixture transcript entry." }],
+  });
+  expect(
+    askJobSchema.safeParse({
+      id: "07859af4-4b77-4007-9390-d7017aaabe11",
+      status: "complete",
+      elapsedMs: 1,
+      answer: follow,
+    }).success
+  ).toBe(true);
+});
+
+test("model SQL reads only the selection's rows and is labelled exploratory", async () => {
+  const store: StoreReader = async function* (_sql, _params, decode) {
+    yield decode(pullFixture);
+  };
+  const { deps } = fixture(store);
+  const prompts: string[] = [];
+  const result = await ask(deps, "Which issue has the most session links?", {
+    mode: "exploratory",
+    complete: async (system, input) => {
+      prompts.push(input);
+      return system.startsWith("Write one SQLite")
+        ? {
+            sql: "SELECT (SELECT count(*) FROM issues) AS issues, (SELECT count(*) FROM pull_request_events) AS pulls",
+          }
+        : { text: "The selection holds 45 issues and one pull request event." };
+    },
+  });
+  expect(result.kind).toBe("exploratory");
+  expect(result.text).toBe("The selection holds 45 issues and one pull request event.");
+  const sql = result.queries.find(
+    ({ source }) => source === "Exploratory SQL written by the model"
+  );
+  expect(sql?.rows).toEqual([{ issues: 45, pulls: 1 }]);
+  expect(JSON.parse(prompts[1] ?? "{}")).toMatchObject({ rows: [{ issues: 45, pulls: 1 }] });
+});
+
+test("model SQL cannot reach the read model, and a refused statement gets one repair", async () => {
+  const { deps } = fixture(async function* () {});
+  const written: string[] = [];
+  await expect(
+    ask(deps, "How many generations are there?", {
+      mode: "exploratory",
+      complete: async (_system, input) => {
+        written.push(input);
+        return written.length === 1
+          ? { sql: "ATTACH DATABASE 'model.sqlite' AS model" }
+          : { sql: "SELECT count(*) AS n FROM generation" };
+      },
+    })
+  ).rejects.toMatchObject({ code: "invalid_sql" });
+  expect(written).toHaveLength(2);
+  expect(JSON.parse(written[1] ?? "{}")).toHaveProperty("sqliteError");
+});
+
+test("a snapshot published during the read model step is read again once, before any store read", async () => {
+  let storeReads = 0;
+  const store: StoreReader = () => {
+    storeReads++;
+    return (async function* () {})();
+  };
+  const { deps } = fixture(store);
+  let calls = 0;
+  const reader = (model: Parameters<typeof readModel>[0], request: ReadRequest) => {
+    calls++;
+    if (calls === 1) throw new ReaderError("stale_generation", "The snapshot changed.");
+    return readModel(model, request);
+  };
+  const result = await ask(deps, "Merged pull request number 999999999", { reader });
+  expect(calls).toBe(2);
+  expect(storeReads).toBe(1);
+  expect(result.text).toContain("No merged pull requests");
+});
+
+test("uses the configured HTTPS model gateway with one identity and no credentials in a URL", async () => {
+  const env = {
+    ACTIVITY_MODEL_GATEWAY_URL: "https://gateway.example.test/v1",
+    ACTIVITY_ASK_MODEL: "fixture",
+    ACTIVITY_MODEL_GATEWAY_AUDIENCE: "fixture-audience",
+  };
+  const signal = new AbortController().signal;
+  const request = async (input: URL, options: RequestInit) => {
+    if (input.hostname === "metadata.google.internal") {
+      expect(input.searchParams.get("audience")).toBe("fixture-audience");
+      return new Response("fixture-token");
+    }
+    expect(input.href).toBe("https://gateway.example.test/v1/chat/completions");
+    expect(new Headers(options.headers).get("Authorization")).toBe("Bearer fixture-token");
+    expect(options.redirect).toBe("error");
+    expect(JSON.parse(String(options.body))).toMatchObject({
+      model: "fixture",
+      response_format: { type: "json_object" },
+    });
+    return Response.json({ choices: [{ message: { content: '{"read":"investigate"}' } }] });
+  };
+  expect(await gatewayModel(env, request)("system", "user", signal)).toEqual({
+    read: "investigate",
+  });
+  for (const broken of [
+    { ...env, ACTIVITY_MODEL_GATEWAY_URL: "http://gateway.example.test" },
+    { ...env, ACTIVITY_MODEL_TOKEN_FILE: "/nonexistent/token" },
+  ])
+    await expect(gatewayModel(broken, request)("system", "user", signal)).rejects.toMatchObject({
+      code: "model_unavailable",
+    });
+});

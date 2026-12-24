@@ -1,0 +1,315 @@
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { AskResult } from "../../../../shared/ask";
+import type { Receipt, Selection } from "../../../../shared/contract";
+import { registerDom } from "../../../test/dom";
+import type { AskRequest } from "./drawer";
+
+const { fireEvent, render, waitFor, within } = await registerDom("http://activity.test/");
+// The drawer imports React DOM, which must load after the DOM registration above.
+const { AskDrawer } = await import("./drawer");
+const { Answer } = await import("./answer");
+
+const selection: Selection = {
+  scope: { kind: "roots", roots: ["DEMO-3", "DEMO-11"] },
+  window: { from: "2025-01-01T00:00:00.000Z", to: "2025-01-02T00:00:00.000Z" },
+};
+const selectionQuery = {
+  root: "DEMO-3",
+  related: "DEMO-11",
+  from: "2025-01-01T00:00:00.000Z",
+  to: "2025-01-02T00:00:00.000Z",
+};
+const receipt: Receipt = {
+  scope: selection.scope,
+  window: { from: "2025-01-01T00:00:00.000Z", to: "2025-01-01T18:00:00.000Z" },
+  label: "DEMO-3 + DEMO-11",
+  generation: "generation-1",
+  publishedAt: "2025-01-01T18:00:00.000Z",
+  coverage: [{ source: "read model", host: null, through: null, state: "unknown", detail: null }],
+  refreshError: null,
+};
+const answer: AskResult = {
+  kind: "verified",
+  text: "3 issues are in the selection.",
+  receipt,
+  focus: null,
+  queries: [
+    {
+      source: "read model",
+      sql: "SELECT count(*) AS issues FROM selected_issues",
+      params: {},
+      rows: [{ issues: 3 }],
+      truncated: false,
+    },
+  ],
+  links: [],
+};
+const firstJob = "0194224e-0000-7000-8000-000000000001";
+const secondJob = "0194224e-0000-7000-8000-000000000002";
+
+type Sent = { path: string; method: string; query: Record<string, string>; body: unknown };
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function replaceFetch(reply: (sent: Sent, index: number) => Response | Promise<Response>) {
+  const sent: Sent[] = [];
+  const read = async (...[input, init]: Parameters<typeof fetch>) => {
+    const url = new URL(String(input), "http://activity.test");
+    const request: Sent = {
+      path: url.pathname,
+      method: init?.method ?? "GET",
+      query: Object.fromEntries(url.searchParams),
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+    };
+    sent.push(request);
+    return reply(request, sent.length - 1);
+  };
+  spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(read, { preconnect: globalThis.fetch.preconnect })
+  );
+  return sent;
+}
+
+afterEach(() => mock.restore());
+
+function renderDrawer(request: AskRequest) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <AskDrawer request={request} open onOpenChange={() => undefined} />
+    </QueryClientProvider>
+  );
+  return within(document.body);
+}
+
+function renderAnswer(result: AskResult) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <Answer answer={result} elapsedMs={1_200} />
+    </QueryClientProvider>
+  );
+  return within(document.body);
+}
+
+function ask(question: string, button = "Ask") {
+  const page = within(document.body);
+  fireEvent.change(page.getByRole("textbox"), { target: { value: question } });
+  fireEvent.click(page.getByRole("button", { name: button }));
+}
+
+// Fails if a follow-up sends the answer's receipt, whose window ends at the generation's end.
+test("a follow-up sends the requested selection, not the previous answer's receipt", async () => {
+  const sent = replaceFetch((_, index) =>
+    index === 0
+      ? json({ id: firstJob, status: "complete", elapsedMs: 900, answer })
+      : json({ id: secondJob, status: "planning", elapsedMs: 0 })
+  );
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByText("3 issues are in the selection.");
+  ask("Which of them merged a pull request?", "Send follow-up");
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent.map(({ path, method, query }) => ({ path, method, query }))).toEqual([
+    { path: "/api/ask", method: "POST", query: selectionQuery },
+    { path: "/api/ask", method: "POST", query: selectionQuery },
+  ]);
+  expect(sent[1]?.body).toEqual({
+    question: "Which of them merged a pull request?",
+    mode: "scoped",
+    previous: firstJob,
+  });
+});
+
+// Fails if a follow-up keeps sending an answer that the server no longer has.
+test("a follow-up to an expired answer is sent again as a new conversation", async () => {
+  const thirdJob = "0194224e-0000-7000-8000-000000000003";
+  const replies = [
+    () => json({ id: firstJob, status: "complete", elapsedMs: 900, answer }),
+    () =>
+      json(
+        { error: { code: "ask_not_found", message: "This question is no longer available." } },
+        404
+      ),
+    () => json({ id: secondJob, status: "complete", elapsedMs: 900, answer }),
+    () => json({ id: thirdJob, status: "complete", elapsedMs: 900, answer }),
+  ];
+  const sent = replaceFetch((_, index) => replies[index]?.() ?? json({}, 500));
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByText("3 issues are in the selection.");
+  ask("Which of them merged a pull request?", "Send follow-up");
+  await waitFor(() => expect(sent).toHaveLength(3));
+  expect(sent.map(({ body }) => body)).toEqual([
+    { question: "How many issues are in scope?", mode: "scoped" },
+    { question: "Which of them merged a pull request?", mode: "scoped", previous: firstJob },
+    { question: "Which of them merged a pull request?", mode: "scoped" },
+  ]);
+  await page.findByText("The earlier answer expired, so this question starts a new conversation.");
+  await waitFor(() => expect(page.getAllByText("3 issues are in the selection.")).toHaveLength(2));
+  expect(page.queryByRole("alert")).toBeNull();
+  ask("Which merged first?", "Send follow-up");
+  await waitFor(() => expect(sent).toHaveLength(4));
+  expect(sent[3]?.body).toEqual({
+    question: "Which merged first?",
+    mode: "scoped",
+    previous: secondJob,
+  });
+});
+
+// Fails if a refusal with a response is reported as an unconfirmed submission.
+test("a refused question shows the server's message", async () => {
+  const message = "The question asks about the last 7 days. The selected window is 24 hours.";
+  replaceFetch(() => json({ error: { code: "window_conflict", message } }, 409));
+  const page = renderDrawer({ selection });
+  ask("What happened in the last 7 days?");
+  expect((await page.findByRole("alert")).textContent).toBe(message);
+  expect(page.getAllByText("Ask could not start this question.").length).toBeGreaterThan(0);
+  expect(page.queryByText("Could not confirm submission.")).toBeNull();
+});
+
+// Fails if a network failure without a response is reported as a refusal.
+test("a network failure says the submission is not confirmed and keeps the question", async () => {
+  replaceFetch(() => Promise.reject(new TypeError("Failed to fetch")));
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  expect((await page.findAllByText("Could not confirm submission.")).length).toBeGreaterThan(0);
+  page.getByDisplayValue("How many issues are in scope?");
+});
+
+// Fails if a requested question is sent before the person presses Ask, or is not shown.
+test("a requested question waits in the composer until the person asks it", async () => {
+  const sent = replaceFetch(() => json({ id: firstJob, status: "planning", elapsedMs: 0 }));
+  const page = renderDrawer({
+    selection: { ...selection, scope: { kind: "roots", roots: ["DEMO-7"] } },
+    question: "What happened on DEMO-7?",
+  });
+  await page.findByDisplayValue("What happened on DEMO-7?");
+  expect(sent).toEqual([]);
+  fireEvent.click(page.getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]?.query.root).toBe("DEMO-7");
+  expect(sent[0]?.body).toEqual({ question: "What happened on DEMO-7?", mode: "scoped" });
+});
+
+// Fails if the mode control loses its label or its warning about model-written SQL.
+test("the exploratory mode says a model writes SQL over the selected rows", () => {
+  const page = renderDrawer({ selection });
+  const mode = page.getByRole("checkbox", { name: "Explore with SQL" });
+  const note =
+    "A model writes SQL over the selected rows. Check the query and rows before you rely on the answer.";
+  expect(page.queryByText(note)).toBeNull();
+  // happy-dom runs a label's activation for a click on any element inside it, so the checkbox's
+  // click on its hidden input would click the checkbox again. A browser skips that activation.
+  Object.defineProperty(mode.closest("label"), "control", { value: null });
+  fireEvent.click(mode);
+  expect(mode.getAttribute("aria-checked")).toBe("true");
+  page.getByText(note);
+});
+
+// Fails if the answer hides that it read fewer issues than the selected scope.
+test("an answer that read part of the scope says which issues it read", () => {
+  const page = renderAnswer({ ...answer, focus: { named: ["DEMO-5"], issues: 3 } });
+  page.getByText("Read DEMO-5 and its descendants: 3 issues");
+});
+
+// Fails if an answer that read the whole selection shows a focus line.
+test("an answer that read the whole selection shows no focus line", () => {
+  const page = renderAnswer(answer);
+  expect(page.queryByText(/descendants/)).toBeNull();
+});
+
+// Fails if a query receipt drops the store's query ID.
+test("a query receipt shows the store query ID", () => {
+  const queryId = `activity-ask-${firstJob}-1`;
+  const page = renderAnswer({
+    ...answer,
+    queries: answer.queries.map((query) => ({ ...query, source: "pull requests", queryId })),
+  });
+  page.getByText("Store query ID");
+  page.getByText(queryId);
+});
+
+// Fails if an exploratory answer loses its badge or the note that a model wrote its SQL.
+test("an exploratory answer is marked as model-written SQL that is not verified", () => {
+  const page = renderAnswer({ ...answer, kind: "exploratory" });
+  page.getByText("Exploratory · not verified");
+  page.getByText(
+    "A model wrote the SQL for this answer over the selected rows. Check the query and rows before you rely on it."
+  );
+  expect(page.queryByText("Verified scoped answer")).toBeNull();
+});
+
+const transcriptHref =
+  "/api/ask/transcript?root=DEMO-3&from=2025-01-01T00%3A00%3A00.000Z&to=2025-01-02T00%3A00%3A00.000Z&host=host-a&session=session-1";
+
+// Fails if a transcript link opens raw JSON instead of showing the entries in the answer.
+test("a transcript link shows the transcript entries in the answer", async () => {
+  const sent = replaceFetch(() =>
+    json({
+      receipt: { ...receipt, scope: { kind: "roots", roots: ["DEMO-3"] } },
+      issue: "DEMO-3",
+      host: "host-a",
+      session: "session-1",
+      entries: [
+        { id: "e1", at: "2025-01-01T03:00:00.000Z", kind: "user", text: "Fix the parser." },
+        { id: "e2", at: "2025-01-01T03:01:00.000Z", kind: "assistant", text: "Parser fixed." },
+      ],
+      truncated: true,
+    })
+  );
+  const page = renderAnswer({
+    ...answer,
+    links: [
+      { kind: "transcript", label: "host-a · session-1", href: transcriptHref },
+      { kind: "dispatch", label: "DEMO-3", href: "https://dispatch.example/DEMO-3" },
+    ],
+  });
+  expect(page.getByRole("link", { name: /Dispatch: DEMO-3/ }).getAttribute("href")).toBe(
+    "https://dispatch.example/DEMO-3"
+  );
+  const toggle = page.getByRole("button", { name: "Transcript: host-a · session-1" });
+  expect(sent).toEqual([]);
+  fireEvent.click(toggle);
+  await page.findByText("Fix the parser.");
+  page.getByText("Parser fixed.");
+  page.getByText("assistant");
+  expect(page.getByText("2025-01-01 03:00:00.000 UTC").getAttribute("dateTime")).toBe(
+    "2025-01-01T03:00:00.000Z"
+  );
+  page.getByText("The transcript has more entries than this page shows.");
+  expect(page.getByRole("link", { name: /Transcript JSON/ }).getAttribute("href")).toBe(
+    transcriptHref
+  );
+  expect(sent.map(({ path, query }) => ({ path, query }))).toEqual([
+    {
+      path: "/api/ask/transcript",
+      query: {
+        root: "DEMO-3",
+        from: "2025-01-01T00:00:00.000Z",
+        to: "2025-01-02T00:00:00.000Z",
+        host: "host-a",
+        session: "session-1",
+      },
+    },
+  ]);
+});
+
+// Fails if a transcript response is shown without the contract check.
+test("a malformed transcript response shows an error", async () => {
+  replaceFetch(() => json({ entries: [] }));
+  const page = renderAnswer({
+    ...answer,
+    links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
+  });
+  fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
+  expect((await page.findByRole("alert")).textContent).toContain(
+    "The server returned an invalid transcript response."
+  );
+});

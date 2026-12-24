@@ -195,6 +195,7 @@ function renderIssueInspector(initialTab: ComponentProps<typeof Inspector>["init
       phone: false,
       close: () => {},
       reload: () => {},
+      ask: () => {},
     })
   );
 }
@@ -266,6 +267,7 @@ test("an experiment session has evidence and no issue actions even with an issue
       phone: false,
       close: () => {},
       reload: () => {},
+      ask: () => {},
     })
   );
   expect(html).toContain("Transcript");

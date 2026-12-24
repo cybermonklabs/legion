@@ -3,6 +3,7 @@
 Activity shows recorded agent activity across an issue tree, a project, or all projects visible to the store reader.
 Open Timeline to scan activity by issue.
 Expand an issue to see its roles and expand a role to see its sessions.
+Open Ask from the header, with Cmd/Ctrl+K, or from an issue in the Timeline inspector.
 
 ## Build and run
 
@@ -32,6 +33,11 @@ Run `bun ./dist/server/activity-server.js` with the following environment:
 - `ACTIVITY_READ_WORKERS`: number of surface reads that run at the same time. Each read runs in its own worker process. The default is 2; set at least 2 in a deployment, because with 1 a read waits behind a slow read until it ends or passes its deadline. The service starts one more worker, so a worker that it stops at a request deadline has a loaded replacement. Each worker loads the saved generation's activity timestamps, so memory increases with this number. A worker that stops before it loads the read model starts again after 1 s, and the wait doubles with each further such stop in a row, up to 30 s. The service logs each stop.
 - `ACTIVITY_LEGACY_EXPERIMENT_HOST` and `ACTIVITY_LEGACY_EXPERIMENT_ROOT`: optional host and absolute trials directory without a trailing slash. Set both or neither.
 
+Ask needs a model for questions that no server-owned read answers and for exploratory SQL.
+Set `ACTIVITY_MODEL_GATEWAY_URL` to the HTTPS gateway URL and `ACTIVITY_ASK_MODEL` to an available model.
+Set one identity: `ACTIVITY_MODEL_GATEWAY_AUDIENCE` for a Google metadata identity, or `ACTIVITY_MODEL_TOKEN_FILE` for a token file.
+Ask uses the same store configuration as other Activity reads. Configure a store identity with no broader grants than the team reader.
+
 Set `ACTIVITY_DISPATCH_URL` in a browser deployment so issue links open Dispatch on the web.
 
 The listener binds to `127.0.0.1`.
@@ -52,7 +58,8 @@ To use real data in a browser, run the built service behind the authenticated ed
 
 ## Read with an agent
 
-Get `/api/openapi.json` from the authenticated preview for request and response shapes.
+Get `/api` from the authenticated preview for the [agent guide](server/agent-guide.md).
+Get `/api/openapi.json` for the routes and schemas in that build.
 A root and any `related` keys select the named issues and their descendants.
 Do not combine roots with a project, `scope=all`, or experiments.
 

@@ -1,6 +1,6 @@
 import { EmptyState } from "@legion/design/compositions";
 import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, useEffect, useState } from "react";
+import { type FormEvent, type MouseEvent, useCallback, useEffect, useState } from "react";
 import {
   type Scope,
   type Selection,
@@ -11,6 +11,7 @@ import {
 import { pageHref, readAddress, replaceParameters } from "./address";
 import { resolveSurface, surfaces } from "./routes";
 import type { SurfaceProps } from "./surface";
+import { AskDrawer, type AskRequest } from "./surfaces/ask/drawer";
 
 function currentAddress() {
   const { pathname, search } = location;
@@ -251,6 +252,11 @@ export function App() {
     document.title = surface ? `${surface.label} · Activity · Legion` : "Activity · Legion";
   }, [surface]);
 
+  const [asking, setAsking] = useState<{ request: AskRequest; open: boolean }>();
+  const ask = useCallback((selection: Selection, question?: string) => {
+    setAsking({ request: { selection, question }, open: true });
+  }, []);
+
   function navigate(href: string) {
     if (href === `${location.pathname}${location.search}`) return;
     history.pushState(null, "", href);
@@ -270,6 +276,20 @@ export function App() {
   }
 
   const selection = address.selection;
+  const askOpen = asking?.open ?? false;
+  useEffect(() => {
+    if (!selection) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
+      if (!event.metaKey && !event.ctrlKey) return;
+      event.preventDefault();
+      // The open drawer is modal, so the shortcut, like the header button, cannot replace its request.
+      if (!askOpen) ask(selection);
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [ask, askOpen, selection]);
+
   function scopeReset(scope: Scope) {
     return selection && JSON.stringify(scope) !== JSON.stringify(selection.scope)
       ? surface?.queryParameters
@@ -316,6 +336,9 @@ export function App() {
               availableWindow={windowRead?.selection === selection ? windowRead.window : undefined}
               commit={(values) => update(windowKeys, values)}
             />
+            <Button aria-keyshortcuts="Control+K Meta+K" onClick={() => ask(selection)}>
+              Ask
+            </Button>
           </div>
         )}
       </header>
@@ -330,6 +353,7 @@ export function App() {
           setQueryParameters={(next) =>
             update(surface?.queryParameters?.map(({ name }) => name) ?? [], next)
           }
+          ask={ask}
         />
       ) : (
         <main className="shell-empty">
@@ -342,6 +366,13 @@ export function App() {
             Open Activity
           </a>
         </main>
+      )}
+      {asking && (
+        <AskDrawer
+          request={asking.request}
+          open={asking.open}
+          onOpenChange={(open) => setAsking((current) => current && { ...current, open })}
+        />
       )}
     </>
   );

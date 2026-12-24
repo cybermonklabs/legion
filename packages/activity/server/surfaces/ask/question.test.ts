@@ -1,0 +1,208 @@
+import { expect, test } from "bun:test";
+import type { Selection } from "../../../shared/contract";
+import { checkQuestion, parseQuestion } from "./question";
+
+const projects = new Set(["DEMO", "LAB", "NEXT"]);
+const now = Date.parse("2026-12-23T21:00:15.895Z");
+const day: Selection["window"] = {
+  from: "2026-12-22T21:00:15.895Z",
+  to: "2026-12-23T21:00:15.895Z",
+};
+const roots: Selection = { scope: { kind: "roots", roots: ["DEMO-3", "DEMO-11"] }, window: day };
+const selected = new Set(["DEMO-3", "DEMO-11", "DEMO-16"]);
+
+function check(question: string, selection: Selection = roots) {
+  return () =>
+    checkQuestion(
+      parseQuestion(question, projects, now),
+      selection,
+      (keys) => keys.filter((key) => selected.has(key)),
+      (named) => named.filter((project) => project === "DEMO")
+    );
+}
+
+test("refuses a question that leaves a named issue out, however it says so", () => {
+  for (const question of [
+    "How many issues are there, not counting DEMO-16?",
+    "How many issues are there, leaving out DEMO-16?",
+    "How many issues are there apart from DEMO-16?",
+    "Count the issues besides DEMO-16.",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+});
+
+test("refuses a project's issues that the selection does not hold, and allows its own", () => {
+  expect(check("How many LAB issues are in scope?")).toThrow(
+    expect.objectContaining({ code: "scope_conflict", message: expect.stringContaining("LAB") })
+  );
+  expect(check("How many DEMO issues are in scope?")).not.toThrow();
+});
+
+// Fails if a lower-case word with a project prefix counts as an issue without existing, or if a
+// version number reads as an issue key.
+test("a lower-case key counts only when the snapshot holds it, and a version is not a key", () => {
+  const exists = (keys: string[]) => keys.filter((key) => key === "DEMO-16");
+  expect(parseQuestion("What happened on demo-16?", projects, now, exists).named).toEqual([
+    "DEMO-16",
+  ]);
+  expect(parseQuestion("Did the demo-2 smoke run pass?", projects, now, exists).named).toEqual([]);
+  expect(parseQuestion("Did DEMO-2.1 ship?", projects, now, exists).named).toEqual([]);
+});
+
+// Fails if a negation far from the phrase still reverses an all-projects request, or if a session
+// that is not linked to the selection passes.
+test("only a nearby negation reverses a scope request, and a named session must be linked", () => {
+  expect(check("Do not stop now and count the issues across all projects.")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
+  const session = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const linked = (ids: string[]) => ids.filter((id) => id === session);
+  const ask = (question: string) => () =>
+    checkQuestion(
+      parseQuestion(question, projects, now),
+      roots,
+      () => [],
+      () => [],
+      linked
+    );
+  expect(ask(`What did session ${session} do?`)).not.toThrow();
+  expect(ask("What did session 1b4e28ba-2fa1-11d2-883f-0016d3cca427 do?")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
+});
+
+test("a rolling minute period is a period", () => {
+  expect(check("What happened in the last 30 minutes?")).toThrow(
+    expect.objectContaining({ code: "window_conflict" })
+  );
+});
+
+test("refuses vague, monthly and named-date periods, and allows a part of the selected window", () => {
+  for (const question of [
+    "What happened in the last few days?",
+    "What happened this month?",
+    "What changed since December 1?",
+    "What happened during the last fortnight?",
+    "What happened on Dec 20th?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  expect(check("Which sessions were active in the last hour of the window?")).not.toThrow();
+});
+
+test("keeps both roots for a negated widening and accepts the selected period", () => {
+  for (const question of [
+    "How many issues are in scope, not across all projects?",
+    "How many issues are in scope, do not select all projects?",
+    "Count issues in this tree rather than all projects.",
+    "What happened in the last 24 hours?",
+    "What happened over the past day?",
+    "Which sessions in the fleet are linked to these issues?",
+    "Does UTF-8, GPT-5, SHA-256 or CVE-2025-1234 appear in a session title?",
+    "Select the issues with the most sessions.",
+    "What happened on demo-16?",
+  ])
+    expect(check(question)).not.toThrow();
+});
+
+test("refuses a question that asks for another scope before any model call", () => {
+  for (const question of [
+    "Across the fleet, count issues. Use the selected tree only.",
+    "How many issues are there across all projects?",
+    "How many issues are in the LAB project?",
+    "Show the lab project's merged pull requests.",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(
+    check("How many issues are in scope, not across all projects?", {
+      scope: { kind: "all" },
+      window: day,
+    })
+  ).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(
+    check("How many issues are in the LAB project?", {
+      scope: { kind: "project", project: "LAB" },
+      window: day,
+    })
+  ).not.toThrow();
+});
+
+test("refuses a named issue outside the selection or left out of it", () => {
+  expect(check("Investigate DEMO-9999.")).toThrow(
+    expect.objectContaining({
+      code: "scope_conflict",
+      message: expect.stringContaining("DEMO-9999"),
+    })
+  );
+  expect(check("investigate demo-9999")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
+  expect(check("How many issues are in scope without DEMO-16?")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
+  expect(check("Count all issues in this tree, not only DEMO-16.")).not.toThrow();
+});
+
+test("refuses a period that is not the selected window", () => {
+  for (const question of [
+    "How many issues are in scope? Use the last 7 days.",
+    "How many issues are in scope over the last 7 days?",
+    "What happened in the past week?",
+    "What happened in the last 2 hours?",
+    "What happened yesterday?",
+    "What happened today?",
+    "What changed since Monday?",
+    "What happened this week?",
+    "What happened on 2026-12-20?",
+  ])
+    expect(check(question)).toThrow(
+      expect.objectContaining({
+        code: "window_conflict",
+        message: expect.stringContaining("24 hours"),
+      })
+    );
+  const week: Selection = {
+    scope: roots.scope,
+    window: { from: "2026-12-16T21:00:15.895Z", to: "2026-12-23T21:00:15.895Z" },
+  };
+  expect(check("How many issues are in scope? Use the last 7 days.", week)).not.toThrow();
+  const yesterday: Selection = {
+    scope: roots.scope,
+    window: { from: "2026-12-22T00:00:00.000Z", to: "2026-12-23T00:00:00.000Z" },
+  };
+  expect(check("What happened yesterday?", yesterday)).not.toThrow();
+  expect(check("What happened on 2026-12-22?", yesterday)).not.toThrow();
+});
+
+test("a rolling window matches only a rolling period of the same length", () => {
+  const day: Selection = { scope: roots.scope, window: { hours: 24 } };
+  const week: Selection = { scope: roots.scope, window: { hours: 168 } };
+  expect(check("What happened in the last 24 hours?", day)).not.toThrow();
+  expect(check("What happened over the past day?", day)).not.toThrow();
+  expect(check("How many issues are in scope? Use the last 7 days.", week)).not.toThrow();
+  for (const question of [
+    "How many issues are in scope? Use the last 7 days.",
+    "What happened yesterday?",
+  ])
+    expect(check(question, day)).toThrow(
+      expect.objectContaining({
+        code: "window_conflict",
+        message: expect.stringContaining("the 24 hours before the latest data"),
+      })
+    );
+});
+
+test("names the issues that narrow the read unless the question asks for the whole selection", () => {
+  expect(parseQuestion("Why does DEMO-16 have no pull request?", projects, now).focus).toEqual([
+    "DEMO-16",
+  ]);
+  expect(parseQuestion("investigate demo-16 and DEMO-11", projects, now).focus).toEqual([
+    "DEMO-16",
+    "DEMO-11",
+  ]);
+  for (const question of [
+    "Count all issues in this tree, not only DEMO-16.",
+    "Compare DEMO-16 with the rest of the tree.",
+    "How many issues are in scope?",
+  ])
+    expect(parseQuestion(question, projects, now).focus).toEqual([]);
+});
