@@ -14,6 +14,15 @@ go_test(
     deps = ["//packages/envoy/modelreplay"],
 )
 
+# Catalog validation checks that this directory exists without reading the replay source.
+# keep
+filegroup(
+    name = "manifest_directory",
+    testonly = True,
+    srcs = ["BUILD.bazel"],
+    visibility = ["//tests/models:__pkg__"],
+)
+
 # keep
 go_srcs(
     name = "model_go_srcs",

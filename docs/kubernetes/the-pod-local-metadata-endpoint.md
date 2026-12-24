@@ -26,9 +26,12 @@ With the block the daemon adds two things to each microVM pod, an issue pod or t
 
 Before it starts any role's generation, the controller's included, the launcher listens at `127.0.0.1:8169`.
 That is the pod's loopback, which every role of an issue pod shares, since a role has no network namespace of its own.
-Once it listens, the launcher sets `GCE_METADATA_HOST`, `GCE_METADATA_IP`, and `GCE_METADATA_ROOT` in its own environment and every role's environment. The Cloud SDK uses `GCE_METADATA_ROOT` to detect the endpoint; Google auth libraries use HOST or IP.
+Once it listens, the launcher sets `GCE_METADATA_HOST`, `GCE_METADATA_IP`, and `GCE_METADATA_ROOT` in its own environment and every role's environment.
+The Cloud SDK uses `GCE_METADATA_ROOT` to detect the endpoint; Google auth libraries use HOST or IP.
 
-For Cloud SDK discovery, set `LEGION_METADATA_PROJECT_NUMBER` in `runtime.kubernetes.pod.env` to the cluster project's numeric ID. Supply `LEGION_METADATA_INSTANCE_ID` or `LEGION_METADATA_INSTANCE_ZONE` only where the deployment knows the actual instance values (the full `projects/<number>/zones/<zone>` for zone). The launcher leaves an endpoint absent rather than substituting a cluster location or a pod identifier.
+For Cloud SDK discovery, set `LEGION_METADATA_PROJECT_NUMBER` in `runtime.kubernetes.pod.env` to the cluster project's numeric ID.
+Supply `LEGION_METADATA_INSTANCE_ID` or `LEGION_METADATA_INSTANCE_ZONE` only where the deployment knows the actual instance values (the full `projects/<number>/zones/<zone>` for zone).
+The launcher leaves an endpoint absent rather than substituting a cluster location or a pod identifier.
 Do not set the three `GCE_METADATA_*` overrides in `runtime.kubernetes.pod.env` while the endpoint is on; the launcher sets them to its own listener.
 A launcher that serves no endpoint leaves each generation's environment as it is.
 
@@ -40,7 +43,8 @@ The endpoint answers each path below as GKE's server answered it from a Legion i
 
 - `/computeMetadata/v1/` itself lists `instance/`, `project/` and `universe/`.
 
-- `project/` lists `project-id`, and `project/project-id` answers `<pool>` without `.svc.id.goog`. `numeric-project-id` is listed and served when the deployment supplies the numeric ID.
+- `project/` lists `project-id`, and `project/project-id` answers `<pool>` without `.svc.id.goog`.
+  `numeric-project-id` is listed and served when the deployment supplies the numeric ID.
 
 - `instance` answers 301 to `instance/`, which lists `service-accounts/` plus `id` and `zone` where the deployment supplies those values.
 
@@ -80,7 +84,8 @@ The account it names and the token it hands out are the pool's own, which is wha
 So a pod whose ServiceAccount is bound to a Google service account gets the pool's token from the endpoint, not that service account's.
 
 The endpoint serves no other path.
-Unconfigured numeric project ID, instance ID, and zone are not served. Neither are `instance/hostname`, `attributes/` paths, or `instance/service-accounts/<account>/identity`, which GKE's server answers 404 for an account bound to no Google service account.
+Unconfigured numeric project ID, instance ID, and zone are not served.
+Neither are `instance/hostname`, `attributes/` paths, or `instance/service-accounts/<account>/identity`, which GKE's server answers 404 for an account bound to no Google service account.
 It answers each of them 404 `Not Found`, as GKE's server answers a path it does not know, and answers `?recursive=true` on any directory but an account's the same way.
 The first time it answers a path so, it logs `launcher: metadata: not served path=<path>` in the `roles` container's log, or in the `controller` container's log in the controller's pod, with no role prefix, so the log names each path a tool asked for and did not get.
 It remembers at most 256 such paths, and logs no path past them.

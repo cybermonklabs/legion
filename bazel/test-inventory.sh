@@ -136,10 +136,20 @@ tests = graph.tests()
 go_binaries = {name for name, rule in graph.rules.items()
                if rule.kind == "go_test_binary" and graph.listed(name, "tags", r"\bci-inner\b")}
 
+test_names = set(tests)
+timed_services = {service for name in tests if graph.rules[name].kind == "timed_service_test"
+                  for service in graph.values(name, "service")}
+service_wrappers = {name for name in test_names | timed_services if name in graph.rules
+                    and graph.rules[name].kind in ("service_test", "service_test_binary")}
+service_runners = {runner for name in service_wrappers for runner in graph.values(name, "test")}
+service_shell_binaries = {name for name in service_runners if name in graph.rules
+                          and graph.rules[name].kind == "sh_binary"}
+test_file_targets = test_names | service_shell_binaries
+
 holders, held_labels = set(), {}
-for name in set(tests) | go_binaries:
+for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind == "sh_test" else ()):
+    for label in graph.values(name, "srcs") + (graph.values(name, "data") if kind in ("sh_test", "sh_binary") else ()):
         path = path_of(label)
         if path is not None:
             holders.add((path, name))
@@ -147,19 +157,14 @@ for name in set(tests) | go_binaries:
 go_held = {path for path, name in holders if graph.rules[name].kind in ("go_test", "go_test_binary")}
 (scratch / "go-held").write_text("".join(f"{path}\n" for path in sorted(go_held)))
 (scratch / "holders").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(holders)))
-test_names = set(tests)
 readers = {(path, name) for label, path in held_labels.items()
-           for name in graph.dependents.get(label, ()) if name in test_names}
+           for name in graph.dependents.get(label, ()) if name in test_file_targets}
 (scratch / "readers").write_text("".join(f"{path}\t{name}\n" for path, name in sorted(readers)))
 
 in_data = {label for name in tests for label in graph.values(name, "data")}
 inners = go_binaries | {name for name in tests
                        if graph.listed(name, "tags", r"\bci-inner\b") or (graph.listed(name, "tags", r"\bmanual\b") and name in in_data)}
-for name in tests:
-    if graph.rules[name].kind == "service_test":
-        inners.update(graph.values(name, "test"))
-    elif graph.rules[name].kind == "timed_service_test":
-        inners.update(graph.values(name, "service"))
+inners.update(timed_services | service_runners)
 test_closure = graph.deps(tests)
 wrapper_rules = inners | {name for inner in inners for name in graph.dependents.get(inner, ()) if name in test_closure}
 with open(scratch / "wrappers.jsonl", "w") as wrappers:
@@ -208,7 +213,7 @@ def workspace_inputs():
 
 # A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
 # runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
-bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
+bun = sorted(name for name in test_file_targets if graph.listed(name, "tags", rf"\b{BUN_TAG}\b"))
 if not bun:
     problems.append(f"no test target carries the tag {BUN_TAG}, which bazel/bun/defs.bzl gives each that runs "
                     f"{BUN_RUNNER}, so no Bun test target exists")
