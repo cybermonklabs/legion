@@ -589,7 +589,7 @@
 ["TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch"]	300
 ["TestTheWorkerAtAPhaseIsTheRoleOfItsOpenRun"]	300
 ["TestTheWorkerOfARoleIsTheClaimOfItsOpenRun"]	300
-["TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndTheControllers"]	300
+["TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndAQueuedControllerCopyStillDecodes"]	300
 ["TestTiedRunEntriesChooseTheLaterTaskAndPlace"]	300
 ["TestToldRowsTakeOneBaselineAndOnlyRise"]	300
 ["TestTreeGateReadsARegisteredCriteriaRowUnderSpecAlone"]	300

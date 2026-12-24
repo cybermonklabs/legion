@@ -706,10 +706,10 @@
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0: edit readback completeness with an independent browser reply (missing)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0: edit readback completeness with an independent browser reply (no-op)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0: edit readback completeness with an independent browser reply (refused)"]	300
-["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","addresses the launched roles and gives the design gate only to the root architect"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","composes an owner's prompt with a plan guidance file after its addressing, and no other role's"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","composes the prompt of a step of a role of the deployment: the pod part, the role's own prompt and the common part, then its addressing"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","ends an architect's addressing with the production check line of a deployment that leaves it unset"]	300
+["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","gives architects the plan roles, models and production check, with the design gate only at the root"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","gives the pane the daemon's own environment less what Legion owns, the claim's gh files and no grant file"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","holds the rig's restatements of the daemon to the daemon's own functions in this checkout"]	300
 ["packages/pi-legion/scripts/skill-scenarios/daemon-pane.test.ts","names the listener and NATS servers the profile's envoy.json writes"]	300

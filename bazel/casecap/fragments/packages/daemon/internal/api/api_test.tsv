@@ -366,7 +366,7 @@
 ["TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt"]	300
 ["TestAnArchitectsCloseIsRefusedForWhatItsPostHolds"]	300
 ["TestAnArchitectsCompletionInTheRetroIsNotTheRetros"]	300
-["TestAnArchitectsGrantIsRefusedAtEveryAgentDoor"]	300
+["TestAnArchitectsGrantIsRefusedAtEveryAgentDoorButTheResume"]	300
 ["TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp"]	300
 ["TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite"]	300
 ["TestAnAssignmentAnswersWhileTheReviewersStartRuns"]	300
@@ -852,7 +852,7 @@
 ["TestTheOwedRouteAtAStepOwesTheRunningStepsRoleItsWork"]	300
 ["TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild"]	300
 ["TestThePodUpdateAnswersTheDaemonsRoundOrItsRefusal"]	300
-["TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProject"]	300
+["TestThePodUpdateNeedsAControllerOrOwnerGrantAnIssueKeyAndAnIssueOfTheDaemonsProject"]	300
 ["TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn"]	300
 ["TestTheReadOnlyBearerOpensNothingElse"]	300
 ["TestTheRecordEqualsTheIssuesRecordInTheWholeProjectBody"]	300
