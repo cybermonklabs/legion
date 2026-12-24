@@ -229,7 +229,7 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 	for _, subject := range createOnly {
 		f.add("subjects", subject, shown("absent"), createOnlyRefused, nil)
 	}
-	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: holdStamps(f), keys: keys, owed: owed}, nil
+	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys, owed: owed}, nil
 }
 
 func keptStreamMetadata(key string) bool {
@@ -307,7 +307,6 @@ const (
 	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
 	changedConsumerStorage = "nats-server changes no consumer's storage in place"
 	loweredAckPending      = "Apply never lowers a consumer's limit of deliveries not yet acknowledged: the consumer would deliver fewer messages at once"
-	stampsHeld             = "Apply refuses another difference of this stream, so it keeps the stream's topology stamps: a stamp of a table it did not apply would say the stream holds it"
 )
 
 func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig] {
@@ -369,19 +368,6 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	}
 	if deployed.SubjectTransform != nil {
 		f.add("subject_transform", none{}, deployed.SubjectTransform.Source+" to "+deployed.SubjectTransform.Destination, "", func(c *nats.StreamConfig) { c.SubjectTransform = nil })
-	}
-	return f
-}
-
-func holdStamps(f fields[nats.StreamConfig]) fields[nats.StreamConfig] {
-	if !slices.ContainsFunc(f, func(field field[nats.StreamConfig]) bool { return field.refused != "" }) {
-		return f
-	}
-	stamps := []string{metadataPrefix + topology.VersionMetadataKey, metadataPrefix + topology.InputsMetadataKey}
-	for i := range f {
-		if slices.Contains(stamps, f[i].name) && f[i].refused == "" {
-			f[i].refused = stampsHeld
-		}
 	}
 	return f
 }

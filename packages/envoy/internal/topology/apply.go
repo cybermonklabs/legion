@@ -165,8 +165,9 @@ func unansweredWrite(err error, changes ...Change) error {
 // turned off, and each key StreamRules and ConsumerRules give a refusal of the server's, among them
 // a stream's per-message TTLs turned off and a consumer's durability, deliver subject, ack policy,
 // storage, deliver policy and waiting requests. Nor does it change a key Check holds no rule for.
-// For each such difference it sends no request and returns a Refusal, all of them joined in its
-// error, beside the changes it made; a stream with such a difference keeps its topology stamps.
+// For each such difference it leaves the key as the hub holds it and returns a Refusal, all of
+// them joined in its error, beside the changes it made; the update it sends for the store's other
+// keys, its topology stamps among them, still applies.
 // It deletes nothing, and where nothing differs it sends no request but the reads. A stream update
 // the hub refuses for want of file-store room is a RoomRefusal: Apply goes on to the stream's
 // consumers, at the copies the hub holds, and to the next store. Any other error ends it at once,

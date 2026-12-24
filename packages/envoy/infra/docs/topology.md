@@ -88,14 +88,19 @@ listener builds' `dispatch.stream-generation`, which no row declares.
 `check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
 A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
 Some differences are owed, and `check` prints them with `: owed, ` and the reason: a store whose
-byte limit waits for its owners' bounds and is missing, and on `ENVOY_NOTIFICATIONS` each capture
-and the fast batch publishes (`allow_batched`) that only the held streams update sets.
+byte limit waits for its owners' bounds and is missing, and on `ENVOY_NOTIFICATIONS` its two keyed
+lanes, `notifications.envoy.brokerwake.>` and `notifications.envoy.notice.>`, and the fast batch
+publishes (`allow_batched`) that only the held streams update sets.
+A create of `ENVOY_NOTIFICATIONS` carries its owner captures, `notifications.envoy.mark.owner.>`
+and `notifications.envoy.ownerwake.>`; an existing stream that lacks one differs, and only the
+held streams update adds it.
 
 `apply` prints one line per item it creates, per key it changes and per store it leaves unmade.
 It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
 It changes nothing when the hub matches the table and never deletes a store or consumer.
-It never adds a capture or turns on fast batch publishes that only the held streams update sets,
-and keeps each one a stream holds.
+It never adds a keyed lane or an owner capture to a stream that exists, nor turns on fast batch
+publishes, which only the held streams update sets, and keeps each one a stream holds; it prints a
+`left stream <name>: <key> is <held>, declared <row>: owed, <reason>` line for each owed key.
 It gives `ENVOY_NOTIFICATIONS`, `KV_envoy_presence` and `KV_envoy_session_positions` a fresh
 `envoy_stream_id` where it makes them, and once, in place, where such a store holds none,
 before it makes the store's consumers; the store keeps its other settings and stored keys.
@@ -103,8 +108,74 @@ Before it makes a consumer of more than one copy, it waits until its stream's as
 leader, no desired placement and every replica current.
 It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
 An unlimited byte, message or age limit counts as greater than a finite one.
-It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
-It prints each refusal on its own line and exits 1.
+It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them), a missing owner capture and a key that `check` has no rule for.
+The update it sends keeps the hub's value of each refused key, so the store's other keys and its consumers still apply.
+A stream update the hub refuses for want of file-store room (error code 10047, or 10005 naming insufficient storage) applies none of its keys; `apply` reports the store, still makes and updates its declared consumers, and goes on to the next store.
+It prints each refusal on its own line and exits 1, unless the hold applies (below), under which it exits 0 after a refusal.
+
+`apply` never makes a bucket a listener copies (a `Copied` row: `envoy_interests`, `envoy_roles`,
+`envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`), since a bucket made again, empty,
+loses each write a listener acknowledged.
+It updates one the hub holds as any other store, and names a missing one with its repair, applies
+every other row and exits 1 under every hold value.
+`ENVOY_COPIED_BUCKET_REPAIR` selects the repair the line names: `create`, plain
+`envoy-infra buckets create`; `restore`, the held `envoy-infra buckets restore` from a backup; unset,
+the runbook's `buckets create` with `--break-glass`, as the listener names it; any other value is a
+usage error.
+Under `create` or `restore`, a missing `envoy_roles` names the held
+`envoy-infra buckets recreate envoy_roles` instead.
+
+The rows of `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES` are reserved.
+`ENVOY_TOPOLOGY_HOLD` unset or `reserved` holds them: `apply` prints
+`held stream <name>: ...` for each, sends no create or update of the stream or its consumers, makes
+each declared consumer an existing stream lacks (`clickhouse-notifications` among them), and
+refuses every other difference, a missing stream and a raise it would make without the hold
+included; it reports a missing keyed lane as owed.
+`off` holds nothing. Any other value is a usage error.
+
+`apply` reads its pod input from the environment, and a malformed value is a usage error:
+
+| Variable | Values |
+| --- | --- |
+| `ENVOY_TOPOLOGY_AUTH_SWITCH` | `on`, `off`, `mixed`; empty or unset is no switch value |
+| `ENVOY_TOPOLOGY_STAND_UP` | `1`, or unset |
+| `ENVOY_TOPOLOGY_CUT_STATE` | `set` or `unset`; unset means the render predates the pod input |
+| `ENVOY_TOPOLOGY_REPORT` | `<namespace>/<name>` of the record's ConfigMap, or unset |
+| `ENVOY_TOPOLOGY_AUTH_GENERATIONS` | `<namespace>/<deployment>=<generation>`, comma-separated; read only with `ENVOY_TOPOLOGY_REPORT` |
+
+The first rule that matches names the grant the run expects: the stand-up value, the grant of the
+cut state it passes (post-cut where `set`, pre-cut where `unset`); the cut state `unset` with no
+switch value, a stack with no auth callout, the pre-cut grant; the cut state `set` with no switch
+value, or all three absent, none; the switch `on`, the post-cut grant; `off`, the pre-cut grant;
+`mixed`, none.
+A run that expects no grant exits 1 without connecting.
+Its first request after admission is a create of `ENVOY_CI_EVENTS` with a body nats-server cannot
+parse, so it changes nothing: a JetStream error answer shows the pre-cut grant, and the server's
+permissions violation naming that subject shows the post-cut grant.
+A run whose probe shows another grant, or neither within 5 seconds, or meets any other outcome,
+exits 1 without acting and writes nothing.
+
+With `ENVOY_TOPOLOGY_REPORT` set, `apply` records its run in that ConfigMap, which must exist,
+through the pod's Kubernetes API access (the ServiceAccount token and CA at
+`/var/run/secrets/kubernetes.io/serviceaccount/`), with a get and an update of that one ConfigMap.
+Its first write, after the probe, sets `run-id`, 32 lowercase hex characters, and `digest`, the
+lowercase hex SHA-256 of the bytes `list --json` prints, removes `result`, `refused`, `owed` and
+`failure`, and keeps every other key.
+The same write sets `job-hold`, `{"hold":"reserved"|"off","runId":...,"generations":{"<namespace>/<deployment>":<generation>}}`,
+from `ENVOY_TOPOLOGY_AUTH_GENERATIONS`.
+Under the stand-up input and on a stack with no callout the run writes no `job-hold`; elsewhere,
+empty or missing generations write no `job-hold`, record `failed` naming the input and exit 1.
+Its end write sets `result`: `passed`; `refused`, where it refused a difference or found a copied
+bucket missing; or `failed`, where another error ended it.
+`refused` lists `{"store","consumer","field","hub","row"}` for each refused difference, the field
+`room` for an update the hub had no room for, and `{"missingBucket":"<bucket>"}` for each missing
+copied bucket.
+`owed` lists `{"store","consumer","field","reason"}` with the reason `unresolved` (a store left
+unmade), `lane key` or `held update`, and holds no lift.
+`failure` holds the error, with `failed` alone.
+The end write is an update on the version the run read with its own run id; where another run's
+id stands, the run writes nothing, and where the record changed under its own id, it writes nothing
+and exits 1.
 
 Each create or update waits at most 10 seconds for the hub's answer.
 If a deadline, cancellation or connection failure leaves the outcome unknown, `apply` names the request and exits 1 without resending it.
@@ -132,6 +203,6 @@ With no bound, a member that stays down, or a hub that stays without a leader, h
 `check` refuses the flag.
 
 If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
-Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit is owed, or check found no difference but owed ones.
-Exit `1` means drift, a refused change, a failed request or failed admission.
-Exit `2` means a usage error, including both credential flags or neither credential flag.
+Exit `0` means apply succeeded, leaving unmade only the stores whose byte limit is owed or, under the hold, refusing differences, or check found no difference but owed ones.
+Exit `1` means drift, a refused change outside the hold, a missing copied bucket, a failed request, record write or admission, or a run that exits without acting.
+Exit `2` means a usage error, including both credential flags or neither credential flag, and a malformed pod input.

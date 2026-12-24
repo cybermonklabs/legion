@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -285,5 +286,36 @@ func TestApplyReportsAnUpdateTheHubHasNoRoomForAndGoesOn(t *testing.T) {
 				t.Fatalf("apply returned the changes %v, want ROOMY's reader and NEXT made", keys)
 			}
 		})
+	}
+}
+
+// A copied bucket an older buckets create made holds no byte limit and no topology stamps. Apply,
+// with the hold and without it, sends the update that sets the stamps and keeps only the byte
+// limit at the hub's value, refusing it as a lowering. The break it catches is an apply that sends
+// no update where any field is refused, which would leave the stamps unset.
+func TestApplyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	row := rowNamed(t, "KV_"+topology.InterestBucket)
+	for _, hold := range []bool{false, true} {
+		older, _ := bus.CopiedBucketConfig(topology.InterestBucket, topology.Replicas)
+		h.cluster.CreateKeyValue(t, h.api.(*nats.Conn), &older)
+		changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: hold})
+		got := findingsOf(err)
+		want := []reconcile.Difference{{Stream: row.Name(), Field: "max_bytes", Declared: "67108864", Deployed: "-1"}}
+		if !slices.Equal(got.refused, want) || len(got.rooms)+len(got.missing)+len(got.other) > 0 {
+			t.Fatalf("hold %t: apply returned %v, want the byte limit refused alone", hold, err)
+		}
+		stamps := []changeKey{{row.Name(), "", "metadata.envoy.topology.inputs"}, {row.Name(), "", "metadata.envoy.topology.version"}}
+		if keys := changeKeys(changes); !slices.Equal(keys, stamps) {
+			t.Fatalf("hold %t: apply returned the changes %v, want the stamps set", hold, keys)
+		}
+		config := h.stream(t, row.Name())
+		if config.MaxBytes != -1 || config.Metadata[topology.VersionMetadataKey] != "2" ||
+			config.Metadata[topology.InputsMetadataKey] != topology.InputsDigest(topology.DefaultInputs()) {
+			t.Fatalf("hold %t: after the apply the bucket holds a byte limit of %d and the metadata %v, want no limit and the stamps", hold, config.MaxBytes, config.Metadata)
+		}
+		h.deleteStream(t, row.Name())
+		h.cluster.AwaitMetaApplied(t)
 	}
 }

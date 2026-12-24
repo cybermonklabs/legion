@@ -111,7 +111,6 @@ func TestTopologyApplyHoldsTheReservedRows(t *testing.T) {
 	_, err := h.admin.AddStream(&made, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	testnats.AwaitStreamCopies(t, h.admin, topology.Stream, made.Replicas)
-	h.settle(t)
 	watch := h.watchWrites(t)
 	t.Setenv("ENVOY_TOPOLOGY_HOLD", "reserved")
 	stdout.Reset()
