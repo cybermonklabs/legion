@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A merged issue the daemon closes is closed in Dispatch again when the daemon applies Dispatch events late. The late echo of the daemon''s own earlier status write, applied after the daemon had moved the issue on, replaced the status the daemon''s record holds; the move to verifying then wrote no testing, and the close''s done, queued over that status, found Dispatch at the retro it really showed and was dropped without a write, so the issue stayed at retro with no closed_at and kept every issue it blocks blocked. The record now keeps its own status over the echo of any of the daemon''s earlier phase statuses, as it already did once the issue was done.'
+time: 2026-12-24T10:28:57.710608177Z
+custom:
+    Issue: INFRA-3570
