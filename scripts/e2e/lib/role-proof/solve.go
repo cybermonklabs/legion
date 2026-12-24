@@ -34,6 +34,7 @@ type state struct {
 	callees      map[*callSite][]*object
 	escaped      map[escapeKey]bool
 	escapedVia   map[*callSite][]*funcNode
+	handed       map[*funcNode][]handedFunc
 	madeCalls    map[*callSite][]*funcNode
 	promoted     map[*node][]promotedUse
 	promotedSeen map[promotedUse]bool
@@ -50,8 +51,36 @@ type state struct {
 }
 
 type consulted struct {
-	nodes map[*node]bool
-	sites map[*callSite]bool
+	nodes   map[*node]bool
+	sites   map[*callSite]bool
+	holders map[*funcNode]bool
+}
+
+// handedFunc is a repository function whose body the walk cannot enter, which a body hands, at via
+// where a call does it, to code outside the repository or unseen code that may call it.
+type handedFunc struct {
+	via *callSite
+	fn  *types.Func
+}
+
+func (s *state) hand(holder *funcNode, h handedFunc) {
+	for l := s; l != nil; l = l.parent {
+		if slices.Contains(l.handed[holder], h) {
+			return
+		}
+	}
+	s.handed[holder] = append(s.handed[holder], h)
+}
+
+func (s *state) handedBy(holder *funcNode) []handedFunc {
+	if s.track != nil {
+		s.track.holders[holder] = true
+	}
+	var out []handedFunc
+	for l := s; l != nil; l = l.parent {
+		out = append(out, l.handed[holder]...)
+	}
+	return out
 }
 
 type candidateSite struct {
@@ -115,6 +144,7 @@ func newState(b *binary, parent *state) *state {
 		callees:      map[*callSite][]*object{},
 		escaped:      map[escapeKey]bool{},
 		escapedVia:   map[*callSite][]*funcNode{},
+		handed:       map[*funcNode][]handedFunc{},
 		madeCalls:    map[*callSite][]*funcNode{},
 		promoted:     map[*node][]promotedUse{},
 		promotedSeen: map[promotedUse]bool{},
@@ -1100,7 +1130,7 @@ func (s *state) escape(o *object, to escapeTo) {
 	body := s.p.bodyOf(o)
 	if body == nil {
 		if o.kind == objFunc && s.p.inRepo(o.fn.Pkg()) {
-			defect("a fixpoint of %s hands %s, a repository function whose body the walk cannot enter, to code that calls it", s.bin.id, o.fn.FullName())
+			s.hand(to.holder, handedFunc{via: to.via, fn: o.fn})
 		}
 		return
 	}
