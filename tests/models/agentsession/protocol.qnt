@@ -261,21 +261,22 @@ module protocol {
 
   // afterFailedRun: the submitting driver reconciles a lost Run and the executor reports
   // no record. A missing record is not a new permission to run the same call in this epoch.
-  // The liveness instance takes this transition in addition to the safety replay's step.
+  // The command can still be in flight: leave it in the inbox so its late start is checked.
   action settleLostRun(d: str, c: str): bool = all {
     drvPhase.get(d) == "active",
     val e = drvEpoch.get(d)
     all {
       fenceOk(e), drvSent.get(d).contains(c),
       planned(c), not(startedIn(c)), not(finished(c)),
-      not(inbox.exists(m => m.kind == "run" and m.call == c and m.epoch == e)),
-      busyCall != c, records.get(c) == "none",
+      busyCall == "", records.get(c) == "none",
+      newest' = max(newest, e),
       noteWrite(e),
     },
     results' = results.set(c, results.get(c) + 1),
     statuses' = statuses.set(c, Set("may_have_run")),
-    unreachableSettled' = unreachableSettled,
-    keepGw, keepLease, keepDrivers, keepEx, keepInputs, keepTurns, keepPlans, keepStarted,
+    unreachableSettled' = unreachableSettled.union(Set(c)),
+    inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, records' = records,
+    keepGw, keepLease, keepDrivers, keepInputs, keepTurns, keepPlans, keepStarted,
     keepCheckpoint, keepCrashes, keepGhost,
   }
 
@@ -730,7 +731,7 @@ module protocol {
       applyCancel(d),
       compact(d),
       nondet c = CALLS.oneOf()
-      any { sendRun(d, c), sendKill(d, c) },
+      any { sendRun(d, c), sendKill(d, c), settleLostRun(d, c) },
       resendReconcile(d),
       driverFenced(d),
     }
@@ -801,7 +802,8 @@ module protocol {
 
   // Each call's process starts at most once, and never after the log holds the call's outcome:
   // a may-have-run result is the call's one possible run.
-  val NoSecondStart = CALLS.forall(c => starts.get(c) <= 1) and not(startedAfterOutcome)
+  val NoStartAfterResult = not(startedAfterOutcome)
+  val NoSecondStart = CALLS.forall(c => starts.get(c) <= 1) and NoStartAfterResult
 
   // Every driver write committed while the lease row held the writer's epoch, unexpired.
   val FencedWrites = not(unfenced)
@@ -813,7 +815,7 @@ module protocol {
   // evidence that the driver settled without access to the outcome. Keep the property name
   // used by the manifest and its fault controls.
   val MayHaveRunOnlyWithoutRecord = CALLS.forall(c => statuses.get(c).contains("may_have_run") implies
-    (startedIn(c) and (records.get(c) == "none" or unreachableSettled.contains(c))))
+    ((startedIn(c) or unreachableSettled.contains(c)) and (records.get(c) == "none" or unreachableSettled.contains(c))))
 
   // No process starts after a newer epoch reconciled its call or wrote in the session.
   val NoStartAfterNewerReconcile = not(startedAfterNewer)
@@ -857,8 +859,8 @@ module protocol {
     CALLS.forall(c => starts.get(c) >= 1 implies startedIn(c)),
     CALLS.forall(c => (records.get(c) == "starting" or records.get(c) == "not_started") implies starts.get(c) == 0),
     CALLS.forall(c => statuses.get(c).contains("not_started") implies starts.get(c) == 0),
-    // A may-have-run result is written only for a call the log shows started.
-    CALLS.forall(c => statuses.get(c).contains("may_have_run") implies startedIn(c)),
+    // A lost Run can have an unknown outcome without a recorded start.
+    CALLS.forall(c => statuses.get(c).contains("may_have_run") implies (startedIn(c) or unreachableSettled.contains(c))),
     unreachableSettled.forall(c => statuses.get(c).contains("may_have_run")),
     CALLS.forall(c => (records.get(c) == "running" or records.get(c) == "ok" or records.get(c) == "cancelled") implies starts.get(c) == 1),
     // The write refuses a call of a cancelled turn, so no tool_started follows a cancel_applied.

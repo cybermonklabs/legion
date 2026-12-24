@@ -413,10 +413,9 @@
       "dir": "tests/models/agentsession-liveness",
       "code": [
         "packages/daemon/internal/agentsession/driver",
-        "packages/daemon/internal/agentsession/executor",
-        "packages/envoy/agentloop"
+        "packages/daemon/internal/agentsession/executor"
       ],
-      "quint": { "main": "liveness.qnt", "module": "liveness", "tests": [] },
+      "quint": { "main": "turn.qnt", "module": "turn", "tests": [] },
       "properties": [
         { "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }
       ],
@@ -424,11 +423,11 @@
       "depths": {
         "ci": {
           "limit": "55s",
-          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "27s" } }
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "17s", "timeouts": { "transpile": "35s" } }
         },
         "deep": {
           "limit": "55s",
-          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "27s" } }
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "17s", "timeouts": { "transpile": "35s" } }
         }
       },
       "inputs": [

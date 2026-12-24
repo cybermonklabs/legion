@@ -43,6 +43,7 @@ And `step` takes `stepWeighted`'s branches with its weights.
 | `acquire`, `resendReconcile` | `Acquire`, then `Load`. A driver that finds started calls with no result sends `Reconcile` and writes nothing until the answer; it sends `Reconcile` again when a restarted executor dropped the first. |
 | `markMayHaveRun` | `Recovered` into the core: a `may_have_run` result for each call the executor reported missing. |
 | `settleUnreachable` | The active driver, still holding the session lease, writes `may_have_run` for a started call without a result after its executor registration expires or it cannot confirm a queued stop after retry. It leaves the physical record and process alone. |
+| `settleLostRun` | The active driver records `may_have_run` after a sent `Run` lost its answer and reconciliation reports no record. A command still in flight can arrive, but its late `tool_started` must be refused. |
 | `startTurn`, `replyWith`, `applyCancel`, `compact` | The driver's fenced writes: `turn_started`; a `model_reply` with its `tool_planned` events (and `turn_ended` for a final reply) in one `Write`; `cancel_applied` with `turn_ended`; one `checkpoint`. |
 | `sendRun`, `sendKill` | `RunTool` and `KillTool`: commands to the executor, which may arrive in any order. |
 | `pause`, `driverFenced`, `driverCrash`, `expireOrphan` | A holder stops renewing and its lease runs out while it still acts; a refused write tells it; a driver crashes; a crashed holder's lease runs out. |
@@ -81,7 +82,7 @@ So `protocol` keeps one variable per field, and each read of the log is a read o
 | `startEpoch` | the epoch of the call's `tool_started`, 0 when none | `startedIn(c)`, `startedEpoch(c)` |
 | `startCancelled` | calls whose `tool_started` committed after their turn's `cancel_applied` | `startOf(…).afterCancel` |
 | `results`, `statuses` | `tool_result` entries per call, and their statuses | `finished(c)`, the count `OneResultPerCall` reads, the `may_have_run` and `not_started` reads |
-| `unreachableSettled` | calls settled after registration expiry or an unconfirmed stop, not after a normal missing-record answer | `unreachableCause` on trace entries only; not part of the stored `tool_result` |
+| `unreachableSettled` | calls settled after registration expiry, an unconfirmed stop, or a lost Run followed by a missing-record answer | `unreachableCause` on trace entries only; not part of the stored `tool_result` |
 | `maxEpoch` | the highest epoch of a driver write or a `tool_started` | `newerThan`'s fold |
 | `unfenced` | some driver write committed while the fence failed | `FencedWrites`'s fold over `headEpoch` and `headLive` |
 | `checkpointed`, `coveredReplies`, `coveredResults` | a checkpoint exists; the calls whose reply, and whose result, it covers | the checkpoint entry, `pairsKept(covers)` |
@@ -116,11 +117,11 @@ Keep each list on one line.
 
 ## Turn liveness
 
-[`liveness.qnt`](../agentsession-liveness/liveness.qnt) checks `TurnEventuallyEnds` with the TLA+ Model Checker (TLC): after `turn_started`, the driver eventually records `turn_ended` or sets the session aside with a nonempty reason. The check uses `protocol.qnt` after a fixed one-input startup, with one tool call, two drivers and two lease epochs.
+[`turn.qnt`](../agentsession-liveness/turn.qnt) is the registered check of `TurnEventuallyEnds`: after a turn starts it eventually ends or the session is set aside with a nonempty reason. It retains the turn phase, tool lifecycle, lease, executor loss, optional cancellation and supervised resume failures, without the shared protocol's delivery, command and log bookkeeping. [`liveness.qnt`](../agentsession-liveness/liveness.qnt) is a separate, larger check of the same property against the shared protocol with one tool call and two lease epochs.
 
 Client cancellation is possible but not fair: a client need never request one. A continuously enabled progress step cannot starve. Progress includes a process exiting or its executor being reported unreachable. The model also assumes that an orphan tool wrapper eventually observes its closed gate, a known bad session gets retried, and a healthy active turn does not lose its last available lease epoch. A recorded resume failure represents a permanently bad session; two further attempts set it aside. Operator release starts a separate recovery regime. This is not a claim about permanently unavailable Postgres or unbounded crashes.
 
-`settleLostRun` models `afterFailedRun` only in the liveness instance. The safety sampler, its action census and its inductive obligations use the original transition set. That set does not cover the production path in `driver/effects.go`: after a lost `Run`, a missing executor record can lead the driver to write `may_have_run` for a planned call with no `tool_started`. The safety model's `InvCalls` and `MayHaveRunOnlyWithoutRecord` require a prior start for this result and therefore do not cover that production path.
+Each tool has a per-call deadline. A nonresponsive executor's request also has a deadline; an expired registration or an unconfirmed stop lets the driver settle the uncertain result. A lost `Run` can leave a command in flight while reconciliation reports no record. The shared `settleLostRun` action and `lostRunResultRefusesLateStartTest` check that race; `NoStartAfterResult` is the part of `NoSecondStart` that rules out a late start after either a normal result or an uncertainty result.
 
 Run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-liveness --depth ci --jobs 4 --enforce-limit`, or use `//tests/models:formal_model_agentsession_liveness`.
 
@@ -133,7 +134,7 @@ Run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-liveness
 | `OneResultPerCall` | The log holds at most one `tool_result` per call. |
 | `FencedWrites` | Every driver write committed while the lease row held the writer's epoch, unexpired. |
 | `CheckpointKeepsPairs` | No checkpoint covers the model reply that made a call without also covering the call's result. |
-| `MayHaveRunOnlyWithoutRecord` (R2) | `may_have_run` is terminal and requires a prior `tool_started`. Normal recovery must report the call missing; if a record still exists, the write must have evidence of expired registration or an unconfirmed stop. That evidence describes the write, not the record's current reachability. |
+| `MayHaveRunOnlyWithoutRecord` (R2) | Normal recovery can mark a started call missing. A lost Run can also settle a planned call before any `tool_started`. Expired registration, an unconfirmed stop and lost Run settlement carry model evidence; they make no claim that a record stays absent. |
 | `NotStartedOnlyWithoutStart` | An executor result says not started only for a call whose tool was never released. |
 | `NoStartAfterNewerReconcile` | No process starts after a newer epoch reconciled its call or wrote in the session. |
 | `NoStartAfterCancel` | No process starts whose `tool_started` committed after its turn's `cancel_applied`. A call whose `tool_started` came first was running at the cancel, and its `Kill` waits behind its `Run`. |
@@ -152,7 +153,7 @@ So each property holds in every reachable state of the model at these bounds, at
 - `TypeOK` gives each variable a finite set, and `Bounds` keeps two of those ranges closed under a step: there are at most as many turns as committed deliveries, and at most as many call-planning replies as planned calls.
 - `InvGateway`: an input to acknowledge is committed, and no delivery is sent more than its bound.
 - `InvTurns`: no turn means no ended turn and no cancel; a cancelled turn has started; the newest turn, once cancelled, is over.
-- `InvCalls`: a call that started, finished or has a record was planned; reply numbers count replies; a call's `tool_started` and reconcile are no newer than the lease; a result has a status; a starting or not-started record means no start, and a running, ok or cancelled one means one; a not-started result means no start, and a may-have-run result a `tool_started`; no `tool_started` follows a `cancel_applied`.
+- `InvCalls`: calls that started, finished or have records were planned. A result has a status; a starting or not-started record means no process start, and a running, ok or cancelled one means one. A `may_have_run` has a recorded start or explicit settlement evidence. No `tool_started` follows `cancel_applied`.
 - `InvDrivers`: a driver is idle exactly when it holds no epoch; two drivers never hold one epoch; what a driver sent or killed was planned; what a reconciled driver will mark has no record and started.
 - `InvInbox`: one driver holds each epoch and sends a call's `Run` or `Kill` once in it; a `Run` of a started call is older than the `Run` that started it, so the executor refuses it as stale; a reconcile names started calls.
 - `InvBusy`: a `Run` between its fenced write and the release holds a starting record of its own epoch, its call has no result and no start, nothing newer reached the session, and no newer driver has its `Reconcile` answer.
@@ -184,7 +185,7 @@ Random runs stay because the inductive check cannot show that a state is reachab
 They show that the properties are not vacuous (the witnesses), that a planted fault breaks its property and not only the invariant, that the summary agrees with the log (`Agrees`), and they check the holds on a second engine.
 They sample the model, not the Go code: `TestSimulation` in `packages/daemon/internal/agentsession/sim` runs the real log, driver and executor under fault schedules and replays the model's runs against them.
 
-The Go replay archive keeps all 200 sampled traces at seed `0x1234`. It also carries four fixed recovery prefixes generated by `packages/daemon/internal/agentsession/sim/quint-replay-sample.sh`: `exRunCrash`, `resendReconcile`, `toolwrapDie` and `toolwrapGateClosed`. The script selects the shortest prefix that reaches each named action from its pinned pool and refuses to build the archive if that action is absent. Every test part checks the same action census; every trace is replayed by one part.
+The Go replay archive keeps all 200 sampled traces at seed `0x1234`. Five fixed prefixes cover `exRunCrash`, `resendReconcile`, `toolwrapDie`, `toolwrapGateClosed` and a late `exRun` after `settleLostRun` under the live lease. [`quint-replay-sample.sh`](../../../packages/daemon/internal/agentsession/sim/quint-replay-sample.sh) chooses the shortest matching prefixes from pinned pools. Every test part checks the same action census; each trace is replayed by one part.
 
 ## Scripted runs and the defect random runs missed
 

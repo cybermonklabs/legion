@@ -29,7 +29,7 @@ module liveness {
       },
       all {
         P::running != 0,
-        any { P::driverStep, P::executorStep, P::expireOrphan, lostRunResult },
+        any { P::driverStep, P::executorStep, P::expireOrphan },
       },
     },
     keepSupervision,
@@ -37,11 +37,6 @@ module liveness {
   // The single delivery was already acknowledged at startup. The only client action
   // left is cancellation, which is possible but is not subject to fairness.
   action clientCancel = all { failures == 0, P::gwCancel, keepSupervision }
-  action lostRunResult = all {
-    nondet d = P::DRIVERS.oneOf()
-    nondet c = P::CALLS.oneOf()
-    P::settleLostRun(d, c),
-  }
   action protocolFault = all {
     failures == 0, P::running != 0, P::fault, keepSupervision,
   }
