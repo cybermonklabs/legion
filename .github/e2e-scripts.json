@@ -324,6 +324,18 @@
       "jj": false
     },
     {
+      "script": "dispatch-compose-credential.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "jj": false,
+      "dispatch_only": true,
+      "evidence_variable": "DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "The runner gives it Docker with Compose, to build the Envoy image from the checkout through dispatch.compose.yml's own build and to start Dispatch from that compose file, Go and bun (with bun install) for packages/envoy/scripts/dev-stack.sh --callout, which builds and runs the hub behind the NATS auth service from the checkout, psql for Dispatch's database on the PostgreSQL service, and curl, jq and python3. It reaches GitHub only for the image's base layers on ghcr.io. It runs only by dispatch because it proves the compose file of the head it checks out. Its 60 minutes are the script's own bounds with room for the job's setup: dev-stack.sh ready within 20 minutes while the image builds beside it, then each of the two starts within 300 s for /healthz and 120 s (admitted) or 150 s (refused) for its verdict; no hosted run of it has finished to measure."
+    },
+    {
       "script": "parent-waits.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

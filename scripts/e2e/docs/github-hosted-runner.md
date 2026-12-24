@@ -131,6 +131,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `DELIVERY_RANK_EVIDENCE_DIR`
 
+- `DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR`
+
 - `EXPERIMENT_EVIDENCE_DIR`
 
 - `FIRST_MESSAGE_COMPLETION_EVIDENCE_DIR`

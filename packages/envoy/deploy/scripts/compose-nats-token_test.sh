@@ -34,9 +34,9 @@ write_env() {
     "$1" >"$root/deploy/compose/.env"
 }
 render() {
-  local docker=$1 line=$2
+  local docker=$1 line=$2 from=${3:-$root/deploy/compose} file=${4:-dispatch.compose.yml}
   write_env "$line"
-  (cd "$root/deploy/compose" && env -u DISPATCH_NATS_TOKEN_DIR ENVOY_IMAGE_TAG=local "$docker" compose -f dispatch.compose.yml config --format json) ||
+  (cd "$from" && env -u DISPATCH_NATS_TOKEN_DIR ENVOY_IMAGE_TAG=local "$docker" compose -f "$file" config --format json) ||
     fail "UNKNOWN: $docker's Compose did not resolve the compose file with $line in compose/.env"
 }
 up_with() {
@@ -52,10 +52,17 @@ token_dir() {
   chmod 0755 "$dir"
   case $1 in
     good) printf 'a.b.c\n' >"$dir/token" ;;
-    renamed-through-a-link)
-      mkdir -p "$dir/..data" && chmod 0755 "$dir/..data" && printf 'a.b.c\n' >"$dir/..data/token" && chmod 0644 "$dir/..data/token"
-      ln -sfn ..data/token "$dir/token"
+    kubelet-links)
+      mkdir -p "$dir/..2026_12_24_02_50_00.1" && chmod 0755 "$dir/..2026_12_24_02_50_00.1"
+      printf 'a.b.c\n' >"$dir/..2026_12_24_02_50_00.1/token" && chmod 0644 "$dir/..2026_12_24_02_50_00.1/token"
+      ln -sfn ..2026_12_24_02_50_00.1 "$dir/..data" && ln -sfn ..data/token "$dir/token"
       ;;
+    absolute-link-inside) printf 'a.b.c\n' >"$dir/token.7" && chmod 0644 "$dir/token.7" && ln -sfn "$dir/token.7" "$dir/token" ;;
+    absolute-data-link)
+      mkdir -p "$dir/..2026" && chmod 0755 "$dir/..2026" && printf 'a.b.c\n' >"$dir/..2026/token" && chmod 0644 "$dir/..2026/token"
+      ln -sfn "$dir/..2026" "$dir/..data" && ln -sfn ..data/token "$dir/token"
+      ;;
+    relative-link-out) ln -sfn ../../outside-token "$dir/token" ;;
     no-token) ;;
     empty-token) : >"$dir/token" ;;
     blank-token) printf ' \n' >"$dir/token" ;;
@@ -80,7 +87,7 @@ chmod +x "$root/envoy-dispatch-stub"
 process_sees() {
   local docker=$1 directory=$2 line=$3
   render "$docker" "$line" >"$root/config.json"
-  STUB="$root/envoy-dispatch-stub" DIRECTORY="$directory" python3 -c '
+  STUB="$root/envoy-dispatch-stub" DIRECTORY="$directory" TARGET="${target:-}" python3 -c '
 import json, os, subprocess, sys
 service = json.load(sys.stdin)["services"]["dispatch"]
 entrypoint = [part.replace("$$", "$").replace("/usr/local/bin/envoy-dispatch", os.environ["STUB"]) for part in service["entrypoint"]]
@@ -90,7 +97,8 @@ seen = [line.split("=", 1)[1] for line in printed if line.startswith("NATS_SERVI
 directory = os.environ["DIRECTORY"]
 binds = [v for v in service["volumes"] if v.get("type") == "bind" and v.get("source") == directory]
 if not directory:
-    print("NATS_SERVICE_TOKEN_FILE=" + seen[0] if seen else "no NATS_SERVICE_TOKEN_FILE")
+    sources = [v.get("source") for v in service["volumes"] if v.get("target") == os.environ["TARGET"]]
+    print("NATS_SERVICE_TOKEN_FILE=" + seen[0] if seen else "no NATS_SERVICE_TOKEN_FILE", "and", os.environ["TARGET"], "bound from", sources)
 elif len(binds) != 1:
     print("binds the directory", len(binds), "times, and the process sees", seen)
 elif not binds[0].get("read_only"):
@@ -98,7 +106,7 @@ elif not binds[0].get("read_only"):
 elif seen != [binds[0]["target"] + "/token"]:
     print("binds the directory at", binds[0]["target"], "and the process sees", seen)
 else:
-    print("token in the read-only directory")
+    print("token in the read-only directory", binds[0]["target"])
 ' <"$root/config.json" || fail "UNKNOWN: could not run the entrypoint of $docker's resolution of the compose file with $line in compose/.env"
 }
 
@@ -114,9 +122,6 @@ while os.stat(above).st_mode & stat.S_IXOTH and above != os.path.dirname(above):
     above = os.path.dirname(above)
 sys.exit(not os.stat(above).st_mode & stat.S_IXOTH)
 ' "$open_dir" || fail "UNKNOWN: a directory above $open_dir is closed to other users here, so the case of no closed directory above the token's cannot run"
-process_cases="$good|DISPATCH_NATS_TOKEN_DIR=$good|token in the read-only directory
-|DISPATCH_NATS_TOKEN_DIR=|no NATS_SERVICE_TOKEN_FILE
-|# no DISPATCH_NATS_TOKEN_DIR|no NATS_SERVICE_TOKEN_FILE"
 token_canary='pasted.token.TOKEN-DIR-CANARY'
 : >"$root/a-file"
 refusal_cases="$token_canary|is not an existing directory
@@ -126,22 +131,30 @@ $(token_dir no-token)|holds no file token, or an empty one
 $(token_dir empty-token)|holds no file token, or an empty one
 $(token_dir blank-token)|holds no file token, or an empty one
 $(token_dir token-a-directory)|holds no file token, or an empty one
-$(token_dir token-outside)|holds a token that resolves outside it
+$(token_dir token-outside)|holds a token link with an absolute target
+$(token_dir absolute-link-inside)|holds a token link with an absolute target
+$(token_dir absolute-data-link)|holds a token link with an absolute target
+$(token_dir relative-link-out)|holds a token link that leaves it
 $(token_dir closed-directory)|is not open to every user
 $(token_dir closed-link-directory)|is not open to every user
 $(token_dir unreadable-token)|holds a token that not every user can read
 $open_dir|has no directory above it closed to other users
 $good|
-$(token_dir renamed-through-a-link)|
+$(token_dir kubelet-links)|
 |"
 judged=0
 for docker in "$root/docker-2.40" "$root/docker-2.12"; do
-  while IFS='|' read -r directory line want; do
-    got=$(process_sees "$docker" "$directory" "$line")
-    [[ "$got" == "$want" ]] ||
-      fail "Compose ($docker) with compose/.env holding $line: Dispatch's process reads '$got', want '$want'"
-    judged=$((judged + 1))
-  done <<<"$process_cases"
+  target=
+  got=$(process_sees "$docker" "$good" "DISPATCH_NATS_TOKEN_DIR=$good")
+  [[ "$got" == "token in the read-only directory /"* ]] ||
+    fail "Compose ($docker) with compose/.env holding DISPATCH_NATS_TOKEN_DIR=$good: Dispatch's process reads '$got', want the token in the read-only directory"
+  target=${got#token in the read-only directory }
+  for line in 'DISPATCH_NATS_TOKEN_DIR=' '# no DISPATCH_NATS_TOKEN_DIR'; do
+    got=$(process_sees "$docker" '' "$line")
+    [[ "$got" == "no NATS_SERVICE_TOKEN_FILE and $target bound from ['/dev/null']" ]] ||
+      fail "Compose ($docker) with compose/.env holding $line: Dispatch's process reads '$got', want no NATS_SERVICE_TOKEN_FILE and $target bound from /dev/null, which every Linux host has"
+  done
+  judged=$((judged + 3))
   while IFS='|' read -r value why; do
     refusal=$(render "$docker" "DISPATCH_NATS_TOKEN_DIR=$value" | nats_token_dir_refusal)
     if [[ -z "$why" ]]; then
@@ -152,17 +165,29 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     fi
     judged=$((judged + 1))
   done <<<"$refusal_cases"
+  for row in "../../token-dirs/good|$root/token-dirs/good|" "token-dirs/good|$root/deploy/compose/token-dirs/good|is not an existing directory"; do
+    IFS='|' read -r value source why <<<"$row"
+    json=$(render "$docker" "DISPATCH_NATS_TOKEN_DIR=$value" "$root" deploy/compose/dispatch.compose.yml)
+    got=$(jq -r '.services.dispatch.volumes[] | select(.target == "/run/dispatch-nats") | .source' <<<"$json")
+    [[ "$got" == "$source" ]] ||
+      fail "Compose ($docker), run from $root: the relative DISPATCH_NATS_TOKEN_DIR=$value is bound from '$got', want '$source', resolved from the compose file's directory"
+    refusal=$(nats_token_dir_refusal <<<"$json")
+    if [[ -z "$why" && -n "$refusal" ]] || [[ -n "$why" && "$refusal" != "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, $why"* ]]; then
+      fail "Compose ($docker), run from $root: the relative DISPATCH_NATS_TOKEN_DIR=$value is answered '$refusal', want ${why:-no refusal}"
+    fi
+    judged=$((judged + 1))
+  done
 done
-[[ "$judged" == 36 ]] || fail "UNKNOWN: judged $judged cases, want 36"
+[[ "$judged" == 46 ]] || fail "UNKNOWN: judged $judged cases, want 46"
 
 if output=$(up_with "DISPATCH_NATS_TOKEN_DIR=$token_canary"); then
   fail 'up-dispatch.sh started Dispatch with a pasted token in DISPATCH_NATS_TOKEN_DIR'
 fi
 [[ "$output" == "up-dispatch.sh: DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, is not an existing directory"* && "$output" != *CANARY* && ! -s "$log" ]] ||
   fail "up-dispatch.sh did not refuse a pasted token in DISPATCH_NATS_TOKEN_DIR by its name alone, before starting anything: $output"
-for line in "DISPATCH_NATS_TOKEN_DIR=$good" 'DISPATCH_NATS_TOKEN_DIR=' '# no DISPATCH_NATS_TOKEN_DIR'; do
+for line in "DISPATCH_NATS_TOKEN_DIR=$good" 'DISPATCH_NATS_TOKEN_DIR=../../token-dirs/good' 'DISPATCH_NATS_TOKEN_DIR=' '# no DISPATCH_NATS_TOKEN_DIR'; do
   output=$(up_with "$line") || fail "up-dispatch.sh refused to start Dispatch with $line in compose/.env: $output"
   [[ -s "$log" ]] || fail "up-dispatch.sh did not start Dispatch with $line in compose/.env"
 done
 
-printf 'compose-nats-token: the token directory'"'"'s bind, Dispatch'"'"'s NATS_SERVICE_TOKEN_FILE set and unset, each refused directory on Compose 2.40.3 and 2.12.2, and up-dispatch.sh'"'"'s refusal: PASS\n'
+printf 'compose-nats-token: the token directory'"'"'s bind, Dispatch'"'"'s NATS_SERVICE_TOKEN_FILE set and unset, each refused directory and token link, and relative values, on Compose 2.40.3 and 2.12.2, and up-dispatch.sh'"'"'s refusal: PASS\n'

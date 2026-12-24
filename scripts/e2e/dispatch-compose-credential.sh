@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# The live proof of c-compose-credential's credential part: Dispatch started from
+# packages/envoy/deploy/compose/dispatch.compose.yml presents its NATS identity token, from the
+# directory DISPATCH_NATS_TOKEN_DIR names, to a hub behind the NATS auth service, which admits it;
+# with that setting unset, the auth service refuses its connection. scripts/e2e/docs/
+# dispatch-compose-credential.md says what each check holds and how to run it.
+set -Eeuo pipefail
+
+pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
+evidence=${DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR:-}
+for variable in $(compgen -e); do
+  case $variable in
+    AGENT_SECRETS_* | DISPATCH_* | ENVOY_* | NATS_* | DATABASE_URL | LEGION_TEST_PG_DSN) unset "$variable" ;;
+  esac
+done
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+compose_file=$root/packages/envoy/deploy/compose/dispatch.compose.yml
+
+refuse() {
+  echo "dispatch-compose-credential: $*" >&2
+  exit 2
+}
+[ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
+for tool in docker go psql curl jq python3; do
+  command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
+done
+docker compose version >/dev/null 2>&1 || refuse "docker compose cannot run"
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "$root/packages/envoy/scripts/lib/rig-banner.sh"
+# shellcheck source=packages/envoy/deploy/scripts/compose-refusal.sh
+source "$root/packages/envoy/deploy/scripts/compose-refusal.sh"
+
+[ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-compose-credential-evidence.XXXXXX")
+mkdir -p "$evidence"
+work=$(mktemp -d /tmp/dcc-work.XXXXXX)
+chmod 0700 "$work"
+run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+project=dcc-$run
+image_tag=dcc-$run
+database=dcc_$run
+echo "dispatch-compose-credential: evidence in $evidence"
+
+stack_pid=""
+database_made=false
+image_built=false
+compose() {
+  docker compose -p "$project" --env-file "$work/compose.env" -f "$compose_file" "$@"
+}
+teardown() {
+  trap - EXIT
+  trap '' INT TERM
+  set +e
+  if [ -s "$work/compose.env" ]; then
+    compose logs --no-color >"$evidence/dispatch-container-last.log" 2>&1
+    compose down -v --remove-orphans >"$evidence/compose-down.log" 2>&1
+  fi
+  [ "$image_built" = false ] || docker image rm "ghcr.io/cybermonklabs/legion/envoy:$image_tag" >/dev/null 2>&1
+  [ "$database_made" = false ] || psql "$pg_dsn" -Xq -c "drop database if exists $database with (force)" >/dev/null 2>&1
+  if [ -n "$stack_pid" ] && kill -0 "$stack_pid" 2>/dev/null; then
+    kill -TERM "$stack_pid"
+    wait "$stack_pid" 2>/dev/null
+  fi
+  [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
+  case $work in /tmp/dcc-work.*) rm -rf -- "$work" ;; esac
+  case ${stack_tmp:-} in /tmp/dcc-stack.*) rm -rf -- "$stack_tmp" ;; esac
+  echo "dispatch-compose-credential: evidence kept in $evidence"
+}
+cleanup() {
+  teardown
+  exit "$1"
+}
+trap 'cleanup "$?"' EXIT
+trap 'cleanup 130' INT
+trap 'cleanup 143' TERM
+
+started=$SECONDS
+stamp() { echo "   [$((SECONDS - started)) s] $*"; }
+wait_for() {
+  local deadline=$((SECONDS + $1))
+  shift
+  until "$@"; do
+    ((SECONDS < deadline)) || return 1
+    sleep 1
+  done
+}
+
+stack_log=$evidence/dev-stack.log
+stamp "starting dev-stack.sh --callout (log $stack_log)"
+stack_tmp=$(mktemp -d /tmp/dcc-stack.XXXXXX)
+LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp bash "$root/packages/envoy/scripts/dev-stack.sh" --callout >"$stack_log" 2>&1 &
+stack_pid=$!
+
+stamp "building the Envoy image from this checkout with dispatch.compose.yml's build (log $evidence/image-build.log)"
+printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" DATABASE_URL=postgres://placeholder DISPATCH_AGENT_TOKEN=placeholder \
+  DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 >"$work/compose.env"
+image_built=true
+compose build --build-arg "LEGION_COMMIT=$(git -C "$root" rev-parse HEAD)" dispatch >"$evidence/image-build.log" 2>&1 ||
+  refuse "the Envoy image did not build; see $evidence/image-build.log"
+stamp "image ghcr.io/cybermonklabs/legion/envoy:$image_tag built"
+
+stack_ready() {
+  rig_banner_complete "$stack_log" "${DEV_STACK_BANNER[@]}" && return 0
+  kill -0 "$stack_pid" 2>/dev/null || {
+    tail -n 30 "$stack_log" >&2
+    refuse "dev-stack.sh stopped before it was ready"
+  }
+  return 1
+}
+wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
+rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
+for required in NATS_URLS ENVOY_URL ENVOY_TOKEN DEV_STACK_DIR DEV_STACK_CALLOUT DEV_STACK_NATS_MONITOR_URL; do
+  [ -n "${!required:-}" ] || refuse "dev-stack.sh exported no $required"
+done
+dev_token=$DEV_STACK_DIR/dispatch-nats-token
+[ -s "$dev_token" ] || refuse "dev-stack.sh --callout wrote no token for Dispatch at $dev_token"
+stamp "dev-stack ready: hub $NATS_URLS behind the auth service"
+
+closed=$work/closed
+token_dir=$closed/nats-token
+mkdir -m 0700 "$closed"
+mkdir -m 0755 "$token_dir"
+cp "$dev_token" "$token_dir/token.new"
+chmod 0644 "$token_dir/token.new"
+mv "$token_dir/token.new" "$token_dir/token"
+[ -s "$DEV_STACK_DIR/dispatch-listener-token" ] || refuse "dev-stack.sh wrote no listener token for Dispatch at $DEV_STACK_DIR/dispatch-listener-token"
+cp "$DEV_STACK_DIR/dispatch-listener-token" "$closed/listener-token"
+chmod 0644 "$closed/listener-token"
+stamp "copied dev-stack's token for Dispatch as token, mode 0644, into a new 0755 directory under a 0700 one"
+
+psql "$pg_dsn" -Xq -v ON_ERROR_STOP=1 -c "create database $database" >/dev/null || refuse "could not create the database $database"
+database_made=true
+database_url=$(python3 -c '
+import sys, urllib.parse
+u = urllib.parse.urlsplit(sys.argv[1])
+print(urllib.parse.urlunsplit(u._replace(path="/" + sys.argv[2])))
+' "$pg_dsn" "$database")
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+
+ran=0 passed=0
+pass() {
+  ran=$((ran + 1)) passed=$((passed + 1))
+  echo "PASS $1"
+}
+failed() {
+  ran=$((ran + 1))
+  echo "FAIL $1: $2"
+}
+
+render() {
+  env -i PATH="$PATH" HOME="$work" ${1:+DISPATCH_NATS_TOKEN_DIR=$1} ENVOY_IMAGE_TAG=placeholder DATABASE_URL=postgres://placeholder \
+    DISPATCH_AGENT_TOKEN=placeholder DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 \
+    docker compose --env-file /dev/null -f "$compose_file" config --format json
+}
+render_holds() {
+  local name=$1 directory=$2 want_file=$3 want_source=$4 json=$evidence/render-$1.json
+  render "$directory" >"$json" 2>"$evidence/render-$name.err" || {
+    failed "render-$name" "docker compose config refused; see $evidence/render-$name.err"
+    return
+  }
+  local got
+  got=$(jq -r '.services.dispatch | [(.environment.NATS_SERVICE_TOKEN_FILE // "<absent>"),
+    ([.volumes[] | select(.target == "/run/dispatch-nats") | "\(.source):\(if .read_only then "ro" else "rw" end)"] | join(","))] | join(" ")' "$json")
+  if [ "$got" != "$want_file $want_source:ro" ]; then
+    failed "render-$name" "the dispatch service gets '$got', want '$want_file $want_source:ro'"
+  elif grep -qF -- "$(<"$token_dir/token")" "$json"; then
+    failed "render-$name" "the render holds the token's value"
+  else
+    pass "render-$name ($got)"
+  fi
+}
+render_holds set "$token_dir" /run/dispatch-nats/token "$token_dir"
+render_holds unset "" "" /dev/null
+
+dispatch_up() {
+  local name=$1 directory=$2
+  {
+    printf '%s\n' "ENVOY_IMAGE_TAG=$image_tag" "DATABASE_URL=$database_url" \
+      "DISPATCH_AGENT_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" "DISPATCH_LISTEN_HOST=127.0.0.1" \
+      "DISPATCH_PORT=$port" "DISPATCH_SERVER_URL=http://127.0.0.1:$port" "NATS_URLS=$NATS_URLS" "ENVOY_URL=$ENVOY_URL" \
+      "ENVOY_TOKEN=$ENVOY_TOKEN" "ENVOY_ACCOUNT_TOKEN_FILE=$closed/listener-token"
+    [ -z "$directory" ] || printf '%s\n' "DISPATCH_NATS_TOKEN_DIR=$directory"
+  } >"$work/compose.env"
+  compose config --format json | nats_token_dir_refusal >"$evidence/scripts-check-$name.txt"
+  [ ! -s "$evidence/scripts-check-$name.txt" ] ||
+    refuse "up-dispatch.sh's check refuses the $name start: $(<"$evidence/scripts-check-$name.txt")"
+  stamp "starting Dispatch from dispatch.compose.yml ($name)"
+  compose up -d --no-build --pull never dispatch >"$evidence/compose-up-$name.log" 2>&1 ||
+    refuse "docker compose up refused the $name start; see $evidence/compose-up-$name.log"
+}
+dispatch_down() {
+  compose logs --no-color dispatch >"$evidence/dispatch-container-$1.log" 2>&1
+  compose down -v >>"$evidence/compose-down.log" 2>&1
+}
+healthz() {
+  curl -s --max-time 5 "http://127.0.0.1:$port/healthz" >"$work/healthz" 2>/dev/null && jq -e 'has("nats")' "$work/healthz" >/dev/null
+}
+nats_is() { healthz && jq -e --argjson want "$1" '.nats == $want' "$work/healthz" >/dev/null; }
+running() { [ "$(docker inspect -f '{{.State.Running}}' "$(compose ps -q dispatch)" 2>/dev/null)" = true ]; }
+dispatch_connections() {
+  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
+    jq '[.connections[]? | select((.authorized_user // "") | startswith("dispatch/"))] | length'
+}
+refusal_lines() {
+  cat "$DEV_STACK_DIR"/logs/broker*.log 2>/dev/null | grep -c 'natscallout: refused NATS connections.*no_credential' || true
+}
+served() {
+  wait_for 300 healthz || {
+    compose logs --no-color dispatch >"$evidence/dispatch-container-$1.log" 2>&1
+    running || refuse "Dispatch refused to start ($1); see $evidence/dispatch-container-$1.log"
+    refuse "Dispatch's /healthz answered nothing within 300 s ($1); see $evidence/dispatch-container-$1.log"
+  }
+  running || refuse "Dispatch's container stopped ($1)"
+}
+process_token_file() {
+  docker exec "$(compose ps -q dispatch)" sh -c "tr '\\0' '\\n' </proc/1/environ | grep '^NATS_SERVICE_TOKEN_FILE=' || echo 'no NATS_SERVICE_TOKEN_FILE'"
+}
+
+before=$(dispatch_connections)
+dispatch_up admitted "$token_dir"
+served admitted
+process_token_file >"$evidence/process-env-admitted.txt" 2>&1
+[ "$(<"$evidence/process-env-admitted.txt")" = NATS_SERVICE_TOKEN_FILE=/run/dispatch-nats/token ] ||
+  failed admitted-process "Dispatch's process reads $(<"$evidence/process-env-admitted.txt")"
+if wait_for 120 nats_is true; then
+  cp "$work/healthz" "$evidence/healthz-admitted.json"
+  after=$(dispatch_connections)
+  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" >"$evidence/connz-admitted.json" || true
+  if ((after > before)); then
+    pass "admitted (/healthz \"nats\": true; the hub lists $after connections admitted as dispatch/…, $before before this Dispatch)"
+  else
+    failed admitted "/healthz says \"nats\": true, but the hub lists $after connections admitted as dispatch/…, $before before this Dispatch"
+  fi
+else
+  cp "$work/healthz" "$evidence/healthz-admitted.json" 2>/dev/null
+  failed admitted "Dispatch's /healthz did not say \"nats\": true within 120 s: $(cat "$work/healthz" 2>/dev/null)"
+fi
+running || failed admitted-stays-up "Dispatch's container stopped"
+dispatch_down admitted
+
+refused_before=$(refusal_lines)
+dispatch_up refused ""
+served refused
+process_token_file >"$evidence/process-env-refused.txt" 2>&1
+[ "$(<"$evidence/process-env-refused.txt")" = 'no NATS_SERVICE_TOKEN_FILE' ] ||
+  failed refused-process "Dispatch's process reads $(<"$evidence/process-env-refused.txt")"
+refused_logged() { [ "$(refusal_lines)" -gt "$refused_before" ]; }
+if wait_for 150 refused_logged && nats_is false; then
+  cp "$work/healthz" "$evidence/healthz-refused.json"
+  grep -h 'natscallout: refused NATS connections.*no_credential' "$DEV_STACK_DIR"/logs/broker*.log | tail -n 1 >"$evidence/refusal.log"
+  pass "refused (/healthz \"nats\": false, and the auth service logged: $(cut -c1-400 "$evidence/refusal.log"))"
+else
+  cp "$work/healthz" "$evidence/healthz-refused.json" 2>/dev/null
+  failed refused "within 150 s the auth service logged no no_credential refusal, or Dispatch's /healthz did not say \"nats\": false: $(cat "$work/healthz" 2>/dev/null)"
+fi
+running || failed refused-stays-up "Dispatch's container stopped: Dispatch itself refused to start"
+dispatch_down refused
+
+stamp "done"
+echo "dispatch-compose-credential: $passed of $ran checks passed"
+[ "$passed" = "$ran" ]

@@ -1,0 +1,49 @@
+# dispatch-compose-credential.sh
+
+The live proof that Dispatch started from `packages/envoy/deploy/compose/dispatch.compose.yml` presents its NATS identity token to a hub behind the NATS auth service, which admits it, and that with `DISPATCH_NATS_TOKEN_DIR` unset the auth service refuses its connection.
+It is the credential part of check `c-compose-credential`: part (1), the compose render, and its compose negative control.
+
+It needs Docker with Compose, which a Legion issue pod lacks, so it runs on a GitHub-hosted runner by dispatch, at the head of the branch it names ([On a GitHub-hosted runner](github-hosted-runner.md#proof-scripts)):
+
+```sh
+request_id=$(uuidgen)
+gh workflow run e2e.yaml --ref <branch> -f script=dispatch-compose-credential -f "request_id=$request_id"
+```
+
+On another Linux host with Docker, Go, bun (after `bun install`), psql, curl, jq and python3, run it from a checkout:
+
+```sh
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/dispatch-compose-credential.sh     # → "dispatch-compose-credential: 4 of 4 checks passed", exit 0
+```
+
+The PostgreSQL server needs the extensions Dispatch migrates with, as CI's service has them.
+The run creates one database of its own on it for the compose Dispatch, and `dev-stack.sh` two more, and drops all three.
+`DISPATCH_COMPOSE_CREDENTIAL_EVIDENCE_DIR` names the directory it writes its evidence to; unset, it makes one and prints its path.
+
+## What it runs
+
+1. It starts `packages/envoy/scripts/dev-stack.sh --callout` from the checkout: the hub behind the NATS auth service in two brokers, with dev-oidc-issuer writing a token for Dispatch's account, which `BROKER_NATS_SERVICES` lists as `dispatch/dev-stack-dispatch`.
+
+2. It builds the Envoy image from the checkout with the compose file's own build (`docker compose build dispatch`).
+
+3. It copies dev-stack's token for Dispatch as `token`, mode 0644, into a new directory of mode 0755 that holds nothing else, under a directory of mode 0700, and starts Dispatch within that token's lifetime.
+
+4. It creates a database for the compose Dispatch on the PostgreSQL server, and starts Dispatch from the compose file two times against dev-stack's hub, listener and that database, with `docker compose up -d`.
+   Before each start it runs the check that `scripts/up-dispatch.sh` and the auto-deployer run (`nats_token_dir_refusal`), which must take the run's settings.
+
+## Checks
+
+| check | what it holds |
+| :--- | :--- |
+| `render-set` | `docker compose config`, with placeholder values and no settings file, and `DISPATCH_NATS_TOKEN_DIR` naming the token's directory, gives the `dispatch` service `NATS_SERVICE_TOKEN_FILE=/run/dispatch-nats/token` and binds that directory read-only at `/run/dispatch-nats`, and the render holds no token value |
+| `render-unset` | the same render with `DISPATCH_NATS_TOKEN_DIR` unset gives `NATS_SERVICE_TOKEN_FILE` empty, which the entrypoint removes, and binds `/dev/null` read-only at `/run/dispatch-nats` |
+| `admitted` | Dispatch started with `DISPATCH_NATS_TOKEN_DIR` set serves `/healthz` with `"nats": true` within 120 seconds, and the hub's `/connz?auth=true` lists more connections admitted as `dispatch/…` than before it started; its process's environment holds `NATS_SERVICE_TOKEN_FILE=/run/dispatch-nats/token` |
+| `refused` | Dispatch started with `DISPATCH_NATS_TOKEN_DIR` unset serves `/healthz` with `"nats": false`, and within 150 seconds a broker logs `natscallout: refused NATS connections` with `no_credential`, whose first detail names the refusal (`no credential this hub admits`); its process's environment holds no `NATS_SERVICE_TOKEN_FILE` |
+
+The run fails, exit 1, where a check fails: where Dispatch with the token is not admitted, or Dispatch without it is.
+It refuses, exit 2, where Dispatch itself does not start or stops, where the image does not build, or where `dev-stack.sh` is not ready within 20 minutes.
+
+## Evidence
+
+The evidence directory holds `dev-stack.log` and the stack's own logs (`stack-logs/`, the brokers' and natsd's among them), `image-build.log`, both renders (`render-set.json`, `render-unset.json`), each start's `compose-up-*.log`, `dispatch-container-*.log`, `healthz-*.json` and `process-env-*.txt`, the hub's `connz-admitted.json`, the broker's `refusal.log` line, and the scripts' check output for each start (`scripts-check-*.txt`, empty where it takes the settings).

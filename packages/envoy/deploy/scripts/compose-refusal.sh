@@ -30,21 +30,39 @@ directory = next((v.get("source") or "" for v in service.get("volumes") or [] if
 token = os.path.join(directory, "token")
 if not os.path.isdir(directory):
     refuse("is not an existing directory")
-real_directory, real_token = os.path.realpath(directory), os.path.realpath(token)
+real_directory = os.path.realpath(directory)
 above = os.path.dirname(real_directory)
 while os.stat(above).st_mode & stat.S_IXOTH and above != os.path.dirname(above):
     above = os.path.dirname(above)
 if os.stat(above).st_mode & stat.S_IXOTH:
     refuse("has no directory above it closed to other users, so any user of this host could read the token")
+parts, resolved, hops = ["token"], [], 0
+while parts:
+    part = parts.pop(0)
+    if part in ("", "."):
+        continue
+    if part == "..":
+        if not resolved:
+            refuse("holds a token link that leaves it, which in the container resolves to nothing or to something else")
+        resolved.pop()
+        continue
+    step = os.path.join(real_directory, *resolved, part)
+    if not os.path.islink(step):
+        resolved.append(part)
+        continue
+    hops += 1
+    if hops > 40:
+        refuse("holds no file token, or an empty one")
+    target = os.readlink(step)
+    if os.path.isabs(target):
+        refuse("holds a token link with an absolute target, which in the container resolves to nothing or to something else")
+    parts = target.split("/") + parts
+token = os.path.join(real_directory, *resolved)
 if not os.path.isfile(token):
     refuse("holds no file token, or an empty one")
-if not real_token.startswith(real_directory + os.sep):
-    refuse("holds a token that resolves outside it, where Dispatch cannot follow it")
-opened = os.path.dirname(real_token)
-while opened.startswith(real_directory):
-    if not os.stat(opened).st_mode & stat.S_IXOTH:
+for depth in range(len(resolved)):
+    if not os.stat(os.path.join(real_directory, *resolved[:depth])).st_mode & stat.S_IXOTH:
         refuse("is not open to every user (mode 0755)")
-    opened = os.path.dirname(opened)
 if not os.stat(token).st_mode & stat.S_IROTH:
     refuse("holds a token that not every user can read (mode 0644)")
 with open(token, "rb") as held:
