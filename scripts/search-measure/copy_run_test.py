@@ -1378,6 +1378,44 @@ class OrderTest(CommandTest):
         self.assertEqual({row["identity"] for row in plan["builds"]}, {"dev:hashed-words-v1"})
 
 
+class SearchItemsRefreshSpecTest(CommandTest):
+    def test_rewrite_build_is_last_and_carries_the_default_wait(self):
+        request = spec(builds=[build("candidate", "main", rewrites_search_items=True), build("baseline")])
+        manifest = self.manifest(request)
+        plan = copy_run.decode_run_plan(container(manifest)["args"][0])
+        self.assertEqual([row["name"] for row in plan["builds"]], ["baseline", "candidate"])
+        self.assertIs(plan["builds"][-1]["rewrites_search_items"], True)
+        self.assertEqual(plan["search_items_refresh_timeout_seconds"], 21_600)
+
+    def test_the_rewrite_marker_must_be_boolean(self):
+        self.refused(spec(builds=[build(rewrites_search_items="true")]), "local.rewrites_search_items: expected a boolean")
+
+    def test_two_rewrite_builds_are_refused_before_submission(self):
+        request = spec(builds=[build("a", rewrites_search_items=True), build("b", rewrites_search_items=True)])
+        self.refused(request, "at most one build can set rewrites_search_items")
+
+    def test_an_explicit_wait_must_be_a_positive_integer_within_the_job_deadline(self):
+        for value in (0, True, 43_201):
+            with self.subTest(value=value):
+                self.refused(spec(builds=[build(rewrites_search_items=True)],
+                                  search_items_refresh_timeout_seconds=value),
+                             "search_items_refresh_timeout_seconds: expected an integer from 1 to 43200")
+
+    def test_a_rewrite_after_a_different_embedder_requires_full_reembedding(self):
+        builds = [build("first"), build("rewrite", rows=AZURE, rewrites_search_items=True)]
+        self.refused(spec(builds=builds), "rewrite: rewrites_search_items after a different embedder requires mark=true")
+        request = spec(builds=[builds[0], builds[1] | {"mark": True}], test={"rate_items_per_minute": 200})
+        self.assertEqual(self.invoke(request, "--estimate"), 0, self.error)
+
+    def test_estimate_charges_the_configured_wait_and_a_vacuum_allowance(self):
+        request = spec(builds=[build(rewrites_search_items=True)], search_items_refresh_timeout_seconds=30_000)
+        self.assertEqual(self.invoke(request, "--estimate"), 1)
+        self.assertIn("Search items refresh wait seconds: 30000", self.out[0])
+        self.assertIn("Search items vacuum assumed seconds: 3600", self.out[0])
+        self.assertIn("Sum seconds: 40800.0", self.out[0])
+        self.assertFalse(self.runner.kube)
+
+
 class MainBuildTest(CommandTest):
     def test_the_comparison_names_main_else_the_build_named_main_at_mains_commit_else_the_first_at_it(self):
         head, main, other = build("head", MAIN), build("main", MAIN), build("other", HEAD)
@@ -1452,6 +1490,22 @@ class ScoringJoinTest(CommandTest):
                 self.assertIn("saved run must answer all 1 set queries", self.error)
                 self.assertFalse(self.uploads)
                 self.assertFalse(self.runner.scores)
+
+    def test_a_rewrite_failure_keeps_only_the_earlier_answers_without_scoring(self):
+        client, query = self.query_set()
+        baseline = build("baseline", "main")
+        rewrite = build("candidate", rewrites_search_items=True)
+        self.runner.frames = self.runner.frame_log(
+            *(saved_record(baseline | {"commit": MAIN}, mode, 2, [query["id"]]) for mode in MODES),
+            {"kind": "build_refused", "build": "candidate", "code": "search-items-refresh-timeout"})
+        request = spec(builds=[rewrite, baseline], set={"issue": "ACME-2"})
+        self.assertEqual(self.invoke(request, client=client), 1, self.error)
+        answers = [name for _, name, _ in self.uploads if name.startswith("answers-")]
+        self.assertEqual(len(answers), 2)
+        self.assertTrue(all("-build-1-" in name for name in answers))
+        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertEqual(record["builds"]["candidate"]["build_refused"][0]["code"], "search-items-refresh-timeout")
+        self.assertFalse(self.runner.scores)
 
     def test_the_seeded_item_file_holds_each_top10_text_and_each_unreturned_pooled_items_owner_key_and_text(self):
         client, query = self.query_set()

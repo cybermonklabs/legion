@@ -543,6 +543,66 @@ class ScoringJoinTest(JobFixture):
         self.assertEqual(self.records(), [])
 
 
+class SearchItemsRefreshJobTest(JobFixture):
+    def test_refresh_polls_until_done_then_vacuums(self):
+        run = self.job()
+        self.plan["search_items_refresh_timeout_seconds"] = 2
+        build = self.build("candidate") | {"rewrites_search_items": True}
+        replies = iter(["t", "f", "f", "t", ""])
+        with patch.object(run, "psql", side_effect=lambda *args, **kwargs: next(replies)) as psql:
+            run.refresh_search_items(build, interval=0)
+        sql = [call.args[0] for call in psql.call_args_list]
+        self.assertIn("to_regclass('public.search_items_refresh')", sql[0])
+        self.assertEqual(len(sql), 5)
+        self.assertTrue(all("coalesce(bool_and(done), false)" in statement.lower() for statement in sql[1:4]))
+        self.assertEqual(sql[-1], "VACUUM (FULL, ANALYZE) public.search_items;")
+        timings = [(row["step"], row["status"]) for row in self.records() if row["kind"] == "timing"]
+        self.assertEqual(timings, [("search-items-refresh", "ok"), ("search-items-vacuum", "ok")])
+
+    def test_missing_refresh_table_is_a_named_failure_without_vacuum(self):
+        run = self.job()
+        self.plan["search_items_refresh_timeout_seconds"] = 2
+        build = self.build("candidate") | {"rewrites_search_items": True}
+        with patch.object(run, "psql", return_value="f") as psql:
+            with self.assertRaisesRegex(job.JobError, "search-items-refresh-missing"):
+                run.refresh_search_items(build)
+        self.assertEqual(len(psql.call_args_list), 1)
+        self.assertTrue(any(row.get("step") == "search-items-refresh" and row.get("status") == "failed"
+                            for row in self.records()))
+
+    def test_refresh_wait_times_out_without_vacuum(self):
+        run = self.job()
+        self.plan["search_items_refresh_timeout_seconds"] = 1
+        build = self.build("candidate") | {"rewrites_search_items": True}
+        with patch.object(run, "psql", side_effect=lambda sql, **kwargs: "t" if "to_regclass" in sql else "f") as psql:
+            with self.assertRaisesRegex(job.JobError, "search-items-refresh-timeout"):
+                run.refresh_search_items(build, interval=1)
+        self.assertFalse(any(call.args[0].startswith("VACUUM") for call in psql.call_args_list))
+
+    def test_healthy_candidate_vacuums_before_its_script_runs(self):
+        run = self.job()
+        self.plan["search_items_refresh_timeout_seconds"] = 2
+        run.binaries[self.commit, "dispatch"] = self.server
+        script = self.tool / "measure.sh"
+        script.write_text('echo "script" >> "$1"\n', encoding="utf-8")
+        build = self.build("candidate") | {
+            "rewrites_search_items": True, "scripts": [{"path": script.name, "args": [str(self.events)]}]}
+        run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+
+        def psql(sql, **kwargs):
+            if "search_items_refresh" in sql or sql.startswith("VACUUM"):
+                with self.events.open("a") as stream:
+                    stream.write("candidate:vacuum\n" if sql.startswith("VACUUM") else "candidate:refresh-read\n")
+                return "t"
+            return ""
+
+        with patch.object(run, "psql", side_effect=psql):
+            run.serve(1, build, None)
+        events = self.events.read_text().splitlines()
+        self.assertLess(events.index("candidate:healthz"), events.index("candidate:refresh-read"))
+        self.assertLess(events.index("candidate:vacuum"), events.index("script"))
+
+
 class RunRefusalTest(JobFixture):
     def run_with_stderr(self, mode, stderr, status):
         build = self.build("main")
