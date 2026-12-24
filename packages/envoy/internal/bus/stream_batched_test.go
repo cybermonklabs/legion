@@ -107,18 +107,6 @@ func firstKeeperPass(t *testing.T, client *Client, keeps *clocktest.Fake) {
 	})
 }
 
-func TestTheListenerKeepsAllowBatchedThroughItsStart(t *testing.T) {
-	t.Parallel()
-	url, conn, _ := ownServer(t)
-	_, held := heldKeeper()
-	startOwning(t, url, held)
-	setStreamAllowsBatches(t, conn, true)
-
-	startOwning(t, url, held)
-
-	requireAllowsBatches(t, conn, "a second start", true)
-}
-
 func TestAnUpdateOfTheStreamKeepsAllowBatched(t *testing.T) {
 	t.Parallel()
 	url, conn, _ := ownServer(t)

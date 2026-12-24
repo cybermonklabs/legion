@@ -525,11 +525,12 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		t.Parallel()
 		scene := newLaneScene(t)
+		scene.proxy.SetLatency(10 * time.Millisecond)
 		written := scene.append(t, 20, 0, 5, 0)
 		bustest.SetStreamMaxMsgSize(t, scene.conn, 4096)
 		run := scene.scan(t)
-		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, bus.ErrBatchStopped) {
-			t.Fatalf("the batch the stream refused part-way = %+v, want stopped", call.outcome)
+		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent < 16 {
+			t.Fatalf("the batch the stream refused part-way = %+v, want stopped with the 8th event handed off", call.outcome)
 		}
 		run.await(t)
 		scene.assertStored(t, written[:4], "")

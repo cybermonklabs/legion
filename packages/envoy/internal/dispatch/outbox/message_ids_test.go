@@ -787,11 +787,25 @@ func TestATakeOverBetweenTwoProcessesOfThisBuildRevertsNothing(t *testing.T) {
 				if err := takeMessageIDLegacyHold(t, scene.database).Release(t.Context()); err != nil {
 					t.Fatal(err)
 				}
+				// The head names its build before any send: a row sent under the new form while the hold
+				// names no build is reverted by the next head and stored twice.
+				lead := scene.append(t, 1, 0, 0, 0)
+				firstSend := scene.proxy.WithholdPublishAck(bus.Stream, 1)
 				first = New(scene.outbox.deps)
 				stop := runOn(t, first)
-				waitFor(t, "the head's revert naming its build before any event", func() bool { return holdNamesItsHolder(t, scene.database, first.instance) })
-				held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
-				written = scene.append(t, 20, 0, 0, 0)
+				testwait.Receive(t, "the head's first send after its take stored with its answer withheld", firstSend.Held())
+				if !holdNamesItsHolder(t, scene.database, first.instance) {
+					t.Fatal("the head's first send after its take went out under a hold that names no build")
+				}
+				firstSend.Release()
+				waitFor(t, "the lane's first event published", func() bool { return publishedAt(t, scene.database, lead[0].ID) != nil })
+				// The lead was appended before the take's cutoff, so it goes under today's form; the
+				// checks after this row read the new-form lane alone.
+				if err := scene.client.JS().PurgeStream(bus.Stream); err != nil {
+					t.Fatal(err)
+				}
+				held := scene.proxy.WithholdPublishAck(bus.Stream, 42)
+				written = scene.append(t, 20, 1, 0, 0)
 				testwait.Receive(t, "the head's new-form lane stored with its answer withheld", held.Held())
 				stop()
 				held.Release()
