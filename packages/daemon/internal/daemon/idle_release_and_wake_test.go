@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -332,6 +334,67 @@ func TestIdleWakesAfterTreeClose(t *testing.T) {
 	})
 	wait()
 	rig.kube.requireServed(t)
+}
+
+func TestAWakeNoClaimOfTheDaemonHoldsTakesNoFactGate(t *testing.T) {
+	t.Parallel()
+	rig := newIdleWakeRigWith(t, idleRigOptions{parallelStarts: true}, nil, idleRigAgentWake)
+	agent := rig.issue(idleRigAgentWake)
+	rig.awaitReleased(agent)
+	rig.markPrompts()
+	rig.built.mu.Lock()
+	pool := rig.built.store.Pool()
+	rig.built.mu.Unlock()
+	release, err := pool.FactGate(testwait.Context(t), true)
+	if err != nil {
+		t.Fatalf("take the daemon's fact gate: %v", err)
+	}
+	defer release()
+	session := "ses_no_claim_of_" + rig.project
+	role := string(rig.roleToken(idleRigIssue{key: rig.cfg.Project + "-999"}, claim.RoleImplementer))
+	var last uint64
+	for _, report := range []map[string]any{
+		{"kind": intake.ListenerWakeAgent, "session": session},
+		{"kind": intake.ListenerWakeFollowed, "session": session, "topic": idleRigSubscribedTopic},
+		{"kind": intake.ListenerWakeRole, "role": role},
+	} {
+		last = idleRigPublishWakeReport(t, rig, report)
+	}
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the daemon to acknowledge, while its fact gate is held, the wakes no claim of it holds", func() bool {
+		return wakeAcked(t.Context(), rig.js, rig.cfg.Project, last)
+	})
+	release()
+
+	status, body := rig.listener.send(map[string]any{
+		"target_session": rig.session(agent), "message": "a message for the released session",
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": "claimed-wake-1",
+	})
+	idleRigStoredForGone(t, status, body)
+	rig.awaitResumed(agent, 2)
+	rig.awaitTask(agent, "The wake is a message somebody sent to your session ("+rig.session(agent)+")")
+	rig.kube.requireServed(t)
+}
+
+func idleRigPublishWakeReport(t *testing.T, rig *idleWakeRig, report map[string]any) uint64 {
+	t.Helper()
+	report["at"] = time.Now().UnixMilli()
+	payload, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "wake-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	envelope, err := json.Marshal(map[string]any{
+		"event_id": id, "source": "envoy", "source_event_id": id, "topic": "notifications.legion.wake", "dedupe_key": id,
+		"issued_at": time.Now().UnixMilli(), "payload_summary": "a listener wake report", "payload": string(payload), "trace_id": id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := rig.js.Publish(t.Context(), "notifications.legion.wake", envelope)
+	if err != nil {
+		t.Fatalf("publish the wake report %s: %v", payload, err)
+	}
+	return ack.Sequence
 }
 
 func idleRigRequireBootPhaseTasks(t *testing.T, rig *idleWakeRig) {
