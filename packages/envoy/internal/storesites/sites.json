@@ -613,6 +613,30 @@
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "main",
+      "call": "(*github.com/nats-io/nats.go.Conn).Request",
+      "store": "KV_envoy_session_consumers",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "no answer is read",
+            "refused": "no answer is read",
+            "production": true
+          }
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "main",
       "call": "github.com/sjawhar/envoy/cmd/listener.openV1Routes",
       "store": "ENVOY_NOTIFICATIONS",
       "ordinal": 0,
