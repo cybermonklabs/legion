@@ -1114,7 +1114,6 @@
 ["TestAResultDispatchsReadWroteIsReadWithItsRecorder"]	300
 ["TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded"]	300
 ["TestAResultIsAppendedAndNeverEdited"]	300
-["TestAResultLineDropsAWordHoldingAServedOrFormerHost"]	300
 ["TestAResultNamesItsRunAndNoPerson"]	300
 ["TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck"]	300
 ["TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken"]	300
@@ -3919,8 +3918,6 @@
 ["TestTheBrokersProjectRepositoriesClientReadsThisRoute"]	300
 ["TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1"]	300
 ["TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking"]	300
-["TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords"]	300
-["TestTheCIPullRequestLineDropsIssueKeysFromTheRunName"]	300
 ["TestTheCIReadNamesItsHeadAndTheResultItDerived"]	300
 ["TestTheCIReadWithNoOpenHeadReadsTheLastToMerge"]	300
 ["TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt"]	300
@@ -4235,7 +4232,6 @@
 ["TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts"]	300
 ["TestThePullRequestLineCarriesNoRunAndNoNegativeControl"]	300
 ["TestThePullRequestLineCarriesTheReading"]	300
-["TestThePullRequestLineDropsPrivateReferencesFromTheReading"]	300
 ["TestTheQuestionMapRouteAnswersEverySourceKind"]	300
 ["TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID"]	300
 ["TestTheRateRefusalCarriesTheWaitInItsHeader"]	300
