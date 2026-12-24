@@ -1,6 +1,7 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":state.bzl", "clickhouse_state")
 
 alias(
     name = "clickhouse",
@@ -70,10 +71,23 @@ itest_service(
     so_reuseport_aware = False,
 )
 
+_MIGRATIONS = ["//packages/envoy/internal/dispatch/telemetry:files_schema_all"]
+
+clickhouse_state(
+    name = "state_migrated",
+    migrations = _MIGRATIONS,
+)
+
+clickhouse_state(
+    name = "state_before_starting_state",
+    before = 20261224013000,
+    migrations = _MIGRATIONS,
+)
+
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA,
+        data = _SERVER_DATA + ([state] if state else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -102,6 +116,7 @@ itest_service(
                 ":" + name,
                 "raft",
             ),
+            "CLICKHOUSE_STATE": "$(rlocationpath %s)" % state if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
         },
@@ -125,12 +140,14 @@ itest_service(
         visibility = ["//visibility:public"],
         deps = [":keeper"] if replica else [],
     )
-    for name, memory, replica in [
-        ("server", "858993459", ""),
-        ("server_volume", "1717986918", ""),
-        ("server_claims", "3435973836", ""),
-        ("replica_1", "858993459", "clickhouse-1"),
-        ("replica_2", "858993459", "clickhouse-2"),
+    for name, memory, replica, state in [
+        ("server", "858993459", "", ""),
+        ("server_volume", "1717986918", "", ""),
+        ("server_claims", "3435973836", "", ""),
+        ("server_migrated", "858993459", "", ":state_migrated"),
+        ("server_before_starting_state", "858993459", "", ":state_before_starting_state"),
+        ("replica_1", "858993459", "clickhouse-1", ""),
+        ("replica_2", "858993459", "clickhouse-2", ""),
     ]
 ]
 

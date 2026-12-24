@@ -89,19 +89,6 @@ var (
 	startingStarts    = "TL-38\t12-18 10:00\nTL-39\t12-18 12:00"
 )
 
-func TestIssueLivesStartingStates(t *testing.T) {
-	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), startingStateVersion); err != nil {
-		t.Fatalf("apply the migrations before %d: %v", startingStateVersion, err)
-	}
-	store.GrantReaders(t)
-	store.StartReader(t)
-	runStoreCases(t, store,
-		storeCase{"TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates", theMigrationStoresAgainTheTimelinesOfDoneStartingStates},
-		storeCase{"TestAStatusFirstSeenOnALaterWriteIsNoMove", aStatusFirstSeenOnALaterWriteIsNoMove},
-	)
-}
-
 // TestAStatusFirstSeenOnALaterWriteIsNoMove: an issue's first status, where the event that carries
 // it is not its issue.created, is its starting state and no move. TL-31, whose first stored event
 // is a write of its priority on 12-19 with the whole issue done, has as done_at its closed_at
@@ -115,8 +102,8 @@ func TestIssueLivesStartingStates(t *testing.T) {
 // write, and TL-40, first seen in_progress by a claim and moved back into in_progress later, have no
 // first start in events.first_starts, while TL-38, created in the store, and TL-39, first seen
 // open, keep their move into in_progress as their first start.
-func aStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T, store *telemetrytest.Store) {
-	store.MigrateSchema(t)
+func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
+	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
 	holdTreeFactsRefresh(t, store)
 	startingStates(t).send(store)
@@ -147,8 +134,14 @@ func aStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T, store *telemetrytest.St
 // Control: the migration's statements but the mark and the snapshot leave the stored rows as they
 // were after a timeline refresh, and the first starts as the old snapshot gave them, though the live
 // view gives the new done_at.
-func theMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T, store *telemetrytest.Store) {
+func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
+	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
+	if _, err := telemetry.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
+		t.Fatalf("apply the migrations before %d: %v", startingStateVersion, err)
+	}
+	store.GrantReaders(t)
+	store.StartReader(t)
 	holdTimelineRefreshes(t, store)
 	holdTreeFactsRefresh(t, store)
 	startingStates(t).send(store)
