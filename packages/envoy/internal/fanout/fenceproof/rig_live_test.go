@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -74,6 +76,15 @@ func newWorld(t *testing.T, arm string, expires bool) *world {
 		cfg = router.ConsumerConfig()
 	}
 	hub := fanouttest.Cluster(t, fanouttest.RigConfig{Durables: []string{cfg.Durable}, Partitions: 1})
+	// The proof's record names the server release it ran on, read from each member's own INFO.
+	for i, url := range hub.URLs() {
+		version, gitCommit := testnats.ReadServerInfo(t, url)
+		if major, minor, patch, prerelease, ok := natsversion.Parse(version); ok {
+			t.Logf("member %s: INFO version %q, git_commit %q; natsversion reads release %d.%d.%d, prerelease %t", hub.Name(i), version, gitCommit, major, minor, patch, prerelease)
+		} else {
+			t.Logf("member %s: INFO version %q, git_commit %q; natsversion reads no release", hub.Name(i), version, gitCommit)
+		}
+	}
 	ops := hub.ConnectOperators(t)
 	options := fanouttest.Options{Partitions: 1}
 	if expires {
@@ -207,9 +218,14 @@ func (w *world) move(enabled bool) {
 		return
 	}
 	// Rotate the three guarded streams between acquisition and stale-write boundaries.
-	// Each call moves a real leader, rather than asking its current leader to stay put.
 	streams := []string{bus.Stream, native.MailboxStream, stateStream}
-	stream := streams[w.moves%len(streams)]
+	w.moveLeader(streams[w.moves%len(streams)])
+}
+
+// moveLeader moves stream's leader to another member: each call moves a real leader, rather than
+// asking its current leader to stay put.
+func (w *world) moveLeader(stream string) {
+	w.t.Helper()
 	info, err := w.ops.JetStream(stream).Stream(w.ctx(), stream)
 	if err != nil {
 		w.t.Fatal(err)
@@ -236,14 +252,14 @@ func (w *world) checkFences(cleaned bool) {
 
 // Each contender is a real store contender on its own connection. Closing that connection
 // after each boundary leaves exactly the writes that a process crash at that boundary leaves.
-func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving bool) uint64 {
+func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, before func()) uint64 {
 	w.t.Helper()
 	steps := 4
 	if partition == store.RouterSlot {
 		steps = 3
 	}
 	for boundary := 1; boundary <= steps; boundary++ {
-		w.move(moving)
+		before()
 		conn := w.hub.Connect(w.t, w.hub.Fanout)
 		c, err := store.NewContender(w.ctx(), conn, w.config(partition, fmt.Sprintf("crash-%d-%d", partition, boundary)))
 		if err != nil {
@@ -340,13 +356,13 @@ func (w *world) provePausedHolder(moving bool) {
 			break
 		}
 	}
-	lastTerm := w.crashAcquisitions(0, old.Term(), moving)
+	lastTerm := w.crashAcquisitions(0, old.Term(), func() { w.move(moving) })
 	newOwner := w.acquire(w.fanout, 0, "completed-takeover")
 	if newOwner.Term() <= lastTerm {
 		t.Fatalf("takeover term %d did not pass %d", newOwner.Term(), lastTerm)
 	}
 	if w.arm == "router" {
-		last := w.crashAcquisitions(store.RouterSlot, ackOwner.Term(), moving)
+		last := w.crashAcquisitions(store.RouterSlot, ackOwner.Term(), func() { w.move(moving) })
 		if next := w.acquire(w.fanout, store.RouterSlot, "completed-router-takeover"); next.Term() <= last {
 			t.Fatalf("router term %d did not pass %d", next.Term(), last)
 		}
@@ -432,7 +448,7 @@ func (w *world) proveStaleRetirement(moving bool) {
 	c := w.heads.Context("ses_retirement", native.ProjectScopePerson, false, "INFRA")
 	c.Register(followed)
 	revision := w.headRevision(c)
-	last := w.crashAcquisitions(0, old.Term(), moving)
+	last := w.crashAcquisitions(0, old.Term(), func() { w.move(moving) })
 	next := w.acquire(w.fanout, 0, "retirement-takeover")
 	if next.Term() <= last {
 		t.Fatalf("retirement takeover term %d did not pass %d", next.Term(), last)
@@ -467,7 +483,7 @@ func (w *world) proveStaleAuthority(moving bool) {
 	}
 	c := w.heads.Context("ses_authority", native.ProjectScopePerson, false, "INFRA")
 	c.Register(followed)
-	last := w.crashAcquisitions(0, old.Term(), moving)
+	last := w.crashAcquisitions(0, old.Term(), func() { w.move(moving) })
 	next := w.acquire(w.fanout, 0, "authority-takeover")
 	if next.Term() <= last {
 		t.Fatalf("authority takeover term %d did not pass %d", next.Term(), last)
@@ -490,6 +506,96 @@ func (w *world) proveStaleAuthority(moving bool) {
 	src := w.publish(followed)
 	w.awaitCheckpoint(src.Seq)
 	w.requireCopies(c, src.Seq)
+}
+
+// proveStalePass has partition 0's holder store pass k and then hold its pass k+1, which owes no
+// key or index record, at its copy's publish (testnats.Proxy.Withhold), so its stale leading copy
+// is the write it attempts once contenders have crashed after each acquisition step and a takeover
+// has completed with a higher term. The control fence refuses that copy in ENVOY_CONTROL, which
+// stops the holder (store.ErrFenceRefused): no record of pass k+1 lands in either stream, and the
+// holder sends nothing more. After every step, read at each stream's leader, ENVOY_CONTROL leads
+// by at most one pass (fanouttest.CheckLead); where moveControl is set, ENVOY_CONTROL's leader
+// moves after each read. Then the real arm resumes delivery and stores a pass of its own.
+func (w *world) proveStalePass(moveControl bool) {
+	t := w.t
+	stepped := func() {
+		t.Helper()
+		fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
+		if moveControl {
+			w.moveLeader(topology.ControlStream)
+		}
+	}
+	proxy := testnats.StartProxy(t, w.hub.URLs()[0], testnats.ProxyRecordSubjects())
+	conn, err := testnats.AwaitConnectSeed(t, proxy.URL(), "", w.hub.Fanout.Options(t)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	old := w.acquire(conn, 0, "paused-pass-holder")
+	authority, err := old.AuthorityWriter(w.authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := w.heads.Context("ses_pass", native.ProjectScopePerson, false, "INFRA")
+	c.Register(followed)
+	if err := authority.Pass(w.ctx()); err != nil {
+		t.Fatalf("the holder's pass k: %v", err)
+	}
+	stepped()
+	// A pass record's body holds "projects"; a validation record's, empty, does not.
+	held := proxy.Withhold(store.ControlPassSubject, `"projects"`)
+	ran := make(chan error, 1)
+	go func() { ran <- authority.Pass(w.ctx()) }()
+	testwait.UntilBeforeAnswer(t, "pass k+1's copy held at its publish", "pass k+1", ran, func() (bool, bool) {
+		select {
+		case <-held.Held():
+			return true, true
+		default:
+			return false, false
+		}
+	})
+	last := w.crashAcquisitions(0, old.Term(), stepped)
+	stepped()
+	next := w.acquire(w.fanout, 0, "pass-takeover")
+	if next.Term() <= last {
+		t.Fatalf("pass takeover term %d did not pass %d", next.Term(), last)
+	}
+	stepped()
+	proxy.TakeSubjects(t)
+	held.Release()
+	if err := testwait.Receive(t, "the stale pass k+1 to answer", ran); !fenceRefused(err) || !errors.Is(err, store.ErrFenceRefused) {
+		t.Fatalf("the paused holder's pass copy landed or bypassed the control fence: %v", err)
+	}
+	if !errors.Is(old.Err(), store.ErrFenceRefused) {
+		t.Fatalf("the stale pass writer did not stop: %v", old.Err())
+	}
+	lead := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
+	if copies, passes := lead.Control.Passes(), lead.Notifications.Passes(); len(copies) != 1 || len(passes) != 1 {
+		t.Fatalf("the stale pass k+1 is stored: ENVOY_CONTROL holds copies %+v and ENVOY_NOTIFICATIONS passes %+v, want pass k's alone in each", copies, passes)
+	}
+	// The read of the control fence that decides the refusal is a JetStream API request; a
+	// publish on any other subject is a write.
+	if wrote := slices.DeleteFunc(proxy.TakeSubjects(t), func(subject string) bool { return strings.HasPrefix(subject, jetstream.DefaultAPIPrefix) }); len(wrote) != 0 {
+		t.Fatalf("the refused holder wrote on %v after its copy", wrote)
+	}
+	if err := authority.Pass(w.ctx()); !errors.Is(err, store.ErrFenceRefused) {
+		t.Fatalf("the stopped holder's next pass: %v; want its stop", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if sent := proxy.TakeSubjects(t); len(sent) != 0 {
+		t.Fatalf("the stopped holder sent %v", sent)
+	}
+	stepped()
+	w.startArm(nil)
+	src := w.publish(followed)
+	w.awaitCheckpoint(src.Seq)
+	w.requireCopies(c, src.Seq)
+	testwait.Until(t, "the real arm's pass in ENVOY_NOTIFICATIONS", func() (int, bool) {
+		n := len(fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{}).Notifications.Passes())
+		return n, n >= 2
+	})
 }
 
 func (w *world) proveExpiredFence() {

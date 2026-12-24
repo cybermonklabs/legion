@@ -1,0 +1,16 @@
+Control info-reader-drops-git-commit of f-fenceproof: testnats.ReadServerInfo reads the first INFO
+line a server sends and returns its version but drops its git_commit, so a fence proof's log could
+not tell the stock release that announces upstream's commit from a server that announces none.
+It must fail TestReadServerInfoReadsTheVersionAndGitCommitOfTheFirstInfoLine:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestReadServerInfoReadsTheVersionAndGitCommitOfTheFirstInfoLine$' ./internal/testnats/
+
+--- a/packages/envoy/internal/testnats/server_info.go
++++ b/packages/envoy/internal/testnats/server_info.go
+@@ -46,5 +46,6 @@
+ 	if err := json.Unmarshal(bytes.TrimSpace(bytes.TrimSpace(line)[len("INFO"):]), &info); err != nil {
+ 		t.Fatalf("decode the INFO %s sent: %v: %q", parsed.Host, err, line)
+ 	}
+-	return info.Version, info.GitCommit
++	// Control info-reader-drops-git-commit: the reader drops the INFO's git_commit.
++	return info.Version, ""
+ }
