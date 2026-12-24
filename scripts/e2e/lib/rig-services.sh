@@ -53,6 +53,7 @@ start_scratch_dispatch() {
 }
 
 scratch_legion_config() {
+  local project_settings=${rig_project_settings:-'{}'}
   cat <<EOF
 project: $project
 port: $port_daemon
@@ -64,7 +65,7 @@ envoy_url: http://$listener_host:$port_listener
 envoy_token_file: $work/envoy-token
 nats_urls:
   - nats://$nats_host:$port_nats
-dispatch_url: http://127.0.0.1:$port_dispatch
+dispatch_url: ${rig_dispatch_daemon_url:-http://127.0.0.1:$port_dispatch}
 # The daemon's own Dispatch calls present the token it trades at the run's broker
 # (lib/dispatch-broker.sh); dispatch_token_file is the panes' bearer alone.
 dispatch_token_broker: true
@@ -72,10 +73,10 @@ dispatch_token_file: $work/dispatch-token
 # The project's repository is no key of legion.yaml: the caller sets it as the project's default
 # repository in Dispatch, and the daemon takes each issue's repository from Dispatch.
 projects:
-  $project: {}
+  $project: $project_settings
 gates:
   design: off
-admission_cap: ${2:-1}
+admission_cap: ${2:-${rig_admission_cap:-1}}
 # The wake pacing off (INFRA-976): a proof starts many roles and waits on bounded times, and at
 # the default of 8 wakes a minute every wake after the first would spend those waits queueing.
 worker_wakes_per_minute: 0
@@ -83,6 +84,9 @@ instructions: $work/instructions.md
 EOF
   if [ -n "${1:-}" ]; then
     printf 'dispatch:\n  runtime_token_file: %s\n' "$(jq -cn --arg path "$1" '$path')"
+  fi
+  if [ -n "${rig_child_wait_limit:-}" ]; then
+    printf 'admission:\n  child_wait_limit: %s\n' "$rig_child_wait_limit"
   fi
 }
 

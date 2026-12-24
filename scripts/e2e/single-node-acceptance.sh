@@ -19,6 +19,7 @@ usage() {
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
     '  engine-events:  prove the daemon broker read and the NATS engine grant; takes no --expect'
   printf '%s\n' '  architect-a2-e4: prove keyed attempts, cancellation, waits, sub-owners and handover; takes no --expect'
+  printf '%s\n' '  E7 fixture rows: use engine-cases.sh CASE --help'
 }
 scenario='' source_root='' kit='' expect=''
 while [ "$#" -gt 0 ]; do
@@ -37,13 +38,18 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | engine-events:) ;;
-  architect-a2-e4:) ;;
+  two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | architect-a2-e4: | engine-events:) ;;
+  v-start-once:retired-routes | v-start-once:legacy-status-control | v-tree-stop:local-tree | v-engine-admission-grant:one-slot | v-engine-admission-grant:grant-boundary | v-engine-admission-grant:status-only | v-engine-admission-grant:stop-at-receipt | v-engine-admission-grant:boot-repair | v-engine-issue-slots:committed-rank | v-engine-issue-slots:wait-retains-slot | v-engine-legacy-replacements:blocker-gap | v-engine-legacy-replacements:rank-gap | v-engine-capacity-notice:overdue-deadline | v-unplanned-takeover:adopted-admission) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
 source_root=$(cd "$source_root" && pwd -P)
 
+engine_grants=no
+case $scenario in
+  engine-events) engine_grants=yes ;;
+  v-*) [ "$expect" = legacy-status-control ] || engine_grants=yes ;;
+esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-sna.$$.XXXXXXXX")
 evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-sna-evidence.XXXXXXXX")}
@@ -68,6 +74,9 @@ repo=${SINGLE_NODE_REPOSITORY:-sjawhar/legion-smoke}
 pg_container="legion-sna-pg-$run_word-$$"
 compose_project="legion-sna-$run_word-$$"
 listener_container="legion-sna-listener-$run_word-$$"
+rig_admission_cap=1
+rig_dispatch_daemon_url=''
+e7_gap_fault=''
 envoy_compose_file=
 envoy_compose_started=
 envoy_compose_answered=
@@ -374,7 +383,7 @@ cleanup() {
   printf "the run's evidence is %s\n" "$evidence" >&2
   if [ "$removed" != 0 ]; then
     echo "single-node acceptance: FAIL (teardown: what the run made was not all removed, above)" >&2
-    exit "$((status == 0 ? 1 : status))"
+    exit "$((status == 0 || status == 3 ? 1 : status))"
   fi
   return 0
 }
@@ -432,7 +441,7 @@ start_envoy() {
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
-  if [ "$scenario" = engine-events ]; then
+  if [ "$engine_grants" = yes ]; then
     (cd "$source_root/packages/envoy" && go build -o "$work/single-node-engine" "$root/scripts/e2e/lib/single-node-engine.go")
     "$work/single-node-engine" render "$work" >"$work/engine-nats.json"
     config_arg=', --config=/etc/nats/engine-nats.json'
@@ -477,7 +486,7 @@ EOF
   envoy_compose_answered=1
   [ "$up" = 0 ] || fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
   until_true 60 "the Envoy listener to answer /v1/sessions" listener_answers
-  if [ "$scenario" != engine-events ]; then
+  if [ "$engine_grants" = no ]; then
     local mounts
     [ ! -e "$work/single-node-engine" ] || fail "$scenario built the engine grant helper"
     mounts=$(docker container inspect --format '{{json .Mounts}}' "legion-sna-nats-$run_word-$$") ||
@@ -531,12 +540,21 @@ write_legion_config() {
 }
 
 start_daemon() {
-  keep_port daemon_keeper port_daemon
+  [ -n "$daemon_keeper_pid" ] || keep_port daemon_keeper port_daemon
   write_legion_config
   local -a daemon_seed=()
-  if [ "$scenario" = engine-events ]; then
+  if [ "$engine_grants" = yes ]; then
     daemon_seed=("NATS_DAEMON_NKEY_SEED_FILE=$work/nats-daemon.seed")
   fi
+  case $expect in
+    status-only|stop-at-receipt|boot-repair|overdue-deadline|wait-retains-slot) daemon_seed+=("LEGION_ENGINEFAULT_E7_DIR=$work/enginefault") ;;
+    blocker-gap|rank-gap)
+      local kind=issue.eligibility_changed
+      [ "$expect" != rank-gap ] || kind=rank.committed
+      daemon_seed+=("LEGION_ENGINEFAULT_DROP_EVENTS=${e7_gap_fault:+$kind:1}")
+      daemon_seed+=("LEGION_ENGINEFAULT_POINT=${e7_gap_fault#recover}")
+      ;;
+  esac
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
@@ -546,11 +564,11 @@ start_daemon() {
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
   local seed_file status=0
   seed_file=$(env_of "$daemon_pid" NATS_DAEMON_NKEY_SEED_FILE) || status=$?
-  case "$scenario:$status" in
-    engine-events:0)
+  case "$engine_grants:$status" in
+    yes:0)
       [ "$seed_file" = "$work/nats-daemon.seed" ] || fail "$scenario daemon did not get its own NATS seed file"
       ;;
-    two-merges:1 | counter-control:1 | architect-a2:1) ;;
+    no:1) ;;
     *:2) fail "could not read the running daemon's NATS seed setting" ;;
     *) fail "$scenario daemon started with the wrong NATS seed setting" ;;
   esac
@@ -801,6 +819,12 @@ built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "$kit/legion" 
   fail "lib/built-from.sh says the kit was not built from $source_root"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 printf '%s\n' "$built" >"$evidence/build-info.txt"
+if [ "$expect" = blocker-gap ]; then
+  if ! go version -m "$kit/legion" | grep -Eq '^[[:space:]]+build[[:space:]]+-tags=([^, ]+,)*enginefault([,[:space:]]|$)'; then
+    printf '%s\n' 'UNKNOWN: the blocker gap needs a pinned Legion CLI built with -tags enginefault'
+    exit 3
+  fi
+fi
 mkdir -p "$state" "$work/xdg" "$work/tmux" "$evidence/counter"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
@@ -849,6 +873,14 @@ case "$scenario" in
 esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+case $expect in
+  local-tree|grant-boundary|one-slot|committed-rank|blocker-gap|rank-gap|status-only|stop-at-receipt|boot-repair|overdue-deadline|adopted-admission)
+    curl -fsS --max-time 20 -X PATCH -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' \
+      --data '{"default_mode":"a2"}' "$dispatch_base/api/v2/projects/$project" >"$evidence/project-mode.json"
+    jq -e '.default_mode == "a2"' "$evidence/project-mode.json" >/dev/null ||
+      { printf 'UNKNOWN: scratch project %s did not read back default mode A2\n' "$project"; exit 3; }
+    ;;
+esac
 
 [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 pin=$(<"$source_root/.omp-pin")
@@ -857,12 +889,45 @@ for package in pi-envoy pi-legion; do
   (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
     --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
 done
-case $scenario in
-  counter-control) instructions_for_control ;;
-  architect-a2) architect_a2_setup; architect_a2_instructions ;;
-  architect-a2-e4) architect_a2_setup; e4_instructions ;;
+case $scenario:$expect in
+  v-engine-issue-slots:wait-retains-slot) instructions_for_work ;;
+  v-unplanned-takeover:adopted-admission)
+    mkdir -m 0700 "$work/take-in"
+    rig_admission_cap=2
+    cat >"$work/instructions.md" <<EOF
+# Take-in fixture
+
+At the first architect turn, wait up to 240 seconds for $work/take-in/input.json.
+If this issue is in its parents array, run one Dispatch command and no other write.
+Use the child, this issue's key as the parent, and the exact expected_sequence from that JSON file.
+Run: dispatch issue-update --issue CHILD --parent THIS_ISSUE --expected-sequence SEQUENCE
+Save its standard output and error to $work/take-in/THIS_ISSUE.json.
+Save its numeric exit status to $work/take-in/THIS_ISSUE.exit, even if the command fails.
+Do not retry a failed write.
+If this issue is not in the array, read its own issue in Dispatch and report what it is about.
+Do not register a plan, change a document or write to the repository.
+EOF
+    ;;
+  architect-a2:) architect_a2_setup; architect_a2_instructions ;;
+  architect-a2-e4:) architect_a2_setup; e4_instructions ;;
+  counter-control:*|v-*:*) instructions_for_control ;;
   *) instructions_for_work ;;
 esac
+if [ "$expect" = grant-boundary ] || [ "$expect" = overdue-deadline ]; then
+  . "$root/scripts/e2e/engine-cases/e7/single-node.sh"
+  e7_start_grant_proxy
+fi
+if [ "$scenario" = v-tree-stop ]; then rig_admission_cap=3; fi
+case $expect in
+  status-only|stop-at-receipt|boot-repair|overdue-deadline|wait-retains-slot) mkdir -m 0700 "$work/enginefault" ;;
+esac
+if [ "$expect" = status-only ]; then
+  rig_project_settings='{experiments: {planning: {mode: on, unit: issue, on_variant: b, variants: [{name: a, plan: owner}, {name: b, plan: owner}]}}}'
+fi
+if [ "$expect" = overdue-deadline ]; then
+  rig_child_wait_limit=1h
+  printf '0\n' >"$work/enginefault/clock-offset-seconds"
+fi
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
@@ -993,10 +1058,19 @@ case $scenario in
   architect-a2) begin architect-a2; run_architect_a2; pass ;;
   architect-a2-e4) run_architect_a2_e4 ;;
   engine-events) begin engine-events; run_engine_events; pass ;;
+  v-*)
+    . "$root/scripts/e2e/engine-cases/e7/single-node.sh"
+    begin "$scenario/$expect"
+    run_e7_row
+    pass
+    ;;
 esac
 
 begin teardown
 teardown || fail "what the run made was not all removed (above)"
 pass
 ok=1
-echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
+case $scenario in
+  v-*) printf 'single-node acceptance row %s/%s: PASS (evidence: %s)\n' "$scenario" "$expect" "$evidence" ;;
+  *) echo "single-node acceptance $scenario: PASS (evidence: $evidence)" ;;
+esac

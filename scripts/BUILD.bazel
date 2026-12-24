@@ -45,6 +45,29 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "engine_case_e7_runner_test",
+    src = "e2e/engine-cases/test/e7-runner.test.sh",
+    data = [
+        "e2e/engine-cases.sh",
+        "e2e/engine-cases/dispatch/engine-contract.sh",
+        "e2e/engine-cases/e7/dispatch.sh",
+        "e2e/engine-cases/e7/run.sh",
+        "e2e/engine-cases/e7/single-node.sh",
+        "e2e/engine-cases/v-blocker-cutover.sh",
+        "e2e/engine-cases/v-engine-admission-grant.sh",
+        "e2e/engine-cases/v-engine-capacity-notice.sh",
+        "e2e/engine-cases/v-engine-issue-slots.sh",
+        "e2e/engine-cases/v-engine-legacy-replacements.sh",
+        "e2e/engine-cases/v-start-once.sh",
+        "e2e/engine-cases/v-tree-stop.sh",
+        "e2e/engine-cases/v-unplanned-takeover.sh",
+        "//scripts/e2e/lib:all_files",
+    ],
+    tools = ["jq"],
+)
+
+# keep
 with_tools_test(
     name = "nats_callout_sessions_test",
     size = "medium",
