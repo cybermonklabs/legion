@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -51,6 +52,7 @@ import (
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	cieventstest.ServeForTest(t, database.Pool)
 	seedDeliverySettings(t, database)
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
@@ -324,6 +326,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
 			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
+			EventCIEvidence:  true,
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),

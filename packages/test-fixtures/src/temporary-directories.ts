@@ -1,10 +1,18 @@
 import { afterAll, afterEach, beforeAll, jest } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { budgetBound } from "./deadline";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
+import { frameLocation } from "./timer-record";
 
 export type TemporaryDirectoriesOptions = {
   root?: string;
@@ -26,15 +34,102 @@ export function temporaryDirectories(
   options: TemporaryDirectoriesOptions = {}
 ): TemporaryDirectoryMaker {
   const root = options.root ?? tmpdir();
-  const made: string[] = [];
+  const made: Made[] = [];
+  const removed: Made[] = [];
+  let rowsEnded = 0;
   afterEach(async () => {
-    await removeEvery(made.splice(0));
+    rowsEnded += 1;
+    const removing = made.splice(0);
+    await removeEvery(removing.map(({ directory }) => directory));
+    removed.push(...removing);
+  }, NO_HOOK_LIMIT);
+  afterAll(async () => {
+    const back = removed.splice(0).filter(({ directory }) => present(directory));
+    const unremoved =
+      rowsEnded === 0 ? [] : made.splice(0).filter(({ directory }) => present(directory));
+    if (back.length === 0 && unremoved.length === 0) return;
+    const found = [
+      ...back.map((entry) => ({ entry, how: "exists again after its row's afterEach removed it" })),
+      ...unremoved.map((entry) => ({
+        entry,
+        how: "was made after its row's afterEach, so nothing removed it",
+      })),
+    ].map(
+      ({ entry, how }) =>
+        `${entry.directory} ${how}; made at ${entry.madeAt}; ${what(entry.directory)}`
+    );
+    const refused = await removeEvery(
+      [...back, ...unremoved].map(({ directory }) => directory)
+    ).then(
+      () => "",
+      (error: unknown) => `\n${error instanceof Error ? error.message : String(error)}`
+    );
+    throw new Error(
+      `temporaryDirectories("${prefix}") found what a row left behind:\n  ${found.join("\n  ")}${refused}`
+    );
   }, NO_HOOK_LIMIT);
   return (suffix) => {
     const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
-    made.push(directory);
+    made.push({ directory, madeAt: madeAt() });
     return directory;
   };
+}
+
+type Made = { readonly directory: string; readonly madeAt: string };
+
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
+}
+
+function what(path: string): string {
+  try {
+    if (lstatSync(path).isSymbolicLink()) return `it is a symbolic link to ${readlinkSync(path)}`;
+  } catch {}
+  return `it holds ${held(path, 2).join(", ") || "nothing"}`;
+}
+
+const MADE_AT_FRAMES = 6;
+
+function madeAt(): string {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 32;
+  let stack: string;
+  try {
+    stack = new Error().stack ?? "";
+  } finally {
+    Error.stackTraceLimit = limit;
+  }
+  const calls: string[] = [];
+  let inTestFile = false;
+  for (const frame of stack.split("\n").slice(1)) {
+    const location = frameLocation(frame);
+    if (location === undefined || location.file === import.meta.path) continue;
+    const testFrame = /\.test\.[cm]?[jt]sx?$/.test(location.file);
+    if (inTestFile && !testFrame) break;
+    inTestFile ||= testFrame;
+    calls.push(location.at);
+    if (calls.length === MADE_AT_FRAMES) break;
+  }
+  return calls.length === 0 ? "a call whose stack names no file" : calls.join(", called from ");
+}
+
+function held(directory: string, depth: number): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => [
+    name,
+    ...(depth > 1 ? held(join(directory, name), depth - 1).map((inner) => `${name}/${inner}`) : []),
+  ]);
 }
 
 export function temporaryDirectory(
