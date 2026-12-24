@@ -1,14 +1,3 @@
-// Package approval is the secrets broker's own approval page: a person signs in to the broker with
-// OpenID Connect (authorization code with PKCE S256, nonce and state, the broker's own client), the
-// broker keeps that sign-in as a session of its own in Postgres, and the page prints a
-// credential-request record's facts from the broker's own record, with Approve and Deny posting
-// back to the broker's own origin, bound to the session and to the exact records the page printed.
-//
-// Nothing here trusts SameSite: the broker and Dispatch are sibling hosts under one public suffix
-// (<tailnet>.ts.net), the same site and different origins. Both cookies are __Host- cookies, which
-// a sibling host cannot set, and every POST must come from the broker's exact origin. Every answer
-// is html/template output with no script, under a policy that frames nothing and loads nothing but
-// the page's own stylesheet.
 package approval
 
 import (
@@ -242,7 +231,7 @@ func clearCookie(w http.ResponseWriter, name string) {
 // randomBytes is secretBytes bytes from crypto/rand.
 func randomBytes() []byte {
 	b := make([]byte, secretBytes)
-	_, _ = rand.Read(b) // crypto/rand.Read never fails.
+	_, _ = rand.Read(b)
 	return b
 }
 

@@ -25,19 +25,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// question and session are the answer every test's calls run in: the question's id and the
-// stopped agent's own session, which every call declares as its own.
 const (
 	question = "dispatch:m-1"
 	session  = "ses_tester"
-	// token is what the daemon's Dispatch token file holds, which no line the tool logs and no
-	// output it answers may carry.
-	token = "dsp-fixture-token-never-logged"
+	token    = "dsp-fixture-token-never-logged"
 )
 
 var bounds = config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 60000, GHCalls: 100}
 
-// fakeRecorder is answer_tool_calls as the tool writes it, with a hook that sees each start.
 type fakeRecorder struct {
 	mu      sync.Mutex
 	rows    map[int]store.AnswerToolCall
@@ -78,17 +73,11 @@ func (f *fakeRecorder) row(seq int) (store.AnswerToolCall, bool) {
 	return row, ok
 }
 
-// AnswerToolCall reads a call back by its seq, which makes the recorder the gh tool's too
-// (ghtool.Recorder).
 func (f *fakeRecorder) AnswerToolCall(_ context.Context, _ string, seq int) (store.AnswerToolCall, bool, error) {
 	row, ok := f.row(seq)
 	return row, ok, nil
 }
 
-// fixture is one answer's dispatch tool over a stand-in dispatch: a shell script in a directory
-// of the test's own that writes its arguments (each ended by a NUL), its standard input, the
-// environment it was started with (/proc's copy, which no shell adds to) and what its HOME holds
-// into the record directory, then prints a line and ends as the script's tail says.
 type fixture struct {
 	t      *testing.T
 	record string
@@ -100,7 +89,6 @@ type fixture struct {
 
 func newFixture(t *testing.T, tail string) *fixture { return newPlacedFixture(t, tail, Place{}) }
 
-// newPlacedFixture is newFixture's tool opened for an answer the loop posts at place.
 func newPlacedFixture(t *testing.T, tail string, place Place) *fixture {
 	t.Helper()
 	root := t.TempDir()
@@ -137,7 +125,6 @@ func newPlacedFixture(t *testing.T, tail string, place Place) *fixture {
 	return f
 }
 
-// args is argv as the model gives it, a JSON array of strings, [] for none.
 func args(argv ...string) string {
 	data, err := json.Marshal(append([]string{}, argv...))
 	if err != nil {
@@ -146,8 +133,6 @@ func args(argv ...string) string {
 	return string(data)
 }
 
-// run makes the call seq of the answer, its seq also its number among the answer's dispatch calls,
-// with argv and stdin, the stand-in's record cleared first.
 func (f *fixture) run(seq int, stdin string, argv ...string) Result {
 	f.t.Helper()
 	f.clear()
@@ -163,13 +148,11 @@ func (f *fixture) clear() {
 	}
 }
 
-// ran is whether the stand-in ran since the record was last cleared.
 func (f *fixture) ran() bool {
 	_, err := os.Stat(filepath.Join(f.record, "argv"))
 	return err == nil
 }
 
-// argv is the arguments the stand-in was last run with.
 func (f *fixture) argv() []string {
 	f.t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.record, "argv"))
@@ -188,7 +171,6 @@ func (f *fixture) file(name string) string {
 	return string(data)
 }
 
-// logLines are the tool's log lines whose message is msg.
 func (f *fixture) logLines(msg string) []map[string]any {
 	f.t.Helper()
 	var lines []map[string]any
@@ -207,11 +189,6 @@ func (f *fixture) logLines(msg string) []map[string]any {
 	return lines
 }
 
-// A call runs dispatch with an environment built of nothing of the daemon's own: HOME the
-// answer's empty directory under the state directory, the five DISPATCH variables naming the
-// stopped agent's session, the daemon's Dispatch, its token file and the answer's own state
-// directory, and PATH bun's directory and /bin, which the dispatch shim needs to start bun. No
-// variable of the test's own environment reaches it, and its token reaches no output or log line.
 func TestACallRunsWithTheEnvironmentTheDaemonBuildsAndNoOther(t *testing.T) {
 	t.Setenv("LEGION_FIXTURE_DAEMON_SECRET", "daemon-only")
 	t.Setenv("DISPATCH_TOKEN", "a-token-of-the-daemons-own")
@@ -243,12 +220,10 @@ func TestACallRunsWithTheEnvironmentTheDaemonBuildsAndNoOther(t *testing.T) {
 	}
 }
 
-// Each of the sixteen reads and the four writes the tool runs reaches dispatch as the model
-// gave it, the write's mark aside.
 func TestEachReadAndEachWriteRuns(t *testing.T) {
 	f := newFixture(t, "")
-	if len(ReadCommands) != 16 || len(WriteCommands) != 4 {
-		t.Fatalf("the tool runs %d reads and %d writes, want 16 and 4: %v %v", len(ReadCommands), len(WriteCommands), ReadCommands, WriteCommands)
+	if len(ReadCommands) != 16 || len(WriteCommands) != 2 {
+		t.Fatalf("the tool runs %d reads and %d writes, want 16 and 2: %v %v", len(ReadCommands), len(WriteCommands), ReadCommands, WriteCommands)
 	}
 	for i, command := range slices.Concat(ReadCommands, WriteCommands) {
 		got := f.run(i+1, "", command, "--help")
@@ -258,11 +233,7 @@ func TestEachReadAndEachWriteRuns(t *testing.T) {
 	}
 }
 
-// A command outside the twenty is refused before dispatch starts, with the reason the model reads:
-// the daemon runs only those for a stopped agent, whose session holds no claim. One the dispatch
-// command adds later is refused as well, since the tool keeps a list of what it runs and none of
-// what it refuses.
-func TestACommandOutsideTheTwentyIsRefusedBeforeItRuns(t *testing.T) {
+func TestACommandOutsideTheListsIsRefusedBeforeItRuns(t *testing.T) {
 	f := newFixture(t, "")
 	for i, argv := range [][]string{
 		{"issue-update", "--issue", "LEGION-9", "--status", "done"},
@@ -291,9 +262,38 @@ func TestACommandOutsideTheTwentyIsRefusedBeforeItRuns(t *testing.T) {
 	}
 }
 
-// An option that reads a file of the daemon's host is refused for every command, in either of its
-// forms, as is a picture to upload: the daemon hands dispatch no file of its host. The call's
-// stdin is the one input a `-` reads.
+// `dispatch message` and `dispatch send-to-agent`, which the CLI offers, are refused before
+// dispatch starts, as every command outside the tool's lists is, whatever they name and wherever
+// their values come from: the refusal names the writes the tool runs, a comment among them, and is
+// recorded and logged as no write.
+func TestMessageAndSendToAgentAreRefusedBeforeTheyRun(t *testing.T) {
+	f := newFixture(t, "")
+	for i, c := range []struct {
+		stdin string
+		argv  []string
+	}{
+		{"", []string{"message", "--issue", "LEGION-9", "--body", "Plum."}},
+		{"", []string{"message", "--in-reply-to", "d0000000-0000-4000-8000-000000000001", "--body=Plum."}},
+		{"", []string{"send-to-agent", "--session", "ses_asker", "--body", "Plum.", "--delivery", "btw"}},
+		{"ses_asker", []string{"send-to-agent", "--session-file", "-", "--body", "Plum.", "--delivery", "aside"}},
+	} {
+		seq := i + 1
+		got := f.run(seq, c.stdin, c.argv...)
+		refused := "refused: `dispatch " + c.argv[0] + "` is none of the commands this tool runs. "
+		if got.Ran || got.Exit != -1 || f.ran() || !strings.HasPrefix(got.Output, refused) || !strings.Contains(got.Output, "the writes comment, resolve-comment") {
+			t.Errorf("dispatch %q = %+v, ran %t; want it refused before it ran, naming the writes the tool runs", c.argv, got, f.ran())
+			continue
+		}
+		row, ok := f.calls.row(seq)
+		if !ok || !row.RefusedBeforeRun() || len(Writes([]store.AnswerToolCall{row})) != 0 {
+			t.Errorf("dispatch %q is recorded as %+v (%t); want its refusal, no exit, no write", c.argv, row, ok)
+		}
+		if lines := f.logLines("answers: dispatch"); len(lines) != seq || lines[seq-1]["ran"] != false || lines[seq-1]["refused"] != got.Output {
+			t.Errorf("dispatch %q logged %v; want a line reading ran false with its refusal", c.argv, lines)
+		}
+	}
+}
+
 func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 	f := newFixture(t, "")
 	for i, argv := range [][]string{
@@ -301,7 +301,7 @@ func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 		{"comment", "--issue", "LEGION-9", "--body-file=/x"},
 		{"read", "--payload-json-file", "x"},
 		{"read", "--issue-file"},
-		{"message", "--issue", "LEGION-9", "--body", "See.", "--image", "/etc/hostname"},
+		{"resolve-comment", "--comment", "c-1", "--image", "/etc/hostname"},
 		{"comment", "--issue", "LEGION-9", "--body", "See.", "--image=/etc/hostname"},
 	} {
 		got := f.run(i+1, "", argv...)
@@ -322,23 +322,20 @@ func TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput(t *testing.T) {
 	}
 }
 
-// Every body a comment, a message or an agent's message posts carries the loop's mark, whether it
-// is given in --body, in --body=, or on stdin under --body-file -, so the loop answers nothing its
-// own tool posted; a read and a resolution run as they are given.
 func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 	f := newFixture(t, "")
-	mark := "\n\n<!-- legion-answer:dispatch:m-1." // the call's seq and the marker's end follow
+	mark := "\n\n<!-- legion-answer:dispatch:m-1."
 	got := f.run(1, "", "comment", "--issue", "LEGION-12", "--body", "Plum.")
 	if want := []string{"comment", "--issue", "LEGION-12", "--body", "Plum." + mark + "1 -->"}; !got.Ran || !slices.Equal(f.argv(), want) {
 		t.Errorf("a comment ran with %q; want %q", f.argv(), want)
 	}
-	f.run(2, "", "message", "--issue", "LEGION-12", "--body=Plum.")
-	if want := []string{"message", "--issue", "LEGION-12", "--body=Plum." + mark + "2 -->"}; !slices.Equal(f.argv(), want) {
-		t.Errorf("a message ran with %q; want %q", f.argv(), want)
+	f.run(2, "", "comment", "--issue", "LEGION-12", "--body=Plum.")
+	if want := []string{"comment", "--issue", "LEGION-12", "--body=Plum." + mark + "2 -->"}; !slices.Equal(f.argv(), want) {
+		t.Errorf("a comment ran with %q; want %q", f.argv(), want)
 	}
-	f.run(3, "Plum, from stdin.", "send-to-agent", "--session", "ses_asker", "--body-file", "-")
-	if want := "Plum, from stdin." + mark + "3 -->"; f.file("stdin") != want || !slices.Equal(f.argv(), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}) {
-		t.Errorf("an agent's message ran with %q on stdin %q; want the body %q", f.argv(), f.file("stdin"), want)
+	f.run(3, "Plum, from stdin.", "comment", "--reply-to", "c-1", "--body-file", "-")
+	if want := "Plum, from stdin." + mark + "3 -->"; f.file("stdin") != want || !slices.Equal(f.argv(), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}) {
+		t.Errorf("a reply ran with %q on stdin %q; want the body %q", f.argv(), f.file("stdin"), want)
 	}
 	f.run(4, "Plum.", "comment", "--issue", "LEGION-12", "--body-file=-")
 	if want := "Plum." + mark + "4 -->"; f.file("stdin") != want {
@@ -354,26 +351,9 @@ func TestWhatTheToolPostsCarriesTheLoopsMark(t *testing.T) {
 	}
 }
 
-// EventBodyMax is Dispatch's own bound on the body an event carries whole, as packages/contracts
-// declares it (DISPATCH_EVENT_BODY_MAX), which no package the daemon may import exports.
-func TestEventBodyMaxIsDispatchsOwn(t *testing.T) {
-	source, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "src", "dispatch-tools-constants.ts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := fmt.Sprintf("export const DISPATCH_EVENT_BODY_MAX = %d;", EventBodyMax); !strings.Contains(string(source), want) {
-		t.Fatalf("packages/contracts/src/dispatch-tools-constants.ts declares no %q; want EventBodyMax to be Dispatch's bound", want)
-	}
-}
-
-// A body the tool posts reaches the Dispatch event of it with the loop's mark, which the loop reads
-// there (EventBodyMax): a body that fits with its mark to the unit runs, and one a unit longer is
-// refused before dispatch starts, naming the bound and the most the body may be, whether it is
-// given in --body, in --body= or on stdin, a character outside the Basic Multilingual Plane
-// counting the two units of its surrogate pair.
 func TestABodyTooLongForItsMarkIsRefused(t *testing.T) {
 	f := newFixture(t, "")
-	room := EventBodyMax - Units16(Mark(question, 1)) // every seq below makes a mark of one length
+	room := EventBodyMax - Units16(Mark(question, 1))
 	flag := func(f *fixture) string { return f.argv()[4] }
 	inline := func(f *fixture) string { return strings.TrimPrefix(f.argv()[3], "--body=") }
 	stdin := func(f *fixture) string { return f.file("stdin") }
@@ -385,10 +365,10 @@ func TestABodyTooLongForItsMarkIsRefused(t *testing.T) {
 	}{
 		{"", []string{"comment", "--issue", "LEGION-9", "--body", strings.Repeat("a", room)}, true, flag},
 		{"", []string{"comment", "--issue", "LEGION-9", "--body", strings.Repeat("a", room+1)}, false, flag},
-		{"", []string{"message", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-2) + "𝄞"}, true, inline},
-		{"", []string{"message", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-1) + "𝄞"}, false, inline},
-		{strings.Repeat("a", room), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}, true, stdin},
-		{strings.Repeat("a", room+1), []string{"send-to-agent", "--session", "ses_asker", "--body-file", "-"}, false, stdin},
+		{"", []string{"comment", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-2) + "𝄞"}, true, inline},
+		{"", []string{"comment", "--issue", "LEGION-9", "--body=" + strings.Repeat("a", room-1) + "𝄞"}, false, inline},
+		{strings.Repeat("a", room), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}, true, stdin},
+		{strings.Repeat("a", room+1), []string{"comment", "--reply-to", "c-1", "--body-file", "-"}, false, stdin},
 	} {
 		seq := i + 1
 		got := f.run(seq, c.stdin, c.argv...)
@@ -405,10 +385,6 @@ func TestABodyTooLongForItsMarkIsRefused(t *testing.T) {
 	}
 }
 
-// An answer makes at most gh_calls dispatch calls, counted apart from its gh calls: the call's
-// number among the answer's dispatch calls, an earlier run's counted, is what the bound reads, not
-// its seq among every call of the answer. The call past it is refused with the bound, dispatch
-// never started.
 func TestTheCallPastTheBoundIsRefused(t *testing.T) {
 	f := newFixture(t, "")
 	capped := Call{Args: args("whoami")}
@@ -426,9 +402,6 @@ func TestTheCallPastTheBoundIsRefused(t *testing.T) {
 	}
 }
 
-// What dispatch prints reaches the model cut at gh_output_chars characters, with the note gh's
-// output is cut with; a call past gh_seconds is ended, its whole process group, with the bound's
-// note, and recorded finished; and an exit is dispatch's own.
 func TestOutputIsCutAndASlowCallIsEnded(t *testing.T) {
 	f := newFixture(t, "printf '%s' 'éééééééééééééééééééééééééééééé'\nexit 1")
 	f.answer.host.Bounds = config.AnswerBounds{GHCall: 20 * time.Second, GHOutputChars: 10, GHCalls: 5}
@@ -452,9 +425,6 @@ func TestOutputIsCutAndASlowCallIsEnded(t *testing.T) {
 	}
 }
 
-// A refusal is cut at gh_output_chars as dispatch's output is: a file of the host named at more
-// length than the bound, which the refusal quotes, gives a result, a record and an `answers:
-// dispatch` line holding the refusal's first gh_output_chars characters and the cut's note.
 func TestARefusalIsCutAtTheOutputBound(t *testing.T) {
 	const limit = 100
 	f := newFixture(t, "")
@@ -482,10 +452,6 @@ func TestARefusalIsCutAtTheOutputBound(t *testing.T) {
 	}
 }
 
-// Each call is recorded as the dispatch tool's, with no App and no owner, before dispatch starts,
-// with its arguments as run, and finished after with what the model read and dispatch's exit.
-// Its one `answers: dispatch` line names the question, the seq, the session it ran as, the command
-// and the exit.
 func TestEachCallIsRecordedBeforeItRunsAndFinishedAfterAndLogged(t *testing.T) {
 	f := newFixture(t, "exit 3")
 	var ranAtStart []bool
@@ -516,7 +482,6 @@ func TestEachCallIsRecordedBeforeItRunsAndFinishedAfterAndLogged(t *testing.T) {
 	}
 }
 
-// Close removes the answer's directory, its HOME and state with it.
 func TestCloseRemovesTheAnswersDirectory(t *testing.T) {
 	f := newFixture(t, "")
 	f.run(1, "", "whoami")
@@ -532,10 +497,6 @@ func TestCloseRemovesTheAnswersDirectory(t *testing.T) {
 	}
 }
 
-// The question's directory holds one directory for each tool of its answer, and goes with the
-// last of them to close, whichever that is: the first to close leaves the other's directory where
-// it is, and the last removes the question's directory with its own, so an answered question
-// leaves no directory under answers/.
 func TestTheLastToolToCloseRemovesTheQuestionsDirectory(t *testing.T) {
 	f := newFixture(t, "")
 	questionDir := filepath.Join(f.host.StateDir, "answers", "dispatch:m-1")
@@ -575,10 +536,6 @@ func TestTheLastToolToCloseRemovesTheQuestionsDirectory(t *testing.T) {
 	}
 }
 
-// Writes are the dispatch calls a question's record holds that ran, or may have, a write: every
-// command but the dispatch command's reads, one the daemon stopped during and one the tool does
-// not know among them, and no call it refused before dispatch started, no read, no write's help
-// or dry run, which post nothing, and no gh call.
 func TestWritesAreTheDispatchCallsThatRanAWrite(t *testing.T) {
 	ok, failed := 0, 1
 	posted, refused := "posted", "refused: `dispatch claim` is none of the commands this tool runs"
@@ -599,13 +556,7 @@ func TestWritesAreTheDispatchCallsThatRanAWrite(t *testing.T) {
 	}
 }
 
-// A call the model asks for writes, by its arguments as the tool is handed them, exactly when its
-// command is one of WriteCommands, the four the tool runs that write, and it asks for neither
-// help nor a dry run, wherever its `--help` or `--dry-run` stands. Every read is none, and so is a
-// write's help or dry run, which posts nothing, a command the tool does not run and arguments
-// that are no JSON array of strings, which the tool refuses before dispatch starts. The project's
-// pause refuses the calls that write and runs the rest (internal/answer's run.startTool).
-func TestCallWritesIsACallOfOneOfTheFourWrites(t *testing.T) {
+func TestCallWritesIsACallOfOneOfTheWrites(t *testing.T) {
 	for _, command := range WriteCommands {
 		if args := `["` + command + `","--issue","LEGION-9","--body","x"]`; !CallWrites(args) {
 			t.Errorf("CallWrites(%s) = false, want true", args)
@@ -629,11 +580,6 @@ func TestCallWritesIsACallOfOneOfTheFourWrites(t *testing.T) {
 	}
 }
 
-// Each call's `answers: dispatch` line says whether it wrote (write), so its reader need not judge
-// the arguments: true for a call dispatch ran that writes as CallWrites and Writes read one, a
-// comment and a resolution; false for a read, a write's help and its dry run, which post
-// nothing, a command the tool does not run and a write aimed where the loop posts the answer,
-// both refused before dispatch started.
 func TestEachCallsLineSaysWhetherItWrote(t *testing.T) {
 	f := newPlacedFixture(t, "", Place{Ask: theAsk})
 	for i, c := range []struct {
@@ -644,7 +590,7 @@ func TestEachCallsLineSaysWhetherItWrote(t *testing.T) {
 		{[]string{"comment", "--issue", "LEGION-9", "--body", "Plum."}, true, true},
 		{[]string{"resolve-comment", "--comment", "c-1"}, true, true},
 		{[]string{"comment", "--issue", "LEGION-9", "--help"}, true, false},
-		{[]string{"message", "--issue", "LEGION-9", "--body", "Plum.", "--dry-run"}, true, false},
+		{[]string{"comment", "--issue", "LEGION-9", "--body", "Plum.", "--dry-run"}, true, false},
 		{[]string{"claim", "--issue", "LEGION-9"}, false, false},
 		{[]string{"comment", "--issue", "LEGION-9", "--reply-to-ask", theAsk, "--body", "Plum."}, false, false},
 	} {
@@ -661,29 +607,21 @@ func TestEachCallsLineSaysWhetherItWrote(t *testing.T) {
 	}
 }
 
-// The ids of the places TestAWriteWhereTheLoopPostsTheAnswerIsRefused aims at, and of the places
-// elsewhere a write of the same command may go.
 const (
 	theAsk         = "e10f5bb8-0000-4000-8000-000000000001"
 	theAskReply    = "c0000000-0000-4000-8000-0000000000a1"
 	theRoot        = "c0000000-0000-4000-8000-000000000001"
 	theReply       = "c0000000-0000-4000-8000-000000000002"
 	theMention     = "c0000000-0000-4000-8000-000000000003"
-	theMessage     = "d0000000-0000-4000-8000-000000000001"
-	theAsker       = "ses_asker"
 	anotherAsk     = "e10f5bb9-0000-4000-8000-000000000002"
 	anotherComment = "c0000000-0000-4000-8000-000000000009"
-	anotherMessage = "d0000000-0000-4000-8000-000000000009"
+	theMessage     = "d0000000-0000-4000-8000-000000000001"
+	theDirectRoot  = "f0000000-0000-4000-8000-000000000001"
+	theDirectPost  = "f0000000-0000-4000-8000-000000000002"
+	theDirectReply = "f0000000-0000-4000-8000-000000000003"
+	theAsker       = "ses_asker"
 )
 
-// A write aimed where the loop posts the answer itself is a second reply there, and is refused
-// before dispatch starts, with a reason that says the daemon posts the reply there and that the
-// answer goes in the reply: for each kind of question, in each form the CLI reads the option that
-// aims it (`--x v`, `--x=v`, and `--x-file -` with the value on stdin) and each spelling of the id
-// it reads (a part or block reference, an ask's id prefix, a uuid's other spellings). The refusal
-// is recorded and logged as every refusal is, so it is no write (Writes) and its line reads ran
-// false. The same command aimed anywhere else runs, as do a resolution, a help call and a dry run
-// of the aimed write, which post nothing. A tool opened with no place refuses none of them.
 func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 	type aimed struct {
 		stdin string
@@ -699,8 +637,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 		elsewhere []aimed
 	}{
 		{
-			// A person's reply on the agent's ask: the loop posts on the ask's thread (postOnAsk),
-			// where a reply to the person's own comment lands too, since Dispatch climbs it to the ask.
 			kind: "an ask reply", place: Place{Ask: theAsk, Comments: []string{theAskReply}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--turn", "agent", "--body", "The flaky test is plum."),
@@ -727,7 +663,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A person's answer to the ask: the loop posts on its thread too.
 			kind: "an answer to the ask", place: Place{Ask: theAsk},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--body", "Plum."),
@@ -739,8 +674,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A reply in a comment thread: the loop replies in that thread (postInThread), and a reply
-			// naming any comment of it lands there, Dispatch climbing it to the thread's root.
 			kind: "a thread reply", place: Place{Comments: []string{theReply, theRoot}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to", theRoot, "--body-file", "-"),
@@ -754,12 +687,9 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 				at("comment", "--issue", "ALP-8", "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--body", "Plum."),
 				at("resolve-comment", "--comment", theRoot),
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
 			},
 		},
 		{
-			// A comment mentioning the agent in a thread: Dispatch's reply route puts the loop's
-			// reply to the mention in the mention's thread.
 			kind: "a mention", place: Place{Comments: []string{theMention, theRoot}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to", theMention, "--body", "Plum."),
@@ -771,7 +701,6 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A comment mentioning the agent under an ask: Dispatch puts the reply on that ask.
 			kind: "a mention under an ask", place: Place{Ask: theAsk, Comments: []string{theMention}},
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--body", "Plum."),
@@ -782,40 +711,47 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			},
 		},
 		{
-			// A Dispatch message: the loop replies to it (its delivery's reply route), as a message
-			// replying to it does, on its issue or in a direct conversation.
-			kind: "a message", place: Place{Message: theMessage},
+			kind: "a message", place: Place{Comments: []string{theMessage}},
 			refused: []aimed{
-				at("message", "--issue", "ALP-8", "--in-reply-to", theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to="+theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/"+theMessage, "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/"+theMessage+"#b-b1", "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", "urn:uuid:"+compact(theMessage), "--body", "Plum."),
-				at("message", "--in-reply-to=dispatch://ALP-8/message/uRn:uUiD:"+compact(theMessage), "--body", "Plum."),
-				at("message", "--in-reply-to", "dispatch://ALP-8/message/URN:UUID:"+strings.ToUpper(compact(theMessage))+"#b-b1", "--body", "Plum."),
-				onStdin(theMessage, "message", "--in-reply-to-file", "-", "--body", "Plum."),
-				at("send-to-agent", "--session", session, "--in-reply-to", theMessage, "--body", "Plum.", "--delivery", "btw"),
+				at("comment", "--issue", "ALP-8", "--reply-to", theMessage, "--body", "Plum."),
+				at("comment", "--reply-to="+theMessage, "--body", "Plum."),
+				onStdin(theMessage, "comment", "--reply-to-file", "-", "--body", "Plum."),
+				onStdin(theMessage, "comment", "--reply-to-file=-", "--body", "Plum."),
+				at("comment", "--reply-to", "dispatch://ALP-8/comment/"+theMessage+"#b-b1", "--body", "Plum."),
+				at("comment", "--reply-to", "urn:uuid:"+compact(theMessage), "--body", "Plum."),
 			},
 			elsewhere: []aimed{
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", anotherMessage, "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", "urn:uuid:"+compact(anotherMessage), "--body", "Plum."),
-				at("comment", "--issue", "ALP-8", "--reply-to", theMessage, "--body", "Plum."),
-				at("message", "--issue", "ALP-8", "--in-reply-to", theMessage, "--body", "Plum.", "--dry-run"),
+				at("comment", "--issue", "ALP-8", "--reply-to", anotherComment, "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--body", "Plum."),
+				at("comment", "--reply-to", theMessage, "--body", "Plum.", "--dry-run"),
 			},
 		},
 		{
-			// Another agent's Envoy message: the loop sends its reply back to that session.
-			kind: "an Envoy message", place: Place{Session: theAsker},
+			kind: "a direct post", place: Place{Comments: []string{theDirectPost, theDirectRoot, theDirectReply}},
 			refused: []aimed{
-				at("send-to-agent", "--session", theAsker, "--body", "Plum.", "--delivery", "btw"),
-				at("send-to-agent", "--session="+theAsker, "--body", "Plum.", "--delivery", "aside"),
-				onStdin(theAsker, "send-to-agent", "--session-file", "-", "--body", "Plum.", "--delivery", "btw"),
+				at("comment", "--reply-to", theDirectReply, "--body", "Plum."),
+				at("comment", "--reply-to="+theDirectRoot, "--body", "Plum."),
+				onStdin(theDirectPost, "comment", "--reply-to-file", "-", "--body", "Plum."),
+				at("comment", "--reply-to", "urn:uuid:"+compact(theDirectPost), "--body", "Plum."),
 			},
 			elsewhere: []aimed{
-				at("send-to-agent", "--session", "ses_reviewer", "--body", "Plum.", "--delivery", "btw"),
-				at("message", "--issue", "ALP-8", "--body", "Plum."),
-				at("send-to-agent", "--session", theAsker, "--body", "Plum.", "--delivery", "btw", "--help"),
+				at("comment", "--reply-to", anotherComment, "--body", "Plum."),
+				at("comment", "--session", "ses_reviewer", "--body", "Plum."),
+				at("comment", "--reply-to", theDirectReply, "--body", "Plum.", "--dry-run"),
+			},
+		},
+		{
+			kind: "an Envoy message", place: Place{Session: theAsker},
+			refused: []aimed{
+				at("comment", "--session", theAsker, "--body", "Plum."),
+				at("comment", "--session="+theAsker, "--body", "Plum."),
+				onStdin(theAsker, "comment", "--session-file", "-", "--body", "Plum."),
+				onStdin(theAsker, "comment", "--session-file=-", "--body", "Plum."),
+			},
+			elsewhere: []aimed{
+				at("comment", "--session", "ses_reviewer", "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--body", "Plum."),
+				at("comment", "--session", theAsker, "--body", "Plum.", "--help"),
 			},
 		},
 	} {

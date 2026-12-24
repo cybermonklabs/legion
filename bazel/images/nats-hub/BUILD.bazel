@@ -1,0 +1,88 @@
+load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index")
+load("@tar.bzl", "tar")
+load("//bazel:tree_files.bzl", "tree_files")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+
+alias(
+    name = "nats_server",
+    actual = select({
+        "@platforms//cpu:aarch64": "@nats_hub_server_linux_arm64//:nats-server",
+        "@platforms//cpu:x86_64": "@nats_hub_server_linux_amd64//:nats-server",
+    }),
+)
+
+tar(
+    name = "server_layer",
+    srcs = [":nats_server"],
+    mtree = ["./usr/local/bin/nats-server uid=0 gid=0 mode=0755 time=0 type=file content=$(execpath :nats_server)"],
+)
+
+oci_image(
+    name = "nats-hub",
+    base = "@ci_nats_2_15_4_alpine",
+    labels = {
+        "org.opencontainers.image.revision": "9e6ca93e0c1fda645ad6b505e5068b42be14bd2c",
+        "org.opencontainers.image.source": "https://github.com/sjawhar/nats-server",
+        "org.opencontainers.image.version": "2.15.4",
+    },
+    tars = [":server_layer"],
+)
+
+platform(
+    name = "linux_amd64",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+)
+
+platform(
+    name = "linux_arm64",
+    constraint_values = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:linux",
+    ],
+)
+
+oci_image_index(
+    name = "index",
+    images = [":nats-hub"],
+    platforms = [
+        ":linux_amd64",
+        ":linux_arm64",
+    ],
+)
+
+tree_files(
+    name = "nats_hub_go_modules",
+    srcs = ["//:go_work"],
+    paths = [
+        "packages/daemon/go.mod",
+        "packages/envoy/go.mod",
+        "packages/envoy/infra/go.mod",
+    ],
+)
+
+harness_test(
+    name = "nats_hub_image_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/images/nats-hub",
+        "nats_hub_image_test",
+    ],
+    data = [
+        "nats_hub_image_test.py",
+        ":nats-hub",
+        ":nats_hub_go_modules",
+        "@ci_nats_2_15_4_alpine",
+    ],
+    env = {
+        "NATS_HUB_BASE": "$(rlocationpath @ci_nats_2_15_4_alpine)",
+        "NATS_HUB_IMAGE": "$(rlocationpath :nats-hub)",
+    },
+    tags = ["block-network"],
+)
+
+all_files()

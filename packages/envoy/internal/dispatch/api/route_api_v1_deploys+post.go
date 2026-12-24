@@ -12,6 +12,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/deploys",
 	Auth:    authAny,
+	Sight:   sightOpenOnly,
 	Description: "Record a program's deployed build {repo, program, commit, deployed_at?, url?, generation?, image_digest?, config_fingerprint?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, or the stored deploy of a generation named again, 400 DEPLOY_INPUT or DEPLOY_COMMIT_UNKNOWN, 409 DEPLOY_NOT_NEWEST. A deploy that names a generation (1 or more) is keyed by its program and its generation: a new generation is a new deploy whatever its commit, and one below the program's newest, or deployed before the program's current deploy, is 409. image_digest is sha256: and 64 lowercase hexadecimal characters, config_fingerprint 1 to 128 characters. A project-scoped credential cannot write a deployment-wide fact." +
 		"\n\n" +
 		"Use dispatch deploy or send {repo, program, commit, deployed_at?, url?, generation?, image_digest?, " +
@@ -37,10 +38,14 @@ var _ = declareRoute(routeDecl{
 		"row, a generation below the program's newest gives 409 DEPLOY_NOT_NEWEST, a new generation whose time " +
 		"precedes the program's current deploy gives 409 DEPLOY_NOT_NEWEST too, and any other generation records a " +
 		"new deploy whatever its commit, so a roll of the same build with a new config opens a new observation " +
-		"window. The record takes the advisory lock of its repository and program alone and no issue-owner lock.\n\n" +
+		"window. The record takes the advisory lock of its repository and program and no issue-owner lock.\n\n" +
 		"The delivery timeline records program delivery after the configured production job succeeds, from the " +
 		"intake and the reconcile, under that same lock. The workflow run's conclusion alone does not establish job " +
 		"success.\n\n" +
+		"Each new deploy this route records, and each deploy row the delivery timeline writes or a rerun moves, " +
+		"appends one deploy.written in the same transaction on each project that names the deploy's repository " +
+		"as its default or as one of its issues' own, under those projects' owner locks. Its payload is the row as " +
+		"written, the deploy this route answers, and it notifies nobody. A repeat appends none.\n\n" +
 		"Every new deploy this route records owes one deploy.recorded event per affected open issue, a config-only " +
 		"roll at a new generation included. A deploy the delivery timeline records owes them when its commit is " +
 		"not its program's current deploy's, except in the repository's first such pass, which records every " +

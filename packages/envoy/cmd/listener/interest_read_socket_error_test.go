@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// brokenPipeReadKV is an interest bucket whose reads fail with a raw socket error. nats.go v1.55.0
-// reconnects after a partial write, but a caller can still receive an unwrapped *net.OpError from
-// another write failure. This double holds the listener's classification of that error. Every
-// other call goes to the real bucket.
 type brokenPipeReadKV struct {
 	nats.KeyValue
 }
@@ -33,11 +29,6 @@ func (kv brokenPipeReadKV) Get(string) (nats.KeyValueEntry, error) {
 	return nil, &net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("write", syscall.EPIPE)}
 }
 
-// breakInterestReads makes every interest bucket read of registry fail as brokenPipeReadKV does,
-// by swapping the handle its watcher hands out, as stallSessionReads does for the session bucket.
-// The replacement watches the real bucket through the handle it replaces and feeds nothing, so the
-// registry's own copy stays as the stopped watcher left it, and the replacement's first read makes
-// that copy servable again: what breaks is the per-key read alone, never the view the lists join.
 func breakInterestReads(t *testing.T, registry *store.Registry) {
 	t.Helper()
 	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
@@ -55,21 +46,6 @@ func breakInterestReads(t *testing.T, registry *store.Registry) {
 	}
 }
 
-// An interest read is answered only by its named answers: no key, a record this build cannot
-// decode, or a key the bucket refuses. Any other error is a read that did not answer, whatever it
-// names, so a raw socket error from a broken connection is the bus-unavailable 503 with
-// Retry-After: 1 on GET /v1/registry/<session_id>, never a row answered with topics as [].
-//
-// GET /v1/sessions reads no record at all: it joins the interest copy (store.Registry.Cached), so
-// the same broken reads leave it answering its 200 list. A session the copy holds nothing for is
-// listed with topics as [], and that is not the answer this test forbids on the read-through route:
-// the copy can be served (kvwatch.Watcher.Servable), which means a read of the whole bucket
-// completed and found that session no interest record, rather than a read that failed saying
-// nothing.
-//
-// The session has subscribed to nothing, so the interest cache holds no record for it and every
-// per-key read of it reaches the bucket. The negative control is both requests asked before the
-// reads break: each answers 200 naming the session.
 func TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering(t *testing.T) {
 	t.Parallel()
 	const missed = "ses_interest_read_broken_pipe"
@@ -85,7 +61,7 @@ func TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering(t *testing
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 		return recorder
 	}
-	list := sessionsHandler(registry, sessions, nil)
+	list := sessionsHandler(registry, sessions, nil, nil)
 	entry := sessionEntryHandler(state)
 	for _, route := range []struct {
 		path    string

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `oidc.NewKeysAt` accepts `WithWaitArm` for tests of a direct key source, and
+  `oidc.NewArmedTransport` bounds each request of a transport by an arm,
+  through its response body. `oauth.ExchangeConfig.KeysWaitArm` arms the token
+  exchange's keys deadline. `kubernetes.Config.WaitArm` arms the provider's own
+  issuer set, and `boot.Settings.WithWaitArm` passes an arm to providers built
+  through `boot.Open` using `identity.ArmedConfig`. Production sets no arm, so
+  production deadlines do not change.
+time: 2026-12-09T17:15:00Z
+custom:
+    Issue: pr8477

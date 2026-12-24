@@ -25,48 +25,25 @@ import (
 
 type projectionStore struct {
 	record.Store
-	issues       []record.Issue
-	phases       map[string][]record.PhaseRow
-	slots        []record.Slot
-	pullRequests map[string]*record.PullRequest
-	checks       []record.ProductionCheck
-	held         []record.HeldRow
-	// sets is the set of pull requests of each issue a test gives one for, in the order the real
-	// store answers it (record.Store.PullRequestSetsOf); an issue it names none for has its one
-	// pull request of pullRequests, its merge, as its set.
-	sets map[string][]record.PullRequest
-	// waitingForPod is each issue's starts that wait for its pod, each by its role and the claim it
-	// acts on (record.Store.StartsWaitingForPodSince).
-	waitingForPod map[string][]record.WaitingStart
-	// mirror is what Dispatch says each issue of the project waits on, as the store lists it: by
-	// key, which is the order the state's `blocked` is judged from. DispatchIssuesOf serves the rows
-	// of the keys asked for and of what they wait on, as the real store does.
-	mirror []record.DispatchIssueRow
-	// lifecycles names the trees whose lifecycle stands open under the workflow, which is what
-	// says a tree runs (record.TreeLive); gates is each issue's design gates by step, as
-	// record.Store.Gates answers them; owed is the start each issue owes
-	// a worker of it, which is a returning issue's place in the waiting line. The three are what
-	// record.ReadLineFacts reads for the line.
-	lifecycles []string
-	// heldLifecycles is every other lifecycle row a test gives, by tree, served as it stands: a
-	// tree the operator opened (treelifecycle.AuthorityOperator), or a workflow tree whose cleanup
-	// is reserved. A tree both name reads the row given here.
+	issues         []record.Issue
+	phases         map[string][]record.PhaseRow
+	slots          []record.Slot
+	pullRequests   map[string]*record.PullRequest
+	checks         []record.ProductionCheck
+	held           []record.HeldRow
+	sets           map[string][]record.PullRequest
+	waitingForPod  map[string][]record.WaitingStart
+	mirror         []record.DispatchIssueRow
+	lifecycles     []string
 	heldLifecycles map[string]treelifecycle.Lifecycle
 	gates          map[string]map[record.DesignStep]record.DesignGate
 	owed           []record.OwedStart
 	rank           record.RankState
-	// assignments is every experiment answer the store holds, by the key of the unit it covers,
-	// in experiment order, as record.Store.Assignments answers them.
-	assignments map[string][]record.Assignment
-	// planTasks is the task of each issue that has plan rows at its generation, as
-	// record.Store.PlanTasksOf answers them.
-	planTasks []record.PlanTask
-	taskActs  map[string]map[string]record.RunningStep
-	// branchRefusals is the refusal of each issue's branch row at the generation it stands in, as
-	// record.Store.BranchRefusals answers them.
+	assignments    map[string][]record.Assignment
+	planTasks      []record.PlanTask
+	taskActs       map[string]map[string]record.RunningStep
 	branchRefusals []record.BranchRefusal
-	// runs holds the real store's open-run and entry-run reads (storedRuns).
-	runs storedRunSet
+	runs           storedRunSet
 }
 
 func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.RankState, error) {
@@ -119,8 +96,6 @@ func (s projectionStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.O
 	return s.owed, nil
 }
 
-// WaitingRuns and Runs are the declared-wait reads of the line's facts (record.ReadLineFacts):
-// these fixtures declare no wait, and so hold no run.
 func (projectionStore) WaitingRuns(context.Context, pgx.Tx, string) ([]record.Run, error) {
 	return nil, nil
 }
@@ -143,9 +118,6 @@ func (s projectionStore) StartsWaitingForPodSince(context.Context, pgx.Tx, strin
 	return s.waitingForPod, nil
 }
 
-// AllPhases is every issue's phases rows, by issue, as the real store answers them in one
-// statement for the project's issues (record.Postgres.AllPhases). Every issue of this store is
-// the project's.
 func (s projectionStore) AllPhases(context.Context, pgx.Tx, string) (map[string][]record.PhaseRow, error) {
 	return s.phases, nil
 }
@@ -154,7 +126,6 @@ type storedRunSet struct {
 	open, entries []record.Run
 }
 
-// OpenRuns and EntryRuns return the real store's reads from the fixture's transaction.
 func (s projectionStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
 	return s.runs.open, nil
 }
@@ -163,11 +134,6 @@ func (s projectionStore) EntryRuns(context.Context, pgx.Tx, []string) ([]record.
 	return s.runs.entries, nil
 }
 
-// ProjectionPullRequests answers the merge and the set of each of issues the store holds a pull
-// request for, by key, as the real store reads them in one read: an issue it holds none for has no
-// entry. The fake's one pull request of an issue is its merge's, and the set answers that same row
-// as the issue's only one, unless sets gives the issue a set of its own. It answers no task's own
-// pull request.
 func (s projectionStore) ProjectionPullRequests(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.ProjectedPullRequests, error) {
 	requests := make(map[string]record.ProjectedPullRequests, len(issues))
 	for _, issue := range issues {
@@ -183,8 +149,6 @@ func (s projectionStore) ProjectionPullRequests(_ context.Context, _ pgx.Tx, iss
 	return requests, nil
 }
 
-// OpenIntakeGiveUps answers no give-up open: the projection's reading of real records is
-// intake_giveups_test.go's, on PostgreSQL.
 func (projectionStore) OpenIntakeGiveUps(context.Context, pgx.Tx, string, int) (record.IntakeGiveUps, error) {
 	return record.IntakeGiveUps{}, nil
 }
@@ -212,9 +176,6 @@ func (s projectionStore) DispatchIssuesOf(_ context.Context, _ pgx.Tx, keys []st
 	return rows, nil
 }
 
-// DispatchChildren groups the mirror's rows under the parent each names, as the real store does:
-// the children-first judgement reads it for every issue whose own first phase has not started
-// (record.ChildWaitsOf).
 func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
 	children := make(map[string][]record.DispatchIssueRow, len(parents))
 	for _, row := range s.mirror {
@@ -225,9 +186,8 @@ func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents [
 	return children, nil
 }
 
-// IssuesOf is the record of each of keys this store holds, as the real store reads them by
-// primary key: the children-first judgement reads the record of every child it judges, which
-// may be a member that has left the workflow and so is not among the live issues.
+func (projectionStore) BlockerMergesEnabled() bool { return false }
+
 func (s projectionStore) IssuesOf(_ context.Context, _ pgx.Tx, _ string, keys []string) ([]record.Issue, error) {
 	var issues []record.Issue
 	for _, issue := range s.issues {
@@ -238,10 +198,6 @@ func (s projectionStore) IssuesOf(_ context.Context, _ pgx.Tx, _ string, keys []
 	return issues, nil
 }
 
-// LiveIssues is every record of project that is not finished, by key, as the real store reads
-// them (record.Postgres.LiveIssues): each not in phase done, each set back to todo, and each done
-// one that still holds a slot. It is the read the admission block is judged from
-// (blockers.JudgeAdmission).
 func (s projectionStore) LiveIssues(_ context.Context, _ pgx.Tx, project string) ([]record.Issue, error) {
 	slotted := make(map[string]bool, len(s.slots))
 	for _, slot := range s.slots {
@@ -257,9 +213,6 @@ func (s projectionStore) LiveIssues(_ context.Context, _ pgx.Tx, project string)
 	return live, nil
 }
 
-// AncestorsOf is the record of each of keys and of every issue above it on the chain of recorded
-// parents, for the issues of project, by key, as the real store walks it: the read the line's facts
-// make of a done parent the live records leave out (record.ReadParents).
 func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string, keys []string) ([]record.Issue, error) {
 	byKey := make(map[string]record.Issue, len(s.issues))
 	for _, issue := range s.issues {
@@ -283,9 +236,6 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 	return slices.SortedFunc(maps.Values(chain), func(a, b record.Issue) int { return cmp.Compare(a.Key, b.Key) }), nil
 }
 
-// GatesRestingOn is every gate this store holds that rests on one of ancestors
-// (record.DesignGate.RestsOnIssue), in issue and then step order, as the real store reads them:
-// the read of the roots that rest on a parent held before its retro (record.RestingRootsOn).
 func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
 	var resting []record.DesignGate
 	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
@@ -299,13 +249,10 @@ func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors .
 	return resting, nil
 }
 
-// IssuesByKey is the record of each of keys this store holds, as the real store reads them by
-// primary key.
 func (s projectionStore) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([]record.Issue, error) {
 	return s.IssuesOf(ctx, tx, "", keys)
 }
 
-// projectedAt is the fixed instant every test here projects at.
 var projectedAt = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 
 func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
@@ -315,8 +262,6 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 			{Key: "LEGION-210", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-210", Phase: phase.Done, Status: "done", Rank: "00000"},
 			{Key: "LEGION-211", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-211", Phase: phase.Admitted, Status: "backlog", Rank: "00001"},
 			{Key: "LEGION-212", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-212", Phase: phase.Admitted, Status: "todo", Rank: "00004", LastDispatchSeq: 1, HandedOver: true},
-			// A root another tree handed over carrying the phase it ran there waits for its tree
-			// to be opened like any other: its promotion opens it and starts that phase's role.
 			{Key: "LEGION-213", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-213", Status: "todo", Rank: "00003", LastDispatchSeq: 10, Phase: phase.Implementing, HandedOver: true, HandedOverFrom: "LEGION-200"},
 			{Key: "LEGION-214", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-214", Phase: phase.Admitted, Status: "todo", Rank: "00002", HandedOver: true},
 		},
@@ -344,9 +289,6 @@ func TestProjectShowsOnlySlotlessTodoIssuesInDispatchRankOrder(t *testing.T) {
 	var _ api.State = got
 }
 
-// A root in awaiting_person shows what it waits on: the question, or the spec version of the gate
-// shape, when the wait began, and the answer only once a person gave one. A root in any other
-// phase shows no wait, even with a stale Awaiting on its record.
 func TestProjectShowsWhatAnAwaitingRootWaitsOn(t *testing.T) {
 	since := projectedAt.Add(-time.Hour)
 	answeredAt := projectedAt.Add(-time.Minute)
@@ -408,8 +350,6 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	if view.Key != issue {
 		t.Fatalf("operator-spawned issue key = %q, want %q", view.Key, issue)
 	}
-	// No round is open over either claim, which every claim view says of itself
-	// (api.UpdateStateOf).
 	architectView := api.ClaimView{Session: "session-1", State: string(supervise.StateReady), UpdateState: api.UpdateStateNone}
 	if !reflect.DeepEqual(view.Architect, &architectView) {
 		t.Fatalf("operator-spawned architect = %#v, want %#v", view.Architect, &architectView)
@@ -418,16 +358,97 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	if got, want := view.Workers[claim.RoleImplementer], (api.PhaseView{Claim: implementerView}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("operator-spawned implementer = %#v, want %#v", got, want)
 	}
-	// The row is listed for the claim's sake and says the workflow does not record its issue.
-	// Empty strings here refuse the whole state document at every client — no phase enum value is
-	// empty — and the contract's own parse of that document is packages/contracts'
-	// state-operator-claim fixture.
 	if view.Phase != api.Unrecorded || view.Status != string(api.Unrecorded) {
 		t.Fatalf("operator-spawned issue = phase %q status %q, want both %q", view.Phase, view.Status, api.Unrecorded)
 	}
 }
 
-// A claim's recorded plugin contract passes through to its view, 0 when nothing was recorded.
+func TestProjectListsEveryClaimOfARole(t *testing.T) {
+	const issue = "LEGION-209"
+	for _, multiple := range []bool{false, true} {
+		name := "one claim"
+		if multiple {
+			name = "two claims"
+		}
+		t.Run(name, func(t *testing.T) {
+			claims := []supervise.Claim{
+				{Token: "legion-legion-legion-209-implementer", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "first"},
+			}
+			if multiple {
+				claims = append(claims, supervise.Claim{
+					Token: "legion-legion-legion-209-implementer-2", Issue: issue, Role: claim.RoleImplementer,
+					State: supervise.StateWorking, Session: "second",
+				})
+			}
+			state, err := Project(context.Background(), Inputs{Store: projectionStore{}, Project: "LEGION", Claims: claims, Now: projectedAt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(state.Issues[issue])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Claims map[string]struct {
+					Role  string `json:"role"`
+					Claim struct {
+						Session string `json:"session"`
+					} `json:"claim"`
+				} `json:"claims"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if len(wire.Claims) != len(claims) {
+				t.Fatalf("claims = %s, want all %d claims", body, len(claims))
+			}
+			for _, c := range claims {
+				got := wire.Claims[string(c.Token)]
+				if got.Role != string(c.Role) || got.Claim.Session != c.Session {
+					t.Errorf("claim %s = %+v, want role %s and session %s", c.Token, got, c.Role, c.Session)
+				}
+			}
+		})
+	}
+}
+
+func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
+	const issue = "LEGION-209"
+	const other = "LEGION-210"
+	claims := []supervise.Claim{
+		{Token: "legion-legion-legion-209-implementer", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "first"},
+		{Token: "legion-legion-legion-209-implementer-2", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "second"},
+		{Token: "legion-legion-legion-210-implementer", Issue: other, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "other"},
+	}
+	store := projectionStore{issues: []record.Issue{treeRoot(issue, "in_progress", phase.Implementing)}}
+	observed, err := Observe(t.Context(), ObservedInputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok := observed.Issues[issue]
+	if !ok || view.Workers[claim.RoleImplementer].Claim.Session == "" {
+		t.Fatalf("observed state of %s has no implementer: %+v", issue, view.Workers)
+	}
+	if view.Claims != nil {
+		t.Errorf("observed state built claims by token: %+v", view.Claims)
+	}
+
+	full, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Issue: issue, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok = full.Issues[issue]
+	if !ok || len(full.Issues) != 1 || len(view.Claims) != 2 {
+		t.Fatalf("state scoped to %s has %d issues and %d claims for it, want 1 issue and 2 claims", issue, len(full.Issues), len(view.Claims))
+	}
+	for _, c := range claims[:2] {
+		got := view.Claims[c.Token]
+		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != string(c.State) {
+			t.Errorf("claim %s = %+v, want role %s, session %s and state %s", c.Token, got, c.Role, c.Session, c.State)
+		}
+	}
+}
+
 func TestProjectShowsEachClaimsPluginContract(t *testing.T) {
 	const issue = "S2-2"
 	architect := claim.Token("legion-s2-2-architect")
@@ -448,14 +469,6 @@ func TestProjectShowsEachClaimsPluginContract(t *testing.T) {
 	}
 }
 
-// Each claim's view names the wake the daemon's pacing holds for that claim — its kind and the
-// moment it runs — from the one list the state names under `wakesWaiting`, so the two readings
-// of one wave cannot disagree. A claim the pacing holds nothing for carries no wake at all.
-//
-// The view names where the claim's update round stands beside it, read from the claim's own
-// columns. The planner here is the case `updateHead` alone cannot read: it is queued, no round
-// has ever asked it, and its launch waits in the pacing, so it is reported as a claim nobody
-// asked with the wake that will start its process.
 func TestProjectNamesEachClaimsOwnWakeAndRoundState(t *testing.T) {
 	const issue = "S2-3"
 	architect := claim.Token("legion-s2-3-architect")
@@ -509,10 +522,6 @@ func TestProjectNamesEachClaimsOwnWakeAndRoundState(t *testing.T) {
 	}
 }
 
-// A launch the daemon holds out of the pacing for its claim's failed launches is in the list of
-// every wake a claim waits on, and the state's `wakesWaiting` leaves it out: that list is every
-// wake the pacing holds, and the held launch takes no turn. The claim's own view names it, kind
-// `launch-held`, due at the moment the hold ends, beside a paced launch that both name.
 func TestProjectNamesALaunchHeldForItsFailedLaunchesOnItsClaimAlone(t *testing.T) {
 	const issue = "S2-4"
 	planner := claim.Token("legion-s2-4-planner")
@@ -563,9 +572,6 @@ func TestProjectShowsLaunchUncertainClaimsWithoutALocator(t *testing.T) {
 	}
 }
 
-// A worker's view shows the handoff of its current phase as its completion left it: the Dispatch
-// handoff record the daemon wrote of a file-backed phase's report, with its version, and the
-// commit a completion reported; a worker whose phase has not completed shows neither.
 func TestProjectShowsTheHandoffRecordOfAWorkersCompletion(t *testing.T) {
 	const record1 = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	tester, implementer, reviewer := realToken("LEGION-208", claim.RoleTester), realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleReviewer)
@@ -597,9 +603,6 @@ func TestProjectShowsTheHandoffRecordOfAWorkersCompletion(t *testing.T) {
 	}
 }
 
-// The pull request's review decision on the state route is the latest review round's, the one the
-// workflow ends the round on when the reviewer completes - whether or not the reviewer's pane is
-// running - and no decision shows before a review in a round decides.
 func TestProjectShowsTheReviewRoundsDecisionOnThePullRequest(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{
@@ -628,17 +631,6 @@ func TestProjectShowsTheReviewRoundsDecisionOnThePullRequest(t *testing.T) {
 	}
 }
 
-// An issue's set of pull requests is served under `pullRequests`, each with its task, whether the
-// issue links it and the decision of its own review round, and `pullRequest` is the task's own, its
-// merge, with the decision of its own round. LEGION-208's one task, a, holds its branch, on which
-// stand its own acme/widgets#40 onto main, its merge, whose decision is the reviewer's row's, and
-// acme/widgets#41 onto another base, which the issue does not link and no round reviews; the issue
-// links acme/gadgets#7, which holds its own approval and which GitHub changed last. The set of
-// LEGION-209 holds its merge alone, closed unmerged: it serves that merge as its pull request.
-//
-// The faults it catches: a newer open pull request of the set served as `pullRequest` in place of
-// the merge, the reviewer's decision served on every pull request of the set, and a set served
-// without its task or its link.
 func TestTheStateServesEachPullRequestOfTheSetWithItsOwnDecision(t *testing.T) {
 	issue := func(key string) record.Issue {
 		return record.Issue{Key: key, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
@@ -710,13 +702,6 @@ func TestTheStateServesEachOpenCheckOfAnIssue(t *testing.T) {
 	}
 }
 
-// An issue's open production check shows on its record as the check view: the repository, pull
-// request and merge commit, the role the check records as the one that works it, the looks and
-// whether the latest is open, what woke it — absent before a look wakes — the next look as the
-// next wake, and whether the last look has started. The next wake is the time the checking agent
-// named for itself where one stands (LEGION-208's) and the check's bound where none does
-// (LEGION-209's, which has taken no look yet). An issue the store lists no open check for,
-// closed or never opened, shows none.
 func TestProjectShowsTheOpenProductionCheckOnItsIssue(t *testing.T) {
 	opened := projectedAt.Add(-2 * time.Hour)
 	woke := projectedAt.Add(-time.Hour)
@@ -756,11 +741,6 @@ func TestProjectShowsTheOpenProductionCheckOnItsIssue(t *testing.T) {
 	}
 }
 
-// The state shows an open production check without the look id of its current look
-// (record.ProductionCheck.LookID): only that look's task gives the id to the checking role, so no
-// field of the projected state, marshalled to the JSON the state route serves, holds the id. The
-// check holds the look and the check instance the id was made for, so the id is the current
-// look's (CurrentLookID), the one a report gives.
 func TestTheProjectedCheckHoldsNoLookID(t *testing.T) {
 	const lookID = "LOOKIDOFTHEPROJECTEDCHECK1"
 	opened := projectedAt.Add(-2 * time.Hour)
@@ -792,9 +772,6 @@ func TestTheProjectedCheckHoldsNoLookID(t *testing.T) {
 	}
 }
 
-// A claim's capability report (LEGION-663) shows on its view, whatever process reported it — the
-// view carries that process's incarnation for the reader to compare — and a claim no session has
-// reported for shows no capabilities rather than an empty report.
 func TestProjectShowsACapabilityReportOnlyOnTheClaimThatSentOne(t *testing.T) {
 	const issue = "LEGION-208"
 	architect := claim.Token("legion-legion-legion-208-architect")
@@ -830,11 +807,6 @@ func TestProjectShowsACapabilityReportOnlyOnTheClaimThatSentOne(t *testing.T) {
 	}
 }
 
-// A due lifecycle row held behind its issue's running one (record.Store.HeldRows) shows on the
-// state with its id, kind, issue, the row it waits on and how long it has waited, measured from
-// the moment it became due; a row due in the future — not yet held, whatever the store says —
-// shows no negative wait. The rows keep the store's order, and a state with none carries an empty
-// list rather than none.
 func TestProjectShowsTheHeldLifecycleRowsWithTheirWaits(t *testing.T) {
 	start := record.OutboxRow{ID: 802, Kind: record.OutboxKindSupervise, Issue: "LEGION-208", NextAt: projectedAt.Add(-150 * time.Second)}
 	removal := record.OutboxRow{ID: 804, Kind: record.OutboxKindWorkspaceRemove, Issue: "LEGION-209", NextAt: projectedAt.Add(time.Minute)}
@@ -862,20 +834,12 @@ func TestProjectShowsTheHeldLifecycleRowsWithTheirWaits(t *testing.T) {
 	}
 }
 
-// The state names every issue Legion waits on a Dispatch issue nobody has finished for, judged
-// from the project's mirror in the same transaction the rest of the state is read in: here the
-// waiting root admission skips and the child the workflow holds at `admitted`, in
-// one list sorted by issue key. A root carrying a run is never judged, whatever its links say,
-// and a state with nothing blocked carries an empty list rather than none.
 func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{
 			{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing},
 			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Status: "todo", Phase: phase.Admitted},
 			{Key: "LEGION-212", Project: "LEGION", Tree: "LEGION-212", Status: "todo", Phase: phase.Admitted, Rank: "00012", HandedOver: true},
-			// A root another tree handed over, waiting for a slot with its run already under
-			// way: promotion admits it whatever its links say, so the state reports no wait for
-			// it either.
 			{Key: "LEGION-211", Project: "LEGION", Tree: "LEGION-211", Status: "todo", Phase: phase.Testing, Rank: "00011", HandedOver: true, HandedOverFrom: "LEGION-200"},
 		},
 		slots: []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: projectedAt}},
@@ -891,7 +855,6 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	// LEGION-302 has no row of its own, which is not a finished issue: the wait stands.
 	want := []api.BlockedIssue{
 		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-301"}},
 		{Issue: "LEGION-212", BlockedBy: []string{"LEGION-302"}},
@@ -912,25 +875,12 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 	}
 }
 
-// lineIssue is one record of the waiting line's fixture, carrying the fields the line reads and
-// the repository fields every projected issue has. It is internal/admit's own lineIssue
-// (line_order_test.go) written for this package, so the two fixtures are read side by side.
 func lineIssue(key, tree, status string, stands phase.Phase, rank string) record.Issue {
 	return record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// A4, read through the projected state rather than through record.Waiting: admission.waiting is
-// the line in the line's own order, so a reader of GET /legion/v1/state — the controller, the
-// Legion view — sees what admission will promote next and in what order.
-//
-// The fixture is the one internal/admit's TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank
-// proves over record.Waiting, so the two say the same thing about the same facts: the issues
-// whose work came back first, oldest first on the one time axis an owed start and a gate's
-// approval share, and then the issues whose first phase has never started, by the Dispatch rank
-// of their tree's root. A root a person moved back to todo while its own tree runs is in no part
-// of it: it holds no slot, and it is no root that never ran.
 func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	opened := projectedAt.Add(-2 * time.Hour)
 	approved := 1
@@ -966,11 +916,6 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 			got.Admission.Waiting, want)
 	}
 
-	// The gate opened before the child's start came back, so the root goes first; an approval
-	// that lands after it puts the root behind the child, which is the one axis the two share.
-	// No key joins or leaves the line, but its returned keys swap their order, which the decision
-	// was not read for: it still orders the line, the returned keys in the line's own order, but
-	// counts no holders below the first waiting issue until Dispatch is read again.
 	gate := store.gates["LEGION-10"][record.DesignStepSpec]
 	gate.ApprovedMark.At = projectedAt
 	store.gates["LEGION-10"] = map[record.DesignStep]record.DesignGate{record.DesignStepSpec: gate}
@@ -988,7 +933,6 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 		t.Fatalf("admission.slots with a decision read for the returned keys in another order = %+v, want no belowFirstWaiting", slots)
 	}
 
-	// The decision read for the new order orders the line, and counts the holders below its first.
 	store.rank.Decision.Bands[0].Returned = []string{"LEGION-12", "LEGION-10"}
 	store.rank.Decision.First = "LEGION-12"
 	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
@@ -1003,12 +947,6 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	}
 }
 
-// The state lists every project's issues, for the sake of a claim on an issue of another, but
-// admission is this daemon's project's alone: the cap, the waiting line and the tick judge the
-// project's own live records (record.Store.LiveIssues), so `waiting`, `trees` and `blocked` are
-// read over those and no others. On a shared database another project's queued root, its
-// answered awaiting_person root and whatever either waits on would otherwise reach this
-// project's state as work this daemon neither runs nor admits.
 func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 	answeredAt := projectedAt.Add(-time.Hour)
 	queuedElsewhere := lineIssue("OTHER-30", "OTHER-30", "todo", phase.Admitted, "A")
@@ -1040,8 +978,6 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 	if len(got.Admission.Blocked) != 0 {
 		t.Fatalf("admission.blocked = %#v, want none: what a root of OTHER waits on is no wait of this project's", got.Admission.Blocked)
 	}
-	// Every project's issues are still listed, which is what a claim on an issue of another
-	// project is shown against.
 	for _, key := range []string{"LEGION-20", "OTHER-30", "OTHER-40"} {
 		if _, listed := got.Issues[key]; !listed {
 			t.Fatalf("the state lists %v, want %s among them: the issue list is every project's", slices.Sorted(maps.Keys(got.Issues)), key)
@@ -1049,11 +985,6 @@ func TestProjectJudgesAdmissionOverThisProjectsRecordsAlone(t *testing.T) {
 	}
 }
 
-// Every root answers the deployment's gated steps as its own rows stand, a step it holds no row
-// for included, and a child answers none: the gate is the root's, and its tree's work is held at
-// its steps. A row of a step the deployment no longer gates — here the spec's, under a deployment
-// that gates the criteria alone — is kept in the record and is in no entry, while that spec row
-// still fills `designGate` beside the list.
 func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 	approved := 3
 	store := projectionStore{
@@ -1087,11 +1018,6 @@ func TestProjectAnswersEveryRootsGatedStepsAndNoChildsOwn(t *testing.T) {
 	}
 }
 
-// Under `root-issues` a root that registered its Verification document as criteria is held on it
-// as on the spec (record.TreeSteps), so it answers two gated steps, the spec's first, and the
-// criteria row is waiting on a person; a root that registered none answers the spec alone. The
-// list is what a reader of the state or of `read_record` sees of the gate, so a criteria row that
-// held work and was in no entry would hold the tree where no reader could see why.
 func TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues(t *testing.T) {
 	approved, approvedBelow := 3, 1
 	spec := func(root string) record.DesignGate {
@@ -1114,7 +1040,6 @@ func TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues(t *testing.T) 
 		},
 	}
 
-	// The one step spec, the list `gates.design: root-issues` resolves to.
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
@@ -1138,16 +1063,6 @@ func TestProjectAnswersARootsRegisteredCriteriaRowUnderRootIssues(t *testing.T) 
 	}
 }
 
-// Every issue `admission.waiting` names carries its own place in the line and the length of that
-// list (contract 58): the places run 1 to the length in the order the list is published in, and
-// no two issues stand at the same one. Nothing is filtered out of it — a member a Dispatch link
-// blocks, a root a person has answered and a root whose first phase has never started each take
-// their place, and what holds the blocked one is `admission.blocked` beside this. An issue
-// holding a slot and an issue the line does not name carry no place at all: they stand in no
-// line.
-//
-// The case runs under two Dispatch project keys, with nothing else between the runs: nothing of
-// this field reads a project key, so each run gives the same places over the same line.
 func TestTheWaitingLinePlaceIsOnEachListedIssue(t *testing.T) {
 	for _, project := range []string{"LEGION", "WIDGETS"} {
 		t.Run(project, func(t *testing.T) {
@@ -1171,7 +1086,6 @@ func TestTheWaitingLinePlaceIsOnEachListedIssue(t *testing.T) {
 					answered, elsewhere,
 				},
 				slots: []record.Slot{{Issue: key(10), Index: 0, AdmittedAt: projectedAt}},
-				// The blocker has no row of its own, which is not a finished issue: the wait stands.
 				mirror: []record.DispatchIssueRow{
 					{Key: key(30), Project: project, Status: "todo", Blockers: []string{key(99)}},
 				},
@@ -1213,15 +1127,6 @@ func TestTheWaitingLinePlaceIsOnEachListedIssue(t *testing.T) {
 	}
 }
 
-// admission.active is every issue the slots table holds a row for: the projection names the row
-// holders it finds and reads no phase of its own. An issue holds one of the cap's rows from the
-// moment the daemon starts it while it stands in a phase that keeps one (record.KeepsSlot),
-// except while it waits on another issue there, when it gives the row back and is not named here
-// (admit's releaseSlotsForWaits), so a root waiting on a person is named there though no worker
-// of it is running this second. The fixture gives a row to an issue in accepting and one in
-// merging as well, which keep none and whose rows admission's release would take back; the
-// projection names them all the same, since it reads the rows. An issue with no row of its own
-// waits for nothing here: it stands in neither list.
 func TestAdmissionActiveNamesTheIssuesHoldingARow(t *testing.T) {
 	waiting := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.AwaitingPerson, "A")
 	waiting.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5, At: projectedAt.Add(-time.Hour)}}
@@ -1255,14 +1160,6 @@ func TestAdmissionActiveNamesTheIssuesHoldingARow(t *testing.T) {
 	}
 }
 
-// A worker's view carries the counts of the moves back its issue has made, as the implementer's
-// row holds them, and a worker whose row counts none carries no counts at all rather than an
-// empty map: a reader of the fleet tells an issue that has had no move back from one whose
-// counts the daemon holds (api.PhaseView.BackwardMoves).
-//
-// This is the one read that joins the record's counts to the state route. The route's own proofs
-// build the view themselves, so a build that counted every move back and served none - the join
-// below left out - passes every one of them and serves a fleet with no counts in it at all.
 func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 	implementer, tester := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-208", claim.RoleTester)
 	counts := map[string]int{"testing-implementing": 4, "reviewing-implementing": 2}
@@ -1294,12 +1191,6 @@ func TestProjectShowsEachWorkerItsIssuesBackwardMoveCounts(t *testing.T) {
 	}
 }
 
-// An issue with plan rows counts its returns on its task (record.ReturnCounts), so the implementer's
-// view of it shows the task's counts, read for every issue in one statement
-// (record.Store.PlanTasksOf); its implementer's phases row counts nothing. That row runs no step,
-// and the task it stands for is the task of the implementer's run of task a, whose entry chose it
-// (record.RoleRowNowRun), a run of the issue's generation. An issue with no plan rows shows the
-// counts its implementer's phases row holds, as before plans.
 func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *testing.T) {
 	planned, unplanned := realToken("LEGION-208", claim.RoleImplementer), realToken("LEGION-209", claim.RoleImplementer)
 	taskMoves := map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}
@@ -1345,16 +1236,6 @@ func TestProjectShowsATasksCountsAndAnIssueWithNoPlanRowsItsImplementersRow(t *t
 	}
 }
 
-// Every issue of a live tree is served that tree's quiet time (contract 111): `treeMovedAt`, the
-// newest movement the daemon has seen anywhere in the tree, and `quietHours`, how long the tree
-// has been still at the instant the state is measured at. The pair is the tree's, so the root
-// and its child in retro carry the same two values. The child has no live binding and holds
-// no slot, but the root does. The child's record has the newest movement, so both issues
-// report that movement rather than the newest movement of each issue.
-//
-// An issue whose tree has left the workflow carries neither key: it is the root of no live tree,
-// there is nothing of the deployment's left waiting on it, and a quiet time for it would be the
-// age of a finished piece of work rather than a measure of anything that stopped.
 func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 	root := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Implementing, "A")
 	root.MovedAt = projectedAt.Add(-3 * time.Hour)
@@ -1363,9 +1244,7 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 	left := lineIssue("LEGION-20", "LEGION-20", "done", phase.Done, "C")
 	left.MovedAt = projectedAt.Add(-10 * time.Minute)
 	store := projectionStore{
-		issues: []record.Issue{root, child, left},
-		// The one tree whose lifecycle stands open under the workflow, which is what makes it
-		// live; LEGION-20's closed with its issue, so no root of it is among the live ones.
+		issues:     []record.Issue{root, child, left},
 		lifecycles: []string{"LEGION-10"},
 		slots:      []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: projectedAt.Add(-4 * time.Hour)}},
 	}
@@ -1402,21 +1281,6 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 	}
 }
 
-// The failure record and the held phase as the projection joins them to the state route
-// (dispatch://INFRA-3083): a claim the daemon holds a cause for carries why it failed, keyed on
-// the stored cause rather than on the claim's state, so a claim an operator retired after it
-// failed carries it still and a claim that never failed carries nothing; and a held issue
-// carries the phase its hold took it out of.
-//
-// The two keys part on one point, which is R4's deliberate difference: `heldFrom` is served
-// whatever the issue's tree is doing, while `holdReason` is withheld from a tree that lingers.
-// A `todo` on a held root is exactly the act that releases a lingering tree's root, and the
-// phase it goes back to is what that act needs, so the phase stands outside the guard the
-// reason stands inside.
-//
-// This is the one read that joins the record to the route: the route's own proofs build the
-// views themselves, so a build that recorded every cause and served none passes every one of
-// them.
 func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	running, lingering := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-221", claim.RoleImplementer)
 	unfailed := realToken("LEGION-220", claim.RoleTester)
@@ -1440,9 +1304,6 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 		},
 		lifecycles: []string{"LEGION-220"},
 	}
-	// The implementer of the running tree failed and nothing has launched it since; the
-	// implementer of the lingering tree failed and an operator retired it after, which clears
-	// nothing (supervise's launchNow is the only site that does); the tester never failed.
 	failed := supervise.Claim{
 		Token: running, Issue: "LEGION-220", Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Session: "ses_implementer_220", Failure: "launch failures ran out", FailureCause: supervise.CauseDied,
@@ -1486,26 +1347,8 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 }
 
-// An issue's view carries a mergeWait object for exactly the review rounds that wait on GitHub's
-// answer about merging the head (classify.RoundWaitsOnMergeState over a pull request the record
-// holds open), and for no other: an approval standing on a head GitHub has answered nothing for
-// yet (LEGION-208) and one standing on a head GitHub will not merge from and the round does not
-// end on, `behind`, whose architect and reviewer have been told (LEGION-209, which carries the
-// told marks the first does not). A round whose issue is not reviewing (LEGION-210), one no
-// approval decided (LEGION-211), one whose head GitHub reports mergeable (LEGION-212), one whose
-// pull request the record no longer holds open (LEGION-213) and one whose `blocked` answer ends the
-// round (LEGION-215, classify.MergeOutcomeOf) carry none.
-//
-// checkRuns counts the fence's runs stamped with the current head alone: LEGION-209 counts the
-// two reported on its own head and not the third, of a name reported on the head before it, and
-// LEGION-208 counts none at all, which is the true account of a head whose push started CI that
-// has reported nothing yet. stateReadAt is absent for LEGION-208, whose pull request no read has
-// ever answered for: the zero instant is no time a read happened at. It is absent for LEGION-214
-// for a reason of its own: that row was written before the migration that added the stamp, so
-// the record holds a merge state GitHub gave — `behind` — beside a zero moment, which is the
-// row `api.MergeWaitView.StateReadAt` and the schema's `stateReadAt` both describe. Such a view
-// carries the state and no `stateReadAt` at all, so a reader is never handed a read at the zero
-// instant for a state that was truly read.
+// LEGION-216 has a nonzero invalidation stamp, not a GitHub answer. The view must not
+// expose that stamp as stateReadAt.
 func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	read := projectedAt.Add(-20 * time.Minute)
 	updated := projectedAt.Add(-3 * time.Hour)
@@ -1531,21 +1374,19 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	merged.State = record.PullRequestMerged
 	mergeable := behind("LEGION-212", 46)
 	mergeable.MergeState = record.MergeStateClean
-	// The head GitHub holds `blocked` and MERGEABLE, nothing of it running, once both of its own
-	// check runs have concluded, with no review asked for: the merger's merge answers that state,
-	// so the approval ends the round.
 	concluded := behind("LEGION-215", 49)
 	concluded.Mergeability, concluded.MergeState = record.MergeabilityMergeable, record.MergeStateBlocked
 	concluded.ReviewsRequested, concluded.HeadChecks, concluded.EvidenceReadAt = new(0), record.HeadChecksConcluded, concluded.StateReadAt
-	// The row a daemon wrote before the migration that added the read stamp: GitHub's answer is
-	// recorded and the moment of the read is not, which no row written since can be.
 	premigration := behind("LEGION-214", 48)
 	premigration.StateReadAt = time.Time{}
+	invalidated := behind("LEGION-216", 50)
+	invalidated.MergeState = record.MergeStateUnread
+	invalidated.MergeReadFence, invalidated.StateReadAt = read, time.Time{}
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-208", phase.Reviewing), issue("LEGION-209", phase.Reviewing), issue("LEGION-210", phase.Testing),
 			issue("LEGION-211", phase.Reviewing), issue("LEGION-212", phase.Reviewing), issue("LEGION-213", phase.Reviewing),
-			issue("LEGION-214", phase.Reviewing), issue("LEGION-215", phase.Reviewing),
+			issue("LEGION-214", phase.Reviewing), issue("LEGION-215", phase.Reviewing), issue("LEGION-216", phase.Reviewing),
 		},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-208": reviewer("LEGION-208", approved()),
@@ -1556,10 +1397,9 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-213": reviewer("LEGION-213", approved()),
 			"LEGION-214": reviewer("LEGION-214", approved()),
 			"LEGION-215": reviewer("LEGION-215", approved()),
+			"LEGION-216": reviewer("LEGION-216", approved()),
 		},
 		pullRequests: map[string]*record.PullRequest{
-			// The head a push has just moved to: GitHub has answered nothing for it, and the
-			// fence still holds the run of the head before it.
 			"LEGION-208": {Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, HeadSHA: "h2",
 				State: record.PullRequestOpen, MergeState: record.MergeStateUnread, HeadUpdatedAt: updated,
 				CheckRuns: []record.AttemptRun{{Name: "unit", ID: 9, Head: "h1"}}},
@@ -1570,6 +1410,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-213": merged,
 			"LEGION-214": premigration,
 			"LEGION-215": concluded,
+			"LEGION-216": invalidated,
 		},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
@@ -1591,6 +1432,9 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	if wait := got.Issues["LEGION-214"].MergeWait; !reflect.DeepEqual(wait, unstamped) {
 		t.Fatalf("LEGION-214's mergeWait = %+v, want %+v: a row written before the migration holds the state GitHub gave with no moment of the read, and the view carries that state without a stateReadAt",
 			wait, unstamped)
+	}
+	if wait := got.Issues["LEGION-216"].MergeWait; wait == nil || wait.MergeState != "" || wait.StateReadAt != nil {
+		t.Fatalf("LEGION-216's mergeWait = %+v, want a wait with no merge state or read time after invalidation", wait)
 	}
 	for _, tc := range []struct{ key, why string }{
 		{"LEGION-210", "the issue is not reviewing"},
@@ -1667,16 +1511,6 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	}
 }
 
-// An issue with no plan rows has no task whose wait it could serve, so it serves the wait of the
-// phase it stands in, on the newest open member of its review round else its merge (roundPullRequest),
-// with its reviewer's row now on its task (record.TaskRowNow), as before plans. The record holds such an issue in
-// reviewing only as a release before plans left it: every run of this release writes its plan rows
-// at its first step, as recordtest.SeedAt does, so the fixture is that release's record. The issue
-// stands in reviewing, its reviewer's row approved the head of #42, its one pull request, and GitHub
-// answers that head blocked: its round waits on GitHub.
-//
-// The fault it catches is the wait of the phase deleted for every issue, rather than kept for an
-// issue with no plan rows alone: the issue would serve no wait.
 func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-230", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
@@ -1700,10 +1534,6 @@ func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
 	}
 }
 
-// The served issue names each start whose row waits because the issue's pod was built before the
-// deployment defined its role, by the role of its step and the token of the claim it starts: such a
-// start has no claim to show among `workers`, and its row waits on its backoff, which no other part
-// of the state lists. An issue with no such start names none, and its JSON holds no such key.
 func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 	token := claim.Token("legion-legion-legion-208-checker")
 	store := projectionStore{
@@ -1739,21 +1569,8 @@ func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 	}
 }
 
-// An issue at step is worked by the role of its running step, which no phase names
-// (record.Issue.RunWorkerAt reads it from that step), so the served issue names that role (`stepRole`,
-// record.Issue.ObservedStepRole) and carries that role's entry and the entry its claim was given, as an
-// issue at testing carries its tester's; a child at step carries that role's handshake too, as a
-// child at testing carries its tester's. An issue held from step names the role too, as it names
-// `heldFrom`, and carries neither number, as every held issue does. An issue at a phase of
-// Legion's names no `stepRole`, whatever its plan rows say runs there: its phase names the role.
-func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
+func TestTheServedStateNamesTheRunningPlanRole(t *testing.T) {
 	const project, checker = "LEGION", claim.Role("checker")
-	// issue stands at p at generation 1, the generation admission records an issue at, with one
-	// running step of role at place 2, the step its phase, or the phase its hold is from, runs
-	// (record.RunningStep, as a read of its plan rows answers it), and the step role the store's read
-	// of it computes from its runs (record.Issue.ObservedStepRole, record's observedStepRoleColumn),
-	// which the route serves: the role of its step's run where it stands at step or is held from it,
-	// and none at every other phase, whose role the phase names.
 	issue := func(key string, p phase.Phase, running claim.Role) record.Issue {
 		at := p
 		if p == phase.Held {
@@ -1771,8 +1588,6 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 	}
 	held := issue("LEGION-71", phase.Held, checker)
 	held.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
-	// The child stands at generation 2, above its tree's 1, so its run and its checker's handshake
-	// are read at the child's own generation and not the root's.
 	child := issue("LEGION-73", phase.Step, checker)
 	child.Tree, child.Generation = "LEGION-70", 2
 	queuedAt, confirmedAt := projectedAt.Add(-20*time.Minute), projectedAt.Add(-15*time.Minute)
@@ -1787,14 +1602,11 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 			"LEGION-72": {{Issue: "LEGION-72", Role: claim.RoleTester, Claim: realToken("LEGION-72", claim.RoleTester)}},
 			"LEGION-73": {{Issue: "LEGION-73", Role: checker, Claim: realToken("LEGION-73", checker)}},
 		},
-		// The run of each issue's running step, open, whose start raised its role's entry, and
-		// the one implementer's run, of the step before its checker's, which the move to the checker's ended.
 		runs: storedRuns(t,
 			startedRun{key: "LEGION-70", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 1,
 				token: realToken("LEGION-70", claim.RoleImplementer), entry: 2, ended: true},
 			startedRun{key: "LEGION-70", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-70", checker), entry: 3},
-			// A hold keeps the run of the step it holds open.
 			startedRun{key: "LEGION-71", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-71", checker), entry: 4},
 			startedRun{key: "LEGION-72", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
@@ -1826,7 +1638,6 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 		stepRole, heldFrom     string
 		phaseEntry, givenEntry int64
 	}{
-		// The checker's own row and claim, not the implementer's that ran the step before.
 		{key: "LEGION-70", stepRole: "checker", phaseEntry: 3, givenEntry: 1},
 		{key: "LEGION-71", stepRole: "checker", heldFrom: "step"},
 		{key: "LEGION-72", phaseEntry: 2, givenEntry: 2},

@@ -61,6 +61,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      So does a test that Bazel runs on the machine that runs it, never on an executor, whatever
      --noremote_local_fallback says: one tagged local, no-remote, no-remote-exec or exclusive
      (exclusive-if-local is the tag of a test that runs alone), or whose rule sets local = True.
+     The one exception is no-remote-exec on a test tagged requires-docker or requires-userns,
+     which bazel/sh/defs.bzl's test_tags adds to each such test and to no other: it runs where the
+     CI job runs, whose leg gives it the test Docker (a test-arm64 or test-x86_64 leg whose entry
+     says docker) or user namespaces (machine_watch).
      Every test the route reads is held to this, a test the route then leaves out included, and
      the refusal names each.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
@@ -114,8 +118,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      Playwright target, whose contracts bundle the leg then builds;
      dispatch_host, true where a test has the tag leg-prepare:dispatch-host (a Dispatch
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
-     pulls the pinned Postgres image); docs_chromium, true where one has the tag
-     leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
+     pulls the pinned Postgres image); machine_watch, true where
      a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
      DISPATCH_BUILD_CACHE in env_inherit; daily and daily_withheld; docker, true where a test has
      the requires-docker tag (the leg starts the test Docker and runs its canary first), and, for
@@ -288,15 +291,12 @@ DOCKER_JOBS = ("test-arm64", "test-x86_64")
 # tagged requires-docker, is ci.yaml's step "Check the test Docker's contract", which runs on a leg
 # whose entry says docker.
 STEP_FACTS = {DOCKER_TAG: "docker"}
-# The browser preparations a test target declares by tag, which dispatch-e2e-prepare.sh makes for
-# its leg: a Dispatch Playwright target on the host needs packages/dispatch's Chromium and the
-# pinned Postgres image, and a target that runs docs/site's screenshots docs/site's Chromium. Only
-# a test-x86_64 or test-browser leg runs dispatch-e2e-prepare.sh, so a test of another class that
-# carries a tag of this prefix refuses the selection.
+# A Dispatch Playwright target on the host needs packages/dispatch's Chromium and the pinned
+# Postgres image. Only a test-x86_64 or test-browser leg runs dispatch-e2e-prepare.sh, so a test
+# of another class that carries a tag of this prefix refuses the selection.
 LEG_PREPARE_PREFIX = "leg-prepare:"
 LEG_PREPARE_JOBS = ("test-x86_64", "test-browser")
 DISPATCH_HOST_TAG = "leg-prepare:dispatch-host"
-DOCS_CHROMIUM_TAG = "leg-prepare:docs-chromium"
 PLAYWRIGHT_DATA = "//packages/dispatch:e2e_data"
 # @bun_checkout's install, as a label of the module's repository: `@bun_checkout//:install`, or
 # its canonical form `@@+_repo_rules+bun_checkout//:install`, as query output prints it.
@@ -339,6 +339,10 @@ PLATFORM_PROPERTIES = ("OSFamily", "arch")
 # executor, which --noremote_local_fallback does not change: exclusive adds no-remote-exec, and
 # exclusive-if-local is the tag of a test that runs alone. A rule's local = True is the local tag.
 CLIENT_TAGS = ("exclusive", "local", "no-remote", "no-remote-exec")
+# bazel/sh/defs.bzl's test_tags adds no-remote-exec to a test with one of these tags and to no
+# other, so it runs where the CI job runs: its leg starts the test Docker or allows user namespaces.
+JOB_HOST_TAG = "no-remote-exec"
+JOB_HOST_NEEDS = (DOCKER_TAG, USERNS_TAG)
 
 
 class Refusal(Exception):
@@ -558,8 +562,7 @@ def build_targets(universe, tests):
     either (an impacted source or generated file is no rule), less tests: each test selected into a
     part, whose leg builds it and fails on a build failure, and each reached test the route leaves
     out (pr-left-out.json), which the merge group builds and runs, since a pull request builds no
-    expensive test's inputs either (the Lean cores' builds took the last 16 of a widened build's
-    30 minutes, run 50594792839). The list is explicit labels on a widened change too, so
+    expensive test's inputs either. The list is explicit labels on a widened change too, so
     build_legs can split it. A failed query, a partial result among them, refuses (query_failure)."""
     if universe is not None and not universe:
         return []
@@ -1224,7 +1227,9 @@ def select(args):
         job = class_job(klass)
         asks = property_set(label, rules[label], klass)
         asked_all.setdefault(asks, []).append(label)
-        on_client = [f"the {tag} tag" for tag in CLIENT_TAGS if tag in tags] + (["local = True"] if rules[label]["local"] else [])
+        on_client = [f"the {tag} tag" for tag in CLIENT_TAGS if tag in tags
+                     and not (tag == JOB_HOST_TAG and any(need in tags for need in JOB_HOST_NEEDS))]
+        on_client += ["local = True"] if rules[label]["local"] else []
         if on_client:
             client[label] = on_client
         prepared = sorted(tag for tag in tags if tag.startswith(LEG_PREPARE_PREFIX))
@@ -1351,10 +1356,9 @@ def select(args):
                 "labels": part,
                 "predicted_test_seconds": predicted[number - 1],
                 "expected_test_seconds": expected_loads[number - 1],
-                "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
+                "bun_checkout": any(item.endswith(BUN_CHECKOUT_INSTALL) for item in reached),
                 "playwright": PLAYWRIGHT_DATA in reached,
                 "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
-                "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
                 "daily": [label for label in part if EXTERNAL_TAG not in tests[label]["tags"] and label not in withheld],

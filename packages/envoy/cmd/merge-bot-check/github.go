@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +18,6 @@ import (
 
 const inputLimit = 64 << 20
 
-// statusError is a GitHub answer outside 2xx, with the message GitHub sent with it.
 type statusError struct {
 	method, path, message string
 	status                int
@@ -30,17 +30,11 @@ func (e *statusError) Error() string {
 type apiClient struct {
 	http                                         *http.Client
 	github, githubToken, dispatch, dispatchToken string
-	// budget, when set, holds each GitHub core read while the shared core budget is at its floor,
-	// and each search while the shared search budget is spent, until the budget's reset (goal).
-	budget *goalBudget
-	// tokenCommand, when set, is goal's --github-token-command: it gives githubToken, and gives it
-	// again at tokenRenewAt, after a hold for a rate-limit reset and on a 401 (renewToken).
-	tokenCommand string
-	tokenRenewAt time.Time
+	budget                                       *goalBudget
+	tokenCommand                                 string
+	tokenRenewAt                                 time.Time
 }
 
-// newRequest makes a GitHub request of method to path, a path under c.github or a whole URL, with
-// body as JSON when it is not nil.
 func (c *apiClient) newRequest(ctx context.Context, method, path string, body any) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
@@ -69,8 +63,6 @@ func (c *apiClient) newRequest(ctx context.Context, method, path string, body an
 	return req, nil
 }
 
-// requestFailed is the error of a request that got no answer, named by method and path. A write
-// redirect that the client refused stays errWriteRedirect.
 func requestFailed(method, path string, err error) error {
 	if errors.Is(err, errWriteRedirect) {
 		return fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
@@ -102,7 +94,6 @@ func (c *apiClient) send(ctx context.Context, method, path string, body, dst any
 	return nil
 }
 
-// pages follows GitHub's pagination rather than treating the first 100 as the population.
 func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json.RawMessage) error) error {
 	for page := 1; ; page++ {
 		u, err := url.Parse(path)
@@ -148,9 +139,6 @@ func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json
 	}
 }
 
-// nextLink is the rel="next" target of a GitHub Link header, "" where there is none. A target on
-// another host than base, the GitHub API the reading was given, is refused: the token goes only
-// there.
 func nextLink(header, base string) (string, error) {
 	for part := range strings.SplitSeq(header, ",") {
 		target, params, found := strings.Cut(strings.TrimSpace(part), ";")
@@ -168,7 +156,6 @@ func nextLink(header, base string) (string, error) {
 	return "", nil
 }
 
-// pageList decodes every row of a paginated listing, under key when GitHub wraps the page.
 func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, error) {
 	var list []T
 	err := c.pages(ctx, path, key, func(raw json.RawMessage) error {
@@ -182,8 +169,6 @@ func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, 
 	return list, err
 }
 
-// searchPRs checks GitHub's search cap, since a truncated population cannot pass. Each page carries
-// total_count, so no separate count request spends GitHub's search budget, 30 calls a minute.
 func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
 	query := "repo:" + repo + " is:pr " + qualifiers
 	path := "/search/issues?q=" + url.QueryEscape(query)
@@ -231,42 +216,82 @@ type artifact struct {
 func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]artifact, error) {
 	return pageList[artifact](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts", repo, run), "artifacts")
 }
-func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, name string) ([]byte, error) {
+
+var artifactLimit int64 = 2 << 30
+
+const artifactMinRate = 4 << 20
+
+func artifactDeadline() time.Duration {
+	return requestTimeout + time.Duration(float64(artifactLimit)/artifactMinRate*float64(time.Second))
+}
+
+func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact, read func(*zip.Reader) error) error {
 	if a.Expired {
-		return nil, fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)
+		return fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)
 	}
-	b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
+	client := *c.http
+	client.Timeout = artifactDeadline()
+	resp, sent, err := c.respond(ctx, &client, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	defer func() { _ = resp.Body.Close() }()
+	if resp.ContentLength > artifactLimit {
+		return fmt.Errorf("artifact %s (%d) is %d bytes, exceeds %d-byte limit", a.Name, a.ID, resp.ContentLength, artifactLimit)
+	}
+	file, err := os.CreateTemp("", "merge-bot-check-artifact-*.zip")
 	if err != nil {
-		return nil, fmt.Errorf("artifact %s: invalid zip", a.Name)
+		return fmt.Errorf("artifact %s (%d): no temporary file: %w", a.Name, a.ID, err)
 	}
-	// The bot reads either archive only when it holds that one file (delivery.ReadArtifactFile).
-	if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
-		return nil, fmt.Errorf("%s archive must contain only %s", a.Name, name)
+	defer func() { _ = file.Close() }()
+	if err := os.Remove(file.Name()); err != nil {
+		return fmt.Errorf("artifact %s (%d): temporary file not removable: %w", a.Name, a.ID, err)
 	}
-	var found *zip.File
-	for _, f := range z.File {
-		if f.Name == name {
-			if found != nil {
-				return nil, fmt.Errorf("artifact %s has duplicate %s", a.Name, name)
-			}
-			found = f
+	size, err := io.Copy(file, io.LimitReader(resp.Body, artifactLimit+1))
+	if err != nil {
+		return fmt.Errorf("GitHub %s: download to a temporary file stopped after %d bytes: %w", sent, size, err)
+	}
+	if size > artifactLimit {
+		return fmt.Errorf("artifact %s (%d) is more than %d bytes, exceeds the limit", a.Name, a.ID, artifactLimit)
+	}
+	z, err := zip.NewReader(file, size)
+	if err != nil {
+		return fmt.Errorf("artifact %s: invalid zip", a.Name)
+	}
+	return read(z)
+}
+
+func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, name string) ([]byte, error) {
+	var b []byte
+	err := c.artifactArchive(ctx, repo, a, func(z *zip.Reader) error {
+		if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
+			return fmt.Errorf("%s archive must contain only %s", a.Name, name)
 		}
-	}
-	if found == nil {
-		return nil, fmt.Errorf("artifact %s lacks %s", a.Name, name)
-	}
-	f, err := found.Open()
+		var found *zip.File
+		for _, f := range z.File {
+			if f.Name == name {
+				if found != nil {
+					return fmt.Errorf("artifact %s has duplicate %s", a.Name, name)
+				}
+				found = f
+			}
+		}
+		if found == nil {
+			return fmt.Errorf("artifact %s lacks %s", a.Name, name)
+		}
+		f, err := found.Open()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		b, err = io.ReadAll(io.LimitReader(f, inputLimit+1))
+		if err != nil || len(b) > inputLimit {
+			return fmt.Errorf("artifact %s: unreadable %s", a.Name, name)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	b, err = io.ReadAll(io.LimitReader(f, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		return nil, fmt.Errorf("artifact %s: unreadable %s", a.Name, name)
 	}
 	return b, nil
 }

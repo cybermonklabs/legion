@@ -51,9 +51,14 @@
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
-// outlives the run. It sets one setting of each database it makes, which goes with the database:
-// JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
-// autovacuum off for two tables, embeddings and search_items, which each clone copies
+// outlives the run. It sets two settings of each database it makes, a template included, which go
+// with the database: JIT is off (testdb.WithoutJIT), as on production's database, and the login's
+// role starts each session there at store.RoleStatementTimeout
+// (testdb.WithRoleStatementTimeout), the default that migration
+// 20261224031500_role_statement_timeout gives the server's role in production's database, which a
+// copy of a database does not keep. So each test runs under production's statement bound, and a
+// statement path that outlasts it fails the test as it would fail its caller. Open's template also
+// turns autovacuum off for two tables, embeddings and search_items, which each clone copies
 // (embeddingsStatistics, searchItemsStatistics).
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
@@ -153,7 +158,9 @@ func Open(t testing.TB) *store.Store {
 // left them, and the later Migrate a test runs over one builds and drops none either. It closes
 // its pool before it returns, so the build is left with no connection.
 func migrateWithThisTree(databaseURL string) error {
-	if err := migrateWith(databaseURL, store.Migrations()); err != nil {
+	if err := migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.Migrate(ctx)
+	}); err != nil {
 		return err
 	}
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
@@ -167,15 +174,15 @@ func migrateWithThisTree(databaseURL string) error {
 	})
 }
 
-// migrateWith migrates the database databaseURL names with this tree's runner over set, a
-// directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
-// templateSteps on it, in order: a build of Open's template, over the embedded set
-// (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
-// templates, over the sets of their database histories. It closes its pool before it returns, so
-// the database is left with no connection.
 func migrateWith(databaseURL string, set fs.FS) error {
+	return migrateThen(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return database.MigrateSet(ctx, set)
+	})
+}
+
+func migrateThen(databaseURL string, migrate func(ctx context.Context, database *store.Store) error) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		if err := database.MigrateSet(ctx, set); err != nil {
+		if err := migrate(ctx, database); err != nil {
 			return err
 		}
 		for _, step := range templateSteps {
@@ -580,6 +587,28 @@ func hangGuardAt(end time.Time) time.Time {
 	return end.Add(testwait.Margin - hangGuardMargin)
 }
 
+// AwaitStopped waits, in a cleanup, for done, closed when a goroutine the test started has
+// returned once its context ended, as closeThroughTheSharedWait waits for a pool to close: through
+// the shared wait, or, in a cleanup that starts at or past the connect end, until the hang guard's
+// moment (hangGuardAt), since past that end the shared wait asks once and fails. A goroutine that
+// returns once its context ends never reaches the guard; only one that never returns does, which
+// the failure names by what.
+func AwaitStopped(t testing.TB, what string, done <-chan struct{}) {
+	t.Helper()
+	end, bounded := testdb.ConnectEnd(t)
+	if !bounded || time.Now().Before(end) {
+		testwait.Receive(t, what, done)
+		return
+	}
+	guard := time.NewTimer(time.Until(hangGuardAt(end)))
+	defer guard.Stop()
+	select {
+	case <-done:
+	case <-guard.C:
+		t.Fatalf("storetest: waiting for %s, it had not happened at the hang guard, %s past the connect end", what, testwait.Margin-hangGuardMargin)
+	}
+}
+
 // Empty returns the connection string of a new database that holds nothing, not even the
 // version table, dropped after t ends: for a test that migrates it itself, as the two-build
 // suite has the builds it runs migrate theirs, in production's order. It makes no template.
@@ -632,11 +661,13 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name), timing); err != nil {
-		if template == emptyTemplate {
-			t.Fatalf("turn JIT off on %s: %v", name, err)
-		}
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
+	what := "the clone " + name
+	if template == emptyTemplate {
+		what = name
+	}
+	end, bounded := testdb.ConnectEnd(t)
+	if err := productionSettings(end, bounded, name, what, timing); err != nil {
+		t.Fatal(err)
 	}
 	return template
 }
@@ -1124,8 +1155,8 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
-		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), nil); err != nil {
-			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
+		if err := productionSettings(end, bounded, name, "the template database", nil); err != nil {
+			entry.err = err
 			return
 		}
 		connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
@@ -1154,6 +1185,16 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 // than a copy through the write-ahead log (the package comment says why).
 func cloneStatement(name, template string) string {
 	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
+}
+
+func productionSettings(end time.Time, bounded bool, name, what string, timing *cloneTiming) error {
+	if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), timing); err != nil {
+		return fmt.Errorf("turn JIT off on %s: %w", what, err)
+	}
+	if err := adminExecUntil(end, bounded, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout), timing); err != nil {
+		return fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
+	}
+	return nil
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of
@@ -1269,11 +1310,12 @@ func SetDefaultParallel() {
 // as its TestMain: func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }. It is the default:
 // each other template is made by the first test that asks for it, which pays for it. MainEager
 // makes the filled templates before the tests too.
-func Main(m *testing.M) int { return Run(m.Run) }
+func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) }
 
-// Run is Main for a package whose tests also need another harness's Main, which runs m.Run
-// itself: run runs the package's tests through that Main, and Run does what Main does before and
-// after them. internal/dispatch/delivery shares one NATS server across its tests (testnats.Main):
+// Run is Main for a package whose tests also need another harness's Main, which runs the tests
+// itself, through testwait.Run: run runs the package's tests through that Main, and Run does what
+// Main does before and after them. internal/dispatch/delivery shares one NATS server across its
+// tests (testnats.Main):
 // func TestMain(m *testing.M) { os.Exit(storetest.Run(func() int { return testnats.Main(m) })) }.
 //
 // Before run, where a test could ask for a database (eagerServer), it takes the binary's slots
@@ -1349,13 +1391,15 @@ func RunProcesses(most, fewest int, run func(processes int) int, eager bool, fil
 // (Filled), as RunEager says. Such a package's TestMain is func TestMain(m *testing.M) {
 // os.Exit(storetest.MainEager(m, filled...)) }, where filled are the Filled its tests pass to
 // OpenFilled, or none.
-func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, filled...) }
+func MainEager(m *testing.M, filled ...Filled) int {
+	return RunEager(func() int { return testwait.Run(m) }, filled...)
+}
 
 // MainEagerFrom is MainEager with OpenFrom templates too: before the tests it resolves Open's
 // template, as Main does, then makes each of filled's and each of from's beside them, as
 // RunEagerFrom says.
 func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
-	return RunEagerFrom(m.Run, from, filled...)
+	return RunEagerFrom(func() int { return testwait.Run(m) }, from, filled...)
 }
 
 // RunEager is Run, but before run, once Open's template is resolved, it also makes each of
@@ -1392,7 +1436,9 @@ func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
 // RunEagerBuilt says. Such a package's TestMain is func TestMain(m *testing.M) {
 // os.Exit(storetest.MainEagerBuilt(m, built...)) }, where built are the Built its tests pass to
 // OpenBuilt.
-func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.Run, built...) }
+func MainEagerBuilt(m *testing.M, built ...Built) int {
+	return RunEagerBuilt(func() int { return testwait.Run(m) }, built...)
+}
 
 // RunEagerBuilt is RunEager for Built templates: before run, once Open's template is resolved, it
 // makes each of built's templates, in order, each once, through the entries OpenBuilt reads

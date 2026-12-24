@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// tasksAToE is the tasks of planOfTasksAToE, where c needs b, d needs a and c, and e needs d, and
-// where task b says merges when bMerges is true.
 func tasksAToE(t *testing.T, bMerges bool) []Task {
 	t.Helper()
 	tasks := planOfTasksAToE(t).Tasks
@@ -14,16 +12,6 @@ func tasksAToE(t *testing.T, bMerges bool) []Task {
 	return tasks
 }
 
-// The work of a task merges by itself where its block says merges, and where it is a task of the
-// top level that no other task needs, in id order. A task that says merges merges though another
-// task needs it. A task of the top level that no task needs merges though its block writes
-// merges="false". A part of another task (PartOf) is no task of the top level, so it merges only
-// where its block says merges.
-//
-// The faults it catches are a task that says merges and is needed, held back (its control: the
-// tasks that no task needs alone, under which the tasks a to e with b saying merges give [e]), and a
-// task that no task needs whose block writes merges="false", held back (its control: the tasks that
-// say merges alone, under which the tasks a to e give none).
 func TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

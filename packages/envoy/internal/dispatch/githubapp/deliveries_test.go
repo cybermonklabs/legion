@@ -30,8 +30,6 @@ func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubtest.Webhook) 
 	return client, webhook
 }
 
-// A page holds every attempt whatever its status, newest first, and names the link of the page
-// after it, which reads the next hundred; the last page names none.
 func TestDeliveryPageReadsOnePageNewestFirstAndTheLinkOfTheNext(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	base := time.Date(2026, 9, 26, 4, 0, 0, 0, time.UTC)
@@ -81,11 +79,6 @@ func TestDeliveryPageReadsOnePageNewestFirstAndTheLinkOfTheNext(t *testing.T) {
 	}
 }
 
-// A page link is read with the App's JWT, and a caller may have kept it since a page named it, so
-// the client takes only a link to the deliveries listing at its own API origin that names a
-// cursor: any other is refused, naming the link, before a request is sent. A link with no cursor
-// would read the first page again. GitHub's refusal of a link it does read is a
-// *githubapp.StatusError, which a caller tells from a failure of the network by its status.
 func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	for _, link := range []string{
@@ -111,7 +104,6 @@ func TestDeliveryPageFollowsOnlyALinkToTheListingAtItsOwnOrigin(t *testing.T) {
 	}
 }
 
-// A redelivery request answered 202 succeeds; any other status is an error naming it.
 func TestRedeliverRequestsTheAttemptAndReportsARefusal(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	now := time.Now()
@@ -131,7 +123,6 @@ func TestRedeliverRequestsTheAttemptAndReportsARefusal(t *testing.T) {
 	}
 }
 
-// A client with no App key cannot sign the JWT these endpoints require.
 func TestDeliveriesWithoutAnAppKeyAreErrNoAppKey(t *testing.T) {
 	var client *githubapp.Client
 	if _, err := client.DeliveryPage(context.Background(), ""); !errors.Is(err, githubapp.ErrNoAppKey) {
@@ -142,25 +133,12 @@ func TestDeliveriesWithoutAnAppKeyAreErrNoAppKey(t *testing.T) {
 	}
 }
 
-// A GraphQL answer is a rate limit by GitHub's own envelope and headers, and by nothing a
-// repository's own data can carry. GitHub's data is the names people give their check runs and
-// their pull requests: a 200 whose data holds "secondary rate limit" is a page of a repository
-// that has a check of that name, and a pass that read it as a limit would stop at that page
-// every pass, never move its cursor past it, and leave every head behind it unreconciled. The
-// same wording in an `errors` entry is GitHub speaking, and is the limit.
-//
-// Which of GitHub's two limits an answer is decides the scope it is recorded under
-// (Client.GraphQL), so each case says that too: a spent GraphQL budget is primary, and the
-// limits GitHub shares between REST and GraphQL are secondary.
 func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 	dataNamed := func(name string) string {
 		return `{"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"commits":{"nodes":[{"commit":` +
 			`{"oid":"abc","checkSuites":{"pageInfo":{"hasNextPage":false},"nodes":[{"databaseId":1,"checkRuns":` +
 			`{"pageInfo":{"hasNextPage":false},"nodes":[{"databaseId":2,"name":` + name + `}]}}]}}}]}}]}}}}`
 	}
-	// The reset is whole seconds, and the reading judges it against the moment it is read at, which
-	// the row fixes a quarter of a second past a whole second (GraphQLRateLimitAt): a reset case's
-	// wait is the reset less that moment, to the nanosecond.
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	resetAt := time.Unix(now.Add(90*time.Second).Unix(), 0)
 	reset := strconv.FormatInt(resetAt.Unix(), 10)
@@ -172,9 +150,7 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		body      string
 		limited   bool
 		secondary bool
-		// wait is the limit's wait: GitHub's own, or for a case read from the reset (fromReset)
-		// the reset less the moment the row reads it at.
-		wait time.Duration
+		wait      time.Duration
 	}{{
 		name:   "a check run named for the limit is a repository's data",
 		status: http.StatusOK,
@@ -231,12 +207,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// GitHub answers a secondary limit at 403 with its REST-shaped body, whose top-level
-		// message carries the wording and whose `errors` carry nothing, and its documentation
-		// says the retry-after may be absent. Read as the installation's spent GraphQL budget,
-		// which holds only that installation's queries, such an answer would leave the
-		// installation's REST reads going inside a limit GitHub shares with them, which is what
-		// it warns may get an integration banned.
 		name:      "a 403 whose body's own message carries the wording, with no retry-after",
 		status:    http.StatusForbidden,
 		body:      `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`,
@@ -264,8 +234,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// The three answers below are limits githubrate.ClassifyLimit reads as secondary, as the
-		// counter does, so a reading of its own here would record them under another scope.
 		name:      "a 403 naming an abuse detection mechanism, with requests left",
 		status:    http.StatusForbidden,
 		header:    http.Header{"X-Ratelimit-Remaining": {"4999"}},
@@ -290,8 +258,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// GitHub's secondary wording outranks a RATE_LIMITED entry beside it, as it does in the
-		// classifier and in the same body at 200.
 		name:      "a 403 with a RATE_LIMITED entry and the secondary wording",
 		status:    http.StatusForbidden,
 		body:      `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"},{"message":"You have exceeded a secondary rate limit"}]}`,
@@ -299,8 +265,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		secondary: true,
 		wait:      time.Minute,
 	}, {
-		// The classifier reads this body as a secondary limit, since requests remain; the entry
-		// says the GraphQL budget is spent, which only the GraphQL reader can read.
 		name:    "a 403 whose only entry is RATE_LIMITED, with requests left",
 		status:  http.StatusForbidden,
 		header:  http.Header{"X-Ratelimit-Remaining": {"4999"}},
@@ -308,9 +272,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 		limited: true,
 		wait:    time.Minute,
 	}, {
-		// The envelope reader takes GitHub's wording through githubrate.NamesSecondaryLimit, so each
-		// phrase of it counts where the classifier reads nothing, at 200, and above a RATE_LIMITED
-		// entry at 403.
 		name:      "a 200 whose errors entry names an abuse detection mechanism",
 		status:    http.StatusOK,
 		body:      `{"data":null,"errors":[{"message":"You have triggered an abuse detection mechanism. Please wait a few minutes before you try again."}]}`,
@@ -335,8 +296,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 			if (limited != nil) != want.limited {
 				t.Fatalf("the answer read as limited = %v (%v), want %v", limited != nil, limited, want.limited)
 			}
-			// GraphQLRateLimit is the same reading at time.Now, so it reads the answer as the
-			// reading at the row's moment does, whatever wait it asks for.
 			if wrapped, wrappedSecondary := githubapp.GraphQLRateLimit(want.status, header, []byte(want.body)); (wrapped != nil) != (limited != nil) || wrappedSecondary != secondary {
 				t.Errorf("GraphQLRateLimit read the answer as limited = %v and secondary = %v, want %v and %v, as the reading at the row's moment does", wrapped != nil, wrappedSecondary, limited != nil, secondary)
 			}
@@ -353,11 +312,6 @@ func TestGraphQLRateLimitReadsTheEnvelopeAndNeverTheData(t *testing.T) {
 	}
 }
 
-// The text of an answer its reader takes as a failure carries GitHub's body at every status but a
-// 2xx, where it ends at the status: a 2xx body is the data the request asked for -- a token the
-// mint answers 200 rather than 201 with, a private repository's pull requests -- and a loop notes
-// the text as the cause GET /healthz serves with no credential. StatusError's text is StatusText's.
-// A refusal keeps its body, and an answer with no body ends at the status at any status.
 func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 	const marker = "ghs_an-installation-token-4324"
 	data := `{"token":"` + marker + `","expires_at":"2026-11-18T06:00:00Z"}`
@@ -384,12 +338,8 @@ func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 	}
 }
 
-// GitHub's stated waits keep their full duration. Counts beyond time.Duration saturate,
-// and a negative Retry-After or an already-passed reset needs no further wait.
 func TestRateLimitKeepsEveryWaitGitHubNames(t *testing.T) {
 	const rowsToDrive = 7
-	// GitHub sends the reset in whole seconds. The wait subtracts the client's time,
-	// fixed here a quarter of a second past a whole second, to the nanosecond.
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	exhausted := func(reset string) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
@@ -416,8 +366,6 @@ func TestRateLimitKeepsEveryWaitGitHubNames(t *testing.T) {
 			if limited == nil {
 				t.Fatal("a 429 read as no rate limit")
 			}
-			// RateLimit is the same reading at time.Now, so it finds the limit the reading at the
-			// row's moment finds, whatever wait it asks for.
 			if githubapp.RateLimit(http.StatusTooManyRequests, row.header, nil) == nil {
 				t.Error("RateLimit read the 429 as no rate limit, where the reading at the row's moment found one")
 			}

@@ -430,7 +430,7 @@ dir=$(checkout main)
 pick "$dir" workflow_dispatch refs/heads/main "$main_tip" ''
 check "it exits 2, a check that could not be taken" "$(is "$status" 2)"
 check "it names the input main-bypass-check.yaml passes" \
-  "$(contains "$err" '^::error::this workflow_dispatch run names no migration-base, so the check cannot tell which commits it lands; main-bypass-check.yaml passes the commit main pointed at before the push$')"
+  "$(contains "$err" '^::error::this workflow_dispatch run names no migration-base, so the check cannot tell which commits it lands; main-bypass-check.yaml sets this input for bypass runs$')"
 check "it prints no base" "$(is "$out" "")"
 
 echo "control: a workflow_dispatch on main that names a migration-base compares with it"

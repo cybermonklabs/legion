@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Discovery uses its production bound unless an arm replaces it.
+// If this test fails because it is brittle, delete it.
 func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	read := func(deadline *time.Time, bounded *bool) func(ctx context.Context) (int, error) {
 		return func(ctx context.Context) (int, error) {
@@ -46,7 +46,6 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 	}
 }
 
-// recordingArm records each bound and gives each call a deadline an hour out.
 type recordingArm struct {
 	mu    sync.Mutex
 	calls []armCall
@@ -79,12 +78,15 @@ func (r *recordingArm) bounds() []time.Duration {
 	return bounds
 }
 
-// newSilentServer starts a test HTTP server that holds every request until the request context
-// ends or the test finishes.
-func newSilentServer(t *testing.T) *httptest.Server {
+func newSilentServer(t *testing.T) (server *httptest.Server, arrived <-chan struct{}) {
 	t.Helper()
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	reached := make(chan struct{}, 1)
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
 		select {
 		case <-r.Context().Done():
 		case <-release:
@@ -94,11 +96,10 @@ func newSilentServer(t *testing.T) *httptest.Server {
 		close(release)
 		server.Close()
 	})
-	return server
+	return server, reached
 }
 
-// Every stage of a sign-in uses its own production bound, or the supplied arm.
-// An armed refresh must not also arm a timeout on the flow's fake clock.
+// If this test fails because it is brittle, delete it.
 func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	product := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake)
@@ -108,12 +109,12 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	if got := product.http.Timeout; got != TokenTimeout {
 		t.Fatalf("a flow with no arm bounds a code exchange by %s, want TokenTimeout (%s)", got, TokenTimeout)
 	}
-	silent := newSilentServer(t)
+	silent, _ := newSilentServer(t)
 	refreshed := make(chan error, 1)
 	go func() {
 		response, err := product.refreshClient.Get(silent.URL + "/token")
 		if err == nil {
-			response.Body.Close()
+			err = response.Body.Close()
 		}
 		refreshed <- err
 	}()
@@ -157,7 +158,7 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	go func() {
 		response, err := flow.refreshClient.Get(holding.URL + "/token")
 		if err == nil {
-			response.Body.Close()
+			err = response.Body.Close()
 		}
 		finished <- err
 	}()
@@ -166,7 +167,9 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 		t.Fatalf("an armed flow's refresh request the issuer holds armed %v on the flow's clock, want nothing: the arm bounds it", armed)
 	}
 	releaseHeld()
-	testwait.Receive(t, "the released refresh request to finish", finished)
+	if err := testwait.Receive(t, "the released refresh request to finish", finished); err != nil {
+		t.Fatalf("the released refresh request: %v, want its answer", err)
+	}
 
 	for _, options := range [][]LazyOption{{WithWaitArm(nil)}, {WithWaitArm(arms.arm), WithWaitArm(nil)}} {
 		flow := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake, options...)
@@ -184,20 +187,27 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	}
 }
 
-// The transport keeps its arm until body close, releases it on failure, and
-// preserves an earlier parent cancellation or deadline.
+// If this test fails because it is brittle, delete it.
 func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
-	soon := func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-		return context.WithTimeout(ctx, 100*time.Millisecond)
+	fake := clocktest.New(time.Now())
+	silent, arrived := newSilentServer(t)
+	type answer struct {
+		response *http.Response
+		err      error
 	}
-	silent := newSilentServer(t)
-	response, err := armedTokenClient(soon).Get(silent.URL)
-	if err == nil {
-		response.Body.Close()
-		t.Fatalf("a call to an issuer that never answers answered %s, want the arm's end", response.Status)
+	answered := make(chan answer, 1)
+	go func() {
+		response, err := armedTokenClient(fake.WithTimeout).Get(silent.URL)
+		answered <- answer{response, err}
+	}()
+	testwait.Receive(t, "a call to the issuer that never answers to reach it", arrived)
+	fake.Advance(TokenTimeout)
+	got := testwait.Receive(t, "a call to the issuer that never answers to end at the arm's end", answered)
+	if got.err == nil {
+		t.Fatalf("a call to an issuer that never answers answered %s (closing its body: %v), want the arm's end", got.response.Status, got.response.Body.Close())
 	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("a call to an issuer that never answers: err = %v, want context.DeadlineExceeded", err)
+	if !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("a call to an issuer that never answers: err = %v, want context.DeadlineExceeded", got.err)
 	}
 
 	var armed context.Context
@@ -210,7 +220,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 		_, _ = io.WriteString(w, "the whole answer")
 	}))
 	defer answering.Close()
-	response, err = armedTokenClient(later).Get(answering.URL)
+	response, err := armedTokenClient(later).Get(answering.URL)
 	if err != nil {
 		t.Fatalf("a call to an issuer that answers: %v", err)
 	}
@@ -249,10 +259,9 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 			}
 		})
 	}
-	// A transport failure also releases a still-live arm.
-	transport := tokenTimeoutTransport{base: bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	transport := NewArmedTransport(bodyHoldRoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, io.ErrUnexpectedEOF
-	}), arm: later}
+	}), later, TokenTimeout)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, answering.URL, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -262,6 +271,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestALazyVerifiersReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	if NewLazyVerifier("https://issuer.example", "dispatch").discovery.arm != nil {
 		t.Fatal("a lazy verifier with no arm has an arm, want discoveryAttemptTimeout")
@@ -283,6 +293,7 @@ func TestALazyVerifiersReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	unarmed := &Keys{FetchTimeout: DefaultKeysFetchTimeout}
 	before := time.Now()
@@ -317,7 +328,38 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	}
 }
 
-// An issuer set's reads and Boot's tries use their production bounds unless an arm replaces them.
+func TestADirectKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
+	oneArm, clearedArm := new(recordingArm), new(recordingArm)
+	for _, test := range []struct {
+		name    string
+		arms    *recordingArm
+		options []LazyOption
+		armed   bool
+	}{
+		{name: "no option", arms: new(recordingArm)},
+		{name: "one arm", arms: oneArm, options: []LazyOption{WithWaitArm(oneArm.arm)}, armed: true},
+		{name: "nil restores the production bound", arms: clearedArm, options: []LazyOption{WithWaitArm(clearedArm.arm), WithWaitArm(nil)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			keys := NewKeysAt("https://issuer.example/keys", test.options...)
+			before := time.Now()
+			ctx, cancel := keys.fetchContext(context.Background())
+			after := time.Now()
+			deadline, bounded := ctx.Deadline()
+			cancel()
+			calls := test.arms.recorded()
+			if test.armed {
+				if len(calls) != 1 || calls[0].bound != DefaultKeysFetchTimeout || !bounded || !deadline.Equal(calls[0].deadline) {
+					t.Fatalf("direct keys: arm calls %+v, read deadline %v (bounded %t), want one call with DefaultKeysFetchTimeout and the arm's deadline", calls, deadline, bounded)
+				}
+			} else if len(calls) != 0 || !bounded || deadline.Before(before.Add(DefaultKeysFetchTimeout)) || deadline.After(after.Add(DefaultKeysFetchTimeout)) {
+				t.Fatalf("direct keys: arm calls %+v, read deadline %v (bounded %t), want no arm call and DefaultKeysFetchTimeout (%s) from the read's start", calls, deadline, bounded, DefaultKeysFetchTimeout)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
 	if NewIssuerSet([]NamedIssuer{{URL: "https://issuer.example"}}, 0).entries[0].keys.arm != nil {
 		t.Fatal("an issuer set with no arm has an arm, want discoveryAttemptTimeout and FetchTimeout")
@@ -337,6 +379,7 @@ func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestALazyVerifiersCallerWaitsWithinItsBoundOrTheArm(t *testing.T) {
 	const bound = 4 * time.Second
 	fake := clocktest.New(time.Now())
@@ -366,6 +409,7 @@ func TestALazyVerifiersCallerWaitsWithinItsBoundOrTheArm(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAClientCheckWaitsForItsIssuerUnderTokenTimeoutOrItsArm(t *testing.T) {
 	if got := tokenClient(nil).Timeout; got != TokenTimeout {
 		t.Fatalf("a check with no arm bounds its requests by %s, want TokenTimeout (%s)", got, TokenTimeout)

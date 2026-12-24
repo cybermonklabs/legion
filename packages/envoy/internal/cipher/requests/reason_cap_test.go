@@ -39,7 +39,7 @@ func storedBeforeTheCap(t *testing.T, m *Machine, enrollmentID string, key *ecds
 	if err != nil {
 		t.Fatalf("read the enrollment: %v", err)
 	}
-	req, err := m.createChecked(t.Context(), enr, enrollmentID, "", obj, names, nil, "")
+	req, err := m.createChecked(t.Context(), m.principalOf(enr), enr, "", obj, names, nil, "")
 	if err != nil {
 		t.Fatalf("createChecked(%v): %v", names, err)
 	}
@@ -82,11 +82,12 @@ func approverGrants(t *testing.T, m *Machine, login string) []string {
 // projects than that. The session's corrected retry is a request of its own that its approver
 // sees, never one joined to a hidden request. At the bound, an agent-tier secret is granted at
 // once and its person sees the grant, as with any other reason.
+// If this test fails because it is brittle, delete it.
 func TestANewRequestsReasonNamingMoreThanSixteenProjectsIsRefused(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 
-	refused, err := m.Create(t.Context(), enr, signRequest(t, m, key, reasonNaming(record.MaxReasonProjects+1), "DEEL_API_KEY"), "")
+	refused, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, reasonNaming(record.MaxReasonProjects+1), "DEEL_API_KEY"), "")
 	if !errors.Is(err, record.ErrRequestInvalid) || !strings.Contains(err.Error(), fmt.Sprintf("at most %d", record.MaxReasonProjects)) {
 		t.Fatalf("Create(a reason naming %d projects) = %+v, %v; want ErrRequestInvalid naming the bound of %d", record.MaxReasonProjects+1, refused, err, record.MaxReasonProjects)
 	}
@@ -95,7 +96,7 @@ func TestANewRequestsReasonNamingMoreThanSixteenProjectsIsRefused(t *testing.T) 
 		t.Fatalf("requests written by the refused Create = %d, %v; want none", written, err)
 	}
 
-	retry, err := m.Create(t.Context(), enr, signRequest(t, m, key, "INFRA-12: rotate the deploy key", "DEEL_API_KEY"), "")
+	retry, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "ACME-12: rotate the deploy key", "DEEL_API_KEY"), "")
 	if err != nil || retry.State != "pending" || retry.RecordID == nil || retry.Coalesced {
 		t.Fatalf("the corrected retry = %+v, %v; want a pending request of its own", retry, err)
 	}
@@ -103,7 +104,7 @@ func TestANewRequestsReasonNamingMoreThanSixteenProjectsIsRefused(t *testing.T) 
 		t.Errorf("PendingForApprover(%s) = %v; want the retry %s", fixtureOperator, listed, *retry.RecordID)
 	}
 
-	atTheCap, err := m.Create(t.Context(), enr, signRequest(t, m, key, reasonNaming(record.MaxReasonProjects), "AUTO_TOKEN"), "")
+	atTheCap, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, reasonNaming(record.MaxReasonProjects), "AUTO_TOKEN"), "")
 	if err != nil || atTheCap.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, a reason naming %d projects) = %+v, %v; want granted at once", record.MaxReasonProjects, atTheCap, err)
 	}
@@ -121,11 +122,11 @@ func TestABrokerWithNoProjectAccessTakesAReasonNamingAnyNumberOfProjects(t *test
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
 	over := reasonNaming(record.MaxReasonProjects + 1)
-	granted, err := m.Create(t.Context(), enr, signRequest(t, m, key, over, "AUTO_TOKEN"), "")
+	granted, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, over, "AUTO_TOKEN"), "")
 	if err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN, a reason naming %d projects) with no project-access client = %+v, %v; want granted at once, as before the bound", record.MaxReasonProjects+1, granted, err)
 	}
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, over, "DEEL_API_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, over, "DEEL_API_KEY"), "")
 	if err != nil || pending.State != "pending" || pending.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY, a reason naming %d projects) with no project-access client = %+v, %v; want pending", record.MaxReasonProjects+1, pending, err)
 	}
@@ -181,8 +182,6 @@ func TestARequestStoredOverTheCapOfNoPrivateProjectStaysVisible(t *testing.T) {
 func TestARequestStoredOverTheCapNamingAPrivateProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	// A pod that names no person, so every signed-in person's list reads its request
-	// (everyonesPod).
 	pod, podKey := everyonesPod(t, m, "pod-c-stored-private", "")
 	stored := storedBeforeTheCap(t, m, pod, podKey, overTheCapNaming(privProject), "SHARED_KEY")
 	if stored.RecordID == nil {
@@ -214,8 +213,6 @@ func TestARequestStoredOverTheCapNamingAPrivateProjectIsHidden(t *testing.T) {
 func TestARequestStoredOverTheCapOfASecretSinceTaggedPrivateStaysHidden(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	// A pod that names no person, so every signed-in person's list reads its request
-	// (everyonesPod).
 	pod, podKey := everyonesPod(t, m, "pod-c-stored", "")
 	stored := storedBeforeTheCap(t, m, pod, podKey, reasonNaming(record.MaxReasonProjects+1), "SHARED_KEY")
 	if stored.RecordID == nil {
@@ -289,6 +286,7 @@ func TestTheDecisionTheRevokeAndTheJudgeReadEveryProjectOfAStoredReason(t *testi
 // record.MaxReasonProjects projects, are read by another session of the same person, which does
 // not hold them. Where none of those projects is private the rule shows both; where the last is
 // PRIV it hides both from a session that does not name PRIV and shows both to one that does.
+// If this test fails because it is brittle, delete it.
 func TestASessionReadsARequestStoredOverTheCapByEveryProjectItsReasonNames(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

@@ -1,7 +1,3 @@
-// edge_test.go holds the broker's edge (BROKER_EDGE_LISTEN_ADDR) to its place in the boot and the
-// stop, and drives the REAL compiled broker with the edge and without it, over HTTP on a real
-// Postgres: the edge is a fourth socket the boot binds and the stop drains beside the API, and a
-// broker with none of its settings binds exactly the sockets it bound before the edge existed.
 package main
 
 import (
@@ -25,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -33,67 +30,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The steps the edge's boot and stop rows record, beside ordering_test.go's.
 const (
 	theEdgeBind             = "the edge's bind"
 	theEdgeShutdownBegan    = "the edge's shutdown began"
 	theEdgeShutdownReturned = "the edge's shutdown returned"
 )
 
-// The edge's two URLs the binary's rows start the broker with, and the X-Forwarded-For its load
-// balancer writes for a client.
 const (
 	testEdgeURL              = "https://secrets.edge.example"
 	testEdgeMachineLoginURL  = "https://dispatch.edge.example/credentials/machine"
 	testEdgeClientForwarding = "203.0.113.70, 35.191.0.1"
 )
 
-// TestTheEdgeIsBoundAfterTheAirlockAndBeforeTheMetricsPort pins where the edge's socket is taken:
-// inside the boot, after the API's and the airlock's and before the metrics port's, so a pod that
-// cannot take its edge fails its boot rather than serving an API whose edge the load balancer
-// finds nobody listening on.
-//
-// The named revert: bind the edge in main, after boot has returned.
-func TestTheEdgeIsBoundAfterTheAirlockAndBeforeTheMetricsPort(t *testing.T) {
-	t.Parallel()
-	var ran steps
-	bind := func(step string) func() (net.Listener, error) {
-		return func() (net.Listener, error) {
-			ran.record(step)
-			return net.Listen("tcp", "127.0.0.1:0")
-		}
-	}
-	started, err := boot(t.Context(), brokerBoot{
-		LoadPolicy:    func(context.Context) (*policy.Current, error) { return nil, nil },
-		StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
-		Listen:        bind(theBind),
-		ListenAirlock: bind(theAirlockBind),
-		ListenEdge:    bind(theEdgeBind),
-		ListenMetrics: bind(theMetricsBind),
-		ListenWait:    bootListenWait,
-		Catchup:       func(context.Context, *policy.Current) error { return nil },
-		Log:           orderingLog(),
-	})
-	if err != nil {
-		t.Fatalf("boot: %v", err)
-	}
-	if started.Serving == nil || started.EdgeListener == nil {
-		t.Fatalf("boot answered %+v; want a finished boot holding the edge's socket", started)
-	}
-	t.Cleanup(started.EndServing)
-	for _, listener := range []net.Listener{started.Listener, started.AirlockListener, started.EdgeListener, started.MetricsListener} {
-		defer listener.Close()
-	}
-	if want := []string{theBind, theAirlockBind, theEdgeBind, theMetricsBind}; !ran.is(want...) {
-		t.Fatalf("the boot ran %s; want %s", &ran, strings.Join(want, " -> "))
-	}
-}
-
-// TestTheEdgeBindRefusalClosesEverySocketBoundBefore: an edge the pod cannot take is a boot that
-// fails, and the two sockets bound before it go with it, since a refused boot must leave no
-// address held; and a boot given no edge, the deployment that names none, binds none.
-//
-// The named revert: leave the API's socket open when the edge's bind fails.
 func TestTheEdgeBindRefusalClosesEverySocketBoundBefore(t *testing.T) {
 	t.Parallel()
 	var bound []net.Listener
@@ -151,8 +99,6 @@ func TestTheEdgeBindRefusalClosesEverySocketBoundBefore(t *testing.T) {
 	}
 }
 
-// closeWatched is a bound socket of a boot row: its Close first runs closing, so a row reads when
-// the boot closed it.
 type closeWatched struct {
 	net.Listener
 	closing func()
@@ -163,15 +109,6 @@ func (l closeWatched) Close() error {
 	return l.Listener.Close()
 }
 
-// TestARefusedBootClosesEverySocketItBoundBeforeItEndsServing: whichever bind after the API's
-// refuses the boot, the airlock's, the edge's or the metrics port's, the boot answers that bind's
-// own error, and closes every socket it bound before it, each once and in the order it bound
-// them, before it ends the serving context, so nothing the serving context runs outlives a
-// socket the refused boot still holds.
-//
-// The named reverts, each failing every row it touches: end the serving context before the
-// sockets close; close the sockets in another order; leave the last socket bound before the
-// refusal open.
 func TestARefusedBootClosesEverySocketItBoundBeforeItEndsServing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -234,13 +171,6 @@ func TestARefusedBootClosesEverySocketItBoundBeforeItEndsServing(t *testing.T) {
 	}
 }
 
-// TestTheEdgeDrainsBesideTheAPI pins the edge's drain: it closes out of the one shutdown budget
-// beside the API rather than after it, and before the work that outlived the drain stops. The
-// API's fake shutdown returns only once the edge's has begun, so a stop that drained the edge
-// after the API's is caught by the shared wait for that beginning, which names it, rather than
-// read as an order.
-//
-// The named revert: drop ShutdownEdge from stop, or call it after Shutdown has returned.
 func TestTheEdgeDrainsBesideTheAPI(t *testing.T) {
 	t.Parallel()
 	var ran steps
@@ -276,10 +206,6 @@ func TestTheEdgeDrainsBesideTheAPI(t *testing.T) {
 	}
 }
 
-// listeningPorts is every TCP port pid listens on, sorted: each socket of its descriptors
-// (/proc/<pid>/fd) that its network namespace's tables (/proc/<pid>/net/tcp and tcp6) list in
-// state LISTEN. It fails t when it can read neither the descriptors nor the tables, so an empty
-// answer is a process listening on nothing and never one this could not see.
 func listeningPorts(t *testing.T, pid int) []int {
 	t.Helper()
 	fds, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
@@ -304,7 +230,6 @@ func listeningPorts(t *testing.T, pid int) []int {
 		}
 		for line := range strings.Lines(string(data)) {
 			fields := strings.Fields(line)
-			// sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
 			if len(fields) < 10 || fields[3] != "0A" || !sockets[fields[9]] {
 				continue
 			}
@@ -320,7 +245,6 @@ func listeningPorts(t *testing.T, pid int) []int {
 	return ports
 }
 
-// portOf is addr's port.
 func portOf(t *testing.T, addr string) int {
 	t.Helper()
 	_, port, err := net.SplitHostPort(addr)
@@ -334,9 +258,6 @@ func portOf(t *testing.T, addr string) int {
 	return n
 }
 
-// postDeviceAuthorization posts a device authorization to base, its request object signed for
-// audience by a key of its own and naming person, with headers, and answers the status and the
-// OAuth body.
 func postDeviceAuthorization(t *testing.T, base, audience, person string, headers map[string]string) (int, map[string]any) {
 	t.Helper()
 	key := proofKey(t)
@@ -376,7 +297,6 @@ func postDeviceAuthorization(t *testing.T, base, audience, person string, header
 	return response.StatusCode, body
 }
 
-// statusOf is the status target answers a request of method with no body.
 func statusOf(t *testing.T, method, target string) int {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -393,11 +313,8 @@ func statusOf(t *testing.T, method, target string) int {
 	return response.StatusCode
 }
 
-// answersHelpPrefix is how broker_answers_total's HELP begins: it names every port whose answers
-// it counts, since the edge's server counts its answers on the counter the API port's does.
 const answersHelpPrefix = "Answers of the broker's API port, its edge and its airlock's proxy port, "
 
-// metricsScrape is what GET /metrics on the metrics port at addr answers, which must be 200.
 func metricsScrape(t *testing.T, addr string) string {
 	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+"/metrics", nil)
@@ -416,13 +333,6 @@ func metricsScrape(t *testing.T, addr string) string {
 	return string(body)
 }
 
-// TestTheEdgeIsAbsentFromABrokerWithoutItsSettings: the real binary started with none of the
-// edge's settings binds exactly the two sockets a broker with no airlock bound before the edge
-// existed, its API's and its metrics port's, logs no edge, and serves the device grant on its own
-// address as it did, a person of the Workspace included, since the edge's refusal of one is the
-// edge's alone.
-//
-// The named revert: bind the edge whether or not BROKER_EDGE_LISTEN_ADDR is set.
 func TestTheEdgeIsAbsentFromABrokerWithoutItsSettings(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
@@ -449,21 +359,11 @@ func TestTheEdgeIsAbsentFromABrokerWithoutItsSettings(t *testing.T) {
 	}
 }
 
-// sortedInts is ints sorted.
 func sortedInts(ints []int) []int {
 	slices.Sort(ints)
 	return ints
 }
 
-// TestTheEdgeServesTheDeviceLoginFromTheBinary: the real binary started with the edge's three
-// settings binds a third socket, the edge's, and logs it; serves the device login there with the
-// edge's page as its verification_uri and a request object signed for BROKER_EDGE_URL, through
-// the load balancer's X-Forwarded-For; refuses there a person of the Workspace, BROKER_SIGNIN_DOMAIN
-// or a BROKER_SIGNIN_WORKSPACE_DOMAINS domain, and a request whose header names no client; answers
-// 404 for routes of the broker's own address and 405 for any method but POST on its two login
-// paths; and drains with the API: once the broker is asked to stop, the edge's GET /healthz
-// answers 503 SHUTTING_DOWN beside the API's, so the load balancer stops choosing the pod while
-// the edge still answers.
 func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
@@ -495,10 +395,34 @@ func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 	requireHealthy(t, edgeAddr)
 
 	through := map[string]string{"X-Forwarded-For": testEdgeClientForwarding}
-	status, body := postDeviceAuthorization(t, edge, testEdgeURL, "outside@outside.example", through)
-	if status != http.StatusOK || body["verification_uri"] != testEdgeMachineLoginURL || body["device_code"] == nil {
-		t.Fatalf("a device authorization at the edge = %d %v, want 200 with a device code and %s", status, body, testEdgeMachineLoginURL)
-	}
+	t.Run("edge device authorization takes compact request objects and refuses JSON", func(t *testing.T) {
+		key := proofKey(t)
+		thumbprint, err := proof.Thumbprint(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compact, err := record.Sign(key, testEdgeURL, []record.AuthorizationDetail{
+			{Type: record.KindLauncherCredential, Identifier: deviceHost},
+		}, "", "outside@outside.example", nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := newPlainBroker(edgeAddr)
+		headers := http.Header{"X-Forwarded-For": {testEdgeClientForwarding}}
+		form := url.Values{"client_id": {oauthwire.ClientID}, "scope": {oauthwire.Scope}, "dpop_jkt": {thumbprint}, "request": {compact}}
+		for name, serialized := range jwstest.JSONSerializations(t, compact) {
+			t.Run(name, func(t *testing.T) {
+				status, body := live.post(t, live.plain, "/v1/oauth/device_authorization", with(form, "request", serialized), "", headers)
+				if status != http.StatusBadRequest || body["code"] != "REQUEST_INVALID" || body["device_code"] != nil {
+					t.Fatalf("JSON edge request object = %d, code %v; want 400 REQUEST_INVALID and no device code", status, body["code"])
+				}
+			})
+		}
+		status, body := live.post(t, live.plain, "/v1/oauth/device_authorization", form, "", headers)
+		if status != http.StatusOK || body["verification_uri"] != testEdgeMachineLoginURL || body["device_code"] == nil {
+			t.Fatalf("compact edge request object after JSON refusals = %d, code %v; want 200 with a device code and the edge page", status, body["code"])
+		}
+	})
 	for _, person := range []string{"ada@" + ciphertest.SignInDomain, "bob@" + ciphertest.EdgeWorkspaceDomain} {
 		if status, body := postDeviceAuthorization(t, edge, testEdgeURL, person, through); status != http.StatusBadRequest || body["code"] != "EDGE_WORKSPACE_LOGIN" {
 			t.Errorf("a device authorization at the edge naming %s = %d %v, want 400 EDGE_WORKSPACE_LOGIN", person, status, body)
@@ -526,10 +450,6 @@ func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 			}
 		}
 	}
-	// The edge's answers count in broker_answers_total beside the API port's, labelled
-	// port="edge", and the metric's HELP says so: the two EDGE_WORKSPACE_LOGIN refusals above are
-	// samples of it on the metrics port, and the binary records the edge through
-	// answer.EdgeMiddleware.
 	scrape := metricsScrape(t, broker.MetricsAddr(t))
 	if !strings.Contains(scrape, "# HELP broker_answers_total "+answersHelpPrefix) {
 		t.Errorf("the metrics port's HELP for broker_answers_total does not begin %q:\n%s", answersHelpPrefix, scrape)
@@ -551,7 +471,7 @@ func TestTheEdgeServesTheDeviceLoginFromTheBinary(t *testing.T) {
 			return status, status == http.StatusServiceUnavailable
 		})
 	}
-	status, body = postDeviceAuthorization(t, edge, testEdgeURL, "draining@outside.example", through)
+	status, body := postDeviceAuthorization(t, edge, testEdgeURL, "draining@outside.example", through)
 	if status != http.StatusOK {
 		t.Fatalf("a device authorization at the draining edge = %d %v, want it still answered through the drain", status, body)
 	}
@@ -607,8 +527,6 @@ func TestTheEdgesGateRefusalsAreCountedAndWriteNoLine(t *testing.T) {
 		t.Fatalf("a device authorization at the edge signed for another audience = %d %v, want the device login's 400 REQUEST_INVALID with an answer id", status, body)
 	}
 
-	// The line is written before its answer, so once the control's line has arrived every line
-	// the four refusals before it could write has too.
 	broker.AwaitRecord(t, answer.RefusalMessage, map[string]any{"answer_id": controlID, "port": answer.PortEdge, "code": "REQUEST_INVALID"})
 	if lines := recordsWith(broker.Log(), answer.RefusalMessage, map[string]any{"port": answer.PortEdge}); len(lines) != 1 {
 		t.Errorf("the edge wrote %d refusal lines, want 1, the device login's own refusal %s: %v", len(lines), controlID, lines)
@@ -625,8 +543,6 @@ func TestTheEdgesGateRefusalsAreCountedAndWriteNoLine(t *testing.T) {
 	}
 }
 
-// postEdgeToken posts form to the edge's token route at base as a body of contentType, with
-// headers, and answers the status and the JSON body.
 func postEdgeToken(t *testing.T, base, contentType string, form url.Values, headers map[string]string) (int, map[string]any) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()))

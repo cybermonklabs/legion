@@ -18,15 +18,7 @@ case "$config" in
     ;;
 esac
 
-# The rules_jvm_external 6.3 archive from mirror.bazel.build first and from its GitHub release URL
-# second; the module's integrity holds the bytes of either. A replacement names no scheme, so Bazel
-# gives it the URL's own (UrlRewriter.prefixWithProtocol, Bazel 8.9.0): https for the registry's
-# URL, and plain http for the stand-in proxy of downloader-config.test.sh.
-# why: .github/ci-notes/ci-caches.md#the-downloader-config
-cat > "$config" << 'CFG'
-rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) mirror.bazel.build/$1
-rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) $1
-CFG
+cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
 
 # `common` applies an option to each command that takes it (Bazel 8), so a query uses both as a
 # build does, with or without --config=ci. The repository cache is under /tmp, not $RUNNER_TEMP:
@@ -37,6 +29,7 @@ CFG
 # why: .github/ci-notes/ci-caches.md#how-many-actions-bazel-runs-at-once
 {
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
+  echo "common --repo_contents_cache=/tmp/legion-bazel/repository-contents"
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
 } > "$HOME/.bazelrc"

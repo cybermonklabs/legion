@@ -17,8 +17,7 @@ body: |-
     says whether a conclusion is one cievidence's table holds whose check has ended. The new
     package `github.com/sjawhar/envoy/cicase` gives a caller in the module or outside it the two
     lists (`Ended`, `NotEnded`, `Known`); its `Ended` takes `job_recorded` and each conclusion
-    `cievidence.Conclusion.Ended` takes, and a test there holds `CHECK_CI_CASES_ENDED` of
-    `packages/contracts` to those cases. The keyword fill counts `check.state_changed` among the
+    `cievidence.Conclusion.Ended` takes. The keyword fill counts `check.state_changed` among the
     types that change no searchable text.
     The Dispatch page lists the event in an issue's log (`Check k1 reads no (a fail counts) at
     <head> of acme/widgets#70`; with the CI case of a check CI proves, `Check k1 reads no (no

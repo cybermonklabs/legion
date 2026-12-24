@@ -1,29 +1,10 @@
-// The bridge of legion-carry's specifier pass (tools/moves/internal/tsbridge embeds and runs it):
-// TypeScript's parser and module resolution, and Bun's resolution, behind one JSON request per
-// line on standard input and one JSON answer per line on standard output, in order.
-//
-//   bun --no-install bridge.ts <typescript.js>
-//
-// {"op":"parse","path":P,"source":<base64 bytes>,"at":[{"root":R,"importer":I},...]} answers the
-// relative specifiers of the file P and its parse diagnostics, {"specifiers":[...],
-// "diagnostics":[...]}, each specifier with its resolution mode at each place of at: the mode
-// TypeScript gives its literal with the file read at the path I of the tree at the absolute path
-// R. A file nested too deep for TypeScript's parser, which runs out of stack on it, answers
-// {"specifiers":[],"diagnostics":[],"tooDeep":true}.
-// {"op":"resolve","root":R,"importer":I,"specifier":S,"form":F,"mode":M} resolves the value S of
-// a specifier of the form F that the file I of the tree at R holds: {"module":{...},
-// "targets":[...]} for a module specifier, in the resolution mode M (0 for none), and
-// {"url":{...},"targets":[...]} for a new URL one, whose mode is 0. A request that is not one of
-// these two shapes, or that fails, answers {"error":"..."}.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-// Only TypeScript's types: the module itself is the typescript.js the command line names.
 import type * as TS from "typescript";
 
 type TypeScript = typeof TS;
 
-/** The forms of relative specifier, as the carry names them. */
 const forms = [
   "import",
   "export",
@@ -37,7 +18,6 @@ const forms = [
 
 type Form = (typeof forms)[number];
 
-/** TypeScript's typings leave out the syntax errors createSourceFile keeps on the file. */
 interface ParsedSourceFile extends TS.SourceFile {
   readonly parseDiagnostics?: readonly TS.DiagnosticWithLocation[];
 }
@@ -47,19 +27,16 @@ if (!tsPath) {
   process.stderr.write("usage: bridge.ts <typescript.js>\n");
   process.exit(2);
 }
-// The path is chosen at run time, so a static import cannot name it.
 const tsModule: TypeScript & { readonly default?: TypeScript } = await import(
   pathToFileURL(tsPath).href
 );
 const ts: TypeScript = tsModule.default ?? tsModule;
 
-/** A place a file's specifiers resolve from: a tree's root, and the file's path in that tree. */
 interface Place {
   root: string;
   importer: string;
 }
 
-/** A parse request: the file's path, its bytes in base64, and the places its modes are for. */
 interface ParseRequest {
   op: "parse";
   path: string;
@@ -67,15 +44,8 @@ interface ParseRequest {
   at: Place[];
 }
 
-/**
- * A resolution mode as the carry sends it: TypeScript's ResolutionMode, with 0 for its undefined.
- */
 type Mode = 0 | NonNullable<TS.ResolutionMode>;
 
-/**
- * A resolve request: the tree's root, the importer's tree-relative path, the value to resolve,
- * the specifier's form, and the resolution mode to resolve it in.
- */
 interface ResolveRequest {
   op: "resolve";
   root: string;
@@ -141,12 +111,6 @@ function isImportMetaUrl(expr: TS.Expression | undefined): boolean {
   );
 }
 
-/**
- * A file's bytes, and its text as the UTF-8 branch of TypeScript's ts.sys.readFile decodes them:
- * from byte 3 (start) where they begin with the UTF-8 byte order mark, else from byte 0, with
- * Buffer's toString, which puts U+FFFD for each maximal subpart of a sequence that is not valid
- * UTF-8, as the WHATWG UTF-8 decoder does.
- */
 interface Decoded {
   bytes: Uint8Array;
   start: number;
@@ -158,19 +122,9 @@ function decode(bytes: Buffer): Decoded {
   return { bytes, start, text: bytes.toString("utf8", start) };
 }
 
-/**
- * The byte offset in the file of each UTF-16 offset of its decoded text, and of the text's end:
- * the WHATWG UTF-8 decoder (https://encoding.spec.whatwg.org/#utf-8-decoder) walks the file's own
- * bytes from where the text starts, and each code unit it decodes is at the offset of the bytes it
- * decodes from. Both units of a supplementary code point are at its sequence's start, and a
- * U+FFFD is at the start of the bytes it stands for: the offsets count the file's bytes, never a
- * re-encoding of the text, where a U+FFFD is 3 bytes whatever it replaced. It throws where the
- * walk decodes other code units than the text holds.
- */
 function byteOffsets(filePath: string, file: Decoded): Int32Array {
   const { bytes, text } = file;
   const offsets = new Int32Array(text.length + 1);
-  // unit is the UTF-16 offset of the next code unit the walk decodes.
   let unit = 0;
   const emit = (codePoint: number, at: number): void => {
     const units =
@@ -186,7 +140,6 @@ function byteOffsets(filePath: string, file: Decoded): Int32Array {
       offsets[unit++] = at;
     }
   };
-  // A sequence started at byte start needs needed more bytes, each between lower and upper.
   let needed = 0;
   let codePoint = 0;
   let lower = 0x80;
@@ -205,7 +158,6 @@ function byteOffsets(filePath: string, file: Decoded): Int32Array {
         }
         continue;
       }
-      // A byte outside the bounds ends the sequence as one U+FFFD, and is read again.
       needed = 0;
       lower = 0x80;
       upper = 0xbf;
@@ -243,17 +195,12 @@ function byteOffsets(filePath: string, file: Decoded): Int32Array {
   return offsets;
 }
 
-/** A relative specifier's literal in a parsed file, its form, and its UTF-16 start offset. */
 interface Literal {
   node: TS.StringLiteral | TS.NoSubstitutionTemplateLiteral;
   form: Form;
   start: number;
 }
 
-/**
- * The literals of the relative specifiers of sf, sorted by where they start. The walk keeps a
- * stack of its own, so a deeply nested expression needs no deep call stack.
- */
 function literals(sf: TS.SourceFile): Literal[] {
   const found: Literal[] = [];
   const record = (lit: TS.Node | undefined, form: Form): void => {
@@ -266,7 +213,6 @@ function literals(sf: TS.SourceFile): Literal[] {
     }
   };
   const stack: TS.Node[] = [sf];
-  // forEachChild stops at the first callback that returns a value, so push returns none.
   const push = (child: TS.Node): void => {
     stack.push(child);
   };
@@ -319,11 +265,6 @@ function literals(sf: TS.SourceFile): Literal[] {
   return found.sort((a, b) => a.start - b.start);
 }
 
-/**
- * A relative specifier: the byte range of its literal in the file, from the opening quote to just
- * past the closing one, its form, its source text, its opening quote, its decoded value, and its
- * resolution mode at each place of the parse request.
- */
 interface Specifier {
   start: number;
   end: number;
@@ -334,29 +275,17 @@ interface Specifier {
   modes: Mode[];
 }
 
-/** A parse diagnostic: its 1-based line and its message. */
 interface Diagnostic {
   line: number;
   message: string;
 }
 
-/**
- * The answer to a parse request: the file's relative specifiers, in order, and its parse
- * diagnostics; for a file nested too deep for TypeScript's parser, no specifier, no diagnostic,
- * and tooDeep.
- */
 interface Parsed {
   specifiers: Specifier[];
   diagnostics: Diagnostic[];
   tooDeep?: true;
 }
 
-/**
- * The parse of the file at filePath whose text is text, which sets the parent of each node, or
- * undefined where TypeScript's parser runs out of stack on it: createSourceFile recurses, its pass
- * that sets each node's parent too, and a file nested too deep for it ends the parse so. Every
- * other throw goes on.
- */
 function parseSource(filePath: string, text: string): ParsedSourceFile | undefined {
   try {
     return ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true);
@@ -368,12 +297,6 @@ function parseSource(filePath: string, text: string): ParsedSourceFile | undefin
   }
 }
 
-/**
- * The relative specifiers of the request's file, in order, and its parse diagnostics, or tooDeep
- * for a file TypeScript's parser runs out of stack on (parseSource). Each specifier has its mode
- * at each place of the request, from this one parse, which sets the parent of each node, as
- * getModeForUsageLocation needs. Every other throw is the request's error.
- */
 function parse(req: ParseRequest): Parsed {
   const file = decode(Buffer.from(req.source, "base64"));
   const sf = parseSource(req.path, file.text);
@@ -413,10 +336,6 @@ function parse(req: ParseRequest): Parsed {
   return { specifiers, diagnostics };
 }
 
-/**
- * A tsconfig.json read once per tree: its parse (undefined where TypeScript could not read it),
- * the files of its program, its errors, and the module resolution cache of its options.
- */
 interface Config {
   path: string;
   parsed: TS.ParsedCommandLine | undefined;
@@ -425,10 +344,6 @@ interface Config {
   cache: TS.ModuleResolutionCache;
 }
 
-/**
- * The config whose options resolve an importer's module specifiers: its path ("" for none), its
- * options and cache, and the errors of every config read to choose it.
- */
 interface Choice {
   path: string;
   options: TS.CompilerOptions;
@@ -436,23 +351,16 @@ interface Choice {
   errors: string[];
 }
 
-/** A host of module resolution and of config parsing, which both read the tree through it. */
 type Host = TS.ModuleResolutionHost & TS.ParseConfigHost & { getCurrentDirectory(): string };
 
-/** A tree: a host that reads nothing outside its root, and what was read of it. */
 interface Tree {
   root: string;
   host: Host;
   configs: Map<string, Config>;
   choices: Map<string, Choice>;
-  /** The cache of TypeScript's default options, for an importer that no config holds. */
   cache: TS.ModuleResolutionCache;
 }
 
-/**
- * The tree of the last request. The carry reads one skeleton at a time, which it then removes or
- * moves to a new root, so a request of another root replaces it.
- */
 let current: Tree | undefined;
 
 function inside(root: string, p: string): boolean {
@@ -484,7 +392,6 @@ function treeFor(root: string): Tree {
   return current;
 }
 
-/** The config at configPath, read once per tree, with the errors TypeScript gives for it. */
 function readConfig(tree: Tree, configPath: string): Config {
   const known = tree.configs.get(configPath);
   if (known) {
@@ -507,10 +414,6 @@ function readConfig(tree: Tree, configPath: string): Config {
   return config;
 }
 
-/**
- * The config of the program that holds file: configPath's when its files include file, else the
- * first such config depth-first through its project references. Each config read joins read.
- */
 function owner(tree: Tree, configPath: string, file: string, read: Config[]): Config | undefined {
   if (read.some((c) => c.path === configPath)) {
     return undefined;
@@ -529,10 +432,6 @@ function owner(tree: Tree, configPath: string, file: string, read: Config[]): Co
   return undefined;
 }
 
-/**
- * The importer's own config: the nearest tsconfig.json at or above its directory, never above the
- * root, then the config of the program that holds the importer, else the nearest config itself.
- */
 function chooseConfig(tree: Tree, file: string): Choice {
   const known = tree.choices.get(file);
   if (known) {
@@ -554,17 +453,11 @@ function chooseConfig(tree: Tree, file: string): Choice {
   return choice;
 }
 
-/** The tree-relative slash path of p, "." for the root itself. */
 function rel(tree: Tree, p: string): string {
   const r = path.relative(tree.root, p);
   return r === "" ? "." : r.split(path.sep).join("/");
 }
 
-/**
- * The file URL u written relative to the tree's root, as the tree's paths are: its percent-encoded
- * pathname relative to the root's, with its "/" at the end where it has one, then its search and
- * its hash. The root itself is "./", and a path above it "../...".
- */
 function treeURL(tree: Tree, u: URL): string {
   const p = path.posix.relative(pathToFileURL(tree.root).pathname, u.pathname) || ".";
   return (u.pathname.endsWith("/") ? `${p}/` : p) + u.search + u.hash;
@@ -575,10 +468,6 @@ interface Target {
   directory: boolean;
 }
 
-/**
- * Resolves the new URL value of file as WHATWG does: the URL it resolves to, relative to the
- * tree's root ("" for none), and the path of the tree it names, a file or a directory.
- */
 function resolveURL(tree: Tree, file: string, value: string) {
   let url = "";
   const targets: Target[] = [];
@@ -593,24 +482,15 @@ function resolveURL(tree: Tree, file: string, value: string) {
         targets.push({ path: rel(tree, target), directory: st.isDirectory() });
       }
     }
-  } catch {
-    // A value no file path stands for resolves to nothing.
-  }
+  } catch {}
   return { url: { url }, targets };
 }
 
-/** The file of a parse read at a place, and the options of the config that place has. */
 interface View {
   file: TS.SourceFile;
   options: TS.CompilerOptions;
 }
 
-/**
- * The parse sf read at the place, as TypeScript's program reads a file at that path: a view of sf
- * whose fileName is the place's absolute path and whose impliedNodeFormat is the module format
- * TypeScript implies for that path under the options of the config the place's tree gives it, with
- * those options. The view leaves sf as its parse made it.
- */
 function viewAt(sf: TS.SourceFile, place: Place): View {
   const tree = treeFor(place.root);
   const fileName = path.join(place.root, place.importer);
@@ -628,10 +508,6 @@ function viewAt(sf: TS.SourceFile, place: Place): View {
   return { file, options: config.options };
 }
 
-/**
- * Resolves the query's module specifier as TypeScript does, with the importer's own config, in the
- * query's resolution mode, and as Bun does: each one's path in the tree, and their union.
- */
 function resolveModule(tree: Tree, file: string, req: ResolveRequest) {
   const config = chooseConfig(tree, file);
   const resolved = ts.resolveModuleName(
@@ -653,9 +529,7 @@ function resolveModule(tree: Tree, file: string, req: ResolveRequest) {
     if (inside(tree.root, resolvedByBun)) {
       bun.push(rel(tree, resolvedByBun));
     }
-  } catch {
-    // Bun resolves the specifier to nothing.
-  }
+  } catch {}
   const targets = [...new Set([...typescript, ...bun])]
     .sort()
     .map((p): Target => ({ path: p, directory: false }));
@@ -679,7 +553,6 @@ function resolve(req: ResolveRequest) {
   return resolveModule(tree, file, req);
 }
 
-/** The answer to one request line. */
 function answer(line: string): unknown {
   const req: unknown = JSON.parse(line);
   const op = isObject(req) ? req.op : undefined;

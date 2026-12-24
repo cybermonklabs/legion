@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Count the API no-database target's skips in its rules_go test.xml. The allowance remains the
-# EXPECTED_SKIPS table in database-skips.sh; both it and the report are declared runfiles/outputs.
 set -euo pipefail
 
 log=${1:?usage: api-no-database-skips.sh <test log> <test arguments>...}

@@ -12,10 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// The ask the record keeps names the role asked, and reads back as that role's. An ask that names
-// no role, which a daemon that asked the implementer in every phase stored, reads as the
-// implementer's, merging included.
 func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
+	t.Parallel()
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z"}`), &before); err != nil {
 		t.Fatalf("decode an ask a daemon before the merger's asks wrote: %v", err)
@@ -34,10 +32,8 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 	}
 }
 
-// A landed merge forward stored with the key reviewAsked, which no code writes or reads, still
-// decodes, with the head it landed at, since scanPullRequest decodes pull_requests.merge_forward
-// with no refusal of an unknown key.
 func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
+	t.Parallel()
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","role":"merger","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z","landed":"d00d","reviewAsked":true}`), &before); err != nil {
 		t.Fatalf("decode a landed ask stored with reviewAsked: %v", err)
@@ -47,19 +43,14 @@ func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
 	}
 }
 
-// The message of an ask and of a hold of required-check-not-green names each required check
-// that had no pass on the head (MergeForwardMessage.Checks), each quoted as a Go string, so a
-// newline in a name does not break the line an agent reads. A row that names no check, as every
-// row a release before the checks queued does, still decodes and is still valid.
 func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
+	t.Parallel()
 	ask := MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Planning,
 		PullRequest: 42, Why: ConflictCheckNotGreen, Checks: []string{"ci", "lint"}}
 	hold := ask
 	hold.Role, hold.Step = claim.RolePlanner, MergeForwardHold
 	oneCheck := ask
 	oneCheck.Checks = []string{"ci"}
-	// A check's name is the workflow's text: a quote or a newline in it is escaped, never left to
-	// close the quotes around it or to break the line an agent reads.
 	oddName := ask
 	oddName.Checks = []string{"build \"fast\"\nnext"}
 	for _, tc := range []struct {
@@ -92,7 +83,6 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 		})
 	}
 
-	// A row of the release before: the same ask with no checks key.
 	before := OutboxRow{ID: 7, Kind: OutboxKindMergeForward, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"planning","pullRequest":42,"why":"required-check-not-green"}`)}
 	read, err := DecodeOutboxPayload(before)
@@ -104,8 +94,6 @@ func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
 		t.Fatalf("a row of required-check-not-green that names no check is refused: %v", err)
 	}
 	said := unnamed.MessageOf("LEGION-208", PullRequest{Repo: "sjawhar/legion"}, (plan.Deployment{}).ReviewsRecordedHead(unnamed.Role, nil))
-	// A message quotes each check it names (strconv.Quote) and nothing else, so one that names no
-	// check holds no double quote.
 	if strings.Contains(said, `"`) {
 		t.Errorf("the ask with no checks reads %q, want no check named", said)
 	}

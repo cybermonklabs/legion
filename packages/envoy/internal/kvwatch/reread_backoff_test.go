@@ -16,16 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// backoff is the re-read backoff these tests give a watcher, which no other wait they arm shares.
 var backoff = kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}
 
-// A re-read that meets its watcher's connection closed ends the watcher. A watcher with a re-read
-// backoff keeps no subscription while the re-read waits, so no subscription's end tells it of the
-// close, and every later re-read would meet the same connection, which nats.go never opens again.
-// So NeedsRead says it needs a read once the connection is closed, before the re-read meets it (a
-// caller that repairs on NeedsRead, cistore.VerifyWatch's listing, makes it again at once), the
-// end is recorded (Err), no re-read is armed again, and a Rewatch on another connection reads the
-// bucket.
 func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -66,11 +58,6 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 	eventually(t, "the read on the live connection to complete", w.Following)
 }
 
-// A watcher with a re-read backoff whose scheduled read fails to start keeps the watcher that
-// follows its bucket, as one without a backoff does
-// (TestARescanWhoseSetupFailsIsTriedAgainWhileTheOldWatcherFollows): the copy is still served, so
-// what the bucket takes meanwhile must reach it. Only a copy that does not follow its bucket has
-// its watcher retired while a re-read waits.
 func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -101,9 +88,6 @@ func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.
 	}
 }
 
-// A watcher with a re-read backoff waits by it for each re-read of a scan that timed out: the
-// first wait, doubled at each re-read up to the cap, and the first wait again once a read has
-// completed. A watcher without one waits the fixed 5 s (TestATimedOutReadIsReadAgainByTheWatcher).
 func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -127,8 +111,6 @@ func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testin
 		defer arm.mu.Unlock()
 		return len(arm.idles)
 	}
-	// timesOut ends the stalled scan of the read whose idle wait is the read-th armed, and answers
-	// the wait of the re-read it arms, the reread-th.
 	timesOut := func(read, reread int) time.Duration {
 		t.Helper()
 		eventually(t, fmt.Sprintf("read %d's idle wait", read), func() bool { return idles() >= read })

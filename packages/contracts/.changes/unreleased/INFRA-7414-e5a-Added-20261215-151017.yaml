@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents gain a project's access record (`/projects/{key}/access` and
+  `/projects/{key}/access/persons/{email}`), the members (`/members`, `/members/{email}`), the
+  secrets broker's access answers (`/projects/{key}/membership`, `/access/person`) and their refusal
+  codes. `AgentToken`, `CreatedAgentToken` and the mint's body carry `projects`, and the whoami
+  answers carry an optional `member_kind` (`full` or `restricted`).
+time: 2026-12-15T15:10:17Z
+custom:
+  Issue: INFRA-7414

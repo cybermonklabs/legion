@@ -29,26 +29,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The runtime-level tests of the daemon's work on the pull requests an issue links in Dispatch
-// (dispatch://INFRA-5910 D2, D6): a hand-built runtime (linkedRig) over a Postgres of its own, a
-// fake GitHub of two repositories, acme/widgets and acme/deploy (linkedGitHub), and a fake
-// Dispatch that holds each issue's external links and answers its webhook App check
-// (linkDetails). The fake GitHub records every request it was asked, so a test reads which
-// repository a read of one pull request was made in. The whole-daemon tests of D3, D4 and D10 are
-// in linked_pull_requests_live_test.go.
-
-// linkedDeploy is the second repository of the tests that link a pull request of another
-// repository than the issue's own.
 const linkedDeploy = "acme/deploy"
 
-// linkedPull is one pull request of linkedGitHub: its repository, number, head branch, base, head
-// commit and state; merged says GitHub merged it; conflicting that it conflicts with its base.
-// updatedAt, when set, replaces the default updated_at; mergedAt, when set, is GitHub's merged_at.
 type linkedPull struct {
 	repo, branch, base, head, state string
 	number                          int
@@ -56,9 +44,6 @@ type linkedPull struct {
 	updatedAt, mergedAt             time.Time
 }
 
-// linkedGitHub is GitHub's REST and GraphQL APIs over the pull requests it holds, found by
-// repository, compared without case, and number. While failPulls is set, it answers each read of
-// one pull request with a 502, as GitHub does while it cannot serve the read.
 type linkedGitHub struct {
 	t         *testing.T
 	url       string
@@ -80,7 +65,6 @@ func newLinkedGitHub(t *testing.T, pulls ...linkedPull) *linkedGitHub {
 	return g
 }
 
-// find is the pull request number of repo, nil for none.
 func (g *linkedGitHub) find(repo string, number int) *linkedPull {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -92,14 +76,12 @@ func (g *linkedGitHub) find(repo string, number int) *linkedPull {
 	return nil
 }
 
-// asked is each request GitHub was asked, "<method> <path>", in order.
 func (g *linkedGitHub) asked() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.seen)
 }
 
-// askedAbout is the requests GitHub was asked whose path holds part.
 func (g *linkedGitHub) askedAbout(part string) []string {
 	var about []string
 	for _, ask := range g.asked() {
@@ -210,8 +192,6 @@ func (g *linkedGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// linkedWebhookAnswer is one HTTP answer to the webhook App lookup: installed unless explicitly
-// missing, or the Dispatch error the lookup failed with.
 type linkedWebhookAnswer struct {
 	notInstalled bool
 	failure      *dispatch.Error
@@ -221,9 +201,6 @@ func linkedBrokerUnavailable() *dispatch.Error {
 	return &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "BROKER_UNAVAILABLE", Message: "the broker is unavailable"}
 }
 
-// linkDetails is Dispatch's detail of each issue it holds, with its external links, and its
-// webhook App answers by repository. A sequence advances at each lookup and keeps its last answer;
-// a repository with no sequence answers installed.
 type linkDetails struct {
 	url       string
 	transport http.RoundTripper
@@ -281,8 +258,6 @@ func (d *linkDetails) answerWebhook(repo string, answers ...linkedWebhookAnswer)
 	d.webhooks[repo] = answers
 }
 
-// linkedRig is the runtime of the tests, over pool, with the engine that applies every fact it
-// reads, the repositories GitHub intake is told to hear (heard), and its logs.
 type linkedRig struct {
 	w        *workflowRuntime
 	pool     *store.Pool
@@ -294,8 +269,6 @@ type linkedRig struct {
 	heard    [][]ghrepo.Repository
 }
 
-// newLinkedRig is the tests' runtime over pool and github (linkedRig), its engine built on the
-// configuration each of tune changes in turn.
 func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...func(*workflow.Config)) *linkedRig {
 	t.Helper()
 	rig := &linkedRig{pool: pool, github: github, dispatch: newLinkDetails(t), logs: &syncBuffer{}, clock: microClock()}
@@ -304,7 +277,7 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	w := &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
 		tokens: roleTokens{}, apps: &workflowTokenRecorder{}, installs: &workflowTokenRecorder{},
-		dispatch:        dispatch.New(rig.dispatch.url, dispatch.BearerTransport("test", rig.dispatch.transport)),
+		dispatch:        dispatch.New(rig.dispatch.url, api.DaemonAPIVersion(), dispatch.BearerTransport("test", rig.dispatch.transport)),
 		repositories:    repos,
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, githubAPI: github.url,
 		mergeStates: newMergeStateSet(), mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](),
@@ -329,7 +302,6 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	return rig
 }
 
-// captureClaim is role's own claim of issue in the CAPTURE project the rig serves.
 func captureClaim(t *testing.T, issue string, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("CAPTURE")
@@ -343,7 +315,6 @@ func captureClaim(t *testing.T, issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// told is the last set of repositories GitHub intake was told to hear.
 func (r *linkedRig) told() []ghrepo.Repository {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -353,8 +324,6 @@ func (r *linkedRig) told() []ghrepo.Repository {
 	return r.heard[len(r.heard)-1]
 }
 
-// outbox is the outbox's executors over the rig's runtime, with the reads of GitHub the runtime
-// hands it (attach).
 func (r *linkedRig) outbox() *outbox {
 	return &outbox{log: slog.New(slog.NewJSONHandler(r.logs, nil)), pool: r.pool, records: r.w.records, dispatchProject: "CAPTURE", tokens: roleTokens{},
 		githubAPI: r.github.url, repositories: r.w.repositories, handlers: r.w.handlers, now: r.clock.Now,
@@ -364,7 +333,6 @@ func (r *linkedRig) outbox() *outbox {
 		queueMergeStateFollow: r.w.queueMergeStateFollow, readLinkedPullRequest: r.w.readLinkedPullRequest, linkHead: r.w.setLinkHead, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
 }
 
-// linkedRow is the record's row of pull request number of repo, nil for none.
 func linkedRow(t *testing.T, pool *store.Pool, repo string, number int) *record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -378,7 +346,6 @@ func linkedRow(t *testing.T, pool *store.Pool, repo string, number int) *record.
 	return pr
 }
 
-// linkedIssue is the record of key.
 func linkedIssue(t *testing.T, pool *store.Pool, key string) record.Issue {
 	t.Helper()
 	var issue *record.Issue
@@ -392,8 +359,6 @@ func linkedIssue(t *testing.T, pool *store.Pool, key string) record.Issue {
 	return *issue
 }
 
-// seedLinks writes the links of issue to the pull requests named (repository and number), and a
-// row of each that holds a branch, as the workflow records a linked pull request (record.Store).
 func seedLinks(t *testing.T, pool *store.Pool, issue string, links []record.PullRequestLink, rows ...record.PullRequest) {
 	t.Helper()
 	records := record.NewStore()
@@ -412,23 +377,10 @@ func seedLinks(t *testing.T, pool *store.Pool, issue string, links []record.Pull
 	}
 }
 
-// linkedPullRow is a row of pull request number of repo, open, that issue links.
 func linkedPullRow(issue, repo string, number int, branch, head string) record.PullRequest {
 	return record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: repo, Number: number, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}}
 }
 
-// Each read of an issue's pull requests the daemon makes is made in the repository of the pull
-// request it reads, whichever repository the issue's own is (dispatch://INFRA-5910 D6, "the
-// daemon's reads in the pull request's own repository"). CAPTURE-1, in merging, has its own pull
-// request acme/widgets#86 and links acme/deploy#86, a pull request of the same number in the second
-// repository, so a read that names the number in the other repository answers the wrong pull
-// request. One row each for the merge state (readPullRequest, the ladder, the batch with its head
-// rollup), the permission read (readPermission), the merge-queue read and its
-// message, the conflict's second read and its base's rules, the link read, the repository a live
-// link makes the daemon hear in the same pass, a link to a repository whose Legion App is not
-// installed (refused as unserved, one notice, the close held), and hearing a linked repository in
-// GitHub's spelling. Every row reads what GitHub was asked, and fails on a request that names
-// acme/widgets for the linked pull request.
 func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, github *linkedGitHub) *linkedRig {
@@ -645,35 +597,6 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 	})
 }
 
-// A pull request a link names under a repository's old name, which GitHub renamed with no
-// configured rename, takes its GitHub events under the name GitHub answers it in. CAPTURE-1, in
-// merging, links acme/deploy-legacy#7001, and GitHub answers the read of it there with a redirect to
-// acme/deploy#7001, open on fix/renamed, its head and its base both in acme/deploy. The runtime's
-// intake consumers run over the package's NATS, with the runtime's read of a reviewer's permission
-// (reviewerCanWrite), which GitHub answers as write access.
-//
-//   - A first read of the link, whose fact fails to apply, hears acme/deploy, and GitHub's
-//     synchronize of acme/deploy#7001, delivered then, is decoded as an event of the link, as an
-//     event of a boot's read or of a read the outbox runs again is before its fact lands.
-//   - After the read that records the pull request under the link's name, GitHub intake hears
-//     acme/deploy, and GitHub's events of acme/deploy#7001 each reach that row: a person's approval
-//     sets the newest deciding review it has seen, a CI settlement of its head records its check
-//     run, a push of fix/renamed records the head on its way, and the merge moves it to merged.
-//   - CAPTURE-2, recorded on acme/deploy, has its own pull request acme/deploy#7002 on
-//     legion/CAPTURE-2 and links it by its old URL, acme/deploy-legacy#7002. After the read of that
-//     link, a person's approval of acme/deploy#7002 reaches the task's own row.
-//
-// The faults it catches: a read that hears only another case spelling of the link's repository,
-// under which no event of acme/deploy reaches the daemon; a decoder's index that knows the pull
-// request by the link's name alone, under which an event of its branch, which no issue's name
-// gives, decodes to nothing; a fact that names acme/deploy, under which the workflow finds no row:
-// a review or a settlement is then dropped before any transaction, and a push is taken as a push
-// onto a base; a decoder that takes the answered name only once a read's fact has committed,
-// under which an event delivered between the hearing and that commit is acknowledged as nobody's
-// and never delivered again; and an answered name taken for a task's own pull request, under which
-// its reviews leave its own row for the link's. Under each, an event never reaches the row the
-// issue's set reads, whose merge holds the issue's close, and whose review decision is what lets
-// its merger merge it.
 func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -712,7 +635,7 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	go func() { done <- consumers.Run(run, rig.w.handlers...) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the intake consumers to stop", done); err != nil {
 			t.Error(err)
 		}
 	})
@@ -786,7 +709,6 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		"snapshot": "renamed-settled", "failed": none(), "cancelled": none(), "skipped": none()})
 	publish("notifications.github.acme.deploy.push.branch.fix/renamed", "renamed-push", map[string]any{"kind": "push", "repo": linkedDeploy,
 		"ref": "refs/heads/fix/renamed", "before": "renamed-head", "after": "pushed-head", "pusher": "a-person"})
-	// The merge names no head, so it keeps the pushes the row holds (workflow's merged).
 	publish("notifications.github.acme.deploy.pr.7001", "renamed-7001-merged", map[string]any{"kind": "pr", "repo": linkedDeploy, "number": "7001",
 		"action": "closed", "merged": "true", "merge_commit_sha": "merge-renamed-head", "base_ref": "main", "head_ref": "fix/renamed",
 		"head_repo": linkedDeploy})
@@ -795,8 +717,6 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		row = linkedRow(t, pool, legacy, 7001)
 		return row != nil && row.State == record.PullRequestMerged
 	})
-	// GitHub intake handles a consumer's messages in the order they were published, so the rows
-	// read at the merge have been through every event published before it.
 	if row.ReviewSeen.ID != 51 {
 		t.Errorf("the row of %s#7001 has seen the deciding review %+v, want review 51 of acme/deploy#7001", legacy, row.ReviewSeen)
 	}
@@ -815,9 +735,6 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	}
 }
 
-// lateIssueRow is Dispatch answering the read of the issue key's row only once the test closes
-// answer, after it has sent on asked that the read came: with the fake's own answer, or with fails
-// where it is set. The read of every other issue is answered at once.
 type lateIssueRow struct {
 	dispatch.Client
 	key    string
@@ -845,40 +762,11 @@ func (d *lateIssueRow) IssueRow(ctx context.Context, key string) (dispatch.Issue
 	return d.Client.IssueRow(ctx, key)
 }
 
-// A child whose own pull request merges while the boot still reads the links of the running issues
-// waits in merging for that read, and the boot's fact then judges the merge with what it read. The
-// store holds CAPTURE-2, a child of CAPTURE-1, with its own pull request acme/widgets#87 open, as a
-// store an earlier release wrote holds it. The boot is recorded (recordBoot) and its fact begun
-// (booted), and Dispatch answers the boot's read of CAPTURE-2's links only once GitHub's merge of
-// #87, and what each row does after it, has been applied: the merge is recorded and the child
-// stands in merging. Once the read lands and the boot's fact is applied:
-//   - CAPTURE-2 in merging with no link recorded, where Dispatch links acme/deploy#86, open on
-//     GitHub: the child is still in merging with its merge in hand and its phase unfinished
-//     (workflow.PhaseFinished), held by that link;
-//   - the same, where Dispatch's answer fails: the boot's sweep takes the merge by the links the
-//     record holds, none, and the child waits in verifying, not in merging for ever;
-//   - CAPTURE-2 in merging with its link of acme/deploy#86 recorded open, which GitHub closes
-//     unmerged after the merge, where the read of CAPTURE-2's branches then ends
-//     (pullRequestBranchRead) and Dispatch's answer fails: the architect is sent no
-//     pr-closed-unmerged, since a merge is in hand and only waits for the boot, and the boot's sweep
-//     moves the child into verifying;
-//   - CAPTURE-2 in its retro, whose completion moves it into merging after the merge, where Dispatch
-//     links acme/deploy#86, open: the move starts the merger, as a move does where a link holds a
-//     merge in hand, and after the boot the child is in merging held by that link.
-//
-// The faults it catches: a merge applied beside the boot's read moves the child out of merging over
-// a pull request it links that the record does not hold yet, where a read of its checks can close
-// it, and the boot reads no link of a closed issue; a hold on that merge that the boot's fact never
-// lifts; a close of the last open pull request of the set told as a close with no merge in hand;
-// and a move into merging that starts no merger, under which no worker merges the linked pull
-// request the boot then finds holding the close.
 func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const deployURL = "https://github.com/acme/deploy/pull/86"
 	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "Dispatch is unavailable"}
-	// heldByTheLink fails unless CAPTURE-2 stands in merging with its merge in hand unfinished
-	// (workflow.PhaseFinished) and the record holds acme/deploy#86 open and CAPTURE-2's.
 	heldByTheLink := func(t *testing.T, pool *store.Pool) {
 		t.Helper()
 		child := linkedIssue(t, pool, "CAPTURE-2")
@@ -900,7 +788,6 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			t.Fatal("CAPTURE-2's merging is finished by its own merge after the boot, want it unfinished: the open acme/deploy#86 it links holds its close")
 		}
 	}
-	// mergerStarts is how many starts of CAPTURE-2's merger the outbox holds.
 	mergerStarts := func(t *testing.T, pool *store.Pool) int {
 		t.Helper()
 		var starts int
@@ -911,14 +798,11 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 		return starts
 	}
 	for _, tc := range []struct {
-		name string
-		// at is the phase CAPTURE-2 stands in at the seed, and linked whether the record then holds
-		// its link of acme/deploy#86, open.
+		name   string
 		at     phase.Phase
 		linked bool
 		links  []string
 		fails  error
-		// during is what happens after GitHub's merge of #87, while the boot's read waits.
 		during func(t *testing.T, rig *linkedRig)
 		after  func(t *testing.T, pool *store.Pool)
 	}{
@@ -1001,7 +885,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -1084,36 +968,9 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 	}
 }
 
-// A read of a verifying issue's checks that lands while the boot still reads the links of the
-// running issues neither closes the issue nor opens its production checks, the boot's fact then
-// holds the close by the link it read, and the end of that hold lets the close be judged as it is
-// with no hold. The store holds CAPTURE-1 in verifying, at the merge of its own pull request
-// acme/widgets#86 that this engine applied before the boot was recorded, and no link, as a store an
-// earlier release wrote holds it, while Dispatch links acme/deploy#86, open on GitHub. The boot is
-// recorded (recordBoot) and its fact begun (booted), and Dispatch answers the boot's read of
-// CAPTURE-1's links only once a read of CAPTURE-1's checks in which every check passes, made after
-// the merge, has been applied (intake.CloseChecksRead, as the outbox applies its read). In a project
-// that runs a production check, whose close also waits for that check, and in one that runs none,
-// where the read leaves the close waiting for nothing the store holds:
-//   - after the read, CAPTURE-1 still stands in verifying and no production check of it is open;
-//   - after the boot's fact, CAPTURE-1 still stands in verifying, its stored wait names
-//     acme/deploy#86 as an open pull request that holds its close, and no production check of it
-//     is open;
-//   - once Dispatch no longer links acme/deploy#86, which ends that hold, the close is judged as it
-//     is with no hold: in the project that runs none, CAPTURE-1 closes at that event; in the one
-//     that runs a production check, CAPTURE-1 stays in verifying, and the read of its checks that
-//     follows (as the outbox runs the read the end of the hold asks for) opens the production check
-//     of its merge, merge-code.
-//
-// The faults it catches: a close judged beside the boot's read that closes the issue over a pull
-// request it links that the record does not hold yet, after which the boot takes no link of the
-// issue, since it left the workflow, and nothing reopens it; a production check opened beside that
-// read, while a pull request of the issue's set holds its close; and a hold that outlives the boot's
-// fact, under which the issue neither closes nor opens its checks once nothing holds its close.
 func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// openChecks is each production check of CAPTURE-1 that stands open.
 	openChecks := func(t *testing.T, pool *store.Pool) []record.ProductionCheck {
 		t.Helper()
 		var checks []record.ProductionCheck
@@ -1127,8 +984,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 		return slices.DeleteFunc(checks, func(check record.ProductionCheck) bool { return !check.Open() })
 	}
 	for _, tc := range []struct {
-		name string
-		// check is the role the project's production check is worked by, "" for none.
+		name  string
 		check claim.Role
 	}{
 		{name: "a project that runs a production check", check: claim.RoleTester},
@@ -1137,7 +993,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -1239,8 +1095,6 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 	}
 }
 
-// seedWebhookIssue records an implementing run with the same links in the store and Dispatch,
-// and no pull request rows. seedCapture is not this baseline: it records the task's own #86.
 func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {
 	t.Helper()
 	seedTickIssue(t, r.pool, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE",
@@ -1251,6 +1105,9 @@ func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {
 		t.Fatal(err)
 	}
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
@@ -1629,17 +1486,10 @@ func TestLinkedWebhookRecoveryKeepsEarlierRunMergeExcluded(t *testing.T) {
 	}
 }
 
-// linkedGadgets is the repository of acme/gadgets#5, the pull request CAPTURE-1 links in the tests
-// of a link read that keeps failing (seedGadgetLink).
 const linkedGadgets = "acme/gadgets"
 
-// gadgetPull is the request of GitHub that each run of the read of CAPTURE-1's link to
-// acme/gadgets#5 makes.
 const gadgetPull = "GET /repos/acme/gadgets/pulls/5"
 
-// seedGadgetLink records CAPTURE-1 at phase at and status status, its run begun and its tree's
-// lifecycle open as seedWebhookIssue records them, with a link to acme/gadgets#5, which the record
-// holds no row of, and one read of that link due now. It answers the read's row.
 func (r *linkedRig) seedGadgetLink(t *testing.T, at phase.Phase, status string) record.OutboxRow {
 	t.Helper()
 	seedTickIssue(t, r.pool, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE",
@@ -1650,6 +1500,9 @@ func (r *linkedRig) seedGadgetLink(t *testing.T, at phase.Phase, status string) 
 		t.Fatal(err)
 	}
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
@@ -1667,19 +1520,6 @@ func (r *linkedRig) seedGadgetLink(t *testing.T, at phase.Phase, status string) 
 	return reads[0]
 }
 
-// A read of a linked pull request that keeps failing waits twice as long after each failure, from
-// one second up to an hour (workflow.ReadAgainMost), and never stops; an event that asks for the
-// read again queues a fresh read, due at once, beside the one that waits. CAPTURE-1, implementing,
-// links acme/gadgets#5, which the record holds no row of, and GitHub answers each read of that pull
-// request with a 502. The read runs 14 times, each when its row comes due: GitHub is asked once at
-// each run, and after each failure the row is due 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024 and
-// 2048 s later, then an hour later twice. Then GitHub answers, and its merge of #5
-// (readUnrecordedLink) queues a second read, due now with no failed attempt, which the next drain
-// runs while the first still waits: the record holds #5 merged.
-//
-// The faults it catches: a link read that keeps the outbox's backoff, which stops climbing at 64 s
-// and so reads GitHub about once a minute for as long as GitHub cannot serve the read; and an
-// event's read folded into the read that waits, which then waits out that read's hour.
 func TestAFailingLinkReadBacksOffToAnHourAndAnEventReadsAtOnce(t *testing.T) {
 	t.Parallel()
 	github := newLinkedGitHub(t)
@@ -1747,21 +1587,6 @@ func TestAFailingLinkReadBacksOffToAnHourAndAnEventReadsAtOnce(t *testing.T) {
 	}
 }
 
-// A read of a linked pull request whose issue is out of the workflow ends at its 24th failed
-// attempt, with one ERROR line that names its issue, its kind, the bound and its last error, since
-// nothing waits on it: a re-admission and a next change read the issue's links again. In the
-// workflow the read keeps retrying, since a link whose pull request the record holds no row of
-// holds the issue's close. CAPTURE-1 links acme/gadgets#5, which GitHub answers with a 502 at every
-// read, and the read runs 24 times, each when its row comes due:
-//
-//   - a: CAPTURE-1 at done in backlog. The row stands after each of the first 23 failed attempts and
-//     is gone after the 24th, GitHub was asked 24 times, and one end line names CAPTURE-1, the link
-//     read's kind, the bound `24 failed attempts` and GitHub's 502;
-//   - b: CAPTURE-1 implementing. The row stands with 24 failed attempts, and no end line is logged.
-//
-// The faults it catches: a read of an issue out of the workflow that never ends, which reads GitHub
-// every hour for an issue nobody works; and an end that ignores the issue's state, which leaves a
-// running issue's close held by a link nothing reads again.
 func TestALeftoverLinkReadEndsAfterItsTwentyFourthFailedAttempt(t *testing.T) {
 	t.Parallel()
 	const ends = "outbox row ends: its issue is out of the workflow and its read kept failing past its bound"

@@ -8,16 +8,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The envoy-listener binary, started as the session listener with ENVOY_NOTIFICATIONS_RETENTION,
-// holds the stream's retention durable either way, and switches the stream to interest retention
-// only when the setting asks for it. The same listener holds clickhouse-notifications, which
-// covers notifications.github.>: under interest retention a GitHub CI copy stays while that
-// durable has not acknowledged it and leaves once it has, while a review stays (the retention
-// durable holds it). Under limits retention the CI copy stays after the acknowledgement.
 func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -31,7 +26,7 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			provisionListenerServer(t, uri, nil)
+			listenertest.Provision(t, uri, nil)
 			cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 			cmd.Env = []string{
 				"PORT=0",
@@ -111,7 +106,6 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 	}
 }
 
-// A value other than limits or interest refuses the listener's start and names the variable.
 func TestTheListenerBinaryRefusesAnUnknownRetention(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

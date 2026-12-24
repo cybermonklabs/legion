@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Unfinished is the whole judgement the mirror exists for, and it is read inside a transaction
-// that can ask Dispatch nothing: what it does not know, it treats as still blocking.
 func TestUnfinishedHoldsOnEveryBlockerThatIsNotDone(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -64,8 +62,6 @@ func TestUnfinishedHoldsOnEveryBlockerThatIsNotDone(t *testing.T) {
 	}
 }
 
-// UnfinishedOf judges a list its caller holds, so an issue the mirror has no row of yet is judged
-// all the same, and by the same rule as a mirrored one: a blocker with no row is not done.
 func TestUnfinishedOfJudgesAListWhoseIssueHasNoRow(t *testing.T) {
 	rows := map[string]Row{"LEGION-901": {Status: "done"}, "LEGION-902": {Status: "in_progress"}}
 	if got, want := UnfinishedOf(rows, []string{"LEGION-901", "LEGION-902", "LEGION-903"}), []string{"LEGION-902", "LEGION-903"}; !reflect.DeepEqual(got, want) {
@@ -76,16 +72,14 @@ func TestUnfinishedOfJudgesAListWhoseIssueHasNoRow(t *testing.T) {
 	}
 }
 
-// Every caller reads its project's mirror in one query and judges in memory, so the rows arrive
-// as a slice and are indexed by key once.
 func TestRowsIndexesTheProjectByKey(t *testing.T) {
 	rows := Rows([]record.DispatchIssueRow{
 		{Key: "LEGION-900", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-901"}, Seq: 2},
 		{Key: "LEGION-901", Project: "LEGION", Status: "done", Blockers: []string{}, Seq: 1},
 	})
 	want := map[string]Row{
-		"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901"}},
-		"LEGION-901": {Status: "done", Blockers: []string{}},
+		"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901"}, Seq: 2},
+		"LEGION-901": {Status: "done", Blockers: []string{}, Seq: 1},
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("Rows = %#v, want %#v", rows, want)
@@ -95,11 +89,6 @@ func TestRowsIndexesTheProjectByKey(t *testing.T) {
 	}
 }
 
-// Blocked is the one list the state shows and the tick notice carries: a waiting root promotion
-// would skip and a child the workflow holds at `admitted`, together and sorted by issue key, each
-// with what it still waits on. A root carrying a run is never judged, a child of a tree that is
-// past `admitted` has already started, and an issue whose blockers are all done is in neither
-// half.
 func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 	rows := map[string]Row{
 		"LEGION-211": {Status: "todo", Blockers: []string{"LEGION-300"}},
@@ -112,20 +101,14 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 		"LEGION-303": {Status: "done"},
 	}
 	issues := []record.Issue{
-		// The root of a live tree, admitted and slotted, with a child held behind an unfinished
-		// issue and one whose blockers are all done.
 		{Key: "LEGION-208", Tree: "LEGION-208", Phase: phase.Implementing},
 		{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted},
 		{Key: "LEGION-214", Tree: "LEGION-208", Phase: phase.Admitted},
-		// A child already past `admitted`: its own start read the links once and is done with them.
 		{Key: "LEGION-215", Tree: "LEGION-208", Phase: phase.Planning},
-		// Three roots in the waiting line: one blocked, one carrying a run into a tree of its own,
-		// and one whose blocker Dispatch has not recorded at all.
 		{Key: "LEGION-211", Tree: "LEGION-211", Phase: phase.Admitted},
 		{Key: "LEGION-212", Tree: "LEGION-212", Phase: phase.Testing},
 		{Key: "LEGION-213", Tree: "LEGION-213", Phase: phase.Admitted},
 	}
-	// The line as admission reads it: three roots whose trees have still to be opened.
 	line := []record.LineEntry{
 		{Issue: issues[4], Kind: record.LineQueuedRoot},
 		{Issue: issues[5], Kind: record.LineQueuedRoot},
@@ -142,8 +125,6 @@ func TestBlockedListsTheWaitingRootsAndTheHeldChildrenByKey(t *testing.T) {
 	}
 }
 
-// Nothing blocked is an empty list, never nil: the state serves it as an array and the notice
-// leaves it out.
 func TestBlockedIsEmptyWhenNothingWaitsOnALink(t *testing.T) {
 	got := Blocked(map[string]Row{}, []record.Issue{{Key: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted}}, nil, record.LineFacts{})
 	if len(got) != 0 || got == nil {
@@ -151,11 +132,6 @@ func TestBlockedIsEmptyWhenNothingWaitsOnALink(t *testing.T) {
 	}
 }
 
-// What a started issue waits on, for the release of its row, is asked only of an issue whose
-// phase keeps a row (record.KeepsSlot). The same unfinished link holds an issue in implementing
-// or held from reviewing, and holds nothing of one in accepting or held from it, in retro or in
-// merging, which keep no row, so the rule that names the wait names the phase as well and no
-// order of the admission pass's releases decides it.
 func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 	rows := Rows([]record.DispatchIssueRow{{Key: "LEGION-9", Status: "in_progress"}})
 	for _, tc := range []struct {
@@ -181,13 +157,6 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 	}
 }
 
-// A child of a running tree that waits at admitted on its own blocked_by link to its parent, which
-// waits for its open children, stands in two deciders at once: the child hold reads its link
-// (Holds), which names the parent as a blocker, and the children-first judgement reads the same
-// link as a cycle (record.OpenChild.Cycle, record.ChildWaitRows). Blocked keeps one row for the
-// child, with the parent named once in blockedBy and named as the cycle, whichever row comes
-// first. The parent's own row names its open child and no cycle, and a child of the same parent
-// held by a link to an issue outside the chain is the control: a plain blocked row.
 func TestBlockedKeepsTheCycleOfAChildBothDecidersName(t *testing.T) {
 	parent := "LEGION-10"
 	rows := Rows([]record.DispatchIssueRow{

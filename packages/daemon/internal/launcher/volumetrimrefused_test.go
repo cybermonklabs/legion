@@ -12,20 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The file builds only under Linux because the case drives the launcher through
-// volumetrimlifecycle_test.go's helpers, which do.
-
-// R2 has the trimmer refuse a value outside its ranges, log the key and the value and stay off,
-// and the settings in force are the bound connection's latest answer alone. So an answer it
-// refuses that arrives while a sweep runs stops that sweep as an answer with no settings does: at
-// its next entry boundary, with its deletions standing and no report sent for it, and the
-// trimmer then waits for settings it can run rather than returning. Whether the answer is one the
-// trimmer can run is the launcher's own manager's to say (manager.applyAck, volumeTrimming), so
-// the case drives the real launcher.
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestARefusedAnswerStopsTheSweepInFlight(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
-	f := newTrimFixture(t, 25) // a hundred entries, against a volume that never reaches the low mark
+	f := newTrimFixture(t, 25)
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())
 	trims := useLauncherTrimmer(t, f)
@@ -34,7 +23,6 @@ func TestARefusedAnswerStopsTheSweepInFlight(t *testing.T) {
 	ackPod(pod, trimSettings())
 	trims.await()
 
-	// The sweep is blocked where it stands, with seven entries deleted.
 	const deleted = 7
 	sweeping, release := make(chan struct{}), make(chan struct{})
 	releaseSweep := sync.OnceFunc(func() { close(release) })
@@ -68,8 +56,6 @@ func TestARefusedAnswerStopsTheSweepInFlight(t *testing.T) {
 	if trims.hasStopped() {
 		t.Error("the trimmer's loop returned on an answer it refuses, want it waiting for settings it can run")
 	}
-	// The entry the sweep was removing when the answer arrived is never interrupted, so the
-	// deletions that stand are the seven it had made and that one.
 	if gone := len(f.gone()); gone != deleted+1 {
 		t.Errorf("%d entries are gone, want the %d that stood when the refused answer stopped the sweep", gone, deleted+1)
 	}

@@ -56,7 +56,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// docsPackage declares the copy lock's statement, projectCopiesLock.
 const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
 
 // Effect is what a function takes in the transaction it runs in.
@@ -100,25 +99,30 @@ type Function struct {
 // context; sweepClosedIssueAsks begins and commits its own; writeIssue, the PATCH's write core,
 // runs each attempt (writeIssueAttempt) in a transaction the attempt begins and commits or rolls
 // back, so what one attempt or one call takes does not order the next attempt or its caller's
-// later calls; the pass of the parent status fix under its lease (parentStatusFixPass.run) holds no
-// transaction and no ledger across its steps: its planning transaction rolls back before the first
-// step, each step commits its own in writeIssue, and its record is a statement of its own, so the
-// pass holds nothing when it returns and a later try of the lease is not ordered after it; and the
-// two boot one-shots that main runs before that fix (api.RunParentStatusFixAtBoot) and that take
-// a pending row or append an event hold nothing when they return, so main holds neither when the
-// fix runs: restoreDecidedWordings runs docs.Service.RestoreDecidedWordings, which begins one
-// transaction and commits it or rolls it back before it returns; and repairIssueAsks runs
-// api.RepairIssueAsks, which repairs each issue in a transaction of its own (repairIssueAsksOf)
-// that its ledger commits or its deferred rollback ends.
+// later calls; the parent status repair reads its candidates without a transaction and reopens
+// each through writeIssue, so it holds nothing between reopens. Each
+// wording restoration commits or rolls back one ask before it starts the next
+// (docs.Service.restoreDecidedWording); the issue ask repair likewise owns one transaction per
+// issue (api.server.repairIssueAsksOf). Each attempt at a one-shot repair (main.tryBootRepair)
+// likewise finishes its own transactions before returning. Each release pass (main.releasePass.run)
+// also finishes its own transactions before returning. Database startup
+// (main.startupState.openDatabase) likewise holds no transaction across its return: migrations
+// finish their own transactions, the schema read rolls back before install, delivery.DrainPending
+// drains in standalone statements, and releasePass.run ends each pass's transactions. Later
+// startup actions receive the pool, not an open transaction.
 var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/docs/ask_lifecycle.go", "Service.settleOwedNow"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
-	{"internal/dispatch/api/issue_patch.go", "server.writeIssue"},
-	{"internal/dispatch/api/parent_status_fix.go", "parentStatusFixPass.run"},
-	{"cmd/dispatch/main.go", "restoreDecidedWordings"},
-	{"cmd/dispatch/main.go", "repairIssueAsks"},
+	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssue"},
+	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
+	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},
+	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWording"},
+	{"internal/dispatch/api/issue_ask_repair.go", "server.repairIssueAsksOf"},
+	{"cmd/dispatch/boot_repairs.go", "tryBootRepair"},
+	{"cmd/dispatch/release_passes.go", "releasePass.run"},
+	{"cmd/dispatch/startup_database.go", "startupState.openDatabase"},
 }
 
 // AfterFuncPackages are the packages whose AfterFunc runs the function it is passed on a
@@ -144,7 +148,7 @@ var LockTakers = []LockTaker{
 	{Function{"internal/dispatch/docs/copied_asks.go", "lockProjectCopies"}, CopyLock},
 	{Function{"internal/dispatch/docs/copied_asks.go", "Service.SettleCopiesOf"}, CopyLock},
 	{Function{"internal/dispatch/docs/ask_blocks.go", "Service.reconcileAskBlocks"}, CopyLock},
-	{Function{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"}, CopyLock | PendingRow},
+	{Function{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWording"}, CopyLock | PendingRow},
 	{Function{"internal/dispatch/docs/settlement.go", "Service.settleRoomWithin"}, CopyLock | PendingRow | EventAppend},
 	{Function{"internal/dispatch/api/ask_transitions.go", "server.transitionAskTx"}, CopyLock | PendingRow},
 	{Function{"internal/dispatch/api/ask_transitions.go", "server.closeAskTx"}, CopyLock | PendingRow | EventAppend},
@@ -175,7 +179,6 @@ func run(pass *analysis.Pass) (any, error) {
 	p := result.Program()
 	docs := p.Package(docsPackage)
 	if docs == nil {
-		// A closure that holds no docs holds no copy lock, nor any function of the censuses.
 		return nil, nil
 	}
 	if docs.CopyLock == "" {
@@ -183,8 +186,6 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	if !strings.Contains(docs.CopyLock, program.AdvisoryLockWord) {
-		// The rule sees no function take the copy lock, so its order and its lock takers say
-		// nothing until it can.
 		program.Report(pass, docs.Site(docs.CopyLockAt), "docs.projectCopiesLock, %q, holds no %s, and the program summary keeps the text of an advisory lock's statement alone, so the rule cannot tell the copy lock: teach package program to keep the statement the copy lock is taken with",
 			docs.CopyLock, program.AdvisoryLockWord)
 		return nil, nil
@@ -215,8 +216,6 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	for _, fn := range p.Functions {
-		// A call the rule reports takes the copy lock after a pending row or an event append,
-		// each of which fn's own reach holds, its callees' folded in.
 		if reach[fn]&CopyLock == 0 || reach[fn]&(PendingRow|EventAppend) == 0 {
 			continue
 		}
@@ -225,8 +224,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// takes is what each function of p takes: its own statements' locks, and what each call it makes
-// runs, a call of a go statement left out.
 func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 	reach := map[*program.Func]Effect{}
 	for _, fn := range p.Functions {
@@ -266,9 +263,6 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 	return reach
 }
 
-// reportOffences reports each call of fn that takes the copy lock after a call that, on some
-// path that reaches it, took a pending row or appended an event and holds it still: a call of a
-// function of OwnTransactionFunctions has committed what it took once it returns.
 func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Func]Effect, own map[*program.Func]bool) {
 	held := make([]Effect, len(fn.Calls))
 	for index, call := range fn.Calls {
@@ -292,7 +286,6 @@ func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Fu
 		}
 		var now Effect
 		first := ""
-		// The calls that can come before call are runs [from, to) of fn's calls (Call.After).
 		after := call.Call.After
 		for run := 0; run+1 < len(after); run += 2 {
 			for index := after[run]; index < after[run+1]; index++ {
@@ -316,8 +309,6 @@ func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Fu
 	}
 }
 
-// called names what call calls in a message: the function or method, or the expression the source
-// calls through.
 func called(call *program.CallSite) string {
 	switch {
 	case call.Name != "":
