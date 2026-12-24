@@ -1,38 +1,3 @@
-// Package storereads holds the source half of the visibility census of package
-// internal/dispatch/refs (TestEveryNodeKindAnswersAVisibilityPredicate,
-// internal/dispatch/refs/visibility_census_test.go): every exported read of the store the package
-// declares is either a read of the graph for a viewer, which the census calls, or a read that
-// takes no acting person, which readsWithoutAViewer names with the reason it binds no visibility
-// predicate.
-//
-// A read of the store is an exported function or method of a non-test file of refs that takes the
-// store.Queryer it reads on, or the *pgx.Batch it queues its statement in. One that takes a
-// model.Actor beside it, or a *model.Actor where nil is no person, reads the graph for a viewer,
-// unless writerSigned names it: the census runs a viewer read against Postgres and holds every
-// statement it issues to the predicates of the visibility registry (visibility.go), so a viewer
-// read the census never calls has no statement checked, and answers every node to everyone
-// unnoticed. A read that takes no acting person can bind no predicate, since the predicate binds
-// the acting credential, so it must say why it answers no reader; a read writerSigned names takes
-// the writer that signs what it answers, not a viewer, and is held as one that takes no acting
-// person. The rule reports:
-//
-//   - a viewer read that no record("<name>", ...) call of graphReads names;
-//   - a read that takes no acting person, or that writerSigned names, that readsWithoutAViewer
-//     does not name;
-//   - an entry of readsWithoutAViewer, in its literal or in a readsWithoutAViewer[<name>] =
-//     <reason> assignment of an init of a test file, that names no read that takes no acting
-//     person;
-//   - a name of writerSigned, or of a record call, it cannot read as a string constant;
-//   - a package that declares no viewer read at all, since the census then checks none;
-//   - a Node that is no viewer read, at its declaration, or a package with no Node, so no read of
-//     a node learns its reader from anywhere but its argument.
-//
-// A parameter's type is read as it is written (model.Actor, *model.Actor, store.Queryer,
-// *pgx.Batch), and a method is named by its receiver's type and its own name. The censuses are a
-// test file's, so the rule is judged in the pass of package refs whose files hold its test files,
-// and reads the package's non-test files as the source; the package's plain pass reports nothing.
-// The Postgres half of the census, which runs each viewer read and reads its statements, stays a
-// test.
 package storereads
 
 import (
@@ -48,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each exported read of the store in a non-test file of package refs that
-// neither the census's viewer reads call nor readsWithoutAViewer names, each entry of
-// readsWithoutAViewer that names no read taking no acting person, and a package with no viewer
-// read.
 var Analyzer = &analysis.Analyzer{
 	Name: "storereads",
 	Doc:  "reports, in internal/dispatch/refs, an exported read of the store in a non-test file that takes a viewer and that no record call of graphReads names, one that takes no acting person or that writerSigned names and that readsWithoutAViewer does not name, an entry of readsWithoutAViewer that names no such read, a package with no read for a viewer, and a read Node that takes no acting person or is missing",

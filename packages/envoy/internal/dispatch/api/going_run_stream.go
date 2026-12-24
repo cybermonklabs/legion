@@ -68,7 +68,6 @@ func (g *GoingRunEventSignal) Wake() {
 	clear(g.runs)
 }
 
-// Register the waiter before reading the store so a notification cannot slip between the read and wait.
 func (g *GoingRunEventSignal) wait(run string) (<-chan struct{}, func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

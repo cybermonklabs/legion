@@ -14,11 +14,6 @@ func fileLockMissing() error { return nil }
 
 const lockWaitMax = 50 * time.Millisecond
 
-// lockFile takes an exclusive flock on path, made if absent, and answers its release: every
-// writer of one memory secrets file, in this process or another, takes it around its write. While
-// another writer holds it, it tries again after a wait that doubles up to lockWaitMax, until ctx
-// ends, and then answers ctx's error having taken nothing, so a write whose time runs out while
-// it waits writes nothing.
 func lockFile(ctx context.Context, path string) (unlock func(), err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

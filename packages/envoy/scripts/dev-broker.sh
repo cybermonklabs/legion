@@ -113,6 +113,7 @@ EXCHANGE_SESSION="example-worker-session"
 READ_ACCOUNT="system:serviceaccount:example-ns:example-reader"
 READ_SERVICE="example-reader"
 READ_SESSION="example-reader-session"
+JUDGE_EXCHANGE_ACCOUNT="system:serviceaccount:example-ns:dispatch-judge"
 JOB_ACCOUNT="system:serviceaccount:example-ns:example-job"
 JOB_SESSION="example-job-session"
 JOB_REPOSITORY="example-org/example-repo"
@@ -125,6 +126,7 @@ ACCOUNT_TOKEN_FILE="$WORK_DIR/account-token"
 LISTENER_TOKEN_FILE="$WORK_DIR/listener-token"
 EXCHANGE_TOKEN_FILE="$WORK_DIR/exchange-token"
 READ_TOKEN_FILE="$WORK_DIR/read-token"
+JUDGE_EXCHANGE_TOKEN_FILE="$WORK_DIR/judge-exchange-token"
 JOB_TOKEN_FILE="$WORK_DIR/job-token"
 ACTIONS_REQUEST_TOKEN_FILE="$WORK_DIR/actions-request-token"
 REGISTRAR_TOKEN_FILE="$WORK_DIR/registrar-token"
@@ -338,6 +340,7 @@ echo "dev-broker: starting dev-oidc-issuer..." >&2
   --token "$BROKER_AUDIENCE=$LISTENER_ACCOUNT=$LISTENER_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$EXCHANGE_ACCOUNT=$EXCHANGE_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$READ_ACCOUNT=$READ_TOKEN_FILE" \
+  --token "$EXCHANGE_AUDIENCE=$JUDGE_EXCHANGE_ACCOUNT=$JUDGE_EXCHANGE_TOKEN_FILE" \
   --token "$EXCHANGE_AUDIENCE=$JOB_ACCOUNT=$JOB_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$EXCHANGE_ACCOUNT=$POD_TOKEN_FILE" \
   --token "$BROKER_AUDIENCE=$REGISTRAR_ACCOUNT=$REGISTRAR_TOKEN_FILE" \
@@ -670,8 +673,9 @@ dev-broker: ready.
 
   The broker lists two callers (BROKER_API_ACCOUNTS) and trusts dev-oidc-issuer's ServiceAccount
   tokens (BROKER_K8S_OIDC_ISSUER); the issuer rewrites each token file before its token lapses.
-  The caller "dispatch" reaches every named-caller route; the caller "listener" reaches
-  POST /v1/oauth/introspect alone, so the listener token on an approval or revocation route is
+  The caller "dispatch" reaches every named-caller route; the caller "listener" reaches only the
+  two routes that read tokens back, POST /v1/oauth/introspect and POST
+  /v1/oauth/introspect/batch, so the listener token on an approval or revocation route is
   403 ACCOUNT_LACKS_POWER naming that caller and that route. agent-secrets-devrelay presents the
   caller token (AGENT_SECRETS_ACCOUNT_TOKEN_FILE) to approve or deny a machine login by its code
   (machine-approve) as Dispatch's server does. The RFC 8693 token exchange (POST

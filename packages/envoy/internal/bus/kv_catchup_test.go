@@ -29,6 +29,24 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 	return conn, js
 }
 
+type deadlineHandleJetStream struct {
+	nats.JetStreamContext
+	deadline nats.JetStreamContext
+}
+
+func deadlineHandles(t *testing.T, conn *nats.Conn, js nats.JetStreamContext) deadlineHandleJetStream {
+	t.Helper()
+	deadline, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket's handle: %v", err)
+	}
+	return deadlineHandleJetStream{JetStreamContext: js, deadline: deadline}
+}
+
+func (js deadlineHandleJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
+	return js.deadline.KeyValue(bucket)
+}
+
 type behindMember struct {
 	nats.JetStreamContext
 	misses  atomic.Int32
@@ -221,18 +239,19 @@ func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
-	created, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
+	startJS := deadlineHandles(t, conn, js)
+	created, err := EnsureKeyValue(t.Context(), conn, startJS, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	if _, err := created.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	raised, err := EnsureKeyValue(t.Context(), conn, startJS, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("raise the bucket to three copies: %v", err)
 	}
-	entry, err := kv.Get("key")
+	entry, err := raised.Get("key")
 	if err != nil || string(entry.Value()) != "value" {
 		t.Fatalf("get after the raise = %v, %v; want value", entry, err)
 	}
