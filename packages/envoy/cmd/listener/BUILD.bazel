@@ -1191,15 +1191,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test_part_1",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(EVENT_STORE[:1]),
     ],
     data = _LISTENER_TEST_DATA,
-    deadline = 86,
+    deadline = 60,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
     },
