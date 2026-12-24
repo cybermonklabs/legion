@@ -74,8 +74,7 @@ ${words("RoleChainState", "roleChainStates", "state", "ROLE_CHAIN_STATES", ROLE_
 // The bounds of the endpoint: the most bytes of a request, the most characters of a continuation,
 // the most bytes of an answer, and the most bytes a page holds besides its rows and the commas
 // between them. Generated from ROLE_CHAIN_REQUEST_MAX_BYTES, ROLE_CHAIN_CONTINUATION_MAX_BYTES,
-// ROLE_CHAIN_ANSWER_MAX_BYTES and ROLE_CHAIN_PAGE_METADATA_MAX_BYTES, whose comments give their
-// derivations.
+// ROLE_CHAIN_ANSWER_MAX_BYTES and ROLE_CHAIN_PAGE_METADATA_MAX_BYTES.
 const (
 	RoleChainRequestMaxBytes = ${ROLE_CHAIN_REQUEST_MAX_BYTES}
 	RoleChainContinuationMaxBytes = ${ROLE_CHAIN_CONTINUATION_MAX_BYTES}

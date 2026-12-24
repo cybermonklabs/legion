@@ -7,19 +7,12 @@ import (
 	"time"
 )
 
-// RoleChainRequest is a decoded chain request. Continuation is empty on the first page, which the
-// wire writes as null; no continuation of a later page is empty. A request with no Session, the
-// zero request among them, is no request: the answer codec takes it for an answer to a body the
-// service could not decode.
 type RoleChainRequest struct {
 	Kind         string
 	Session      string
 	Continuation string
 }
 
-// RoleChainRow is one link of a chain, from a successor back to its predecessor. EffectiveEnd is
-// the link's end, written as Nats-Time-Stamp is, so that a reader compares it with a copy's stored
-// time exactly.
 type RoleChainRow struct {
 	Successor    string
 	Predecessor  string
@@ -27,9 +20,6 @@ type RoleChainRow struct {
 	State        string
 }
 
-// RoleChainAnswer is a decoded answer. Rows and Continuation are set for a page, which is the last
-// page where Continuation is empty, RetryAfterMs for unavailable and Reason for refused; restart
-// sets none.
 type RoleChainAnswer struct {
 	Outcome      string
 	Rows         []RoleChainRow
@@ -38,8 +28,6 @@ type RoleChainAnswer struct {
 	Reason       string
 }
 
-// RoleChainRequestError is a request DecodeRoleChainRequest refuses, with the reason the service
-// answers it with.
 type RoleChainRequestError struct {
 	Reason string
 	Err    error
@@ -76,7 +64,6 @@ func appendRoleChainContinuation(out []byte, continuation string) []byte {
 	return appendJSONString(out, continuation)
 }
 
-// DecodeRoleChainRequest reads a chain request, or refuses it with a *RoleChainRequestError.
 func DecodeRoleChainRequest(raw []byte) (RoleChainRequest, error) {
 	refuse := func(reason string, err error) (RoleChainRequest, error) {
 		return RoleChainRequest{}, &RoleChainRequestError{Reason: reason, Err: err}
@@ -104,9 +91,6 @@ func DecodeRoleChainRequest(raw []byte) (RoleChainRequest, error) {
 	return request, nil
 }
 
-// EncodeRoleChainRequest writes req, fields in this order: protocol, kind, session and
-// continuation, refusing what DecodeRoleChainRequest refuses and a kind other than
-// RoleChainKindChain, the empty one included.
 func EncodeRoleChainRequest(req RoleChainRequest) ([]byte, error) {
 	if req.Kind != RoleChainKindChain {
 		return nil, fmt.Errorf("native: role chain request: kind %q", req.Kind)
@@ -164,11 +148,6 @@ func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest
 	}
 }
 
-// DecodeRoleChainAnswer reads an answer to req, which is the zero request where the service answers
-// a body it could not decode as a request, refusing one a caller must not act on: past
-// RoleChainAnswerMaxBytes, not a JSON object, another protocol, an unknown outcome, a missing or
-// malformed field of its outcome, a page that cannot answer req (checkRoleChainPage), or a restart
-// that answers no continued request.
 func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, error) {
 	r := readRecord("role chain answer", raw, RoleChainAnswerMaxBytes)
 	if protocol := r.integer("protocol", JSONSequenceMax); r.failed() == nil && protocol != RoleChainProtocol {
@@ -220,9 +199,6 @@ func appendRoleChainRow(out []byte, row RoleChainRow) ([]byte, error) {
 	return append(out, '}'), nil
 }
 
-// EncodeRoleChainAnswer writes a to req, protocol, outcome and the fields of a.Outcome, refusing
-// what DecodeRoleChainAnswer refuses, an outcome outside the four, a field of another outcome that
-// a sets, and a refusal of a reason this version does not know, so it drops nothing in silence.
 func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, error) {
 	fields, ok := roleChainOutcomeFields[a.Outcome]
 	if !ok {
@@ -271,7 +247,6 @@ func EncodeRoleChainAnswer(a RoleChainAnswer, req RoleChainRequest) ([]byte, err
 	return out, nil
 }
 
-// RoleChainRowBytes is the bytes row takes in a page, a valid row's alone.
 func RoleChainRowBytes(row RoleChainRow) (int, error) {
 	if !ValidNativeSessionID(row.Successor) || !ValidNativeSessionID(row.Predecessor) {
 		return 0, fmt.Errorf("native: role chain row: a session id is not of the native path")
@@ -286,11 +261,6 @@ func RoleChainRowBytes(row RoleChainRow) (int, error) {
 	return len(roleChainRowBlank) + len(row.Successor) + len(row.Predecessor) + len(end) + len(row.State), nil
 }
 
-// RoleChainPageTake is how many of the next rows, whose sizes are rowBytes (RoleChainRowBytes) in
-// chain order, a page takes: it stops before the row that would carry the page past
-// RoleChainAnswerMaxBytes, with the page's other fields counted at their longest and a comma
-// between rows. So the service fills a page to the bound with no trial encoding, and answers a
-// continuation at the first row it left.
 func RoleChainPageTake(rowBytes []int) int {
 	used, taken := RoleChainPageMetadataMaxBytes, 0
 	for _, bytes := range rowBytes {

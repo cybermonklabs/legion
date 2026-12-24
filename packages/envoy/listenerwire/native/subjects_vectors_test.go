@@ -550,13 +550,6 @@ type roleChainParse struct {
 	Refused  bool   `json:"refused"`
 }
 
-// The chain endpoint's subjects, the twin of describe("TestRoleChainSubjectVectors") in
-// src/envoy-native-subjects.test.ts. The role_chain section's identity bound and the inputs that
-// twin derives it from are the generated ones. For each builder and each caller the vectors build
-// an identity at the bound and refuse that identity a byte longer, so the refusal is the bound's.
-// ParseRoleChainSubject reads each request subject the vectors build back to its caller and
-// identity, refuses each parse case the vectors refuse, and refuses each request subject built by
-// string from a refused row's arguments, so it refuses whatever the builders refuse.
 func TestRoleChainSubjectVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

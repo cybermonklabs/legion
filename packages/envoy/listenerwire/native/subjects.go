@@ -157,21 +157,14 @@ func underRoleChain(prefix, caller, identity string) (string, error) {
 	return prefix + caller + "." + identity, nil
 }
 
-// RoleChainSubject is a chain caller's request to the role service,
-// envoy.roles.v1.successors.<caller>.<identity>: caller RoleChainCallerCatchup or
-// RoleChainCallerFanout, and identity one subject token of at most RoleChainIdentityMaxBytes bytes.
 func RoleChainSubject(caller, identity string) (string, error) {
 	return underRoleChain(roleChainPrefix, caller, identity)
 }
 
-// RoleChainReplyPrefix is the reply prefix of a chain caller's requests,
-// _INBOX_envoy.<caller>.<identity>, for the caller and identity RoleChainSubject takes.
 func RoleChainReplyPrefix(caller, identity string) (string, error) {
 	return underRoleChain(callerInboxPrefix, caller, identity)
 }
 
-// ParseRoleChainSubject is the caller and identity a chain request subject names
-// (RoleChainSubject); ok is false for any other subject, a reply prefix among them.
 func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
 	rest, ok := strings.CutPrefix(subject, roleChainPrefix)
 	if !ok {

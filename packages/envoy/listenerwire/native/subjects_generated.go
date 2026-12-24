@@ -106,8 +106,7 @@ const callerInboxPrefix = "_INBOX_envoy."
 // the identity (envoy.roles.v1.successors.catchup., of the longer caller), the reply subject, 87
 // besides it (_INBOX_envoy.catchup. and NativeReplySuffixMaxBytes), and both sizes at
 // NatsSizeFieldMaxDigits: 4 + 1 + (34 + id) + 1 + (87 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 149 ≤
-// 4,096, so id ≤ 1,973. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES, whose comment gives
-// its derivation.
+// 4,096, so id ≤ 1,973. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
 const RoleChainIdentityMaxBytes = 1973
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
