@@ -63,7 +63,8 @@ var NonRoomCommitSites = map[string]string{
 	"AppendStoredChangeForTest":                   "a stored document's decode, written back to the store",
 	"appendSchemaInvalidUpdate":                   "a fresh document whose update it appends to the store",
 	"appendTextEmbed":                             "a stored document's decode, written back to the store",
-	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
+	"documentOfTree":                              "a fresh document it encodes a tree from",
+	"treeOfUnshared":                              "a cold write's private decode of its document, read in a transaction",
 	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
 }
