@@ -103,7 +103,6 @@ const tables = [
   "issue_backlink_count_claims",
   "issue_backlink_counts",
   "issue_backlink_count_reports",
-  "issue_backlink_count_definitions",
   "issue_backlink_marks",
   "user_sessions",
   "priority_members",
@@ -316,6 +315,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
     "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
+  issue_backlink_count_definitions:
+    "each live server process's backlink count definition, registered at boot before it serves and kept as the build's identity, as server_processes keeps the process (internal/dispatch/refs/backlink_definition.go): the reset deletes every issue together with every count, mark, queue row and claim of the count, so no stored count outlives its issue, a fill that has ended owes no issue, and each issue a later row writes is marked by its own write; emptied, it would be registered again only at its process's next report, up to a minute later, and no issue would be counted until then",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
