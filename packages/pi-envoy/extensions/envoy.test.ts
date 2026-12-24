@@ -13912,6 +13912,56 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
+  for (const [name, before] of [
+    [
+      "another process's claim of another role",
+      { role: "librarian", session_id: "ses_pod_moved_in", client_instance_id: "a".repeat(32) },
+    ],
+    ["a claim of another role from a build that named no process", { role: "librarian" }],
+    ["a release from a build that named no process", { role: null }],
+  ] as const) {
+    test(`a session moved into a pod claims ENVOY_SESSION_ROLE though its transcript's newest record, from before the launch, is ${name}`, async () => {
+      const session = "ses_pod_moved_in";
+      const listener = sessionPodListener();
+      const pod = await bootSessionPod(
+        `session-role-moved-in-${before.role}-${Object.keys(before).length}`,
+        session,
+        listener,
+        { role: "fan-cloud", session },
+        [{ type: "custom", customType: "envoy-role-claim", data: before }]
+      );
+      await pod.heartbeat();
+      await pod.shutdown();
+      const claim = roleClaimBody(session, "fan-cloud");
+      expect(listener.claims(session)).toEqual([claim, claim]);
+      expect(pod.records().slice(1)).toEqual([roleClaimRecord("fan-cloud", session)]);
+    });
+  }
+
+  test("a restart of the pod's session keeps the role the session moved to under its launch", async () => {
+    const session = "ses_pod_restarted";
+    const listener = sessionPodListener();
+    const launch = { role: "fan-cloud", session };
+    const first = await bootSessionPod("session-role-restart-first", session, listener, launch);
+    const roleTool = first.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    const branch = first.branch()();
+    await first.shutdown();
+    const second = await bootSessionPod(
+      "session-role-restart-second",
+      session,
+      listener,
+      launch,
+      branch as BranchEntry[]
+    );
+    await second.heartbeat();
+    await second.shutdown();
+    expect(listener.claims(session).slice(2)).toEqual([
+      roleClaimBody(session, "librarian", { soft: true }),
+    ]);
+  });
+
   test("a session ENVOY_SESSION_ROLE_SESSION does not name claims nothing, while the named one is live or after it ends", async () => {
     const { lines, stop } = sessionRoleLines();
     try {

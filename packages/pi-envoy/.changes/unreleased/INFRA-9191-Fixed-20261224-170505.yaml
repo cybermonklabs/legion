@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A session moved into a pod (`theorem-session launch --move ... --role <role>`) now claims the
+  role its launch names in `ENVOY_SESSION_ROLE` even when its transcript's newest role record,
+  written before the launch, names another role or a release. Before, that older record won: the
+  pod's session claimed the other role softly, or nothing, and the launch's role stayed
+  unclaimed. A claim of another role that the session the launch named makes in the pod
+  (`envoy_role_set`) now records the launch's role as `launch_role`, so a restart under the same
+  launch keeps the role it moved to. Such a move recorded by an earlier release carries no
+  `launch_role`, and a restart after this release claims the launch's role again.
+time: 2026-12-24T17:05:05Z
+custom:
+  Issue: INFRA-9191

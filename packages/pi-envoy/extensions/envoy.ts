@@ -669,6 +669,7 @@ interface RoleClaimEntry {
     readonly role: string | null;
     readonly session_id?: string;
     readonly client_instance_id?: string;
+    readonly launch_role?: string;
   };
 }
 
@@ -695,6 +696,7 @@ function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
   if ("client_instance_id" in entry.data && typeof entry.data.client_instance_id !== "string") {
     return false;
   }
+  if ("launch_role" in entry.data && typeof entry.data.launch_role !== "string") return false;
   return true;
 }
 
@@ -4784,10 +4786,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         newest.session_id === claimedFor &&
         newest.client_instance_id === clientInstanceID;
       if (!recorded) {
+        const movedOffLaunch =
+          sessionRole !== undefined &&
+          claimedFor === sessionRoleSession &&
+          listenerRoleKey(role) !== listenerRoleKey(sessionRole);
         pi.appendEntry(ROLE_CLAIM_ENTRY, {
           role,
           session_id: claimedFor,
           client_instance_id: clientInstanceID,
+          ...(movedOffLaunch ? { launch_role: sessionRole } : {}),
         });
       }
       if (activeSessionContext !== undefined) ensureHeartbeat(activeSessionContext);
@@ -5381,6 +5388,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       registrationState.refusalFor(id) === role || sessionRoleRefusal(id, role) !== undefined
         ? undefined
         : role;
+    const record = transcriptRoleRecord(branch);
+    if (
+      sessionRole !== undefined &&
+      id === sessionRoleSession &&
+      record !== undefined &&
+      (record.role === null || listenerRoleKey(record.role) !== listenerRoleKey(sessionRole)) &&
+      (record.launch_role === undefined ||
+        listenerRoleKey(record.launch_role) !== listenerRoleKey(sessionRole))
+    ) {
+      return sessionRole;
+    }
     const recorded = recordedRole(branch);
     if (recorded === null) return undefined;
     if (recorded !== undefined) return want(recorded);
