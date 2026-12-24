@@ -8,8 +8,8 @@ REPO=/legion/workspaces/cybermonklabs/legion/infra-9352
 HEAD=$1
 MAIN=d1915a4eb8458c1b1530c965b74af921f317b907
 R=$H/rows-${HEAD:0:8}${SUFFIX:-}; rm -rf "$R"; mkdir -p "$R"
-PROD="pi-envoy/extensions/envoy.ts pi-envoy/src/registration-state.ts envoy-client/src/relay-registration.ts envoy-client/src/consumer-delivery.ts"
-set_code() { for f in $PROD; do git -C "$REPO" show "$1:packages/$f" > "$P/$f"; done; }
+PROD="pi-envoy/extensions/envoy.ts pi-envoy/src/registration-state.ts pi-envoy/src/role-topics.ts pi-envoy/src/subject-fates.ts envoy-client/src/relay-registration.ts envoy-client/src/consumer-delivery.ts"
+set_code() { for f in $PROD; do git -C "$REPO" cat-file -e "$1:packages/$f" 2>/dev/null && git -C "$REPO" show "$1:packages/$f" > "$P/$f"; done; }
 at_head() { for f in $PROD pi-envoy/extensions/registration-retry.test.ts; do git -C "$REPO" show "$HEAD:packages/$f" | cmp -s - "$P/$f" || return 1; done; }
 for f in $(git -C "$REPO" diff --name-only "$MAIN" "$HEAD" -- packages/pi-envoy packages/envoy-client packages/pi-shared packages/contracts packages/test-fixtures); do
   [ -e "$REPO/.git" ] || true

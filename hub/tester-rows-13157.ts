@@ -180,3 +180,117 @@
           );
         })()
     );
+
+    test.each([
+      ["a fork continuing the role while the same-role claim waits", "fork"],
+      ["no switch (control)", "stay"],
+    ] as const)(
+      "tester 3a: a plugin notice asked for while a same-role claim waits is registered for the session that holds the role: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `tester-notice-claim-${kind}`;
+          const id = idOf(query);
+          const next = `${id}_b`;
+          return withRoleTopic(() =>
+            withToolTopics(
+              query,
+              async (session) => {
+                await session.tool("envoy_role_set", { role: ROLE });
+                await session.reconnect();
+                const claim = session.holdClaim();
+                const claiming = ignored(session.tool("envoy_role_set", { role: ROLE }));
+                await until("the same-role claim at the listener", rowProbe(() => claim.arrived()));
+                const noticing = ignored(subscribeLegionNotice(id, NOTICE, session.host.context, ROLE));
+                await settle();
+                const from = session.received.length;
+                let forked: Promise<unknown> | undefined;
+                if (kind === "fork") forked = ignored(session.host.switchTo(next));
+                await settle();
+                claim.release();
+                await claiming;
+                await noticing;
+                await forked;
+                await session.reconnect();
+                const holder = kind === "fork" ? next : id;
+                const got = {
+                  holderFollowsNotice: (await session.followed()).includes(NOTICE),
+                  holderCarriesNotice: registrationsOf(session, holder, from).some((topics) => topics.includes(NOTICE)),
+                };
+                testerReport(query, got);
+                expect(got).toEqual({ holderFollowsNotice: true, holderCarriesNotice: true });
+              },
+              { transcripts: true }
+            )
+          );
+        })()
+    );
+
+    test.each([
+      ["a fork continuing the role before the registration fails", "fork"],
+      ["no switch (control)", "stay"],
+    ] as const)(
+      "tester 3b: a plugin notice whose registration fails leaves the session holding the role without it: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `tester-notice-failed-${kind}`;
+          const id = idOf(query);
+          const next = `${id}_b`;
+          return withRoleTopic(() =>
+            withToolTopics(
+              query,
+              async (session) => {
+                await session.tool("envoy_role_set", { role: ROLE });
+                await session.reconnect();
+                const held = session.hold(NOTICE, () => "unavailable");
+                const noticing = ignored(subscribeLegionNotice(id, NOTICE, session.host.context, ROLE));
+                await until("the notice's registration at the listener", rowProbe(() => held.at() >= 0));
+                session.answerAll(NOTICE, "unavailable");
+                let forked: Promise<unknown> | undefined;
+                if (kind === "fork") forked = ignored(session.host.switchTo(next));
+                await settle();
+                held.release();
+                await noticing;
+                await forked;
+                await settle();
+                session.answerAll(NOTICE, "accept");
+                const from = session.received.length;
+                await session.reconnect();
+                const holder = kind === "fork" ? next : id;
+                const got = {
+                  holderFollowsNotice: (await session.followed()).includes(NOTICE),
+                  holderCarriesNoticeLater: registrationsOf(session, holder, from).some((topics) => topics.includes(NOTICE)),
+                };
+                testerReport(query, got);
+                expect(got).toEqual({ holderFollowsNotice: false, holderCarriesNoticeLater: false });
+              },
+              { transcripts: true }
+            )
+          );
+        })()
+    );
+
+    test(
+      "tester 2c: a topic a cold session's file clock holds is dropped when the first interest read answers a row without it",
+      inRow(() => {
+        const query = "tester-cold-ruled-out";
+        const id = idOf(query);
+        const fileClock = Date.now() - 120_000;
+        return withEnvoyTimings(SHORT_PASSES, () =>
+          withToolTopics(
+            query,
+            async (session) => {
+              session.answerReads(id, [agent(id)]);
+              await session.host.start();
+              await session.reconnect();
+              const got = {
+                followed: (await session.followed()).includes(OWN),
+                shown: await session.frame(OWN, `tester-ruled-out-${id}`, new Date(fileClock + 60_000)),
+              };
+              testerReport(query, got);
+              expect(got).toEqual({ followed: false, shown: 0 });
+            },
+            { transcripts: { [id]: [consumerState(id, { [OWN]: fileClock })] }, rows: true, started: false }
+          )
+        );
+      })
+    );

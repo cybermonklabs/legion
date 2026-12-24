@@ -1,7 +1,7 @@
 #!/bin/bash
 # #12513 at 03d37dcb: the tester's attacks and the PR's new rows at the head, the earlier rows as
-# guards, mutation controls at the head (each covers check and weighsEntry put back alone), and the
-# cmd/listener attacks at bad5ab90 as the previous head's red control.
+# guards, two mutation controls at the head (both covers checks removed together; weighsEntry back to
+# answersFromEntry), and the cmd/listener attacks at bad5ab90 as the previous head's red control.
 set -u
 S=/legion/scratch/tmp/infra9352-tester/send
 R=$S/r03d3; rm -rf "$R"; mkdir -p "$R/ov"
@@ -35,11 +35,11 @@ printf '{"Replace":{"%s":"%s"}}\n' "$H/internal/session/known.go" "$R/ov/known-n
 printf '{"Replace":{"%s":"%s"}}\n' "$H/cmd/listener/private_projects.go" "$R/ov/private_projects-answers.go" > "$R/ov-answers.json"
 run attacks-head "$H" ./cmd/listener '^(TestTesterAttack|TestTesterObserve)'
 grep -qE 'setup failed|build failed' "$R/attacks-head.log" && { echo "stopped: build failed" >> "$R/results.txt"; exit 1; }
-run touch-head "$H" ./internal/session "^(TestTesterAttack|$NEWS)\$"
+run touch-head "$H" ./internal/session "^(TestTesterAttack.*|$NEWS)\$"
 run rows-head "$H" ./cmd/listener "^($NEWL|$EARLIER)\$"
 run bus-head "$H" ./internal/bus "$BRE"
 run nocovers-listener "$H" ./cmd/listener "^(TestTesterAttackTheReaper|TestTesterAttackAnInterestChange|TestTesterAttackACleanStopUnder|TestAReapedEntrys|TestAnInterestChangeWrites)" "$R/ov-nocovers.json"
-run nocovers-session "$H" ./internal/session "^(TestTesterAttack|$NEWS)\$" "$R/ov-nocovers.json"
+run nocovers-session "$H" ./internal/session "^(TestTesterAttack.*|$NEWS)\$" "$R/ov-nocovers.json"
 run answers-listener "$H" ./cmd/listener '^(TestTesterAttackAMachineEntry|TestAMachineEntryWithNoRegistrationTime|TestTesterObserve)' "$R/ov-answers.json"
 run attacks-bad5 "$B" ./cmd/listener '^(TestTesterAttack|TestTesterObserve)'
 echo "all ended $(date -u +%T)" >> "$R/results.txt"
