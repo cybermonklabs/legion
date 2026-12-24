@@ -42,36 +42,43 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	}
 	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
 		t.Helper()
-		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers, verbose", label, 1, 2)
-		nodes := explaintest.Nodes(t, plan)
-		var artifacts float64
-		for at, node := range nodes {
-			if node.Relation != "artifacts" {
+		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
+		tree := newSearchPlanTree(t, plan)
+		arms := map[int]struct{}{}
+		for at, node := range tree.nodes {
+			if node.Relation != "document_search" {
 				continue
 			}
-			keyword := false
-			for parent := at; parent >= 0; parent = nodes[parent].Parent {
-				output := nodes[parent].Output
-				if len(output) >= 2 && output[0] == "'document'::text" && output[1] == "'keyword'::text" {
-					keyword = true
+			for arm := at; tree.nodes[arm].Parent >= 0 && tree.nodes[arm].SubplanName == ""; arm = tree.nodes[arm].Parent {
+				parent := tree.nodes[tree.nodes[arm].Parent].Type
+				if parent == "Append" || parent == "Merge Append" {
+					arms[arm] = struct{}{}
 					break
 				}
 			}
-			if !keyword {
-				continue
-			}
-			own := node.SharedHitBlocks + node.SharedReadBlocks
-			for _, child := range nodes {
-				if child.Parent == at && !strings.HasPrefix(child.SubplanName, "CTE ") {
-					own -= child.SharedHitBlocks + child.SharedReadBlocks
+		}
+		var artifacts float64
+		for arm := range arms {
+			for _, at := range explaintest.Subtree(tree.nodes, arm) {
+				node := tree.nodes[at]
+				alias, _, _ := strings.Cut(node.Alias, "_")
+				if node.Relation != "artifacts" || alias != "a" || node.Subplan != tree.nodes[arm].Subplan {
+					continue
 				}
+				own := node.SharedHitBlocks + node.SharedReadBlocks
+				for _, child := range tree.children[at] {
+					node := tree.nodes[child]
+					if !strings.HasPrefix(node.SubplanName, "CTE ") {
+						own -= node.SharedHitBlocks + node.SharedReadBlocks
+					}
+				}
+				artifacts += own
 			}
-			artifacts += own
 		}
 		if artifacts == 0 {
 			t.Fatalf("%s reads no document candidate artifacts, so the comparison is empty", label)
 		}
-		return artifacts, nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
+		return artifacts, tree.nodes[0].SharedHitBlocks + tree.nodes[0].SharedReadBlocks
 	}
 
 	for _, project := range []string{"", fixture.project} {
