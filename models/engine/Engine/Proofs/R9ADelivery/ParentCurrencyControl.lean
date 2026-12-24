@@ -1316,5 +1316,147 @@ theorem bootedParentA1ContinuationFailsOldObservation (merge : OpaqueMerge.State
 
 #print axioms bootedParentA1ContinuationFailsOldObservation
 
+private def parentTapeInput (owner : Part) : RuleRunner.Event → Option Input
+  | .fleet (.base (.engine (.engine (.create id)))) => some (.dispatch (.base (.engine (.engine (.create id)))))
+  | .fleet (.base (.engine (.engine (.reparented id)))) => some (.dispatch (.base (.engine (.engine (.reparented id)))))
+  | .ingress (.ready id) => some (.ready id)
+  | .duties (.answer id _) => some (.personAnswer id 4)
+  | .fleet e => if owner = .agent then some (.agent e) else none
+  | e => nativeInputAt e
+
+private structure ParentInputFacts (n : Nat) (owner : Part) (event : RuleRunner.Event) : Prop where
+  nativeRead : ∀ i, nativeInputAt event = some i → parentTapeInput owner event = some i
+  nativeWrite : ∀ i, i.isNativeIntake → parentTapeInput owner event = some i → nativeInputAt event = some i
+  ready : ∀ id, parentTapeInput owner event = some (.ready id) ↔ event = .ingress (.ready id)
+  readyAt : ∀ id, event = .ingress (.ready id) → n = 6 ∧ id = 3
+  stopped : ∀ stop, parentTapeInput owner event ≠ some (.stopFeed stop) ∧ event ≠ .ingress (.stopFeed stop)
+  connected : ∀ id, timedEvent event = some (.connected id) → n = 7 ∧ id = 3
+  answered : ∀ ask, timedEvent event = some (.base (.engine (.engine (.answerAsk ask)))) →
+    (n = 17 ∧ ask = 6) ∨ (n = 27 ∧ ask = 5)
+  noBegin : ∀ episode, timedEvent event ≠ some (.beginRelease episode)
+  noEnd : ∀ episode, parentTapeInput owner event ≠ some (.releaseEnd episode) ∧ event ≠ .releaseEndInput episode
+  noLoss : ∀ id, event ≠ .request (.lose id)
+  noDisconnect : event ≠ .gap .disconnect
+  agentRecorded : ∀ e, owner = .agent → timedEvent event = some e → parentTapeInput owner event = some (.agent e)
+  noSender : ∀ request, parentTapeInput owner event ≠ some (.senderAccepted request)
+  notController : owner ≠ .controller
+  dispatchRecorded : ∀ e, owner = .dispatch → timedEvent event = some e → DispatchCommand e →
+    parentTapeInput owner event = some (.dispatch e)
+
+private abbrev ParentTapeFacts (n : Nat) := ParentInputFacts n (parentReopeningOwner n) (parentReopeningEvent n)
+
+private theorem parentBootInputFacts (n : Nat) (bound : n < 8) : ParentTapeFacts n := by
+  have reserve : parentReopeningEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+  have reply : parentReopeningEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
+  change ParentInputFacts n (parentReopeningOwner n) (parentReopeningEvent n)
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals try rw [reserve]
+  all_goals try rw [reply]
+  all_goals constructor
+  all_goals simp [parentReopeningEvent, parentReopeningOwner, lateReverseTapeEvent, lateReverseTapeOwner,
+    R9.dutyDepartureEvent, R9.dutyDepartureOwner, RuleRunner.grantLaunchEvent, RuleRunner.grantLaunchOwner,
+    parentTapeInput, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
+    RuleRunner.EligibilityVerdict.event, DispatchCommand]
+  all_goals intro i native equal; cases equal <;> cases native
+
+private theorem parentAskInputFacts (n : Nat) (lower : 8 ≤ n) (bound : n < 18) : ParentTapeFacts n := by
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le lower
+  rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+  all_goals first | omega | constructor
+  all_goals simp [parentReopeningEvent, parentReopeningOwner, lateReverseTapeEvent, lateReverseTapeOwner,
+    R9.dutyDepartureEvent, R9.dutyDepartureOwner, parentTapeInput, nativeInputAt, Input.isNativeIntake,
+    timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent, DispatchCommand]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem parentSetupInputFacts (n : Nat) (lower : 18 ≤ n) (bound : n < 27) : ParentTapeFacts n := by
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le lower
+  rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+  all_goals first | omega | constructor
+  all_goals simp [parentReopeningEvent, parentReopeningOwner, parentTapeInput, nativeInputAt,
+    Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent, DispatchCommand]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem parentDrainInputFacts (n : Nat) (lower : 27 ≤ n) (bound : n < 36) : ParentTapeFacts n := by
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le lower
+  rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+  all_goals first | omega | constructor
+  all_goals simp [parentReopeningEvent, parentReopeningOwner, parentTapeInput, nativeInputAt,
+    Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent, DispatchCommand]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem parentA1InputFacts (merge : OpaqueMerge.State) (n : Nat) :
+    ParentInputFacts n ((parentA1Run merge).owner n) ((parentA1Run merge).event n) := by
+  let p := parentReopeningPrefix merge
+  let t := parentReopeningTail merge
+  let agrees := parentReopeningTailAgrees merge
+  by_cases early : n < 36
+  · obtain ⟨owner, event, _⟩ := (p.joinBefore t rfl agrees rfl).2 n early
+    rw [owner, event]
+    by_cases boot : n < 8
+    · exact parentBootInputFacts n boot
+    by_cases ask : n < 18
+    · exact parentAskInputFacts n (by omega) ask
+    by_cases setup : n < 27
+    · exact parentSetupInputFacts n (by omega) setup
+    exact parentDrainInputFacts n (by omega) early
+  · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 36 ≤ n by omega)
+    rw [p.joinOwnerAtTail t rfl agrees rfl offset, parentA1EventAfter]
+    change ParentInputFacts _ .daemon (.fleet .tick)
+    constructor <;> simp [parentTapeInput, nativeInputAt, Input.isNativeIntake, timedEvent,
+      RuleRunner.Event.capturedFleet, DispatchCommand]
+
+private theorem parentA1NoSenderEvent (merge : OpaqueMerge.State) (n : Nat) :
+    (parentA1Run merge).senderEvent n = none := by
+  let p := parentReopeningPrefix merge
+  let t := parentReopeningTail merge
+  let agrees := parentReopeningTailAgrees merge
+  by_cases early : n < 36
+  · exact ((p.joinBefore t rfl agrees rfl).2 n early).2.2
+  · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 36 ≤ n by omega)
+    exact p.joinSenderEventAtTail t rfl agrees rfl offset
+
+def parentA1Inputs (merge : OpaqueMerge.State) : InputTrace :=
+  FairContinuation.sampleScript (fun n =>
+    parentTapeInput ((parentA1Run merge).owner n) ((parentA1Run merge).event n)) (fun _ => true) {}
+
+theorem parentA1RunHasCausalInputs (merge : OpaqueMerge.State) :
+    CausalInputs (parentA1Run merge) (parentA1Inputs merge) := by
+  let r := parentA1Run merge
+  let input := parentA1Inputs merge
+  have entry (n : Nat) : input.at n = parentTapeInput (r.owner n) (r.event n) := by
+    simp [input, parentA1Inputs, r]
+  have fact (n : Nat) := parentA1InputFacts merge n
+  refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (by intro _ _ _ _; rfl), FairContinuation.sampleScriptListed,
+    FairContinuation.sampleScriptOrdered, rfl⟩, ?_, ?_, ?_⟩
+  · intro n value seen; rw [entry]; exact (fact n).nativeRead value seen
+  · intro n value native seen; rw [entry] at seen; exact (fact n).nativeWrite value native seen
+  · intro n id; rw [entry]; exact (fact n).ready id
+  · intro n stop; rw [entry]; exact ⟨fun h => ((fact n).stopped stop).1 h |>.elim, fun h => ((fact n).stopped stop).2 h |>.elim⟩
+  · intro n id seen
+    obtain ⟨rfl, rfl⟩ := (fact n).connected id seen
+    exact ⟨6, by decide, rfl⟩
+  · intro n id seen
+    rcases (fact n).answered id seen with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> exact ⟨_, rfl, rfl⟩
+  · intro n id seen; exact ((fact n).noBegin id seen).elim
+  · intro n id; rw [entry]; exact ⟨fun h => ((fact n).noEnd id).1 h |>.elim, fun h => ((fact n).noEnd id).2 h |>.elim⟩
+  · intro n id seen; exact ((fact n).noLoss id seen).elim
+  · intro n seen; exact ((fact n).noDisconnect seen).elim
+  · intro n e _ owner seen; rw [entry]; exact (fact n).agentRecorded e owner seen
+  · intro n req seen; exact (by rw [parentA1NoSenderEvent merge n] at seen; cases seen)
+  · intro n req seen; exact (by rw [parentA1NoSenderEvent merge n] at seen; cases seen)
+  · intro n req seen; exact (by rw [parentA1NoSenderEvent merge n] at seen; cases seen)
+  · intro n _ owner _; exact ((fact n).notController owner).elim
+  · intro n e owner seen tagged; rw [entry]; exact (fact n).dispatchRecorded e owner seen tagged
+  · intro n id seen
+    obtain ⟨rfl, rfl⟩ := (fact n).readyAt id seen
+    exact ⟨5, by decide, parentKey, rfl, rfl, rfl⟩
+  · intro n stop seen; exact ((fact n).stopped stop).2 seen |>.elim
+  · intro n req seen; rw [entry] at seen; exact ((fact n).noSender req seen).elim
+
+#print axioms parentA1Inputs
+#print axioms parentA1RunHasCausalInputs
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
