@@ -1,10 +1,10 @@
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
-index 7ee595b55c..40991574bb 100644
+index 4328632..e251c97 100644
 --- a/packages/daemon/internal/daemon/daemon_supervision.go
 +++ b/packages/daemon/internal/daemon/daemon_supervision.go
-@@ -45,6 +45,9 @@ type supervision struct {
- 	refreshGate             supervise.RefreshAdmitter
- 	planRole                planRoleReader
+@@ -48,6 +48,9 @@ type supervision struct {
+ 	recorder                agenthistory.Recorder
+ 	restoreRegistry         func(context.Context)
  	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 +	// Mutant l9-memory-start: the start of each launch's hold as this process first saw it, kept in
 +	// memory only.
@@ -13,7 +13,7 @@ index 7ee595b55c..40991574bb 100644
  	afterMachinesRead       func()
  	pauses                  *projectPause
 diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
-index 6e336526bc..26b418aa83 100644
+index 6e33652..26b418a 100644
 --- a/packages/daemon/internal/daemon/refresh_hold.go
 +++ b/packages/daemon/internal/daemon/refresh_hold.go
 @@ -111,6 +111,10 @@ func (s *supervision) heldRefreshOwed(ctx context.Context, tx pgx.Tx, records re
