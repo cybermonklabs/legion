@@ -172,6 +172,7 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 }
 
 func TestSpawnRefusesARoleThatIsNoneOfLegionsSix(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		role    claim.Role
@@ -567,35 +568,6 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testi
 	}
 }
 
-type heldRetrier struct {
-	factRecorder
-	lingers bool
-}
-
-func (r *heldRetrier) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	result, err := r.factRecorder.Apply(ctx, tx, fact)
-	retry, ok := fact.(intake.RetryOrEscalate)
-	if err != nil || result.Refusal != nil || !ok || retry.Decision != intake.RetryDecision || r.lingers {
-		return result, err
-	}
-	records := record.NewStore()
-	issue, err := records.Issue(ctx, tx, retry.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
-		return result, err
-	}
-	_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
-	return result, err
-}
-
-func heldIssue(t *testing.T, h *harness, from phase.Phase) {
-	t.Helper()
-	parent := "LEGION-208"
-	recordtest.Seed(t, h.store.Pool(), record.Issue{
-		Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
-		Title: "LEGION-209", Parent: &parent, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
-	}, phase.Held)
-}
-
 func failedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*harness, claim.Token) {
 	t.Helper()
 	h := newHarness(t)
@@ -619,70 +591,63 @@ func failedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*
 	return h, token
 }
 
-func TestTheOperatorsRetryOfAFailedPhaseWorkerOnAHeldIssueRetriesThePhase(t *testing.T) {
+func TestTheOperatorsRetryOfAFailedPhaseWorkerRestartsItsPhase(t *testing.T) {
 	t.Parallel()
-	facts := &heldRetrier{}
+	facts := &phaseRestarter{}
 	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
-	heldIssue(t, h, phase.Implementing)
+	workingIssue(t, h, phase.Implementing)
 	calls := len(h.runtime.Calls())
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil)
 
 	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("retry of a failed worker on a held issue = %d, want 202; body %s", recorder.Code, recorder.Body)
+		t.Fatalf("retry of a failed worker = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
 	var got OperatorClaim
 	decodeInto(t, recorder, &got)
 	if got.Token != workerToken || got.State != string(supervise.StateFailed) {
 		t.Errorf("retry answered %+v, want the worker as it is until the phase's start runs", got)
 	}
-	applied := facts.recorded()
-	if len(applied) != 1 {
-		t.Fatalf("the retry applied %d facts, want the held phase's retry alone: %#v", len(applied), applied)
-	}
-	if fact, ok := applied[0].(intake.RetryOrEscalate); !ok || fact.Issue != "LEGION-209" || fact.Decision != intake.RetryDecision {
-		t.Errorf("the retry applied %#v, want RetryOrEscalate{LEGION-209, retry}", applied[0])
-	}
+	wantOnlyRestartFact(t, &facts.factRecorder, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: workerToken})
 	if got := h.runtime.Calls()[calls:]; len(got) != 0 {
 		t.Errorf("the route asked the runtime %+v itself, want the phase's start to", got)
 	}
-
-	heldIssue(t, h, phase.Implementing)
-	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Message: "LEGION-209 is not held"}
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil), http.StatusConflict, "LEGION-209 is not held")
 }
 
-func TestTheOperatorsRetryOfAHeldPhaseThatStaysHeldIsRefused(t *testing.T) {
+func TestTheOperatorsRetryPreservesTheWorkflowsRefusal(t *testing.T) {
 	t.Parallel()
-	facts := &heldRetrier{lingers: true}
+	const reason = "the worker's step is no longer current"
+	facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: reason}}
 	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
-	heldIssue(t, h, phase.Implementing)
-
-	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil), http.StatusConflict,
-		"LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+string(workerToken)+": its tree lingers, and a lingering tree's members stay where they stood")
-	if applied := facts.recorded(); len(applied) != 1 {
-		t.Errorf("the retry applied %#v, want the held phase's retry alone", applied)
+	workingIssue(t, h, phase.Implementing)
+	calls := len(h.runtime.Calls())
+	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil),
+		http.StatusConflict, reason)
+	wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: workerToken})
+	if got := h.runtime.Calls()[calls:]; len(got) != 0 {
+		t.Errorf("the refused retry reached the runtime: %+v", got)
+	}
+	if after := h.stored(workerToken); after.State != supervise.StateFailed {
+		t.Errorf("the refused worker is %s, want failed", after.State)
 	}
 }
 
-type childrenWaiter struct {
-	factRecorder
-}
+type childrenWaiter struct{ factRecorder }
 
 func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	result, err := r.factRecorder.Apply(ctx, tx, fact)
-	retry, ok := fact.(intake.RetryOrEscalate)
-	if err != nil || result.Refusal != nil || !ok || retry.Decision != intake.RetryDecision {
+	retry, ok := fact.(intake.RestartPhase)
+	if err != nil || result.Refusal != nil || !ok {
 		return result, err
 	}
 	records := record.NewStore()
 	issue, err := records.Issue(ctx, tx, retry.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+	if err != nil || issue == nil {
 		return result, err
 	}
-	waited := time.Date(2026, 11, 15, 1, 0, 0, 0, time.UTC)
-	issue.ChildrenWait = &record.ChildrenWait{Start: issue.Hold.From, Task: "Continue LEGION-209. Phase: implementing.",
-		Reason: "retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)", Since: waited}
+	waited := time.Now().UTC()
+	issue.ChildrenWait = &record.ChildrenWait{Start: issue.Phase, Task: "Continue LEGION-209.",
+		Reason: "retry waits for the open child LEGION-301 (todo)", Since: waited}
 	issue.ChildrenWaitedAt = &waited
 	_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.AwaitingChildren)
 	return result, err
@@ -703,34 +668,36 @@ func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *test
 		t.Run(string(tc.from), func(t *testing.T) {
 			facts := &childrenWaiter{}
 			h, workerToken := failedPhaseWorker(t, facts, tc.role)
-			heldIssue(t, h, tc.from)
+			workingIssue(t, h, tc.from)
+			calls := len(h.runtime.Calls())
 
 			wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil), http.StatusConflict,
 				"LEGION-209 waits on its open children after the retry of its phase "+string(tc.from)+", so no phase of it was started for "+string(workerToken)+
-					": the retry moved it to awaiting_children, holding the start of "+string(tc.from)+" (retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)), and "+
+					": the retry moved it to awaiting_children, holding the start of "+string(tc.from)+" (retry waits for the open child LEGION-301 (todo)), and "+
 					tc.back+" once no Dispatch child of LEGION-209 is open")
-			if applied := facts.recorded(); len(applied) != 1 {
-				t.Errorf("the retry applied %#v, want the held phase's retry alone", applied)
+			wantOnlyRestartFact(t, &facts.factRecorder, intake.RestartPhase{Issue: "LEGION-209", Role: tc.role, Claim: workerToken})
+			if got := h.runtime.Calls()[calls:]; len(got) != 0 {
+				t.Errorf("the waiting retry reached the runtime: %+v", got)
 			}
 		})
 	}
 }
 
-func TestTheOperatorsRetryOfAFailedPhaseWorkerHeldForAnotherRoleStartsNoPhase(t *testing.T) {
+func TestTheOperatorsRetryOfAFailedWorkerOutsideItsPhaseStartsNoPhase(t *testing.T) {
 	t.Parallel()
-	facts := &heldRetrier{}
+	facts := &phaseRestarter{}
 	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
-	heldIssue(t, h, phase.Testing)
+	workingIssue(t, h, phase.Testing)
 	spawns := len(h.runtime.CallsOf("Spawn"))
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil)
 
 	if recorder.Code != http.StatusAccepted {
-		t.Fatalf("retry of a worker held for the tester's phase = %d, want 202: it is answered once its start is written launching; body %s", recorder.Code, recorder.Body)
+		t.Fatalf("retry outside the worker's phase = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
 	startEnded(h, workerToken)
 	if applied := facts.recorded(); len(applied) != 0 {
-		t.Errorf("the retry applied %#v, want nothing: the issue is held for the tester", applied)
+		t.Errorf("the retry applied %#v, want nothing: the tester works the issue", applied)
 	}
 	if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
 		t.Errorf("the retry made %d spawns, want one more than the %d before it", got, spawns)
