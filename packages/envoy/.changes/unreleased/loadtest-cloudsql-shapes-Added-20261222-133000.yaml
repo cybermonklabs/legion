@@ -39,10 +39,11 @@ body: |-
   dry run with no schedule is a rehearsal (`-rehearsal WHY`), which its result and shapes reports
   name. shapes-report records each run's minutes as the replay counted them and voids a run that
   sent under 95% of a minute's offered requests.
-  Given production's `pg_database` listing (`-instance-load`), the campaign reads each database's
-  load over the hour to the first dump's snapshot from Cloud Monitoring, stores and posts it, and
-  starts no counted run where `legion_sandbox` has load until `-sandbox-ruling`, a run late for that
-  wait counting toward no stop and no hold.
+  The campaign reads each production database's load over the hour to the first dump's snapshot
+  from Cloud Monitoring itself and stores the pages, holds counted runs until that read holds and,
+  where `legion_sandbox` has load, until `-sandbox-ruling` (a run late for the ruling counting
+  toward no stop and no hold), and posts the databases and the neighbour comparison, and finishes,
+  only once `-instance-load` brings production's `pg_database` listing.
   The judge reports the database's reads, the hot set, disk rates against their
   limits, memory, the data cache, the resource that limits the shape, the related checks'
   cross-project leg, and counts every degraded search answer above every search limit. `loadgen

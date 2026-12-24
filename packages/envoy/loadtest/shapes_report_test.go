@@ -1278,10 +1278,10 @@ func TestShapesReportCountsNoHoldForASecondRunLateOnlyOnARecallCheckThatHoldsNot
 func TestShapesReportCountsNoStopOrHoldForARunLateForTheRulingOnLegionSandboxsLoad(t *testing.T) {
 	forRuling := func(dump string) testRun {
 		r := late(on(shared("a", 3000, nil), dump, testCopy, "first", 1))
-		r.files = map[string]any{shapeRecordFile: map[string]any{"late": map[string]any{"cause": runLateForSandbox}}}
+		r.files = map[string]any{shapeRecordFile: map[string]any{"late": map[string]any{"cause": "for_sandbox_ruling"}}}
 		return r
 	}
-	planned := campaignRun{Name: "c", CopyFits: true, LateCause: runLateForSandbox}
+	planned := campaignRun{Name: "c", CopyFits: true, LateCause: "for_sandbox_ruling"}
 	root := t.TempDir()
 	sum, _ := runShapesReportIn(t, root, []string{"-plan", writePlan(t, root, testDump2, planned), "-plan", writePlan(t, root, testDump3, planned)},
 		forRuling(testDump1), forRuling(testDump2),

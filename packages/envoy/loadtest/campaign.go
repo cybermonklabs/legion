@@ -219,6 +219,9 @@ type campaignInstanceLoad struct {
 	Dir       string                 `json:"dir"`
 	Start     time.Time              `json:"start"`
 	End       time.Time              `json:"end"`
+	ReadAt    *time.Time             `json:"read_at,omitempty"`
+	Unread    string                 `json:"unread,omitempty"`
+	Listing   string                 `json:"listing,omitempty"`
 	Databases []campaignDatabaseLoad `json:"databases,omitempty"`
 	Sandbox   string                 `json:"sandbox,omitempty"`
 	Ruling    string                 `json:"sandbox_ruling,omitempty"`
@@ -230,6 +233,7 @@ type campaignDatabaseLoad struct {
 	Load         string  `json:"load"`
 	Transactions float64 `json:"transactions"`
 	Statements   float64 `json:"statements"`
+	Unlisted     bool    `json:"unlisted,omitempty"`
 }
 
 const (
@@ -238,10 +242,10 @@ const (
 	campaignTransactionsMetric = "cloudsql.googleapis.com/database/postgresql/transaction_count"
 	campaignStatementsMetric   = "cloudsql.googleapis.com/database/postgresql/statements_executed_count"
 	campaignAlignDelta         = "ALIGN_DELTA"
+	campaignMonitoringSettle   = 165 * time.Second
 
 	campaignLoadHas      = "load"
 	campaignLoadNoSeries = "no series"
-	campaignLoadAbsent   = "absent"
 )
 
 func loadHour(snapshot time.Time) (start, end time.Time) {
@@ -258,23 +262,31 @@ func listedDatabases(b []byte) []string {
 	return names
 }
 
-func keepInstanceLoad(src, inputs string, snapshot time.Time) (*campaignInstanceLoad, error) {
+func newInstanceLoad(dir string, snapshot time.Time) *campaignInstanceLoad {
+	start, end := loadHour(snapshot)
+	return &campaignInstanceLoad{Dir: dir, Start: start, End: end}
+}
+
+func (c *campaign) instanceLoad() *campaignInstanceLoad {
+	if c.st.InstanceLoad == nil {
+		c.st.InstanceLoad = newInstanceLoad(c.path("inputs", "instance-load"), c.st.Dumps[0].Snapshot)
+	}
+	return c.st.InstanceLoad
+}
+
+func keepListing(src, dir string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(src, campaignDatabasesFile))
 	if err != nil {
-		return nil, fmt.Errorf("-instance-load: %w", err)
+		return "", fmt.Errorf("-instance-load: %w", err)
 	}
 	if len(listedDatabases(b)) == 0 {
-		return nil, fmt.Errorf("-instance-load %s: %s names no database: it is INFRA's controller's pg_database listing of production's instance, one database a line", src, campaignDatabasesFile)
+		return "", fmt.Errorf("-instance-load %s: %s names no database: it is INFRA's controller's pg_database listing of production's instance, one database a line", src, campaignDatabasesFile)
 	}
-	dir := filepath.Join(inputs, "instance-load")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, campaignDatabasesFile), b, 0o644); err != nil {
-		return nil, err
-	}
-	start, end := loadHour(snapshot)
-	return &campaignInstanceLoad{Dir: dir, Start: start, End: end}, nil
+	path := filepath.Join(dir, campaignDatabasesFile)
+	return path, os.WriteFile(path, b, 0o644)
 }
 
 type campaignPages struct {
@@ -297,16 +309,20 @@ func (p *campaignPages) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-func (c *campaign) readInstanceLoad(ctx context.Context) error {
-	l, cfg := c.st.InstanceLoad, c.st.Config
-	id := cloudsqlDatabaseID(cfg.Project, cfg.ProdInstance)
-	unread := func(err error) error {
-		return fmt.Errorf("no run starts until each listed database's load on production's instance %s from %s to %s is read from Cloud Monitoring: %w; take the campaign up with -resume once it reads",
-			id, stampUTC(l.Start), stampUTC(l.End), err)
+func (c *campaign) loadDue() bool {
+	if c.st.Config.DryRun || c.st.Outcome != nil || (c.st.InstanceLoad != nil && c.st.InstanceLoad.ReadAt != nil) {
+		return false
 	}
+	now := c.now()
+	return !now.Before(c.st.Dumps[0].Snapshot.Add(campaignMonitoringSettle)) && (c.loadTried.IsZero() || !now.Before(c.loadTried.Add(c.poll)))
+}
+
+func (c *campaign) loadPages(ctx context.Context, l *campaignInstanceLoad) (map[string][]byte, error) {
+	cfg := c.st.Config
+	id := cloudsqlDatabaseID(cfg.Project, cfg.ProdInstance)
 	tokens, err := c.tokens(ctx)
 	if err != nil {
-		return unread(err)
+		return nil, err
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	defer transport.CloseIdleConnections()
@@ -320,16 +336,31 @@ func (c *campaign) readInstanceLoad(ctx context.Context) error {
 			err = errNoCloudSQLSample(s.metric, id, l.Start, l.End)
 		}
 		if err != nil {
-			return unread(err)
+			return nil, err
 		}
 		var b bytes.Buffer
 		for _, page := range pages.pages {
 			if err := json.Compact(&b, page); err != nil {
-				return unread(err)
+				return nil, err
 			}
 			b.WriteByte('\n')
 		}
 		stored[s.name+".jsonl"] = b.Bytes()
+	}
+	return stored, nil
+}
+
+func (c *campaign) readInstanceLoad(ctx context.Context) error {
+	c.loadTried = c.now()
+	l := c.instanceLoad()
+	stored, err := c.loadPages(ctx, l)
+	if err != nil {
+		l.Unread = err.Error()
+		c.say("production's databases' load from %s to %s is not read: %s; no counted run starts until it is, and each advance reads it again", stampUTC(l.Start), stampUTC(l.End), l.Unread)
+		return c.save()
+	}
+	if err := os.MkdirAll(l.Dir, 0o755); err != nil {
+		return err
 	}
 	if err := writeIndentedJSON(filepath.Join(l.Dir, neighbourSeriesFetch), storedFetch{Start: l.Start.UTC(), End: l.End.UTC()}); err != nil {
 		return err
@@ -339,10 +370,12 @@ func (c *campaign) readInstanceLoad(ctx context.Context) error {
 			return err
 		}
 	}
+	at := c.now()
+	l.ReadAt, l.Unread = &at, ""
 	if err := l.measure(); err != nil {
 		return err
 	}
-	c.say("production's databases from %s to %s, their pages stored in %s: %s", stampUTC(l.Start), stampUTC(l.End), l.Dir, l.summary())
+	c.say("production's databases' load from %s to %s, its pages stored in %s: %s", stampUTC(l.Start), stampUTC(l.End), l.Dir, l.summary())
 	if l.Sandbox == campaignLoadHas {
 		c.say("FOR INFRA-7170'S ARCHITECT: legion_sandbox has load in the hour that ends at the first dump's snapshot; no counted run starts until INFRA-7170's architect rules on it (-resume -sandbox-ruling REFERENCE)")
 	}
@@ -361,13 +394,8 @@ func (l *campaignInstanceLoad) measure() error {
 	if stored.statements, err = readStoredSeries(l.Dir, neighbourSeriesStatements); err != nil {
 		return err
 	}
-	b, err := os.ReadFile(filepath.Join(l.Dir, campaignDatabasesFile))
-	if err != nil {
-		return err
-	}
 	f := stored.figuresAt(fetch.Start)
-	l.Databases, l.Sandbox = nil, campaignLoadAbsent
-	for _, name := range listedDatabases(b) {
+	load := func(name string) campaignDatabaseLoad {
 		transactions, hasTransactions := f.transactions[name]
 		statements, hasStatements := f.statements[name]
 		db := campaignDatabaseLoad{Name: name, Load: campaignLoadNoSeries, Transactions: transactions.sum(), Statements: statements.sum()}
@@ -377,10 +405,34 @@ func (l *campaignInstanceLoad) measure() error {
 		case hasTransactions || hasStatements:
 			db.Load = neighbourSourceIdle
 		}
-		if name == campaignSandboxDatabase {
-			l.Sandbox = db.Load
+		return db
+	}
+	series := map[string]bool{}
+	for name := range maps.Keys(f.transactions) {
+		series[name] = true
+	}
+	for name := range maps.Keys(f.statements) {
+		series[name] = true
+	}
+	delete(series, "")
+	l.Sandbox, l.Databases = load(campaignSandboxDatabase).Load, nil
+	var listed []string
+	if l.Listing != "" {
+		b, err := os.ReadFile(l.Listing)
+		if err != nil {
+			return err
 		}
-		l.Databases = append(l.Databases, db)
+		listed = listedDatabases(b)
+	}
+	for _, name := range listed {
+		l.Databases = append(l.Databases, load(name))
+	}
+	for _, name := range slices.Sorted(maps.Keys(series)) {
+		if !slices.Contains(listed, name) {
+			db := load(name)
+			db.Unlisted = l.Listing != ""
+			l.Databases = append(l.Databases, db)
+		}
 	}
 	return nil
 }
@@ -389,33 +441,69 @@ func (l *campaignInstanceLoad) summary() string {
 	parts := make([]string, len(l.Databases))
 	for i, db := range l.Databases {
 		parts[i] = fmt.Sprintf("%s %s (%.0f transactions, %.0f statements)", db.Name, db.Load, db.Transactions, db.Statements)
+		if db.Unlisted {
+			parts[i] += ", not on the listing"
+		}
 	}
 	return strings.Join(parts, "; ")
 }
 
-func (l *campaignInstanceLoad) sandboxLine() string {
-	switch l.Sandbox {
-	case campaignLoadAbsent:
-		return "legion_sandbox is not on the listing, so no run waits for a ruling on its load."
-	case campaignLoadNoSeries:
-		return "legion_sandbox has no series in the hour, so no run waits for a ruling on its load."
-	case neighbourSourceIdle:
-		return "legion_sandbox is idle in the hour, its series counting no transaction and no statement, so no run waits for a ruling on its load."
+func (l *campaignInstanceLoad) attachText() string {
+	var b strings.Builder
+	b.WriteString("\n## Files to attach to the issue with this result\n\nFrom these alone a tester recomputes each database's load: Cloud Monitoring's pages as the campaign read them, one a line, the window it read, and INFRA's controller's pg_database listing.\n\n")
+	if l.ReadAt != nil {
+		for _, name := range []string{neighbourSeriesTransactions + ".jsonl", neighbourSeriesStatements + ".jsonl", neighbourSeriesFetch} {
+			fmt.Fprintf(&b, "- `%s`\n", filepath.Join(l.Dir, name))
+		}
 	}
-	if l.Ruling == "" {
+	fmt.Fprintf(&b, "- `%s`\n", l.Listing)
+	return b.String()
+}
+
+func (c *campaign) sandboxLine() string {
+	l := c.st.InstanceLoad
+	switch {
+	case l == nil || l.ReadAt == nil:
+		why := "Cloud Monitoring is read for it once it holds the hour, from " + stampUTC(c.st.Dumps[0].Snapshot.Add(campaignMonitoringSettle))
+		if l != nil && l.Unread != "" {
+			why = "its last read failed: " + l.Unread
+		}
+		return fmt.Sprintf("legion_sandbox's load is not read yet (%s): no counted run starts until it is, and each advance reads it again.", why)
+	case l.Sandbox == campaignLoadNoSeries:
+		return "legion_sandbox has no series in the hour, so it has no load and no run waits for a ruling on it."
+	case l.Sandbox == neighbourSourceIdle:
+		return "legion_sandbox is idle in the hour, its series counting no transaction and no statement, so no run waits for a ruling on its load."
+	case l.Ruling == "":
 		return "legion_sandbox has load in the hour: no counted run starts until INFRA-7170's architect rules on it (-resume -sandbox-ruling REFERENCE)."
 	}
 	return fmt.Sprintf("legion_sandbox has load in the hour; INFRA-7170's architect ruled on it at %s: %s.", stampUTC(*l.RuledAt), l.Ruling)
 }
 
-func (c *campaign) sandboxWaits() bool {
+func (c *campaign) loadWaits() bool {
 	l := c.st.InstanceLoad
-	return l != nil && l.Sandbox == campaignLoadHas && l.Ruling == ""
+	return !c.st.Config.DryRun && (l == nil || l.ReadAt == nil || (l.Sandbox == campaignLoadHas && l.Ruling == ""))
 }
 
-func (c *campaign) sandboxHeldAt(t time.Time) bool {
+func (c *campaign) rulingWaits() bool {
 	l := c.st.InstanceLoad
-	return l != nil && l.Sandbox == campaignLoadHas && (l.RuledAt == nil || l.RuledAt.After(t))
+	return l != nil && l.ReadAt != nil && l.Sandbox == campaignLoadHas && l.Ruling == ""
+}
+
+func (c *campaign) loadLateness(t time.Time) string {
+	l := c.st.InstanceLoad
+	switch {
+	case c.st.Config.DryRun:
+		return ""
+	case l == nil || l.ReadAt == nil || l.ReadAt.After(t):
+		return runLateOwnSteps
+	case l.Sandbox == campaignLoadHas && (l.RuledAt == nil || l.RuledAt.After(t)):
+		return runLateForSandbox
+	}
+	return ""
+}
+
+func (c *campaign) listingOwed() bool {
+	return !c.st.Config.DryRun && (c.st.InstanceLoad == nil || c.st.InstanceLoad.Listing == "")
 }
 
 var campaignLegColumns = []string{"cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"}
@@ -682,6 +770,7 @@ type campaign struct {
 	seedFetched bool
 	monitoring  string
 	tokens      func(context.Context) (oauth2.TokenSource, error)
+	loadTried   time.Time
 }
 
 func (c *campaign) path(parts ...string) string {
@@ -739,16 +828,6 @@ func (c *campaign) run(ctx context.Context) error {
 		}
 		return fmt.Errorf("%w: in the dry run, %s: the database owner's ruling on it, -degraded-ruling REFERENCE, before any run starts",
 			errCampaignWaits, strings.Join(checks.DegradedOutside, "; "))
-	}
-	if c.st.Outcome == nil && !c.st.Config.DryRun {
-		if c.st.InstanceLoad == nil {
-			return c.listingWait()
-		}
-		if c.st.InstanceLoad.Databases == nil {
-			if err := c.readInstanceLoad(ctx); err != nil {
-				return err
-			}
-		}
 	}
 	recallOnly := c.st.Config.RecallOnly
 	if c.st.Outcome == nil && c.st.Catalog == nil && !recallOnly {
@@ -822,6 +901,9 @@ func (c *campaign) run(ctx context.Context) error {
 	if err := c.writeResults(); err != nil {
 		return err
 	}
+	if c.listingOwed() {
+		return c.listingWait()
+	}
 	if c.st.Outcome.Named != "" {
 		c.say("the named shape is %s; %s, %s and %s are in %s", c.st.Outcome.Named, campaignResultFile, campaignPostDatabase, campaignPostStorage, c.dir)
 		return nil
@@ -833,14 +915,11 @@ func (c *campaign) run(ctx context.Context) error {
 func stampUTC(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 func (c *campaign) listingWait() error {
-	if err := c.writeResults(); err != nil {
-		return err
-	}
-	start, end := loadHour(c.st.Dumps[0].Snapshot)
 	id := cloudsqlDatabaseID(c.st.Config.Project, c.st.Config.ProdInstance)
-	c.say("FOR INFRA'S CONTROLLER: no run starts until the pg_database listing of production's instance %s, read with its read login, comes as databases.txt (-resume -instance-load DIR); the campaign then reads each listed database's load from %s to %s, the hour that ends at the first dump's snapshot, from Cloud Monitoring itself",
-		id, stampUTC(start), stampUTC(end))
-	return fmt.Errorf("%w: the pg_database listing of production's instance %s, -instance-load DIR holding databases.txt, before any run starts", errCampaignWaits, id)
+	ended := cmp.Or(c.st.Outcome.Named, c.st.Outcome.Stopped)
+	c.say("FOR INFRA'S CONTROLLER: the campaign ended (%s), but posts neither production's databases nor the neighbour comparison, writes no %s and does not finish until the pg_database listing of production's instance %s, read with its read login, comes as databases.txt (-resume -instance-load DIR)",
+		ended, campaignPostDatabase, id)
+	return fmt.Errorf("%w: the campaign ended (%s); the pg_database listing of production's instance %s, -instance-load DIR holding databases.txt, before its result is posted whole and it finishes", errCampaignWaits, ended, id)
 }
 
 func (c *campaign) sandboxWait() error {
@@ -1572,7 +1651,7 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	}
 	var store *campaignRunStore
 	placed := false
-	if !c.sandboxWaits() {
+	if !c.loadWaits() {
 		var err error
 		if store, err = c.storeFor(j, room); err != nil {
 			return false, err
@@ -1586,9 +1665,9 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 			}
 		}
 	}
-	if late, why := c.lateness(d, j); late != "" {
+	if late, why, byLoad := c.lateness(d, j); late != "" {
 		own := late == runLateOwnSteps
-		return false, c.late(j, late, own && waitsOnVerdicts(j.Kind) && c.recallOf(d, cp).WaitedNoHold, why)
+		return false, c.late(j, late, own && !byLoad && waitsOnVerdicts(j.Kind) && c.recallOf(d, cp).WaitedNoHold, why)
 	}
 	if cp.Instance == "" || !placed {
 		return false, nil
@@ -1608,7 +1687,7 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 	return true, c.create(ctx, j)
 }
 
-func (c *campaign) lateness(d *campaignDump, j *campaignJob) (string, string) {
+func (c *campaign) lateness(d *campaignDump, j *campaignJob) (string, string, bool) {
 	cp, from := c.copyOf(d, j.Shape)
 	clone := time.Duration(c.st.Config.Clone)
 	_, startBy := runWindow(*from.Ready)
@@ -1620,22 +1699,25 @@ func (c *campaign) lateness(d *campaignDump, j *campaignJob) (string, string) {
 		place = *j.PlaceAt
 	}
 	late := runLate(startBy, c.now(), place, own, clone)
-	if late != "" && !own.Add(clone).After(startBy) && c.sandboxHeldAt(startBy.Add(-clone)) {
-		late = runLateForSandbox
+	if late == "" {
+		return "", "", false
 	}
-	switch late {
-	case "":
-		return "", ""
-	case runLateForSandbox:
-		return late, fmt.Sprintf("late for the ruling on legion_sandbox's load: no counted run started until it came, and it had not come by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready; it counts toward no stop and no hold",
-			stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key)
-	case runLateForPlace:
+	if !own.Add(clone).After(startBy) {
+		switch c.loadLateness(startBy.Add(-clone)) {
+		case runLateOwnSteps:
+			return runLateOwnSteps, fmt.Sprintf("late from its own steps: production's databases' load, which no counted run starts before, was not read by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready",
+				stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key), true
+		case runLateForSandbox:
+			return runLateForSandbox, fmt.Sprintf("late for the ruling on legion_sandbox's load: no counted run started until it came, and it had not come by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready; it counts toward no stop and no hold",
+				stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key), true
+		}
+	}
+	if late == runLateForPlace {
 		return late, fmt.Sprintf("late for want of a place: no place with room for its store freed by %s, in time for its clone to be made and patched before its start by %s, 24 hours after its copy %s was ready",
-			stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key)
-	default:
-		return late, fmt.Sprintf("late from its own steps: its copy %s was not ready by %s, in time for its clone to be made and patched before its start by %s, 24 hours after the copy %s was ready",
-			cp.Key, stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key)
+			stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key), false
 	}
+	return late, fmt.Sprintf("late from its own steps: its copy %s was not ready by %s, in time for its clone to be made and patched before its start by %s, 24 hours after the copy %s was ready",
+		cp.Key, stampUTC(startBy.Add(-clone)), stampUTC(startBy), from.Key), false
 }
 
 func waitsOnVerdicts(kind shapeRunKind) bool {
@@ -2176,6 +2258,11 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 		}
 	}
 	for {
+		if c.loadDue() {
+			if err := c.readInstanceLoad(ctx); err != nil {
+				return err
+			}
+		}
 		busy := 0
 		for _, j := range c.st.Jobs {
 			if j.Role == campaignRoleShape && (j.State == jobCreating || j.State == jobRunning) {
@@ -2208,7 +2295,7 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 		if err := c.cutForFixes(ctx); err != nil {
 			return err
 		}
-		held := c.sandboxWaits()
+		held := c.rulingWaits()
 		waiting := len(slices.DeleteFunc(slices.Clone(jobs), func(j *campaignJob) bool { return j.State != jobQueued || held }))
 		for i := 0; i < len(jobs); i++ {
 			j := jobs[i]
@@ -3703,7 +3790,7 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 	if err := c.drive(ctx, jobs, c.places(under), func() bool { return slices.ContainsFunc(c.st.Jobs, c.settles) }); err != nil || c.st.Outcome != nil {
 		return err
 	}
-	if c.sandboxWaits() && slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.State == jobQueued }) && !slices.ContainsFunc(c.st.Jobs, c.settles) {
+	if c.rulingWaits() && slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return j.State == jobQueued }) && !slices.ContainsFunc(c.st.Jobs, c.settles) {
 		return c.sandboxWait()
 	}
 	settled := false
@@ -5470,27 +5557,34 @@ func (c *campaign) writeResults() error {
 		}](filepath.Join(j.Dir, shapeRecordFile), "shape record", "a shape.json", true)
 		fmt.Fprintf(&b, "| %s | %d | %d | %s | %s | %s | %s | %s | %s | %s |\n", j.Name, j.Dump, j.Wave, j.Shape, j.Kind, j.Fleet, end, cmp.Or(verdicts[j.Dir], "not judged"), cmp.Or(stepsText(rec.Steps), "-"), j.Dir)
 	}
+	owed := c.listingOwed()
 	if !c.st.Config.DryRun {
+		l := c.st.InstanceLoad
 		start, end := loadHour(c.st.Dumps[0].Snapshot)
 		id := cloudsqlDatabaseID(c.st.Config.Project, c.st.Config.ProdInstance)
-		fmt.Fprintf(&b, "\n## Production's databases from %s to %s, the hour that ends at the first dump's snapshot\n\n", stampUTC(start), stampUTC(end))
-		switch l := c.st.InstanceLoad; {
-		case l == nil:
-			fmt.Fprintf(&b, "No listing yet: no run starts until INFRA's controller's pg_database listing of %s comes (-resume -instance-load DIR, its databases.txt).\n", id)
-		case l.Databases == nil:
-			fmt.Fprintf(&b, "INFRA's controller's pg_database listing of %s is in %s; each database's load in the hour is not read yet, and no run starts until it is.\n", id, l.Dir)
+		fmt.Fprintf(&b, "\n## legion_sandbox's load from %s to %s, the hour that ends at the first dump's snapshot\n\n%s\n", stampUTC(start), stampUTC(end), c.sandboxLine())
+		switch {
+		case owed:
+			fmt.Fprintf(&b, "\n## Owed before production's databases and the neighbour comparison are posted\n\nINFRA's controller's pg_database listing of %s (-resume -instance-load DIR, its databases.txt): until it comes this result posts neither production's databases nor the neighbour load beside its targets, and the campaign writes no %s and does not finish.\n",
+				id, campaignPostDatabase)
+		case l.ReadAt == nil:
+			fmt.Fprintf(&b, "\n## Production's databases\n\nINFRA's controller's pg_database listing of %s is in %s; each database's load in the hour is not read yet.\n", id, l.Listing)
 		default:
-			fmt.Fprintf(&b, "INFRA's controller's pg_database listing of %s, with each database's load over the hour from Cloud Monitoring's %s and %s series by database, their pages stored in %s: load where either counts any, idle where both count none, no series where neither has one.\n\n",
-				id, campaignTransactionsMetric, campaignStatementsMetric, l.Dir)
+			fmt.Fprintf(&b, "\n## Production's databases from %s to %s\n\nINFRA's controller's pg_database listing of %s, with each database's load over the hour from Cloud Monitoring's %s and %s series by database: load where either counts any, idle where both count none, no series where neither has one; a database with series that the listing does not name is marked.\n\n",
+				stampUTC(start), stampUTC(end), id, campaignTransactionsMetric, campaignStatementsMetric)
 			b.WriteString("| Database | Load | Transactions | Statements |\n| --- | --- | ---: | ---: |\n")
 			for _, db := range l.Databases {
-				fmt.Fprintf(&b, "| %s | %s | %.0f | %.0f |\n", db.Name, db.Load, db.Transactions, db.Statements)
+				name := db.Name
+				if db.Unlisted {
+					name += " (not on the listing)"
+				}
+				fmt.Fprintf(&b, "| %s | %s | %.0f | %.0f |\n", name, db.Load, db.Transactions, db.Statements)
 			}
-			b.WriteString("\n" + l.sandboxLine() + "\n")
+			b.WriteString(l.attachText())
 		}
 	}
 	for _, j := range c.st.Jobs {
-		if j.Role != campaignRoleShape {
+		if owed || j.Role != campaignRoleShape {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(j.Dir, neighbourCPUFileName)); err != nil {
@@ -5526,12 +5620,17 @@ func (c *campaign) writeResults() error {
 			}
 		}
 	}
-	var db strings.Builder
-	db.WriteString("# The candidate shapes at ten times, for the database's architect\n\n" + outcome + "\n\n")
-	table(&db, func(string) bool { return true })
-	fmt.Fprintf(&db, "\nEach shape's readings, runs and stops are in %s.\n", campaignResultFile)
-	if err := os.WriteFile(c.path(campaignPostDatabase), []byte(db.String()), 0o644); err != nil {
-		return err
+	if !owed {
+		var db strings.Builder
+		db.WriteString("# The candidate shapes at ten times, for the database's architect\n\n" + outcome + "\n\n")
+		table(&db, func(string) bool { return true })
+		fmt.Fprintf(&db, "\nEach shape's readings, runs and stops are in %s.\n", campaignResultFile)
+		if !c.st.Config.DryRun {
+			db.WriteString(c.st.InstanceLoad.attachText())
+		}
+		if err := os.WriteFile(c.path(campaignPostDatabase), []byte(db.String()), 0o644); err != nil {
+			return err
+		}
 	}
 
 	var st strings.Builder
@@ -5752,19 +5851,25 @@ carry. In order:
      meaning_partial for a missing or cold meaning graph (the harness), alone spends a search
      route's p99 budget in the dry run (at least 1 in 100 of the answers its p99 counted), it is
      posted for the database owner, and nothing is made (exit 5) until -resume -degraded-ruling
-     brings the database owner's ruling on it. Outside the dry run, nothing is made (exit 5) until
+     brings the database owner's ruling on it. Outside the dry run, from 165 s after the first
+     dump's snapshot (Cloud Monitoring's delay before a Cloud SQL point is visible), each advance
+     until it holds reads, with this pod's own identity, production's (-project's -prod-instance)
+     transaction_count and statements_executed_count by database from Cloud Monitoring (ALIGN_DELTA
+     by minute) over the hour that ends at that snapshot, and stores every page as it came, one a
+     line, with fetch.json's window, in -state's inputs/instance-load (a read that fails stores
+     nothing and is said on stdout). Until it holds, copies are made but no counted run, and a run
+     that waited past its 24 hours is late from its own steps. legion_sandbox has load where its
+     series count any transaction or statement in that hour; then no counted run is made until
+     -resume -sandbox-ruling brings INFRA-7170's architect's ruling on it, and a queued run whose
+     copy was ready in time and that the ruling's wait made late goes to the next dump late for
+     that ruling (late_cause for_sandbox_ruling in the plan), counting toward no stop and no hold.
      -instance-load brings databases.txt, INFRA's controller's pg_database listing of production's
-     instance (-project's -prod-instance); the campaign then reads, with this pod's own identity,
-     each database's transaction_count and statements_executed_count from Cloud Monitoring
-     (ALIGN_DELTA by minute) over the hour that ends at the first dump's snapshot, stores every
-     page as it came, one a line, with fetch.json's window, in -state's inputs/instance-load beside
-     the listing (a read that fails makes nothing, and -resume reads both again), and keeps each
-     listed database's load in state.json: load where either series counts any, idle where both
-     count none, no series where neither has one, and legion_sandbox's or its absence. Where
-     legion_sandbox has load, no counted run is made until -resume -sandbox-ruling brings
-     INFRA-7170's architect's ruling on it; a queued run whose copy was ready in time and that the
-     wait made late goes to the next dump late for that ruling (late_cause for_sandbox_ruling in
-     the plan), counting toward no stop and no hold. cluster.sh catalog --namespace --image --out writes Cloud SQL's SKU list into
+     instance, which state.json keeps with each listed database's load (load, idle where its series
+     count none, no series) and each database with series the listing does not name; without it
+     the result posts neither production's databases nor the neighbour comparison, no
+     post-database.md is written, and the campaign, once ended, waits for it
+     (exit 5). The result and post-database.md name the stored pages, fetch.json and databases.txt
+     to attach to the issue. cluster.sh catalog --namespace --image --out writes Cloud SQL's SKU list into
      -state's inputs/catalog.json once (state.json keeps its fetched_at, and a resume reuses it),
      and every shape-price call takes it as -catalog. It posts the campaign's instance-hours and
      their list price (estimate.json, estimate.md, and a line on stdout): each shape and ladder run
@@ -6020,8 +6125,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 	hubGrowth := fs.String("hub-growth", "", "the dry run's hub-growth.json, or a hub-store.json of its measured step: each stream's growth_bytes_per_hour at the ten-times rate, its max_bytes and discard, and the hub's max_file_store, from which each run's hub claims are sized (required but with -dry-run)")
 	degradedCauses := fs.String("degraded-causes", "", "the dry run's degraded-causes.json: each search route's answers marked degraded, by class and meaning_partial cause, over the answers its p99 counted; a cause outside the shape that alone spends a route's p99 budget holds every run until -degraded-ruling (required but with -dry-run)")
 	degradedRuling := fs.String("degraded-ruling", "", "with -resume, the reference of the database owner's ruling on the dry run's degraded causes outside the shape that alone spend a search route's p99 budget, without which no run starts")
-	instanceLoad := fs.String("instance-load", "", "a directory holding databases.txt, INFRA's controller's pg_database listing of production's instance (-project's -prod-instance), one database a line: the campaign reads each listed database's transaction_count and statements_executed_count from Cloud Monitoring over the hour that ends at the first dump's snapshot itself, stores the pages beside the listing in -state's inputs/instance-load, and starts no run until it has them (refused with -dry-run; with -resume, once)")
-	sandboxRuling := fs.String("sandbox-ruling", "", "with -resume, the reference of INFRA-7170's architect's ruling on legion_sandbox's load in that hour, without which no counted run starts where legion_sandbox has load")
+	instanceLoad := fs.String("instance-load", "", "a directory holding databases.txt, INFRA's controller's pg_database listing of production's instance (-project's -prod-instance), one database a line, kept in -state's inputs/instance-load beside the Cloud Monitoring pages the campaign reads itself: without it the result posts neither production's databases nor the neighbour comparison and the campaign, once ended, waits for it (refused with -dry-run; at the start or with -resume, once)")
+	sandboxRuling := fs.String("sandbox-ruling", "", "with -resume, the reference of INFRA-7170's architect's ruling on legion_sandbox's load in the hour that ends at the first dump's snapshot, without which no counted run starts where its series count any transaction or statement in that hour")
 	dryRunSteps := fs.String("dry-run-steps", "", "the dry run's prepared copy's prepare.json, each step's start and end at multiple 1, posted beside each question for the window's ruling (required but with -dry-run, whose own prepared copy's are)")
 	tenTimesSteps := fs.String("ten-times-steps", "", "the record of a copy made at ten times, its steps as prepare.json gives them, such as the harness's own ten-times copy's where it has run, posted beside each question for the window's ruling (default: the dump's prepared copy's own)")
 	dryRun := fs.Bool("dry-run", false, "this campaign is the dry run: its runs' hub claims are sized from every byte sent, and each run that replays must measure the hub store's growth by stream, posted in hub-growth.json")
@@ -6354,26 +6459,32 @@ server-code fix, with the version flags of the check their commit carries.`)
 			c.say("the database owner ruled on the dry run's degraded causes outside the shape (%s): the runs may start", st.DegradedRuling)
 		}
 		if given["instance-load"] {
-			switch {
-			case st.Config.DryRun:
-				return errors.New("-instance-load is refused with -dry-run: the dry run starts no counted run, so none waits for production's databases")
-			case st.InstanceLoad != nil:
-				return fmt.Errorf("-instance-load was taken already: production's databases are listed in %s", st.InstanceLoad.Dir)
+			if st.Config.DryRun {
+				return errors.New("-instance-load is refused with -dry-run: the dry run starts no counted run and posts no production's databases")
 			}
-			if st.InstanceLoad, err = keepInstanceLoad(*instanceLoad, c.path("inputs"), st.Dumps[0].Snapshot); err != nil {
+			l := c.instanceLoad()
+			if l.Listing != "" {
+				return fmt.Errorf("-instance-load was taken already: production's databases are listed in %s", l.Listing)
+			}
+			if l.Listing, err = keepListing(*instanceLoad, l.Dir); err != nil {
 				return err
 			}
-			c.say("INFRA's controller's pg_database listing of production's instance is kept in %s; each listed database's load is read next", st.InstanceLoad.Dir)
+			if l.ReadAt != nil {
+				if err := l.measure(); err != nil {
+					return err
+				}
+			}
+			c.say("INFRA's controller's pg_database listing of production's instance is kept in %s", l.Listing)
 		}
 		if given["sandbox-ruling"] {
 			l := st.InstanceLoad
 			switch {
 			case strings.TrimSpace(*sandboxRuling) == "":
 				return errors.New("-sandbox-ruling is the reference of INFRA-7170's architect's ruling on legion_sandbox's load, not empty")
-			case l == nil || l.Databases == nil:
-				return errors.New("-sandbox-ruling answers no wait: production's databases and their load are not read yet")
+			case l == nil || l.ReadAt == nil:
+				return errors.New("-sandbox-ruling answers no wait: legion_sandbox's load is not read yet")
 			case l.Sandbox != campaignLoadHas:
-				return fmt.Errorf("-sandbox-ruling answers no wait: legion_sandbox is %s in the hour that ends at the first dump's snapshot", l.Sandbox)
+				return fmt.Errorf("-sandbox-ruling answers no wait: legion_sandbox has no load in the hour that ends at the first dump's snapshot (%s)", l.Sandbox)
 			case l.Ruling != "":
 				return fmt.Errorf("-sandbox-ruling answers no wait: INFRA-7170's architect ruled on legion_sandbox's load already: %s", l.Ruling)
 			}
@@ -6588,7 +6699,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	case cfg.StepOneSessions <= 0:
 		return fmt.Errorf("-step-one-sessions %d must be above 0", cfg.StepOneSessions)
 	case cfg.DryRun && in.instanceLoad != "":
-		return errors.New("-instance-load is refused with -dry-run: the dry run starts no counted run, so none waits for production's databases")
+		return errors.New("-instance-load is refused with -dry-run: the dry run starts no counted run and posts no production's databases")
 	}
 	if cfg.HubGrowth != "" {
 		hub, _, err := readStepFile[campaignHubFile](cfg.HubGrowth, "hub growth", "the dry run's hub-growth.json", false)
@@ -6822,7 +6933,8 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	var load *campaignInstanceLoad
 	if in.instanceLoad != "" {
-		if load, err = keepInstanceLoad(in.instanceLoad, inputs, dump.Snapshot); err != nil {
+		load = newInstanceLoad(filepath.Join(inputs, "instance-load"), dump.Snapshot)
+		if load.Listing, err = keepListing(in.instanceLoad, load.Dir); err != nil {
 			return err
 		}
 	}
