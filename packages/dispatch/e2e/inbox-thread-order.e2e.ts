@@ -307,9 +307,9 @@ test("the thread order switch reorders the open thread with no reload", async ({
       const view = options.getByRole("button", { exact: true, name: "View" });
       await expect(view).toHaveText("View");
       await view.click();
-      const order = page
-        .getByRole("dialog", { exact: true, name: "View" })
-        .getByRole("group", { exact: true, name: "Thread order" });
+      const viewPanel = page.getByRole("dialog", { exact: true, name: "View" });
+      await viewPanel.getByRole("button", { exact: true, name: "Thread order" }).click();
+      const order = viewPanel.getByRole("group", { exact: true, name: "Thread order" });
       await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();
       await expect(order.getByRole("radio", { name: "Newest first" })).toBeVisible();
       await expect(options).toBeVisible();

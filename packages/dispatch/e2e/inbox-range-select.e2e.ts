@@ -1294,10 +1294,16 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     await page.setViewportSize(phone);
     await page.goto("/");
     await expect(rows(page)).toHaveCount(count);
-    const rowHeight = await rows(page)
-      .first()
-      .evaluate((node) => node.getBoundingClientRect().height);
-    const wanted = 12 + Math.ceil(phone.height / rowHeight) + 2;
+    const [firstTop, secondTop] = await rows(page).evaluateAll((nodes) =>
+      nodes.slice(0, 2).map((node) => node.getBoundingClientRect().top)
+    );
+    const pitch = (secondTop ?? 0) - (firstTop ?? 0);
+    expect(pitch, "the rows stand one under another").toBeGreaterThan(0);
+    const landingAt = Math.max(
+      11,
+      Math.ceil((phone.height + CUT_PX + EDGE_SLACK_PX - (firstTop ?? 0)) / pitch) + 2
+    );
+    const wanted = landingAt + Math.ceil(phone.height / pitch) + 2;
     if (wanted > count) {
       await seedBulkReplyThreads({
         count: wanted - count,
@@ -1316,8 +1322,8 @@ test("at 390 px a landing the press leaves cut at the window's foot scrolls by t
     ).toBe(`${FOOT_PADDING_PX}px`);
 
     const above = drawn[0] ?? "";
-    const last = drawn[10] ?? "";
-    const landing = drawn[11] ?? "";
+    const last = drawn[landingAt - 1] ?? "";
+    const landing = drawn[landingAt] ?? "";
     await mark(page, above).click();
     await page.mouse.move(0, 0);
     await expectCount(page, 1);
