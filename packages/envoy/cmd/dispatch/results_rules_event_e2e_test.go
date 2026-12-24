@@ -123,11 +123,7 @@ func startRulesServerOnEvent(t *testing.T, dispatchBinary, listenerBinary string
 		t.Cleanup(opened.Pool.Close)
 		database = opened
 	}
-	if dispatchBinary == "" {
-		cieventstest.ServeForTest(t, database.Pool)
-	} else {
-		cieventstest.ActivateLongAgo(t, database.Pool)
-	}
+	cieventstest.ServeForTest(t, database.Pool)
 	listener := startRulesListenerFromEvent(t, natsURL, listenerBinary, "results-rules")
 	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {

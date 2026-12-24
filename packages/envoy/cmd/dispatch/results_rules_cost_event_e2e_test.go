@@ -102,8 +102,6 @@ func costCheckBlockEvent(id, name string) string {
 	return rulesCheckBlockEvent(id, fmt.Sprintf("ci_check=%q when=\"before_merge\" ", name), "The job passes at the head.")
 }
 
-const costRecordReadStatements = 7
-
 const (
 	costStepFixtureEvent     = "the fixture"
 	costStepImportEvent      = "the first dispatch architecture-sync"
@@ -456,10 +454,11 @@ func requireRanEvent(t *testing.T, builds ...*costBuildEvent) {
 	}
 }
 
-// The check c-read-cost-surface on this build, whose results read and check states settler read
-// CI evidence from Dispatch's CI record alone: each marked read of this build sends GitHub no
-// request, for CI or anything else, and makes the base's statements with one read of the record
-// for each head it reads in place of that head's listing; no settle and no CI delivery's intake
+// The check c-read-cost-surface in event serving, where the results read and the check states
+// settler read CI evidence from Dispatch's CI record alone: with the base's build and the head's
+// each serving the event mode, each marked read of the head's build sends GitHub no request, for CI
+// or anything else, and makes at most the base's statements plus one for an issue whose checks CI
+// proves, and at most the base's for one with none; no settle and no CI delivery's intake
 // asks GitHub anything; each answer carries its checks' verdicts at both builds; a head whose
 // record lacks a workflow run reads unread (read_failed), naming it, until its webhook arrives,
 // and a merged pull request's final head reads unread while its record holds no row and decides
@@ -475,25 +474,20 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 		t.Run("the "+b.name+" runs on a database of its own with the fixture, behind the six leases", b.run)
 	}
 
-	t.Run("the head's db_calls are at most the base's for the issue with no CI check, and at most the base's plus one read of the record for each head read, less the base's whole-read request, for the issues whose checks CI proves, also at a commit", func(t *testing.T) {
+	t.Run("the head's db_calls are at most the base's for the issue with no CI check, and at most the base's plus one for the issues whose checks CI proves, also at a commit, each build serving the event mode", func(t *testing.T) {
 		requireRanEvent(t, builds...)
-		for _, step := range []string{costStepNoneEvent, costStepNoneAtEvent} {
-			if baseCalls, headCalls := base.reads[step].calls, head.reads[step].calls; headCalls > baseCalls {
-				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d", step, headCalls, baseCalls)
-			}
-		}
 		for _, row := range []struct {
-			step                string
-			heads, wholeRequest int
+			step  string
+			extra int
 		}{
-			{costStepProvedEvent, len(costProvedHeadsEvent), 0},
-			{costStepProvedAtEvent, len(costProvedHeadsEvent), 0},
-			{costStepSettingEvent, len(costSettingHeadsEvent), 1},
+			{costStepNoneEvent, 0},
+			{costStepNoneAtEvent, 0},
+			{costStepProvedEvent, 1},
+			{costStepProvedAtEvent, 1},
+			{costStepSettingEvent, 1},
 		} {
-			baseCalls, headCalls := base.reads[row.step].calls, head.reads[row.step].calls
-			if bound := baseCalls - row.wholeRequest + row.heads*costRecordReadStatements; headCalls > bound {
-				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d, less its %d whole-read request, plus %d for each of %d heads, %d",
-					row.step, headCalls, baseCalls, row.wholeRequest, costRecordReadStatements, row.heads, bound)
+			if baseCalls, headCalls := base.reads[row.step].calls, head.reads[row.step].calls; headCalls > baseCalls+row.extra {
+				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus %d", row.step, headCalls, baseCalls, row.extra)
 			}
 		}
 	})
