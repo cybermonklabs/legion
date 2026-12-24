@@ -5,12 +5,12 @@ It must fail TestAMarkStopsNoDelivery, then TestMarksVMail2:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1581,7 +1581,7 @@
+@@ -1604,7 +1604,7 @@
  func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *snapshot, backfill *store.Backfill) *owed {
  	o := &owed{src: src, before: before, backfill: backfill}
  	for _, w := range result.Writes {
--		if w.Kind == protocol.WriteCopy || w.Kind == protocol.WriteMarker {
-+		if (w.Kind == protocol.WriteCopy || w.Kind == protocol.WriteMarker) && p.marks.view(w.Session) == nil {
- 			o.writes = append(o.writes, w)
+-		if w.Kind != protocol.WriteCopy && w.Kind != protocol.WriteMarker {
++		if (w.Kind != protocol.WriteCopy && w.Kind != protocol.WriteMarker) || p.marks.view(w.Session) != nil {
+ 			continue
  		}
- 	}
+ 		if p.heldFor(w.Session) {
