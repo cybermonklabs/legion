@@ -148,8 +148,8 @@ func (r noticeOrderRig) requireNoReceipt(t *testing.T) {
 
 // The client hands its host the first copy of a message that reaches it and answers done to each
 // copy in arrival order (packages/envoy-client/src/consumer-delivery.ts: one entry per stream
-// sequence, done sent to each reply subject in arrival order), so the first done decides. The
-// task's row (b), the whole copy first, through the relay's own paths: a near-limit message goes
+// sequence, done sent to each reply subject in arrival order), so the first done decides. Here the
+// whole copy reaches the session first, through the relay's own paths: a near-limit message goes
 // out whole and is left unanswered, so the relay pauses on it, and its pause probe sends it again
 // under a repository gap mark it now owes, which leaves the frame no room, so the probe's copy goes
 // out as its notice. The whole copy's received ends the pause and restarts the relay at the ack
@@ -202,7 +202,7 @@ func TestAWholeCopyThatReachedTheSessionBeforeItsProbesNoticeDecidesAtItsDone(t 
 // the message, and adds one that arrives before to the notice's entry. Every receipt here counts
 // after a hand-over, since the restart's recreation of the consumer raised the relay's boundary
 // past the message, and the notice's refusal counts once.
-//   - Received before the notice's done, the task's row (a), the notice first: one receipt, no
+//   - Received before the notice's done, so the notice's done decides: one receipt, no
 //     completion, no role receipt, though the whole copy's frame is live when its done comes.
 //     Controls: a role receipt owed whatever settled the message sends one; a whole copy's receipt
 //     deciding the notice's done, the rule before the ruling, counts a completion and no refusal.

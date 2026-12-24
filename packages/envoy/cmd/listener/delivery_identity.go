@@ -78,6 +78,7 @@ type relayIdentity struct {
 	notices        []string
 	settled        bool
 	wantsReceipt   bool
+	receiptDue     bool
 	receiptSent    bool
 	forgotten      []string
 }
@@ -273,11 +274,15 @@ func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey
 }
 
 func (m *sessionRelays) dropIdentityLocked(record *relayRecord, identity *relayIdentity) {
+	m.dropForgottenLocked(identity)
+	delete(record.identities, identity.key)
+}
+
+func (m *sessionRelays) dropForgottenLocked(identity *relayIdentity) {
 	for _, token := range identity.forgotten {
 		delete(m.forgotten, token)
 	}
 	identity.forgotten = nil
-	delete(record.identities, identity.key)
 }
 
 func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMessage) {
@@ -518,33 +523,28 @@ func (m *sessionRelays) noticeAnsweredLocked(record *relayRecord, identity *rela
 }
 
 func (m *sessionRelays) roleReceiptDueLocked(frame *relayFrame, notice, withheld bool) bool {
-	record, identity := frame.relay, frame.identity
+	identity := frame.identity
 	if identity == nil {
 		return !notice && !withheld && !frame.folded
 	}
 	if !identity.completed || identity.receiptSent {
 		return false
 	}
-	identity.receiptSent = true
-	if identity.settled && m.heldLocked(record, identity) {
-		m.dropIdentityLocked(record, identity)
-	}
+	identity.receiptDue = true
+	m.dropForgottenLocked(identity)
 	return true
 }
 
-func (m *sessionRelays) receiptOwedAgain(frame *relayFrame) {
+func (m *sessionRelays) receiptSettled(frame *relayFrame) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record, identity := frame.relay, frame.identity
-	if record == nil || record.ended || identity == nil {
+	if identity == nil || identity.receiptSent {
 		return
 	}
-	identity.receiptSent = false
-	if _, held := record.identities[identity.key]; !held {
-		if record.identities == nil {
-			record.identities = map[relayIdentityKey]*relayIdentity{}
-		}
-		record.identities[identity.key] = identity
+	identity.receiptSent = true
+	if identity.settled && m.heldLocked(record, identity) {
+		m.dropIdentityLocked(record, identity)
 	}
 }
 
@@ -619,7 +619,8 @@ func (m *sessionRelays) retiredLocked(token string, frame *relayFrame, notice bo
 
 func (m *sessionRelays) forgetsLocked(frame *relayFrame) bool {
 	identity := frame.identity
-	return !frame.unsent && frame.relay != nil && !frame.relay.ended && identity != nil && (!identity.settled || m.heldLocked(frame.relay, identity))
+	return !frame.unsent && frame.relay != nil && !frame.relay.ended && identity != nil && !identity.receiptDue &&
+		(!identity.settled || m.heldLocked(frame.relay, identity))
 }
 
 func (m *sessionRelays) keepForgottenLocked(token string, frame *relayFrame, notice bool) {

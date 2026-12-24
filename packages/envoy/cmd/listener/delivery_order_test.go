@@ -74,6 +74,7 @@ type orderPublishCall struct {
 type orderFlight struct {
 	attempt orderPublishCall
 	done    chan error
+	frame   int
 }
 
 type orderRelay struct {
@@ -196,6 +197,11 @@ func (r *orderRelay) step(e orderEvent) {
 	switch e.kind {
 	case orderFramed:
 		r.framed(e.copy, e.delivered)
+	case orderTooLarge:
+		size := int64(bus.MessageBytes(r.flight.attempt.msg))
+		r.flight.attempt.result <- &bus.MessageTooLargeError{Size: size, MaxPayload: size - 1}
+		r.flight.attempt = r.attempt(r.flight.done)
+		r.learn(r.flight.frame, r.flight.attempt, true)
 	case orderPublished:
 		r.flight.attempt.result <- nil
 		<-r.flight.done
@@ -258,13 +264,7 @@ func (r *orderRelay) framed(i int, delivered uint64) {
 	}
 	attempt := r.attempt(done)
 	r.learn(c.frame, attempt, false)
-	if c.notice {
-		size := int64(bus.MessageBytes(attempt.msg))
-		attempt.result <- &bus.MessageTooLargeError{Size: size, MaxPayload: size - 1}
-		attempt = r.attempt(done)
-		r.learn(c.frame, attempt, true)
-	}
-	r.flight = orderFlight{attempt: attempt, done: done}
+	r.flight = orderFlight{attempt: attempt, done: done, frame: c.frame}
 }
 
 func (r *orderRelay) attempt(done chan error) orderPublishCall {
@@ -454,6 +454,7 @@ type orderWalk struct {
 	toClient   []int
 	next       int
 	flight     int
+	attempting bool
 	failing    bool
 	extras     int
 	breaks     int
@@ -511,11 +512,15 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 	}
 	if w.flight >= 0 {
 		w.branch(visit, func(n *orderWalk) bool {
+			i := n.flight
+			if n.attempting {
+				n.attempting = false
+				return n.relay(orderEvent{kind: orderTooLarge, copy: i})
+			}
 			kind := orderPublished
 			if n.failing {
 				kind = orderPublishFailed
 			}
-			i := n.flight
 			n.flight = -1
 			return n.relay(orderEvent{kind: kind, copy: i})
 		})
@@ -566,7 +571,7 @@ func (w *orderWalk) frameNext(fails bool) bool {
 		return false
 	}
 	w.framedAny = true
-	w.next, w.flight, w.failing = i+1, i, fails
+	w.next, w.flight, w.failing, w.attempting = i+1, i, fails, c.notice
 	if fails {
 		w.extras++
 	} else {
@@ -585,6 +590,17 @@ func (w *orderWalk) answered(answers []orderEvent) bool {
 	return true
 }
 
+func (w *orderWalk) answerable(token orderToken) bool {
+	if w.flight < 0 {
+		return true
+	}
+	flying := w.message.copies[w.flight]
+	if token == flying.token() {
+		return !w.attempting
+	}
+	return token.frame == flying.frame
+}
+
 func (w *orderWalk) act(visit func([]orderEvent)) {
 	step := func(s orderClientStep) func(*orderWalk) bool {
 		return func(n *orderWalk) bool { return n.answered(orderAnswerEvents(n.client.run(s))) }
@@ -596,7 +612,7 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 		}
 	}
 	publishing := w.flight >= 0
-	if len(w.toClient) > 0 && (!publishing || w.toClient[0] == w.flight) {
+	if len(w.toClient) > 0 && w.answerable(w.message.copies[w.toClient[0]].token()) {
 		w.branch(visit, func(n *orderWalk) bool {
 			arriving := n.message.copies[n.toClient[0]]
 			n.toClient = n.toClient[1:]
@@ -613,7 +629,7 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 		}
 	}
 	entry := w.client.entry
-	if entry != nil && (!publishing || slices.Contains(entry.replies, w.message.copies[w.flight].token())) {
+	if entry != nil && slices.ContainsFunc(entry.replies, w.answerable) {
 		w.branch(visit, step(orderClientStep{kind: orderFinish}))
 		if entry.firstPending != nil {
 			w.branch(visit, step(orderClientStep{kind: orderPlace}))
@@ -874,14 +890,18 @@ func (r *orderRun) check(sequences []orderSequence) {
 	}
 }
 
-const orderRunLength = 128
+const (
+	orderRunLength = 128
+	orderWorkers   = 4
+)
 
 func checkOrderScope(t *testing.T, scope orderScope) {
 	t.Helper()
-	runs := make(chan []orderSequence, runtime.GOMAXPROCS(0))
+	workers := min(runtime.GOMAXPROCS(0), orderWorkers)
+	runs := make(chan []orderSequence, workers)
 	run := &orderRun{groups: map[string]*orderGroup{}}
 	var wg sync.WaitGroup
-	for range runtime.GOMAXPROCS(0) {
+	for range workers {
 		wg.Go(func() {
 			for sequences := range runs {
 				run.check(sequences)
@@ -942,8 +962,9 @@ func checkOrderScope(t *testing.T, scope orderScope) {
 // each count, gauge and acknowledgement matches the oracle. A failure names the step, the series,
 // the oracle's value and the relay's, and the shortest order of each cause. The tests of two copies
 // under one or two frames and of three copies walk fewer of their orders under the race detector or
-// -short, to keep each case inside its time cap. CI runs them under the race detector, so it walks
-// only those cut scopes; the full scopes run in a plain go test of the package, which takes minutes.
+// -short, to keep each case inside its time cap, and CI walks only those cut scopes. Run the full
+// scopes with go test -count=1 -run '^TestTheRelayCountsEveryOrderOf' ./cmd/listener, without -race
+// or -short, which takes minutes.
 func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 2, features: orderAll,

@@ -168,6 +168,7 @@ type orderEventKind int
 
 const (
 	orderFramed orderEventKind = iota
+	orderTooLarge
 	orderPublished
 	orderPublishFailed
 	orderAnswered
@@ -200,6 +201,8 @@ func (e orderEvent) String() string {
 	switch e.kind {
 	case orderFramed:
 		return fmt.Sprintf("copy %d framed at delivery %d", e.copy, e.delivered)
+	case orderTooLarge:
+		return fmt.Sprintf("copy %d too large whole, its notice publishing", e.copy)
 	case orderPublished:
 		return fmt.Sprintf("copy %d published", e.copy)
 	case orderPublishFailed:
@@ -290,6 +293,7 @@ type orderTokenRecord struct {
 
 type orderSend struct {
 	framed, resolved  bool
+	attempting        bool
 	again, afterNak   bool
 	fresh, wasPending bool
 }
@@ -354,6 +358,8 @@ func (o *orderOracle) step(e orderEvent) error {
 	switch e.kind {
 	case orderFramed:
 		return o.framed(e.copy, e.delivered)
+	case orderTooLarge:
+		return o.tooLarge(e.copy)
 	case orderPublished, orderPublishFailed:
 		return o.published(e.copy, e.kind == orderPublished)
 	case orderAnswered:
@@ -433,16 +439,38 @@ func (o *orderOracle) framed(i int, delivered uint64) error {
 	frame.sent = o.sendCount
 	send.framed = true
 	send.again = !send.afterNak && (o.sentBefore || frame.delivered > 1 || o.priorDelivered)
-	record := o.tokens[c.token()]
+	if c.notice {
+		send.attempting = true
+		return nil
+	}
+	if o.tokens[c.token()] == nil {
+		o.tokens[c.token()] = &orderTokenRecord{}
+		send.fresh = true
+	}
+	return nil
+}
+
+func (o *orderOracle) tooLarge(i int) error {
+	c, send, err := o.send(i)
+	switch {
+	case err != nil:
+		return err
+	case !send.attempting:
+		return errors.New("only a notice's copy, framed and not yet too large, goes out too large")
+	}
+	send.attempting = false
+	frame, record := o.frames[c.frame], o.tokens[c.token()]
 	if record == nil {
 		record = &orderTokenRecord{}
 		o.tokens[c.token()] = record
 		send.fresh = true
+		if frame.retired || frame.forgotten {
+			o.forgetToken(c.token(), frame)
+			o.bound()
+		}
 	}
-	if c.notice {
-		send.wasPending = record.pending
-		record.pending = true
-	}
+	send.wasPending = record.pending
+	record.pending = true
 	return nil
 }
 
@@ -465,8 +493,8 @@ func (o *orderOracle) published(i int, ok bool) error {
 	switch {
 	case err != nil:
 		return err
-	case !send.framed || send.resolved:
-		return errors.New("a publish result needs its copy framed and not yet published")
+	case !send.framed || send.resolved || send.attempting:
+		return errors.New("a publish result needs its copy framed, not yet published, and a notice's copy too large")
 	}
 	send.resolved = true
 	record := o.tokens[c.token()]
@@ -479,6 +507,7 @@ func (o *orderOracle) published(i int, ok bool) error {
 		}
 		if c.notice && send.fresh {
 			delete(o.tokens, c.token())
+			o.forgotten = slices.DeleteFunc(o.forgotten, func(token orderToken) bool { return token == c.token() })
 		}
 		return nil
 	}
@@ -598,7 +627,6 @@ func (o *orderOracle) consumerAnswer(frame *orderFrame, live bool, reply string)
 		frame.probeReply = reply
 		if reply == bus.RelayReplyDone && o.roleOwed {
 			o.roleOwed, frame.probeReceipt = false, true
-			o.drop()
 		}
 	case reply == bus.RelayReplyNak:
 		o.counts.consumerNaks++
@@ -631,6 +659,7 @@ func (o *orderOracle) settleProbe() error {
 		o.counts.acks++
 		if frame.probeReceipt {
 			o.counts.roleReceipts++
+			o.drop()
 		}
 	}
 	return nil
@@ -785,6 +814,7 @@ func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 		return orderEvent{kind: orderFramed, copy: i, delivered: delivered}
 	}
 	published := func(i int) orderEvent { return orderEvent{kind: orderPublished, copy: i} }
+	tooLarge := func(i int) orderEvent { return orderEvent{kind: orderTooLarge, copy: i} }
 	for _, row := range []struct {
 		name   string
 		copies []orderCopy
@@ -796,7 +826,7 @@ func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 			copies: []orderCopy{{frame: 0}, {frame: 0, notice: true}},
 			events: func(copies []orderCopy, client *orderClient) []orderEvent {
 				return slices.Concat(
-					[]orderEvent{framed(0, 1), published(0), framed(1, 0), published(1)},
+					[]orderEvent{framed(0, 1), published(0), framed(1, 0), tooLarge(1), published(1)},
 					orderAnswerEvents(client.run(arrive(copies[0]), arrive(copies[1]), finish)),
 					[]orderEvent{{kind: orderProbeSettled}},
 				)
@@ -808,7 +838,7 @@ func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 			copies: []orderCopy{{frame: 0, notice: true}, {frame: 1}},
 			events: func(copies []orderCopy, client *orderClient) []orderEvent {
 				return slices.Concat(
-					[]orderEvent{framed(0, 1), published(0), framed(1, 2), published(1)},
+					[]orderEvent{framed(0, 1), tooLarge(0), published(0), framed(1, 2), published(1)},
 					orderAnswerEvents(client.run(arrive(copies[0]), arrive(copies[1]), finish)),
 				)
 			},
@@ -819,7 +849,7 @@ func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 			copies: []orderCopy{{frame: 0, notice: true}, {frame: 1}},
 			events: func(copies []orderCopy, client *orderClient) []orderEvent {
 				return slices.Concat(
-					[]orderEvent{framed(0, 1), published(0)},
+					[]orderEvent{framed(0, 1), tooLarge(0), published(0)},
 					orderAnswerEvents(client.run(arrive(copies[0]), finish)),
 					[]orderEvent{{kind: orderRestartAtFloor, priorDelivered: true}, framed(1, 1), published(1)},
 					orderAnswerEvents(client.run(arrive(copies[1]), finish)),

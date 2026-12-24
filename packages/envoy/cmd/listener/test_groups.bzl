@@ -34,6 +34,7 @@ def listener_order_test_parts(name, cases):
             name = name if index == 0 else "%s_shard_%d" % (name, index + 1),
             size = "small",
             timeout = "short",
+            tags = ["cpu:4", "resources:memory:5000"],
             of = "listener_test",
             args = ["-test.run", anchored([case])],
             deadline = 60,

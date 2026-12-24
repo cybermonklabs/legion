@@ -1966,22 +1966,18 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	}
 	if m.repositories != nil {
 		if _, admitted := m.delivery.admissions.of(run.sessionID); !admitted {
-			if frame.probeReceipt {
-				m.receiptOwedAgain(frame)
-			}
 			return true, relayCancelUnknown
 		}
 	}
 	unlock := m.delivery.locks.lock(run.sessionID)
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
-	switch {
-	case incarnation == probeMatches && frame.probeReceipt:
-		nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
-	case incarnation == probeMatches:
-		m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
-	case frame.probeReceipt:
-		m.receiptOwedAgain(frame)
+	if incarnation == probeMatches {
+		if frame.probeReceipt {
+			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
+		} else {
+			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
+		}
 	}
 	cancel()
 	unlock()

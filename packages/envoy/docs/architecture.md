@@ -1617,10 +1617,13 @@ relay after that `done` is one the client hands its host as a new delivery, sinc
 carries nothing the client matches to the message, so its `done` sends the receipt. The receipt
 goes out once for each message the relay records: a whole copy's `done` that settles the message
 through a forgotten reply token acknowledges nothing, and the message's next live frame sends it
-at its `done`, a withheld `done` included (`roleReceiptDueLocked`). A copy framed after the
-receipt went out, whose message the record holds as a done sequence, sends none; a receipt whose
-publish failed for a reason that can pass, or that a pause probe's settlement did not send, stays
-owed to the message's next `done` (`receiptOwedAgain`). The answer stays the word `done`, which a
+at its `done`, a withheld `done` included (`roleReceiptDueLocked`). The record counts the receipt
+sent only when its publish is stored, or refused or given up for good (`receiptSettled`), and
+keeps the message's entry until then: a receipt whose publish failed for a reason that can pass,
+or that a pause probe's settlement never published, stays owed to the message's next `done`, and
+a copy answered `done` while the publish runs sends the receipt again under the same id. A copy
+framed after the receipt went out, whose message the record holds as a done sequence, sends none.
+The answer stays the word `done`, which a
 relay of an earlier release acknowledges as before; a relay socket older still sets neither
 header, so during
 a roll a frame such a socket withholds still sends its receipt, until the roll ends. Only a sender
