@@ -190,7 +190,14 @@ func TestFlowTargetRemovedReturnsADeferredMemberDirectly(t *testing.T) {
 			outstandingFlowMember(t, db, rmImplementing), memberStarts(t, db, rmImplementing))
 	}
 	rebooted, _ := readmittedAdmission(t, len(slots(t, db)))
+	rebooted.HoldForCatchUp(rmRoot)
 	applyFact(t, db, rebooted, "reboot-without-target", intake.ProjectResumed{})
+	if got := memberStarts(t, db, rmImplementing); len(got) != 0 || !outstandingFlowMember(t, db, rmImplementing) {
+		t.Fatalf("deferred member after its target is removed while its root catches up: got starts %+v and obligation %t, want no start and the obligation kept",
+			got, outstandingFlowMember(t, db, rmImplementing))
+	}
+	rebooted.ReleaseCatchUp(rmRoot)
+	applyFact(t, db, rebooted, "root-caught-up", intake.ProjectResumed{})
 	if got := memberStarts(t, db, rmImplementing); !reflect.DeepEqual(got, want) || outstandingFlowMember(t, db, rmImplementing) {
 		t.Fatalf("deferred member after its target is removed with the ceiling full: got starts %+v and obligation %t, want the direct return %+v with no obligation",
 			got, outstandingFlowMember(t, db, rmImplementing), want)
