@@ -117,7 +117,6 @@ go_test(
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
         "//packages/daemon/internal/core/workflow",
@@ -139,6 +138,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/clock/clocktest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

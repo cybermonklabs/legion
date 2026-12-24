@@ -10,11 +10,11 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/corerun",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/treelock",
+        "//packages/envoy/clock",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -39,12 +39,12 @@ go_test(
     tags = ["x86_64"],  # keep
     deps = [
         ":corerun",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/clock/clocktest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
