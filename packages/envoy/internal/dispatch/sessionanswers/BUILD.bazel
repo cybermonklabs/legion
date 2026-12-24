@@ -38,6 +38,7 @@ go_test(
         "latency_test.go",
         "main_query_test.go",
         "pause_test.go",
+        "position_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",
     ],

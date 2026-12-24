@@ -106,7 +106,9 @@ func fromMicroseconds(us int64) time.Time {
 // positionQuery reads the position at the horizon $1 (Position) for the session $2 whose list
 // starts at $3, as the viewer $4 reads it (access.VisibilityArgument): the newest event at or
 // below the horizon, read backward along the primary key, and the oldest of the times from which
-// the sources of the session's list can still change below it.
+// the sources of the session's list can still change below it. Each source is one the viewer may
+// read (readableEvent, readablePost, readableMessage): the viewer's list never holds another, and
+// its time in the cursor would tell the viewer of an item it may not see.
 //
 //   - A person's event of the five types at or below it that the outbox has not published, read
 //     through the outbox's own index of the events it has not published (events_outbox_owner,
@@ -126,9 +128,7 @@ func fromMicroseconds(us int64) time.Time {
 //     read as the list reads it (readablePost, readableMessage), read through
 //     delivery_intents_session_target over that range alone: the relay can settle it with no
 //     event that names its post (api's settleRelayIntent, where another sender settled its attempt
-//     first). Another session's intent is no source of this list, however long it stays pending,
-//     and neither is an intent whose post the viewer may not read: the viewer's list never holds
-//     it, and its time in the cursor would tell the viewer of a post it may not see.
+//     first). Another session's intent is no source of this list, however long it stays pending.
 var positionQuery = `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored, i.pending)
 	from (select 1) one
@@ -143,7 +143,7 @@ var positionQuery = `
 		from events e
 		where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
 		  and ` + personWords + `
-		  and e.id <= $1
+		  and e.id <= $1 and ` + readableEvent("$4") + `
 	) u
 	cross join lateral (
 		select min(e.created_at) as uncaught
@@ -152,6 +152,7 @@ var positionQuery = `
 		where ` + personWords + `
 		  and e.published_at is not null and e.id <= $1
 		  and e.published_at >= f.event_from and e.created_at >= f.event_from
+		  and ` + readableEvent("$4") + `
 	) c
 	left join lateral (
 		select e.created_at as uncursored
@@ -159,7 +160,7 @@ var positionQuery = `
 		where not exists (select from event_recipients_catch_up)
 		  and ` + personWords + `
 		  and e.published_at is not null and e.id <= $1
-		  and e.created_at >= f.event_from
+		  and e.created_at >= f.event_from and ` + readableEvent("$4") + `
 		order by e.created_at limit 1
 	) n on true
 	cross join lateral (
@@ -174,6 +175,18 @@ var positionQuery = `
 				select from messages m` + issueOwnerJoin("m", false) + `
 				where m.id = di.post_id and ` + readableMessage("$4", false) + `) end
 	) i`
+
+// readableEvent is the SQL predicate, on the event e, that the viewer viewer may read what e
+// carries, as the list reads its posts (readablePost, readableMessage): an event of no owner, as a
+// direct message's is, or one whose owner's project the viewer sees, or a session's file that
+// belongs to no project.
+func readableEvent(viewer string) string {
+	return `(e.issue_key is null and e.artifact_id is null and e.project_key is null or exists (
+			select from (select 1) one
+			left join issues ei on ei.key = e.issue_key
+			left join artifacts ea on ea.id = e.artifact_id
+			where ` + access.ConversationFilePostClause("coalesce(e.project_key, ei.project_key, ea.project_key)", "ea.session_id", viewer) + `))`
+}
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
 // sinceHorizon), for session's list from since as viewer reads it, as a read of the present takes
