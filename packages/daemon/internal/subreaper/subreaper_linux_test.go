@@ -72,6 +72,8 @@ func runHelper(helper string) int {
 		err = h.drainPastAStuckEntry(true)
 	case "drain-past-a-failure-to-no-child":
 		err = h.drainPastAStuckEntry(false)
+	case "drain-with-no-children-file":
+		err = h.drainWithNoChildrenFile()
 	default:
 		err = fmt.Errorf("no helper case %q", helper)
 	}
@@ -361,6 +363,7 @@ func (h *helperRun) drainReparented() error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = cmd.Process.Kill() }()
 	line, err := bufio.NewReader(out).ReadString('\n')
 	go func() {
 		_ = cmd.Wait()
@@ -377,10 +380,14 @@ func (h *helperRun) drainReparented() error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), h.share())
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	drained := h.guard.KillChildren(ctx)
-	fmt.Printf("grandchild-parent-was-self=%t drain-failed=%t grandchild=%s\n", parent == os.Getpid(), drained != nil, awaitGone(grandchild, 0))
+	left := awaitGone(grandchild, 0)
+	if left == "running" {
+		_ = syscall.Kill(grandchild, syscall.SIGKILL)
+	}
+	fmt.Printf("grandchild-parent-was-self=%t drain-failed=%t grandchild=%s\n", parent == os.Getpid(), drained != nil, left)
 	return drained
 }
 
@@ -424,6 +431,28 @@ func (h *helperRun) drainPastAStuckEntry(hide bool) error {
 	fmt.Printf("stuck-writer=%s stuck-hidden=%s stuck-failed=%t stuck-unreadable-reported=%t stuck-bound-reported=%t\n",
 		awaitGone(writer.Process.Pid, time.Second), hidden, drained != nil,
 		errors.Is(drained, syscall.EISDIR), errors.Is(drained, context.DeadlineExceeded))
+	return nil
+}
+
+func (h *helperRun) drainWithNoChildrenFile() error {
+	proc := h.dir + "/proc"
+	if err := os.MkdirAll(proc+"/"+strconv.Itoa(os.Getpid())+"/task/1", 0o700); err != nil {
+		return err
+	}
+	writer := exec.Command("/bin/sleep", "60")
+	if err := writer.Start(); err != nil {
+		return err
+	}
+	defer func() { _ = writer.Process.Kill() }()
+	go func() { _ = writer.Wait() }()
+	if err := os.Mkdir(proc+"/"+strconv.Itoa(writer.Process.Pid), 0o700); err != nil {
+		return err
+	}
+	h.guard.proc = proc
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	drained := h.guard.KillChildren(ctx)
+	fmt.Printf("unlisted-writer=%s unlisted-failed=%t\n", awaitGone(writer.Process.Pid, time.Second), drained != nil)
 	return nil
 }
 
@@ -646,6 +675,14 @@ func TestADrainThatLeavesNoChildReportsNoFailure(t *testing.T) {
 	}
 	if report["stuck-failed"] != "false" {
 		t.Errorf("the drain failed %q although no child was left at its end, want no failure\n%s", report["stuck-failed"], out)
+	}
+}
+
+func TestTheDrainFindsTheChildrenOfAThreadWithNoChildrenFile(t *testing.T) {
+	report, out := runCase(t, "drain-with-no-children-file")
+	if report["unlisted-writer"] != "reaped" || report["unlisted-failed"] != "false" {
+		t.Errorf("with no children file for a live thread the writer is %q and the drain failed %q, want the writer killed and reaped and no failure\n%s",
+			report["unlisted-writer"], report["unlisted-failed"], out)
 	}
 }
 

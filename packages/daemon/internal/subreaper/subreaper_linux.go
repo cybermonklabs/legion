@@ -117,7 +117,7 @@ func (g *Guard) KillChildren(ctx context.Context) error {
 		if err != nil && !errors.Is(err, unix.EINTR) {
 			fail(err)
 		}
-		killEachChild(tasks, fail)
+		killEachChild(g.proc, tasks, fail)
 		select {
 		case <-ctx.Done():
 			fail(ctx.Err())
@@ -127,7 +127,7 @@ func (g *Guard) KillChildren(ctx context.Context) error {
 	}
 }
 
-func killEachChild(tasks string, fail func(error)) {
+func killEachChild(proc, tasks string, fail func(error)) {
 	threads, err := os.ReadDir(tasks)
 	if err != nil {
 		fail(err)
@@ -136,7 +136,8 @@ func killEachChild(tasks string, fail func(error)) {
 	for _, thread := range threads {
 		children, err := os.ReadFile(tasks + "/" + thread.Name() + "/children")
 		if errors.Is(err, os.ErrNotExist) {
-			continue
+			killEachProcessThatIsAChild(proc, fail)
+			return
 		}
 		if err != nil {
 			fail(err)
@@ -151,6 +152,23 @@ func killEachChild(tasks string, fail func(error)) {
 			if err := killChild(pid); err != nil {
 				fail(fmt.Errorf("kill worker child %d: %w", pid, err))
 			}
+		}
+	}
+}
+
+func killEachProcessThatIsAChild(proc string, fail func(error)) {
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		fail(err)
+		return
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		if err := killChild(pid); err != nil {
+			fail(fmt.Errorf("kill worker child %d: %w", pid, err))
 		}
 	}
 }
