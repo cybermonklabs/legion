@@ -37,12 +37,15 @@ export function useDocumentQuoteReply(
     if (artifact.issue_key !== null) {
       const start = selection.startContainer;
       const element = start instanceof Element ? start : start.parentElement;
-      const id = element?.closest(BLOCK_ID_SELECTOR)?.getAttribute(BLOCK_ID_ATTRIBUTE);
-      const source = buildDispatchReference(id == null ? route : (withBlock(route, id) ?? route));
+      const host = element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`);
+      const id = (host ?? element?.closest(BLOCK_ID_SELECTOR))?.getAttribute(BLOCK_ID_ATTRIBUTE);
+      const block =
+        id == null ? undefined : withBlock(documentRoute(artifact), id, version?.toString());
+      const source = buildDispatchReference(block ?? route);
       const key = artifact.issue_key;
       const outline = choice === "outline";
       quoteInto(issueComposerKey(key, outline), [...blocks, `[Source document](${source})`]);
-      void navigate(buildIssuePath({ key, kind: outline ? "issue" : "conversation" }));
+      void navigate(buildIssuePath({ key, kind: "conversation" }));
     } else if (route.kind === "document") {
       const from = view.posAtDOM(selection.startContainer, selection.startOffset);
       const to = view.posAtDOM(selection.endContainer, selection.endOffset);
@@ -71,9 +74,14 @@ export function documentQuoteKey(
 ): KeyBinding {
   const selected = () => {
     const view = editor()?.view;
-    if (view === undefined) return undefined;
+    if (view === undefined || view.dom.closest("[hidden]") !== null) return undefined;
     const active = view.dom.ownerDocument.activeElement;
-    if (active !== null && active !== view.dom && takesText(active)) return undefined;
+    if (
+      active instanceof HTMLSelectElement ||
+      (active !== null && active !== view.dom && takesText(active))
+    ) {
+      return undefined;
+    }
     const range = documentQuoteRange(view.dom);
     if (range !== undefined) return { range, view };
   };
