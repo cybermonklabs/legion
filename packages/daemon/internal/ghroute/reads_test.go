@@ -175,8 +175,10 @@ func TestGhReadsAreProvenAgainstThePinnedCheck(t *testing.T) {
 	if string(pinned[1]) != ReadsProvenCheckTag {
 		t.Errorf("the worker image pins %s, and the read rule was proven against %s: for %s, %s", pinned[1], ReadsProvenCheckTag, pinned[1], prove)
 	}
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(ReadsProvenCheckSHA256) {
-		t.Errorf("ReadsProvenCheckSHA256 is %q, want 64 lowercase hex digits", ReadsProvenCheckSHA256)
+	const signedTag = "leak-check-v74"
+	const signedPythonSHA256 = "aa0ece8697cdeb50110fa47bed6658dd9009c76a7808d00933af815b9a2303de"
+	if ReadsProvenCheckTag != signedTag || ReadsProvenCheckSHA256 != signedPythonSHA256 {
+		t.Errorf("read proof names %s with SHA-256 %s, want signed %s public_leak_check.py with SHA-256 %s", ReadsProvenCheckTag, ReadsProvenCheckSHA256, signedTag, signedPythonSHA256)
 	}
 	if ghroutetest.PinnedCheckPortSHA256 != ReadsProvenCheckSHA256 {
 		t.Errorf("ReadsProvenCheckSHA256 names the public_leak_check.py whose sha256 is %s, and ghroutetest.PinnedCheckReads ports the one whose sha256 is %s: for %s, %s", ReadsProvenCheckSHA256, ghroutetest.PinnedCheckPortSHA256, ReadsProvenCheckTag, prove)
