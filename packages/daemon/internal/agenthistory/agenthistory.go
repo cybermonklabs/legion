@@ -93,7 +93,7 @@ func (r Recorder) Restore(ctx context.Context, project string, claims []supervis
 		}
 		restored = append(restored, store.AgentConversation{
 			Session: session, Project: c.Project, Issue: c.Issue, Role: c.Role, Token: c.Token,
-			Harness: r.Harness(c.Role), Location: file, StartedAt: at, Source: source, RecordedAt: now,
+			Harness: r.Harness(c.Role), Location: file, StartedAt: at, Source: source, RecordedAt: now, StartEstimated: true,
 		})
 	}
 	heldElsewhere := func(c supervise.Claim, session string) bool {
