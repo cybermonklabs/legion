@@ -638,24 +638,37 @@ func (s *causalStore) reset(t *testing.T) {
 
 func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequest(t *testing.T) {
 	t.Parallel()
-	exploreStatusOrders(t, record.RequesterPerson, record.RequesterPerson)
+	exploreStatusOrders(t)
 }
 
 // exploreStatusOrders runs every schedule of two status requests, first's then second's, under each
-// pair of their write outcomes. Each asker pair is a test of its own so that daemon_test's shards
-// spread the pairs: the nine pairs in one test outrun a shard's deadline under -race on CI's runner.
+// pair of their write outcomes, for the asker pair statusOrderPairs holds under the test's name.
+// Each asker pair is a test of its own so that daemon_test's shards spread the pairs: the nine
+// pairs in one test outrun a shard's deadline under -race on CI's runner.
 // A schedule spends its time waiting on its store's and Dispatch's round trips, not on the CPU, so
 // several fixtures keep several schedules in flight; each schedule holds its fixture alone until
 // the next one's reset. A pair whose second asker is the architect explores about a third of the
 // schedules and keeps four fixtures. The other pairs keep two, so the tests that share their shard's
 // CPUs and Postgres keep their times.
-func exploreStatusOrders(t *testing.T, first, second claim.Role) {
+func exploreStatusOrders(t *testing.T) {
 	t.Helper()
 	started := time.Now()
-	askers := [2]claim.Role{first, second}
+	askers, ok := statusOrderPairs[t.Name()]
+	if !ok {
+		t.Fatalf("statusOrderPairs holds no asker pair for %s", t.Name())
+	}
+	var rows [][2]causalWriteOutcome
+	for _, firstOutcome := range causalWriteOutcomes {
+		for _, secondOutcome := range causalWriteOutcomes {
+			rows = append(rows, [2]causalWriteOutcome{firstOutcome, secondOutcome})
+		}
+	}
+	if len(rows) != 25 {
+		t.Fatalf("the matrix holds %d rows, want every pair of the 5 outcomes: 25", len(rows))
+	}
 	var schedules, resets, routes, checks atomic.Int64
 	count := 2
-	if second == claim.RoleArchitect {
+	if askers[1] == claim.RoleArchitect {
 		count = 4
 	}
 	fixtures := make(chan *causalRig, count)
@@ -663,39 +676,36 @@ func exploreStatusOrders(t *testing.T, first, second claim.Role) {
 		fixtures <- newCausalFixture(t)
 	}
 	var cases sync.WaitGroup
-	for _, firstOutcome := range causalWriteOutcomes {
-		for _, secondOutcome := range causalWriteOutcomes {
-			outcomes := [2]causalWriteOutcome{firstOutcome, secondOutcome}
-			cases.Go(func() {
-				t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
-					pending := [][]causalRouteAction{nil}
-					explored := 0
-					for len(pending) != 0 {
-						prefix := pending[len(pending)-1]
-						pending = pending[:len(pending)-1]
-						explored++
-						schedules.Add(1)
-						t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
-							r := <-fixtures
-							t.Cleanup(func() { fixtures <- r })
-							start := time.Now()
-							r.reset(t)
-							afterReset := time.Now()
-							resets.Add(int64(afterReset.Sub(start)))
-							calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
-							afterRoutes := time.Now()
-							routes.Add(int64(afterRoutes.Sub(afterReset)))
-							t.Logf("trace %v", trace)
-							r.assertCausalRequests(t, calls, trace)
-							checks.Add(int64(time.Since(afterRoutes)))
-						})
-					}
-				})
+	for _, outcomes := range rows {
+		cases.Go(func() {
+			t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
+				pending := [][]causalRouteAction{nil}
+				explored := 0
+				for len(pending) != 0 {
+					prefix := pending[len(pending)-1]
+					pending = pending[:len(pending)-1]
+					explored++
+					schedules.Add(1)
+					t.Run(fmt.Sprintf("schedule-%d", explored), func(t *testing.T) {
+						r := <-fixtures
+						t.Cleanup(func() { fixtures <- r })
+						start := time.Now()
+						r.reset(t)
+						afterReset := time.Now()
+						resets.Add(int64(afterReset.Sub(start)))
+						calls, trace := r.runCausalSchedule(t, askers, outcomes, prefix, &pending)
+						afterRoutes := time.Now()
+						routes.Add(int64(afterRoutes.Sub(afterReset)))
+						t.Logf("trace %v", trace)
+						r.assertCausalRequests(t, calls, trace)
+						checks.Add(int64(time.Since(afterRoutes)))
+					})
+				}
 			})
-		}
+		})
 	}
 	cases.Wait()
-	t.Logf("explored %d schedules over %d outcome rows in %s", schedules.Load(), len(causalWriteOutcomes)*len(causalWriteOutcomes), time.Since(started))
+	t.Logf("explored %d schedules over %d outcome rows in %s", schedules.Load(), len(rows), time.Since(started))
 	t.Logf("time across fixtures: reset and seed %s; status routes and event application %s; assertions and withdrawals %s",
 		time.Duration(resets.Load()), time.Duration(routes.Load()), time.Duration(checks.Load()))
 }
