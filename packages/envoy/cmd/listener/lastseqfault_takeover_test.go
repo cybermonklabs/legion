@@ -26,12 +26,12 @@ import (
 // The named outcomes of rows A1 and A2, and where their owner names them.
 const (
 	lsfTakeoverOutcome = "duplicates and a delay (inferred), as the inventory gives them"
-	lsfHandoverOutcome = "a skipped role message with no gap told, through the pass's drop of a message stored before the record's base less its keep window (cmd/listener/role_takeover.go 788-795) (inferred)"
+	lsfHandoverOutcome = "a skipped role message with no gap told, through the pass's drop of a message stored before the record's base less its keep window (runTakeoverPass, cmd/listener/role_takeover.go) (inferred)"
 	lsfOutcomeSource   = "dispatch://INFRA-7052/spec#b-storage-expect-empty"
 )
 
 // lsfNoRead is why rows A1's and A2's second writer makes no read the faulted read can meet.
-const lsfNoRead = "the claim route writes the record with no read of its subject before it (publishTakeover, role_takeover.go:402-421; publishHandover, role_handover.go:87-103)"
+const lsfNoRead = "the claim route writes the record with no read of its subject before it (publishTakeover, role_takeover.go; publishHandover, role_handover.go)"
 
 // The role a takeover or handover record of the lastseqfault rows names, the session it was taken
 // from, the session that took it (row A1) and the successor that claimed it naming the previous
@@ -68,21 +68,21 @@ func inFlightNoControl(fault lastseqfault.Fault) string {
 	why := "the transient fault fails only the second write's check (testnats.LastSeqCheck), so no read answers \"not found\""
 	if fault != lastseqfault.Transient {
 		why = "no read answered \"not found\": the claim route writes the record with no read before it " +
-			"(publishTakeover, role_takeover.go:402-421; publishHandover, role_handover.go:87-103), and the claim's own " +
+			"(publishTakeover, role_takeover.go; publishHandover, role_handover.go), and the claim's own " +
 			"handover read the record once the second write had landed"
 	}
 	return why + ", so the planted reader held nothing; and the second copy is a fresh " +
 		"record like the first, no pass having run between them, so a pass of either starts at the previous session's " +
 		"floor or first message (runTakeoverPass, takeoverStart) with bases seconds apart, inside every role " +
-		"message's keep window (role_takeover.go:788-791): no plausible change reading two fresh records reaches a skip"
+		"message's keep window (runTakeoverPass's keptCopyWindow): no plausible change reading two fresh records reaches a skip"
 }
 
 // errLastSeqCopyFailed is the failure of the copy that ends the record's first pass (the
 // beforeCopy seam), as a copy the stream refuses ends one.
 var errLastSeqCopyFailed = errors.New("lastseqfault: the copy of this role message failed")
 
-// Row A1: the claim route's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go:212,
-// written by publishTakeover, role_takeover.go:414-417), under a fresh attempt id, so only a resend
+// Row A1: the claim route's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go,
+// written by publishTakeover, role_takeover.go), under a fresh attempt id, so only a resend
 // of the same attempt meets a subject that holds a record; the bus sends a conditional write once
 // (bus.Client.sendStored), so the resend is the inventory's. Two
 // listeners run on the rig, each a delivery configuration of its own
@@ -92,7 +92,7 @@ var errLastSeqCopyFailed = errors.New("lastseqfault: the copy of this role messa
 //
 //   - The first writer is the first listener: its write of the record, as publishTakeover writes it
 //     (the attempt fixed, so the case names the subject), and then the record's first passes on
-//     that listener (passRecords and runTakeoverPasses, role_takeover.go:486-540): one finds the
+//     that listener (passRecords and runTakeoverPasses, role_takeover.go): one finds the
 //     previous session's floor missed, the next copies the first two role messages to the role's
 //     kept lane and stops where the copy of the third fails (the beforeCopy seam), writing the
 //     record at that message (runTakeoverPass's stop, once keepTakenRoleFrame fails).
@@ -105,7 +105,7 @@ var errLastSeqCopyFailed = errors.New("lastseqfault: the copy of this role messa
 // dead letters and expiry notices are tallied as they answer. Skipped is read from the stream: a
 // role message stored before the fault is skipped when the role's kept lane, which hands the role's
 // next holder each copy, holds no copy of it after those sweeps, and no dead letter or notice told
-// of it; a pass that leaves a role message uncopied publishes nothing (role_takeover.go:788-795).
+// of it; a pass that leaves a role message uncopied publishes nothing (runTakeoverPass).
 // Effects are the record's copies on its subject, the record the passes read, and what they copied.
 //
 // The planted change of both controls is a reader in front of the pass that ignores the fault: it
@@ -163,12 +163,12 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 	})
 }
 
-// Row A2: the claim route's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go:250,
-// written by publishHandover, role_handover.go:87-103), whose subject is one for every claim of the
-// role by the successor naming the previous session (bus.HandoverSubject, takeover.go:48-55). The
+// Row A2: the claim route's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go,
+// written by publishHandover, role_handover.go), whose subject is one for every claim of the
+// role by the successor naming the previous session (bus.HandoverSubject). The
 // claim route writes it at each such claim (roleSetHandler reads previous_session_id and calls
-// claimHandover, role_handover.go:299 calls publishHandover), and a refusal is an
-// earlier claim's record whose passes go on (role_handover.go:75-81, takeover.go:251-253): "a
+// claimHandover, which calls publishHandover), and a refusal is an
+// earlier claim's record whose passes go on (WriteHandoverRecord answers it nil): "a
 // session that claims its role again at every registration costs one record". The rig is row A1's,
 // with the role's claim naming the successor, and the known-session store open on each listener
 // with both sessions last registered as one principal, as the handover rule requires
@@ -178,7 +178,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 //     configuration, and the record's first passes, as in row A1.
 //   - The second writer is the successor's claim of the role again, lsfReclaimAfter later,
 //     publishHandover on the second listener, whose clock reads that later time, so the record it
-//     writes is claimed then (role_handover.go:98).
+//     writes is claimed then (publishHandover's ClaimedAt).
 //
 // The premise, which the case sets and Effects states: the first record's passes copied only role
 // messages 1 and 2 and did not finish within the hour before the re-claim; the copy of the third
@@ -186,9 +186,9 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 //
 // Once the fault has cleared, the second listener runs lsfSweeps sweeps of the record's passes, as
 // the claim's own handover runs them on the listener that took the claim (startHandover,
-// runTakenRoleDrain, roleSetHandler, role_takeover.go:433-478), on its clock. Skipped and Effects are
+// runTakenRoleDrain, roleSetHandler, role_takeover.go), on its clock. Skipped and Effects are
 // read as in row A1; a handover pass copies a role message of any role (takenFrame),
-// and drops one stored before the record's base less its keep window (role_takeover.go:788-791).
+// and drops one stored before the record's base less its keep window (runTakeoverPass).
 //
 // The planted change of both controls is row A1's.
 func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
@@ -260,8 +260,8 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 //
 // The sweeps after the fault, Skipped and Effects are row A1's. The planted change of both
 // controls is a reader that ignores the fault: it holds a record STREAM.INFO lists and whose read
-// answers "not found" (takeover.go:353-355) as removed, while the subject's count stands, as
-// TakeoverRecords already holds a finished record while its count stands (takeover.go:312-319), so
+// answers "not found" (TakeoverRecords) as removed, while the subject's count stands, as
+// TakeoverRecords already holds a finished record while its count stands (finishedTakeovers.read), so
 // every later sweep leaves the record out and no pass copies its role messages. It can act only
 // where a read answers "not found": in this shape the claim route makes no read before its write,
 // and the claim's own handover reads once the second write has landed. Where that read answers the
@@ -328,7 +328,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 // deployments' clocks can, followed by that claim's own handover (claimAndHandOver), which the claim
 // route starts whatever the handover write answered (roleSetHandler). The harness still lands the
 // first write before the fault and the second after it. WriteHandoverRecord answers a refusal nil,
-// as the record already there (takeover.go:251-253), so the second writer's value is a handover
+// as the record already there, so the second writer's value is a handover
 // record of the claim standing, which the first writer's record holds too.
 //
 // The sweeps after the fault, Skipped and Effects are row A2's, with no premise: no pass ran before
@@ -454,9 +454,9 @@ func (r *takeoverRace) claimOnly(ctx context.Context, claim func(context.Context
 
 // claimAndHandOver is the second writer of the in-flight shape: claim, its write of the record on
 // the second listener, and then, as the claim route starts once a claim lands (startHandover,
-// runTakenRoleDrain, roleSetHandler, role_takeover.go:459-478), the claim's own handover: the role's
+// runTakenRoleDrain, roleSetHandler, role_takeover.go), the claim's own handover: the role's
 // records read through passRecords and their passes run. A takeover record that did not store
-// refuses the claim (beforeTry, role_takeover.go:341-343), so no handover follows it; a handover
+// refuses the claim (takeoverTries.beforeTry), so no handover follows it; a handover
 // record's handover runs whatever its write answered (roleSetHandler). The answer is the
 // write's. The planted reader holds each subject STREAM.INFO lists that the read left out as
 // removed (the test's doc comment).
@@ -491,7 +491,7 @@ func (r *takeoverRace) claimAndHandOver(ctx context.Context, claim func(context.
 }
 
 // takeoverSubjectCounts is the count of messages the stream lists on each subject of the role's
-// takeover records, read as TakeoverRecords lists them (one STREAM.INFO, takeover.go:328-330).
+// takeover records, read as TakeoverRecords lists them (one STREAM.INFO).
 func takeoverSubjectCounts(ctx context.Context, client *bus.Client) (map[string]uint64, error) {
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: bus.TakeoverSubjectPrefix + lsfTakenRole + ".>"}, natsgo.Context(ctx))
 	if err != nil {
