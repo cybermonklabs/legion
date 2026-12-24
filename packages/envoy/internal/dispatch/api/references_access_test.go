@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,8 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
-
-const referencesAccessExpectedList = "testdata/references_access_expected.tsv"
 
 type referencesAccessClient struct{ handler http.Handler }
 
@@ -57,14 +54,11 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // must be the same on both databases; the third reader's whole read answers 403 on both; and a
 // read of a node the second reader may read must not err alike on both. A second pair, with no
 // private project, holds the reserved lens and its finding on one database and the finding alone
-// on the other. Each read that differs must be one testdata/references_access_expected.tsv lists,
-// and each read it lists must differ, so the list holds what the change has still to fix. The
-// first reader may read every row, so her answers on the two databases differ: the comparison of
-// hers must fail, or the normalizer erases a difference.
+// on the other. The first reader may read every row, so her answers on the two databases differ:
+// the comparison of hers must fail, or the normalizer erases a difference.
 //
 //nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
-	expected := referencesAccessExpected(t)
 	compared := referencesAccessComparison{differs: map[string]string{}}
 	t.Run("with a private project", func(t *testing.T) {
 		full, fullClient := referencesAccessServer(t)
@@ -78,39 +72,13 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 		fullWorld := apitest.SeedReferencesAuthorHalf(t, fullClient, full)
 		compared.compare(t, fullWorld, apitest.SeedReferencesAuthorHalfWithout(t, withoutClient, without, fullWorld), fullClient, withoutClient)
 	})
-	compared.check(t, expected)
+	compared.check(t)
 }
 
 func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, referencesAccessClient) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	return database.Pool, referencesAccessClient{handler: handler}
-}
-
-func referencesAccessExpected(t *testing.T) map[string]string {
-	t.Helper()
-	data, err := os.ReadFile(referencesAccessExpectedList)
-	if err != nil {
-		t.Fatalf("read the reads that differ: %v", err)
-	}
-	expected := map[string]string{}
-	for index, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-		if index == 0 {
-			if line != "read\tdiffers" {
-				t.Fatalf("%s opens with %q, want the header read<TAB>differs", referencesAccessExpectedList, line)
-			}
-			continue
-		}
-		read, differs, ok := strings.Cut(line, "\t")
-		if !ok || read == "" || differs == "" {
-			t.Fatalf("%s:%d is %q, want a read and what differs, tab-separated", referencesAccessExpectedList, index+1, line)
-		}
-		if _, twice := expected[read]; twice {
-			t.Fatalf("%s lists %q twice", referencesAccessExpectedList, read)
-		}
-		expected[read] = differs
-	}
-	return expected
 }
 
 type referencesAccessComparison struct {
@@ -165,29 +133,14 @@ func (c *referencesAccessComparison) compare(t *testing.T, full, without *apites
 	}
 }
 
-func (c *referencesAccessComparison) check(t *testing.T, expected map[string]string) {
+func (c *referencesAccessComparison) check(t *testing.T) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(c.differs)) {
-		if _, listed := expected[name]; !listed {
-			t.Errorf("%s answers otherwise on the seed than without the rows the second reader may not read, and %s does not list it: %s",
-				name, referencesAccessExpectedList, c.differs[name])
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(expected)) {
-		if _, differs := c.differs[name]; !differs {
-			t.Errorf("%s lists %s, which now answers alike on both databases: take its line off the list", referencesAccessExpectedList, name)
-		}
+		t.Errorf("%s answers otherwise on the seed than without the rows the second reader may not read: %s", name, c.differs[name])
 	}
 	if c.firstReaderDiffers == 0 {
 		t.Errorf("none of the first reader's %d answers differs between the seed and the seed without the second reader's rows, though she may read the rows left out: the normalizer erases a difference",
 			c.firstReaderReads)
-	}
-	if t.Failed() {
-		lines := []string{"read\tdiffers"}
-		for _, name := range slices.Sorted(maps.Keys(c.differs)) {
-			lines = append(lines, name+"\t"+c.differs[name])
-		}
-		t.Logf("the reads that differ, as %s would list them:\n%s", referencesAccessExpectedList, strings.Join(lines, "\n"))
 	}
 }
 

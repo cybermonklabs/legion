@@ -106,5 +106,5 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 	if err != nil {
 		return closure, err
 	}
-	return seenReferences(ctx, s.deps.Store.Pool, closure)
+	return seenReferences(ctx, closure), nil
 }

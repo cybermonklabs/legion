@@ -273,35 +273,15 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 	return !sees, nil
 }
 
-func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
+func seenReferences(ctx context.Context, read refs.References) refs.References {
 	viewer, held := viewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {
-		return read, nil
+		return read
 	}
-	seen := referenceSeen(ctx)
-	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
-	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
-	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
-	if len(read.Members) == 0 {
-		return read, nil
-	}
-	refKeys := make([]string, len(read.Members))
-	for index, member := range read.Members {
-		refKeys[index] = member.RefKey
-	}
-	rows, err := q.Query(ctx, `select a.ref_key from artifacts a where a.ref_key = any($1) and `+access.DocumentClause("a", "$2"),
-		refKeys, access.VisibilityArgument(viewer))
-	if err != nil {
-		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
-	}
-	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
-	}
-	read.Members = slices.DeleteFunc(slices.Clone(read.Members), func(member refs.Member) bool {
-		return !slices.Contains(visible, member.RefKey)
-	})
-	return read, nil
+	noProject := func(link model.ReferenceLink) bool { return link.Node.Project == "" }
+	read.Links = slices.DeleteFunc(slices.Clone(read.Links), noProject)
+	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), noProject)
+	return read
 }
 
 func referenceSeen(ctx context.Context) func(project string) bool {

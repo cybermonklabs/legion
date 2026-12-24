@@ -1,5 +1,0 @@
-read	differs
-GET /api/v1/references from=conversation file as bob	status 200 on the seed, 404 without
-GET /api/v1/references from=conversation file as bob, Dispatch-Trees: 1	status 200 on the seed, 404 without
-GET /api/v2/references from=conversation file as bob	status 200 on the seed, 404 without
-GET /api/v2/references from=conversation file as bob, Dispatch-Trees: 1	status 200 on the seed, 404 without
