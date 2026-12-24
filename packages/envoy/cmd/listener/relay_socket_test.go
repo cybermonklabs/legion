@@ -742,6 +742,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 				before := time.Now()
 				go func() {
 					defer close(stopped)
+					defer socketCleanupWorker("raw584stop")()
 					rig.sockets.stop()
 				}()
 				return before, stopped
@@ -779,10 +780,13 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 				t.Cleanup(func() {
 					held.release()
 					_ = conn.Close()
+					socketCleanupReleased("raw584stop")
+					socketCleanupJoin("raw584stop")
 					joinWorker(t, "the listener's stop worker to return during cleanup", stopped)
 				})
 			}
 
+			socketCleanupSentinel(t, "raw584stop")
 			closing := testwait.Receive(t, "the socket's close write", rec.calls)
 			if closing.kind != websocket.CloseMessage || closing.code != row.code {
 				t.Fatalf("the socket wrote a control frame of type %d and code %d, want its close (%d) of code %d", closing.kind, closing.code, websocket.CloseMessage, row.code)
