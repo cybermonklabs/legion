@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"math/bits"
 	"slices"
+	"time"
 )
 
 type readingMoves struct {
@@ -14,14 +15,12 @@ type readingMoves struct {
 	liveFree, nextFree map[int]int
 	left               int
 	spent              bool
-	profiles           map[[2]int][]readingValue
 	partners           map[int][]int
 	unheld             map[int]bool
 	taken              map[int]bool
 	editedLive         map[int]map[int]bool
 	editedNext         map[int]map[int]bool
 	places             map[[2]int]*readingPlace
-	tables             map[*readingPlace]*readingChainTable
 	caps               []readingCap
 	limits             readingLimits
 	held               func(x, y int) readingValue
@@ -49,11 +48,9 @@ func (r *readings) readingMovesCounted(part *readingPart, share int, caps []read
 		return m
 	}
 	m.unchanged, m.scale = readingValue(len(r.live.blocks)+1), 1
-	m.profiles = map[[2]int][]readingValue{}
 	m.partners, m.unheld, m.taken = map[int][]int{}, map[int]bool{}, map[int]bool{}
 	m.editedLive, m.editedNext = map[int]map[int]bool{}, map[int]map[int]bool{}
 	m.places = map[[2]int]*readingPlace{}
-	m.tables = map[*readingPlace]*readingChainTable{}
 	if liveFree != nil {
 		m.liveFree, m.nextFree = liveFree, nextFree
 		return m
@@ -249,6 +246,7 @@ type readingPlace struct {
 	pairs [][2]int
 	uses  []int
 	inner []int
+	table *readingChainTable
 }
 
 func (m *readingMoves) links(xs, ys []int) *readingPlace {
@@ -260,9 +258,13 @@ func (m *readingMoves) links(xs, ys []int) *readingPlace {
 			return place
 		}
 	}
-	if !m.charge(len(xs)) || !m.charge(len(ys)) {
+	if !m.charge(readingPlaceCharge) || !m.charge(len(xs)) || !m.charge(len(ys)) {
 		return nil
 	}
+	zzMoves[0]++
+	defer func(start int) { r.linkIndex.candidates = r.linkIndex.candidates[:start] }(len(r.linkIndex.candidates))
+	zzStarted, zzLeft := time.Now(), m.left
+	defer func() { zzTime[0] += time.Since(zzStarted); zzUnits[0] += zzLeft - m.left }()
 	candidates, ok := m.linkCandidates(xs, ys)
 	if !ok {
 		return nil
@@ -275,7 +277,8 @@ func (m *readingMoves) links(xs, ys []int) *readingPlace {
 		place.inner = append(place.inner, inner)
 	}
 	for _, candidate := range candidates {
-		index, column, x, y := candidate.index, candidate.column, candidate.x, candidate.y
+		index, column := candidate.index, candidate.column
+		x, y := xs[index], ys[column]
 		if !candidate.edit {
 			add(index, column, x, y, candidate.weight, 0, -1)
 			continue
@@ -305,9 +308,9 @@ func (m *readingMoves) links(xs, ys []int) *readingPlace {
 }
 
 type readingLinkCandidate struct {
-	index, column, x, y int
-	weight              readingValue
-	edit                bool
+	index, column int
+	weight        readingValue
+	edit          bool
 }
 
 type readingLinkIndex struct {
@@ -363,38 +366,48 @@ func (m *readingMoves) linkCandidates(xs, ys []int) ([]readingLinkCandidate, boo
 	if !ok {
 		return nil, false
 	}
+	most := 0
 	for _, x := range xs {
 		if r.forced[x] >= 0 {
 			if !m.charge(readingLinkCharge) {
 				return nil, false
 			}
+			most++
 			continue
 		}
 		key := r.live.key[x]
-		if !r.live.idKey[x] && !m.chargeProduct(len(b.byKey[key]), r.live.end[x]-x, readingLinkCharge) {
-			return nil, false
+		if !r.live.idKey[x] {
+			if !m.chargeProduct(len(b.byKey[key]), r.live.end[x]-x, readingLinkCharge) {
+				return nil, false
+			}
+			most += len(b.byKey[key])
 		}
-		if balance(key) < 0 && !m.chargeProduct(len(b.byKind[r.live.kind[x]]), states, readingLinkCharge, len(m.limits)+1) {
-			return nil, false
+		if balance(key) < 0 {
+			if !m.chargeProduct(len(b.byKind[r.live.kind[x]]), states, readingLinkCharge, len(m.limits)+1) {
+				return nil, false
+			}
+			most += len(b.byKind[r.live.kind[x]])
 		}
 	}
-	candidates := b.candidates[:0]
+	start := len(b.candidates)
+	candidates := slices.Grow(b.candidates, most)
 	for index, x := range xs {
 		if y := r.forced[x]; y >= 0 {
 			if b.at[y] >= 0 {
-				candidates = append(candidates, readingLinkCandidate{index: index, column: b.at[y], x: x, y: y, weight: m.unchanged * m.scale})
+				candidates = append(candidates, readingLinkCandidate{index: index, column: b.at[y], weight: m.unchanged * m.scale})
 			}
 			continue
 		}
 		key := r.live.key[x]
 		if !r.live.idKey[x] {
+			leaf, unchanged := r.live.end[x]-x == 1, m.unchanged*m.scale
 			for _, column := range b.byKey[key] {
-				if y := ys[column]; m.fits(x, y) {
-					weight := m.unchanged * m.scale
+				if y := ys[column]; leaf || m.fits(x, y) {
+					weight := unchanged
 					if m.held != nil {
 						weight -= m.held(x, y)
 					}
-					candidates = append(candidates, readingLinkCandidate{index: index, column: column, x: x, y: y, weight: weight})
+					candidates = append(candidates, readingLinkCandidate{index: index, column: column, weight: weight})
 				}
 			}
 		}
@@ -403,12 +416,12 @@ func (m *readingMoves) linkCandidates(xs, ys []int) ([]readingLinkCandidate, boo
 		}
 		for _, y := range b.byKind[r.live.kind[x]] {
 			if r.editable(x, y) {
-				candidates = append(candidates, readingLinkCandidate{index: index, column: b.at[y], x: x, y: y, edit: true})
+				candidates = append(candidates, readingLinkCandidate{index: index, column: b.at[y], edit: true})
 			}
 		}
 	}
-	b.candidates = candidates[:0]
-	return slices.Clone(candidates), true
+	b.candidates = candidates
+	return candidates[start:], true
 }
 
 func (m *readingMoves) fits(x, y int) bool {
@@ -423,10 +436,7 @@ func (m *readingMoves) fits(x, y int) bool {
 
 func (m *readingMoves) pairProfile(x, y int) []readingValue {
 	r := m.r
-	pair := [2]int{x, y}
-	if profile, known := m.profiles[pair]; known {
-		return profile
-	}
+	zzMoves[2]++
 	base := m.scale
 	if m.counted != nil {
 		base += m.counted(x, y)
@@ -453,7 +463,6 @@ func (m *readingMoves) pairProfile(x, y int) []readingValue {
 			}
 		}
 	}
-	m.profiles[pair] = profile
 	return profile
 }
 
@@ -462,20 +471,22 @@ func (m *readingMoves) tableOf(xs, ys []int) (*readingChainTable, *readingPlace,
 	if place == nil || m.spent {
 		return nil, nil, false
 	}
-	if table, known := m.tables[place]; known {
-		return table, place, true
+	if place.table != nil {
+		return place.table, place, true
 	}
 	states, ok := m.states()
 	if !ok {
 		return nil, nil, false
 	}
 	local, ok := readingLocalize(place.links, readingCaps{limits: m.limits, uses: place.uses}, states, m.chargeProduct)
-	if !ok || !m.chargeChains(local, len(place.links), len(ys), false) {
+	zzStarted, zzLeft := time.Now(), m.left
+	defer func() { zzTime[1] += time.Since(zzStarted); zzUnits[1] += zzLeft - m.left }()
+	if !ok || !m.charge(readingTableCharge) || !m.chargeChains(local, len(place.links), len(ys), false) {
 		return nil, nil, false
 	}
-	table := readingReadChains(len(xs), len(ys), place.links, local)
-	m.tables[place] = table
-	return table, place, true
+	zzMoves[1]++
+	place.table = readingReadChains(len(xs), len(ys), place.links, local)
+	return place.table, place, true
 }
 
 func (m *readingMoves) agreeAll(places [][2][]int) {
@@ -682,6 +693,8 @@ func (m *readingMoves) choiceOf(xs, ys []int) (readingPlaceChoice, bool) {
 	if place == nil || m.spent {
 		return readingPlaceChoice{}, false
 	}
+	zzStarted, zzLeft := time.Now(), m.left
+	defer func() { zzTime[2] += time.Since(zzStarted); zzUnits[2] += zzLeft - m.left }()
 	states, ok := m.states()
 	if !ok {
 		return readingPlaceChoice{}, false
@@ -691,13 +704,13 @@ func (m *readingMoves) choiceOf(xs, ys []int) (readingPlaceChoice, bool) {
 		!m.charge(len(xs)) || !m.chargeProduct(len(place.links), 8) {
 		return readingPlaceChoice{}, false
 	}
-	linksOf := make(map[int][2]int, len(xs))
+	rows := make([][2]int, len(xs))
 	for from := 0; from < len(place.pairs); {
 		to := from + 1
 		for to < len(place.pairs) && place.pairs[to][0] == place.pairs[from][0] {
 			to++
 		}
-		linksOf[place.pairs[from][0]] = [2]int{from, to}
+		rows[place.links[from].i] = [2]int{from, to}
 		from = to
 	}
 	carry, boundary := make([]int, len(place.links)), make([]int, len(place.links))
@@ -724,7 +737,10 @@ func (m *readingMoves) choiceOf(xs, ys []int) (readingPlaceChoice, bool) {
 			boundary[index]++
 			continue
 		}
-		span := linksOf[u]
+		var span [2]int
+		if row := place.links[index].i; row > 0 && xs[row-1] == u {
+			span = rows[row-1]
+		}
 		if !m.chargeProduct(span[1]-span[0], 2) {
 			return readingPlaceChoice{}, false
 		}
@@ -739,7 +755,9 @@ func (m *readingMoves) choiceOf(xs, ys []int) (readingPlaceChoice, bool) {
 			return readingPlaceChoice{}, false
 		}
 	}
-	choice := readingChooseChainsWithFixed(len(ys), place.links, carry, nil, prior, local, fixed, boundary)
+	zzChose := time.Now()
+	choice := readingChooseChains(len(ys), place.links, carry, prior, local, fixed, boundary)
+	zzTime[3] += time.Since(zzChose)
 	return readingPlaceChoice{place: place, choice: choice}, true
 }
 
@@ -993,7 +1011,18 @@ func (m *readingMoves) anchor(x int) bool {
 
 const (
 	readingReadCharge   = 25
-	readingChooseCharge = 27
+	readingChooseCharge = 36
 )
 
 const readingLinkCharge = 10
+
+const (
+	readingPlaceCharge = 180
+	readingTableCharge = 120
+)
+
+var zzMoves [3]int
+
+var zzTime [4]time.Duration
+
+var zzUnits [4]int

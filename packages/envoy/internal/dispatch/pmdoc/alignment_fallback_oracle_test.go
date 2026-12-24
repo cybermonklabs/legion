@@ -40,11 +40,7 @@ func oracleFallbackContainer(kind string) bool {
 	}
 }
 
-func oracleFallbackCarry(live, next *Node, allowed, reservedLive, reservedNext map[*Node]bool) map[*Node]*Node {
-	return oracleFallbackCarryFrom(live, next, allowed, reservedLive, reservedNext, nil)
-}
-
-func oracleFallbackCarryFrom(live, next *Node, allowed, reservedLive, reservedNext map[*Node]bool, contexts [][2]*Node) map[*Node]*Node {
+func oracleFallbackCarryFrom(live, next *Node, allowed, reservedLive, reservedNext map[*Node]bool, contexts, forced [][2]*Node) map[*Node]*Node {
 	carried := map[*Node]*Node{}
 	if live == nil || next == nil {
 		return carried
@@ -224,6 +220,88 @@ func oracleFallbackCarryFrom(live, next *Node, allowed, reservedLive, reservedNe
 	for _, context := range contexts {
 		read(context[0], context[1])
 	}
+	gapPair := map[*Node]*Node{}
+	runPair := func(held, uploaded *Node) {
+		whole(held, uploaded)
+		if len(blockChildren(held)) == 0 && len(blockChildren(uploaded)) == 0 && ref.sameClass(held, uploaded) {
+			gapPair[held] = uploaded
+		}
+	}
+	partner, partnered := map[*Node]*Node{}, map[*Node]bool{}
+	for _, pair := range forced {
+		partner[pair[0]], partnered[pair[1]] = pair[1], true
+	}
+	parentOf := func(node *Node) *Node {
+		if parent := ref.parent[node]; parent != nil {
+			return parent
+		}
+		return next
+	}
+	gaps := func(held *Node) {
+		children := blockChildren(held)
+		previous := -1
+		for at, child := range children {
+			if partner[child] == nil {
+				continue
+			}
+			from := previous
+			previous = at
+			if from < 0 {
+				continue
+			}
+			start, end := partner[children[from]], partner[child]
+			uploaded := parentOf(start)
+			if parentOf(end) != uploaded || ref.index[start] >= ref.index[end] {
+				continue
+			}
+			siblings := blockChildren(uploaded)
+			between := false
+			for _, other := range siblings[ref.index[start]+1 : ref.index[end]] {
+				between = between || partnered[other]
+			}
+			if between {
+				continue
+			}
+			xs, ys := children[from+1:at], siblings[ref.index[start]+1:ref.index[end]]
+			limit, left := min(len(xs), len(ys)), 0
+			for ; left < limit && same(xs[left], ys[left]); left++ {
+				runPair(xs[left], ys[left])
+			}
+			for right := 0; left+right < limit && same(xs[len(xs)-right-1], ys[len(ys)-right-1]); right++ {
+				runPair(xs[len(xs)-right-1], ys[len(ys)-right-1])
+			}
+		}
+	}
+	gaps(live)
+	for _, held := range ref.liveBlocks {
+		gaps(held)
+	}
+	holder := map[*Node]*Node{}
+	for held, uploaded := range candidate {
+		holder[uploaded] = held
+	}
+	for _, start := range ref.liveBlocks {
+		if gapPair[start] == nil || !allowed[start] || usedLive[start] {
+			continue
+		}
+		var chain [][2]*Node
+		for held := start; held != nil && len(chain) <= len(gapPair); {
+			uploaded := gapPair[held]
+			id := validID(held)
+			if uploaded == nil || candidate[held] == uploaded || !allowed[held] || id == "" || validID(uploaded) != "" || reservedIDs[id] {
+				break
+			}
+			chain = append(chain, [2]*Node{held, uploaded})
+			if !usedNext[uploaded] {
+				for _, link := range chain {
+					candidate[link[0]], holder[link[1]] = link[1], link[0]
+					usedLive[link[0]], usedNext[link[1]] = true, true
+				}
+				break
+			}
+			held = holder[uploaded]
+		}
+	}
 
 	from := map[*Node]*Node{}
 	for held, uploaded := range candidate {
@@ -246,7 +324,7 @@ type oracleFallbackFixture struct {
 	allowed            []string
 	reservedLive       []string
 	reservedNext       []string
-	contexts           [][2]string
+	contexts, forced   [][2]string
 	decorate           func(live, next map[string]*Node)
 	want, fixed        map[string]string
 	production         bool
@@ -394,6 +472,35 @@ func TestFallbackOracleOriginalContextFixtures(t *testing.T) {
 			reservedLive: []string{"2"}, want: map[string]string{},
 		},
 		{
+			name: "repeated paragraphs between unique ones that keep their order keep their ids when neither end of the list is common",
+			live: "A\n\nR\n\nB\n\nR\n\nC\n", upload: "N\n\nA\n\nR\n\nB\n\nR\n\nC\n\nM\n",
+			reservedLive: []string{"0", "2", "4"}, reservedNext: []string{"1", "3", "5"},
+			forced: [][2]string{{"0", "1"}, {"2", "3"}, {"4", "5"}},
+			want:   map[string]string{"1": "2", "3": "4"}, fixed: map[string]string{"0": "1", "2": "3", "4": "5"}, production: true,
+		},
+		{
+			name: "the gap carry runs after the base traversal and only adds to it",
+			live: "S\n\nT\n\nE\n\nD\n\nT\n\nC\n", upload: "C\n\nT\n\nD\n\nS\n\nT\n\nT\n\nE\n",
+			reservedLive: []string{"0", "2", "3", "5"}, reservedNext: []string{"3", "6", "2", "0"},
+			forced: [][2]string{{"0", "3"}, {"2", "6"}, {"3", "2"}, {"5", "0"}},
+			want:   map[string]string{"1": "1", "4": "4"}, fixed: map[string]string{"0": "3", "2": "6", "3": "2", "5": "0"}, production: true,
+		},
+		{
+			name: "a repeated paragraph's carry moves to its gap pair so that another copy keeps its id too",
+			live: "S\n\nX\n\nP\n\nX\n\nQ\n", upload: "N\n\nM\n\nS\n\nX\n\nP\n\nX\n\nQ\n\nZ\n",
+			reservedLive: []string{"0", "2", "4"}, reservedNext: []string{"2", "4", "6"},
+			forced: [][2]string{{"0", "2"}, {"2", "4"}, {"4", "6"}},
+			want:   map[string]string{"1": "3", "3": "5"}, fixed: map[string]string{"0": "2", "2": "4", "4": "6"}, production: true,
+		},
+		{
+			name: "repeated lists between unique paragraphs that keep their order keep their ids and their items'",
+			live: "A\n\n- R\n\nB\n\n- R\n\nC\n", upload: "N\n\nA\n\n- R\n\nB\n\n- R\n\nC\n\nM\n",
+			reservedLive: []string{"0", "2", "4"}, reservedNext: []string{"1", "3", "5"},
+			forced: [][2]string{{"0", "1"}, {"2", "3"}, {"4", "5"}},
+			want:   map[string]string{"1": "2", "1/0": "2/0", "1/0/0": "2/0/0", "3": "4", "3/0": "4/0", "3/0/0": "4/0/0"},
+			fixed:  map[string]string{"0": "1", "2": "3", "4": "5"}, production: true,
+		},
+		{
 			name: "independently matched moved parent adds its original child context",
 			live: "> x\n>\n> x\n>\n> old\n\nLast.\n", upload: "Last.\n\n> x\n>\n> x\n>\n> new\n",
 			reservedLive: []string{"0", "1"}, reservedNext: []string{"0", "1"},
@@ -428,21 +535,19 @@ func TestFallbackOracleOriginalContextFixtures(t *testing.T) {
 			}
 			reservedLive := oracleFallbackSet(t, liveAt, test.reservedLive)
 			reservedNext := oracleFallbackSet(t, nextAt, test.reservedNext)
-			var contexts [][2]*Node
-			for _, paths := range test.contexts {
-				x, y := liveAt[paths[0]], nextAt[paths[1]]
-				if x == nil || y == nil {
-					t.Fatalf("context %v is absent from the fixture", paths)
+			nodes := func(pairs [][2]string) [][2]*Node {
+				var found [][2]*Node
+				for _, paths := range pairs {
+					x, y := liveAt[paths[0]], nextAt[paths[1]]
+					if x == nil || y == nil {
+						t.Fatalf("pair %v is absent from the fixture", paths)
+					}
+					found = append(found, [2]*Node{x, y})
 				}
-				contexts = append(contexts, [2]*Node{x, y})
+				return found
 			}
 			beforeLive, beforeNext := cloneNode(live), cloneNode(next)
-			var pairs map[*Node]*Node
-			if len(contexts) == 0 {
-				pairs = oracleFallbackCarry(live, next, allowed, reservedLive, reservedNext)
-			} else {
-				pairs = oracleFallbackCarryFrom(live, next, allowed, reservedLive, reservedNext, contexts)
-			}
+			pairs := oracleFallbackCarryFrom(live, next, allowed, reservedLive, reservedNext, nodes(test.contexts), nodes(test.forced))
 			got := oracleFallbackPaths(t, live, next, pairs)
 			if !maps.Equal(got, test.want) {
 				t.Fatalf("fallback carries %s, want %s", standInPaths(got), standInPaths(test.want))

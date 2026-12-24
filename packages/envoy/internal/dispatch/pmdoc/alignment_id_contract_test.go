@@ -70,8 +70,10 @@ func oracleIDExpected(input *readingIDChoiceInput, parts []alignedPart) (map[str
 	for i := range fixed {
 		_, fixed[i] = oracleAgreed(input.strict, i)
 	}
+	var forcedNodes [][2]*Node
 	for _, pair := range oracleForced(input.liveTree, input.nextTree) {
 		match[pair[0]], forced[pair[0]] = pair[1], true
+		forcedNodes = append(forcedNodes, [2]*Node{input.liveNodes[pair[0]], input.nextNodes[pair[1]]})
 	}
 	allowed := map[*Node]bool{}
 	owned := map[*Node]bool{}
@@ -163,7 +165,7 @@ func oracleIDExpected(input *readingIDChoiceInput, parts []alignedPart) (map[str
 			contexts = append(contexts, [2]*Node{node, next})
 		}
 	}
-	for held, uploaded := range oracleFallbackCarryFrom(input.live, input.next, allowed, reservedLive, reservedNext, contexts) {
+	for held, uploaded := range oracleFallbackCarryFrom(input.live, input.next, allowed, reservedLive, reservedNext, contexts, forcedNodes) {
 		want[input.liveTree.paths[liveIndex[held]]] = input.nextTree.paths[nextIndex[uploaded]]
 	}
 	return want, ""

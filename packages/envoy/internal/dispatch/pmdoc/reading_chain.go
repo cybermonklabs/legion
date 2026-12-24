@@ -41,7 +41,11 @@ func newReadingMaxTree(size int) readingMaxTree {
 
 func (t readingMaxTree) raise(at int, best readingBest) {
 	for at++; at < len(t); at += at & -at {
-		t[at] = t[at].join(best)
+		joined := t[at].join(best)
+		if joined == t[at] {
+			return
+		}
+		t[at] = joined
 	}
 }
 
@@ -388,11 +392,7 @@ type readingChoice struct {
 	successor []int
 }
 
-func readingChooseChains(columns int, links []readingLink, carry []int, led []bool, prior [][]int, local readingLocal) *readingChoice {
-	return readingChooseChainsWithFixed(columns, links, carry, led, prior, local, nil, nil)
-}
-
-func readingChooseChainsWithFixed(columns int, links []readingLink, carry []int, led []bool, prior [][]int, local readingLocal, fixed []bool, boundary []int) *readingChoice {
+func readingChooseChains(columns int, links []readingLink, carry []int, prior [][]int, local readingLocal, fixed []bool, boundary []int) *readingChoice {
 	caps := local.caps
 	states := local.states()
 	c := &readingChoice{local: local, limits: caps.limits, uses: caps.uses, states: states, ranks: make([]readingRank, states), first: make([]int, states)}
@@ -401,8 +401,14 @@ func readingChooseChainsWithFixed(columns int, links []readingLink, carry []int,
 	}
 	c.ranks[0] = readingRank{}
 	type best struct {
-		rank      readingRank
-		at, least int
+		rank                      readingRank
+		at, least, leastI, leastJ int32
+	}
+	entry := func(rank readingRank, at, least int) best {
+		if least < 0 {
+			return best{rank: rank, at: int32(at), least: -1}
+		}
+		return best{rank: rank, at: int32(at), least: int32(least), leastI: int32(links[least].i), leastJ: int32(links[least].j)}
 	}
 	better := func(a, b best) bool {
 		switch {
@@ -419,8 +425,7 @@ func readingChooseChainsWithFixed(columns int, links []readingLink, carry []int,
 			}
 			return a.at < b.at
 		}
-		x, y := links[a.least], links[b.least]
-		return x.i < y.i || x.i == y.i && (x.j < y.j || x.j == y.j && a.least < b.least)
+		return a.leastI < b.leastI || a.leastI == b.leastI && (a.leastJ < b.leastJ || a.leastJ == b.leastJ && a.least < b.least)
 	}
 	followers := make([][]int, len(links))
 	for index, before := range prior {
@@ -448,13 +453,7 @@ func readingChooseChainsWithFixed(columns int, links []readingLink, carry []int,
 		}
 		for _, index := range order[start:end] {
 			link := links[index]
-			own := readingRank{weight: link.weight, carry: carry[index]}
-			if led != nil && led[index] {
-				own.adjacent = 1
-			}
-			if boundary != nil {
-				own.adjacent += boundary[index]
-			}
+			own := readingRank{weight: link.weight, carry: carry[index], adjacent: boundary[index]}
 			for state := range states {
 				cell := index*states + state
 				suffix[cell], c.successor[cell] = readingRank{weight: readingNone}, -1
@@ -463,45 +462,43 @@ func readingChooseChainsWithFixed(columns int, links []readingLink, carry []int,
 				if rest < 0 {
 					continue
 				}
-				after := none
+				after, tree := none, trees[rest]
 				for column := columns - link.j - 1; column > 0; column -= column & -column {
-					if better(trees[rest][column], after) {
-						after = trees[rest][column]
+					if better(tree[column], after) {
+						after = tree[column]
 					}
 				}
 				for _, next := range followers[index] {
 					if suffix[next*states+rest].weight <= 0 {
 						continue
 					}
-					if with := (best{rank: suffix[next*states+rest].plus(readingRank{adjacent: 1}), at: next, least: least[next*states+rest]}); better(with, after) {
+					if with := entry(suffix[next*states+rest].plus(readingRank{adjacent: 1}), next, least[next*states+rest]); better(with, after) {
 						after = with
 					}
 				}
 				switch {
 				case after.at >= 0:
-					suffix[cell], c.successor[cell] = own.plus(after.rank), after.at
+					suffix[cell], c.successor[cell] = own.plus(after.rank), int(after.at)
 				case rest == 0:
 					suffix[cell] = own
 				}
 				if suffix[cell].weight > 0 {
-					if fixed == nil || !fixed[index] {
+					if !fixed[index] {
 						least[cell] = index
 					} else if after.at >= 0 {
-						least[cell] = after.least
+						least[cell] = int(after.least)
 					}
 				}
 			}
 		}
 		for _, index := range order[start:end] {
 			for state := range states {
-				entry := best{rank: suffix[index*states+state], at: index, least: least[index*states+state]}
-				if entry.rank.weight <= 0 {
+				if suffix[index*states+state].weight <= 0 {
 					continue
 				}
-				for column := columns - links[index].j; column <= columns; column += column & -column {
-					if better(entry, trees[state][column]) {
-						trees[state][column] = entry
-					}
+				made, tree := entry(suffix[index*states+state], index, least[index*states+state]), trees[state]
+				for column := columns - links[index].j; column <= columns && better(made, tree[column]); column += column & -column {
+					tree[column] = made
 				}
 			}
 		}
@@ -510,12 +507,15 @@ func readingChooseChainsWithFixed(columns int, links []readingLink, carry []int,
 	for state := range states {
 		first := none
 		for index := range links {
-			if entry := (best{rank: suffix[index*states+state], at: index, least: least[index*states+state]}); entry.rank.weight > 0 && better(entry, first) {
-				first = entry
+			if suffix[index*states+state].weight <= 0 {
+				continue
+			}
+			if made := entry(suffix[index*states+state], index, least[index*states+state]); better(made, first) {
+				first = made
 			}
 		}
 		if first.at >= 0 && (state != 0 || first.rank.above(c.ranks[0])) {
-			c.ranks[state], c.first[state] = first.rank, first.at
+			c.ranks[state], c.first[state] = first.rank, int(first.at)
 		}
 	}
 	return c
@@ -547,167 +547,6 @@ func (c *readingChoice) chain(state int) []int {
 		index = next
 	}
 	return chain
-}
-
-func readingBestAssignments(rows, columns int, edges []readingLink) (readingValue, [][]int) {
-	n := rows + columns
-	const forbidden = readingValue(1) << 60
-	cost := make([][]readingValue, n)
-	for i := range cost {
-		cost[i] = make([]readingValue, n)
-		for j := range cost[i] {
-			switch {
-			case i < rows && j < columns:
-				cost[i][j] = forbidden
-			case i < rows && j >= columns:
-				if j-columns != i {
-					cost[i][j] = forbidden
-				}
-			case i >= rows && j < columns:
-				if i-rows != j {
-					cost[i][j] = forbidden
-				}
-			}
-		}
-	}
-	for _, edge := range edges {
-		cost[edge.i][edge.j] = -edge.weight
-	}
-	u, v := make([]readingValue, n+1), make([]readingValue, n+1)
-	match, way := make([]int, n+1), make([]int, n+1)
-	for row := 1; row <= n; row++ {
-		match[0] = row
-		column := 0
-		least, used := make([]readingValue, n+1), make([]bool, n+1)
-		for j := range least {
-			least[j] = forbidden * 4
-		}
-		for {
-			used[column] = true
-			i, delta, next := match[column], forbidden*4, 0
-			for j := 1; j <= n; j++ {
-				if used[j] {
-					continue
-				}
-				if reduced := cost[i-1][j-1] - u[i] - v[j]; reduced < least[j] {
-					least[j], way[j] = reduced, column
-				}
-				if least[j] < delta {
-					delta, next = least[j], j
-				}
-			}
-			for j := 0; j <= n; j++ {
-				if used[j] {
-					u[match[j]] += delta
-					v[j] -= delta
-				} else {
-					least[j] -= delta
-				}
-			}
-			column = next
-			if match[column] == 0 {
-				break
-			}
-		}
-		for column != 0 {
-			previous := way[column]
-			match[column] = match[previous]
-			column = previous
-		}
-	}
-	rowOf := make([]int, n)
-	optimum := readingValue(0)
-	for j := 1; j <= n; j++ {
-		rowOf[j-1] = match[j] - 1
-		optimum -= cost[match[j]-1][j-1]
-	}
-	colOf := make([]int, n)
-	for j, i := range rowOf {
-		colOf[i] = j
-	}
-	tight := func(i, j int) bool { return cost[i][j] < forbidden && cost[i][j]-u[i+1]-v[j+1] == 0 }
-	out := make([][]int, 2*n)
-	for i := range n {
-		for j := range n {
-			if j != colOf[i] && tight(i, j) {
-				out[i] = append(out[i], n+j)
-			}
-		}
-		out[n+colOf[i]] = append(out[n+colOf[i]], i)
-	}
-	component := readingComponents(out)
-	partners := make([][]int, rows)
-	for i := range rows {
-		for j := range n {
-			if j != colOf[i] && (!tight(i, j) || component[i] != component[n+j]) {
-				continue
-			}
-			column := j
-			if j >= columns {
-				column = -1
-			}
-			if !slices.Contains(partners[i], column) {
-				partners[i] = append(partners[i], column)
-			}
-		}
-	}
-	return optimum, partners
-}
-
-func readingComponents(out [][]int) []int {
-	n := len(out)
-	index, low, component := make([]int, n), make([]int, n), make([]int, n)
-	for at := range index {
-		index[at], component[at] = -1, -1
-	}
-	onStack := make([]bool, n)
-	var stack []int
-	next, parts := 0, 0
-	type frame struct{ node, edge int }
-	for start := range n {
-		if index[start] >= 0 {
-			continue
-		}
-		calls := []frame{{node: start}}
-		index[start], low[start] = next, next
-		next++
-		stack, onStack[start] = append(stack, start), true
-		for len(calls) > 0 {
-			top := &calls[len(calls)-1]
-			if top.edge < len(out[top.node]) {
-				to := out[top.node][top.edge]
-				top.edge++
-				switch {
-				case index[to] < 0:
-					index[to], low[to] = next, next
-					next++
-					stack, onStack[to] = append(stack, to), true
-					calls = append(calls, frame{node: to})
-				case onStack[to]:
-					low[top.node] = min(low[top.node], index[to])
-				}
-				continue
-			}
-			node := top.node
-			calls = calls[:len(calls)-1]
-			if len(calls) > 0 {
-				parent := calls[len(calls)-1].node
-				low[parent] = min(low[parent], low[node])
-			}
-			if low[node] == index[node] {
-				for {
-					last := stack[len(stack)-1]
-					stack, onStack[last] = stack[:len(stack)-1], false
-					component[last] = parts
-					if last == node {
-						break
-					}
-				}
-				parts++
-			}
-		}
-	}
-	return component
 }
 
 func readingRowOrder(links []readingLink, order []int) []int {

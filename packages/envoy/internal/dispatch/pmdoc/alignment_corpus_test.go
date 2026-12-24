@@ -92,8 +92,14 @@ func TestEachUploadOfACorpusAlignsWithinTheBudget(t *testing.T) {
 				aligned := time.Now()
 				name := fmt.Sprintf("%s v%d over v%d", document.Name(), later.number, earlier.number)
 				a := newAligner(live, next, written, alignBudget)
-				degradedParts := 0
-				r := a.align(live, next, readingProbe{part: func(_ *readings, _ *readingPart, _ *readingSet, degraded bool, _, _ int) {
+				degradedParts, charged, fell := 0, 0, false
+				r := a.align(live, next, readingProbe{preparation: func(complete bool, _, spent int) {
+					if complete {
+						charged += spent
+					}
+				}, part: func(_ *readings, _ *readingPart, strict *readingSet, degraded bool, _, spent int) {
+					charged += spent
+					fell = fell || strict == nil
 					if degraded {
 						degradedParts++
 					}
@@ -115,8 +121,8 @@ func TestEachUploadOfACorpusAlignsWithinTheBudget(t *testing.T) {
 				if lost {
 					withheld.uploads[name], withheld.documents[document.Name()] = true, true
 				}
-				this := upload{doc: document.Name(), from: earlier.number, to: later.number, charged: a.charged,
-					took: time.Since(aligned), degraded: degradedParts, fellBack: a.fellBack, seen: true}
+				this := upload{doc: document.Name(), from: earlier.number, to: later.number, charged: charged,
+					took: time.Since(aligned), degraded: degradedParts, fellBack: fell, seen: true}
 				uploads++
 				if this.degraded > 0 {
 					degraded += this.degraded

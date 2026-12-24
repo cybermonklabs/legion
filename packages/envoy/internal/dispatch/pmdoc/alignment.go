@@ -69,18 +69,15 @@ type aligner struct {
 	pairs     map[*Node]alignedPair
 	unread    map[*Node]bool
 	budget    int
-	charged   int
-	fellBack  bool
 	spent     bool
 }
 
 func (a *aligner) spend(units int) bool {
 	if a.spent || units < 0 || units > a.budget {
-		a.budget, a.fellBack, a.spent = 0, true, true
+		a.budget, a.spent = 0, true
 		return false
 	}
 	a.budget -= units
-	a.charged += units
 	return true
 }
 

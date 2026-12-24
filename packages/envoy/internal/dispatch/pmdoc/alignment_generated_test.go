@@ -177,7 +177,14 @@ func alignProbedForTest(live, next *Node, written map[string]string, budget int,
 	forced, forcedBy = slices.Clone(r.forced), slices.Clone(r.forcedBy)
 	r.decide()
 	r.apply()
-	got.pairs, got.classes, got.charged, got.fellBack, got.unread = a.pairs, a.classes, a.charged, a.fellBack, a.unread
+	got.pairs, got.classes, got.unread = a.pairs, a.classes, a.unread
+	if got.prepared {
+		got.charged = got.preparationSpent
+	}
+	for _, part := range got.parts {
+		got.charged += part.spent
+		got.fellBack = got.fellBack || !part.strictComplete
+	}
 	for i, past := range r.undecided {
 		if past {
 			got.undecided[r.live.blocks[i]] = true
