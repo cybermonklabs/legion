@@ -123,7 +123,10 @@ clickhouse_state(
         },
         exe = ":run_clickhouse",
         health_check = ":clickhouse_ready",
-        health_check_args = [named_port(":" + name, "http")],
+        health_check_args = [named_port(
+            ":" + name,
+            "http",
+        )],
         health_check_timeout = "90s",
         hygienic = False,
         named_ports = [
