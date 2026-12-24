@@ -69,6 +69,11 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		list.edges, footnoted = page.Edges, page.Edges
+		if viewerHidesRows(ctx) {
+			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, page.Edges); err != nil {
+				return err
+			}
+		}
 		if !trees {
 			return nil
 		}
@@ -86,6 +91,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, referencedByIssueMissing(query.To))
 		return
 	}
+	s.projectStatusReferences(ctx, &page.Node, page.Edges, list.statusCommentTexts)
 	var prefixes graphPrefixes
 	footnotes := s.readGraphFootnotes(ctx, page.Node, footnoted, trees, &prefixes)
 	reader := s.readDisplayTrees(ctx, trees)

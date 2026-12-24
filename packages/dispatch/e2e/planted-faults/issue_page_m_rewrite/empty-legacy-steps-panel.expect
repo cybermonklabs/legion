@@ -1,0 +1,10 @@
+{
+  "runner": "bun",
+  "target": "//packages/dispatch:bun_test_web_main",
+  "tests": [
+    {
+      "id": "web/src/__tests__/issue-page-m-claims.test.tsx › History draws no run or failure for an answered empty steps list",
+      "assertion": "Details drew the old Steps panel beside History"
+    }
+  ]
+}

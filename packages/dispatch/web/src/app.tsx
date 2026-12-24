@@ -236,15 +236,6 @@ function IssuePageFallback(): ReactNode {
   );
 }
 
-/**
- * What the new issue page's frame holds while the page's code loads (R10):
- * the header's two lines, the view row's five controls and the first rows, as boxes with no word
- * in them, so no name of a control flashes on screen and none of today's nine tab names does.
- * It takes the inset the page's own column takes, since the frame gives `<main>` no padding.
- * `min-w-0` and `overflow-hidden`: the row of boxes neither wraps nor scrolls, so a chunk's load
- * never makes the page wider than a phone's window. Every other reader keeps
- * `IssuePageFallback`.
- */
 function IssueFrameFallback(): ReactNode {
   usePageReadsPending(true);
   return (

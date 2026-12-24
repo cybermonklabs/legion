@@ -655,7 +655,6 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
         )
         .toBe(0);
       const opened = docSockets[0]?.opened ?? Date.now();
-      // Past five seconds from the socket's opening, the lock still held: a token answer that waited for the lock closes the tab's one socket at five seconds, so six show it stayed open and opened no other.
       await page.waitForTimeout(Math.max(0, opened + 6_000 - Date.now()));
       expect(held.events.at(-1)?.what, "the document's lock, held through the checks").toBe(
         "acquired"
@@ -972,7 +971,6 @@ test("a tab of a retired build keeps its refused write and its drafts through th
       .poll(() => closes, "the rotation's close, then the close of a retired build's page")
       .toEqual([1012, 4001, 4002]);
     expect((await liveSocketsProxied()).map((socket) => socket.upstream)).toEqual(["b", "a", "a"]);
-    // Longer than the first reconnect's 2 s spread, in which a page that missed the code reopens.
     await page.waitForTimeout(3_000);
     expect(closes, "the page opened no live socket after the retired build's close").toHaveLength(
       3

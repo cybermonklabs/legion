@@ -173,6 +173,7 @@ const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
 
 const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agent-artifacts": "a session's files and their names",
+  "agent-pods": "the pods sessions run in: states, use against limits, last model calls and spend",
   "agent-states":
     "the state rows of the sessions and roles a page draws: titles, places, roles and capabilities",
   "agent-tokens": "the reader's agent tokens: names, scopes and times",

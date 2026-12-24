@@ -14,9 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -25,7 +28,7 @@ import (
 )
 
 func referenceRowsEdgeKinds() []string {
-	return append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...)
+	return append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...)
 }
 
 var referenceRowsNodeKinds = []string{
@@ -361,6 +364,13 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	reply := createThreadComment(t, handler, other, map[string]any{"body": "Bob reads " + reference + " all the same.", "reply_to": reserved.ID}, "alice")
 	seedExec(t, rig.database, "leave the reply's blocks unindexed", `delete from comment_block_refs where comment_id = $1`, reply.ID)
 	reserveForItsAuthor(t, rig.database, graphstore.KindComment, reserved.ID)
+	statusComment := uuid.NewString()
+	seedExec(t, rig.database, "a generated status comment that names "+privateIssue,
+		`insert into comments (id, issue_key, author, body) values ($1::uuid, $2, jsonb_build_object('kind', 'system', 'id', $3::text), $4)`,
+		statusComment, other, contracts.DispatchStatusCommentActor,
+		"Dispatch moved this issue because of its children.\n- "+privateIssue+" moved from `todo` to `done`\n\nIt rests on "+reference+".")
+	seedExec(t, rig.database, "the status comment's mention of "+issue,
+		`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', $2, 'mentions')`, statusComment, issue)
 	seedExec(t, rig.database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 
 	ofPrivateChild := func(edge referenceRowsEdge) bool { return edge.Node.Kind == "issue" && edge.Node.ID == privateChild }
@@ -403,6 +413,10 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		}
 		if at := slices.IndexFunc(whole, ofReply); at < 0 || whole[at].Node.Parent == nil || whole[at].Node.Parent.ID != reserved.ID {
 			t.Fatalf("the whole read as %s lists no row of the reply that names the comment reserved for alice as its parent", reader.name)
+		}
+		if at := slices.IndexFunc(whole, func(edge referenceRowsEdge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == statusComment }); at < 0 ||
+			bytes.Contains(whole[at].raw, []byte(privateIssue)) != reader.readsPrivate {
+			t.Fatalf("the whole read as %s lists no row of the status comment that names %s only to a reader of PRIV", reader.name, privateIssue)
 		}
 		withheld := func(edge referenceRowsEdge) bool {
 			return !reader.readsPrivate && (ofPrivateChild(edge) || ofPrivateComment(edge)) || reader.name != "alice" && ofReserved(edge)
