@@ -61,6 +61,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   review explicitly disabled fails. A record with the rule but no code-owner review setting gives
   UNKNOWN, as does a record without the strict policy, merge methods or
   review count. `--record` preserves `require_code_owner_review`.
+  Unread effective rules on `main` give UNKNOWN, not an absent-check or absent-review failure.
   The ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
   `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,

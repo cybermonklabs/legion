@@ -191,6 +191,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"bypass-org-admin", "cutover", withBypass(bypassActor{new(int64(1)), "OrganizationAdmin", "pull_request"}), 1, `ruleset bypass actor OrganizationAdmin 1 in mode "pull_request" is not`},
 		{"bypass-mixed", "cutover", withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}, bypassActor{new(legionAppID), "Integration", "always"}), 1, `ruleset bypass actor Integration 5341240 in mode "always" is not`},
 		{"main-unread", "cutover", func(r *requiredSetRecord) { r.MainRules = nil }, 3, "holds no rules for main"},
+		{"main-unread-with-zero-reviews", "stage-d-b", func(r *requiredSetRecord) { r.MainRules = nil }, 3, "UNKNOWN: the record holds no rules for main"},
 		{"main-no-rules", "cutover", func(r *requiredSetRecord) { r.MainRules = &[]branchRule{} }, 1, "main lacks required check pr-title"},
 		{"main-other-ruleset", "cutover", func(r *requiredSetRecord) {
 			*r.MainRules = appendJSON(*r.MainRules, `{"type":"required_status_checks","ruleset_id":99,"parameters":{"required_status_checks":[{"context":"ci-ok","integration_id":15368}]}}`)
@@ -289,6 +290,9 @@ func TestRequiredSetFromFile(t *testing.T) {
 			}
 			code, text := runRequiredSet(t, r, nil)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+			if tc.name == "main-unread-with-zero-reviews" && strings.Contains(text, "FAIL:") {
+				t.Errorf("unread main rules produced a failure instead of UNKNOWN: %s", text)
+			}
 		})
 	}
 }

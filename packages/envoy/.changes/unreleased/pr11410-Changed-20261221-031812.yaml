@@ -5,7 +5,8 @@ body: |-
   configured queue cap and refuses to take approval from its own check under either name. Commit
   statuses do not count for the six reserved names. `required-set` refuses a mismatch between the
   ruleset and effective rules on `main` about `Dispatch verification`. With zero approving reviews,
-  both views must require the check and keep code-owner review.
+  both views must require the check and keep code-owner review. Unread effective rules give UNKNOWN
+  without claiming that the required check or code-owner review is absent.
 time: 2026-12-21T03:18:12.06106359Z
 custom:
     Issue: pr11410

@@ -166,8 +166,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 		}
 		out.fail("%s requires Dispatch verification but %s does not require it from App %d", requiredOn, missingFrom, dispatchAppID)
 	}
-	_, mainRequiresCodeOwnerReview := codeOwnerReview(r.MainRules)
-	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification, mainRequiresCodeOwnerReview)
+	checkRulesetSettings(&out, r.Ruleset, rulesetRequiresVerification && mainRequiresVerification, r.MainRules)
 	checkBypassActors(&out, r.Ruleset)
 	checkMainProtection(&out, r.MainProtection)
 	out.summary = append(out.summary, "required checks: "+strings.Join(contexts, ", "))
@@ -208,7 +207,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	return out
 }
 
-func checkRulesetSettings(out *result, rules ruleset, requiresVerification, mainRequiresCodeOwnerReview bool) {
+func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool, mainRules *[]branchRule) {
 	linear, pullRequest := false, false
 	var reviews *int
 	for _, rule := range rules.Rules {
@@ -253,10 +252,12 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification, main
 		out.unread("ruleset %d's pull_request rule records no required_approving_review_count", rules.ID)
 	case *reviews < 0 || *reviews > 1:
 		out.fail("ruleset %d's pull_request rule requires %d approving reviews; the cutover allows only 0 or 1", rules.ID, *reviews)
-	case *reviews == 0 && !requiresVerification:
+	case *reviews == 0 && mainRules != nil && !requiresVerification:
 		out.fail("ruleset %d requires no approving review and not Dispatch verification; a pull request would merge on no approval at all", rules.ID)
-	case *reviews == 0 && !mainRequiresCodeOwnerReview:
-		out.fail("main does not require code-owner review with zero approving reviews")
+	case *reviews == 0 && mainRules != nil:
+		if _, required := codeOwnerReview(mainRules); !required {
+			out.fail("main does not require code-owner review with zero approving reviews")
+		}
 	}
 }
 
