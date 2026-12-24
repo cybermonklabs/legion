@@ -2664,6 +2664,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
 	var (
 		summary   relayRefusalSummary
 		isSummary bool
@@ -2690,7 +2693,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if live {
 		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, delivered: frame.delivered, notice: notice}
 	} else {
-		if !isClass && !isSummary {
+		if !withheld && !isClass && !isSummary {
 			if proofToken, ok := relayTransportProofToken(token); ok {
 				m.settleProofLocked(sessionID, proofToken)
 			}
@@ -2744,16 +2747,15 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	withheld, reason := relayAnswerOf(msg)
-	if receipt.notice && (withheld || reply != bus.RelayReplyNak) {
-		withheld, reason = true, refusalTooLarge
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
 	}
-	m.replyCountedLocked(receipt, reply, withheld, reason)
+	m.replyCountedLocked(receipt, reply, countedWithheld, reason)
 	if !live {
 		m.framesMu.Unlock()
 		return
 	}
-	if frame.proofReply != "" {
+	if !withheld && frame.proofReply != "" {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
@@ -2777,7 +2779,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		owesReceipt = !notice && frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
 		if owesReceipt && !frame.probed {
 			m.lines.Add()
 		}
