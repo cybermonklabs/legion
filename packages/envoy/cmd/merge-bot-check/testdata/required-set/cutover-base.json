@@ -1,5 +1,5 @@
 {
-  "repo": "cybermonklabs/legion",
+  "repo": "acme/widgets",
   "ruleset": {
     "id": 12331919,
     "bypass_actors": [],
@@ -30,6 +30,7 @@
       {
         "type": "pull_request",
         "parameters": {
+          "require_code_owner_review": true,
           "allowed_merge_methods": ["squash"],
           "required_approving_review_count": 1
         }

@@ -15,51 +15,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cutRewatchCaches are the warm-up lines of the three caches the listener keeps. The reconnect
-// after a cut rewatches every one of them (rewatchListenerKVWatchers), and each replacement writes
-// one warm-up line, so all three say the caches came back.
 var cutRewatchCaches = []string{
 	"interest registry cache warm-up",
 	"role claims cache warm-up",
 	"session registry cache warm-up",
 }
 
-// cutRewatchTimerReplies is silentCutMaxPingsOut + 1 (internal/bus/connect.go), the
-// first timer tick on which nats.go can declare a connection stale.
 const cutRewatchTimerReplies = 3
 
-// A hub that stops answering runs every KV cache of the listener through kvwatch's replacement
-// path, and a watcher a rewatch replaced is no operator's page. The listener declares such a hub
-// lost when its pings go unanswered (bus.WithSilentCutDetection in listenerStreamOptions),
-// and the reconnect that follows rewatches every cache. The freeze is what reaches this path now:
-// on nats.go's default pings the same silence left the listener reading connected for four to six
-// minutes, so no reconnect and no rewatch ran at all.
-//
-// The test checks the real listener binary:
-//   - Its log has no main-client disconnect through the initial health check.
-//   - Its log reports a main-client disconnect while the hub is frozen.
-//   - Its log records a new warm-up for each of the three caches after the thaw.
-//   - GET /v1/interests/ lists a marker written through another NATS connection after the thaw.
-//   - The hub trace shows it answering at least three timer PINGs on the reconnected main
-//     client, and the listener log has no further main-client disconnect.
-//   - The listener log has no ERROR through those checks, including errors from replaced
-//     watchers (kvwatch.Watcher.Start).
-//
-// This listener reaches one of the two branches of kvwatch.Watcher.Start: main opens its stores
-// and waits out their warm-ups before it adds the reconnect hook, so a first start of this process
-// always ends before a rewatch can replace it, and the ERROR it writes is a live cache's. The
-// branch a rewatch replaced is pinned by the unit test of internal/kvwatch. What this test holds
-// is the whole cut path, every cache's replacement included, to no ERROR at all.
 func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	t.Parallel()
 	const instance = "cut-rewatch-pod"
-	// The main client is named `envoy-listener <instance>` (connectListenerBus).
 	const mainClient = "envoy-listener " + instance
 	server, uri := testnats.StartConfig(t, "", []string{"-DV", "-js"}, true)
 	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
-	// This check covers startup through the first healthy response, not a full ping cycle.
 	if line := disconnectLine(listener.Output.String(), mainClient); line != "" {
 		t.Fatalf("the listener's main NATS client reported a disconnect before the freeze: %s", line)
 	}
@@ -69,7 +40,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	beforeThawTrace := len(server.Log())
 	thaw()
 
-	// Every cache is rewatched on the reconnect, and each replacement's warm-up line says so.
 	for _, warmUp := range cutRewatchCaches {
 		testwait.Until(t, fmt.Sprintf("the listener to log %q after the thaw", warmUp), func() (string, bool) {
 			logged := output()[beforeThaw:]
@@ -77,8 +47,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 		})
 	}
 
-	// The listener's cache follows the bucket again. Write a marker through a separate NATS
-	// connection so only its watcher, not a local write-through, can make it visible to /v1.
 	ctx := testwait.Context(t)
 	writer := testnats.Connect(t, uri)
 	t.Cleanup(writer.Close)
@@ -131,7 +99,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	})
 
 	testwait.Until(t, "the hub to answer three timer PINGs on the reconnected main client", func() (int, bool) {
-		// A false cut can stop the timer before the required replies arrive.
 		if disconnectLine(output()[beforeThaw:], mainClient) != "" {
 			return 0, true
 		}
@@ -142,7 +109,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 		t.Fatalf("the listener's main NATS client reported a disconnect while the hub was answering: %s", line)
 	}
 
-	// Check the log through the marker read and the answered timer PINGs.
 	for line := range strings.SplitSeq(output(), "\n") {
 		if errorLine.MatchString(line) {
 			t.Fatalf("a silent cut and its rewatch logged an error: %s", line)
@@ -150,8 +116,6 @@ func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	}
 }
 
-// cutRewatchAnsweredTimerPings reads the hub's -DV trace after the thaw. Count only
-// request/reply pairs on the same connection of the main client, which CONNECTs as name.
 func cutRewatchAnsweredTimerPings(trace, name string) int {
 	var mainCID string
 	var pending, replies int
@@ -178,7 +142,6 @@ func cutRewatchAnsweredTimerPings(trace, name string) int {
 		if mainCID == "" || cid != mainCID {
 			continue
 		}
-		// After CONNECT, the trace inserts a quoted client label before the operation.
 		_, op, _ = strings.Cut(op, " - ")
 		switch op {
 		case "<<- [PING]":
@@ -190,7 +153,5 @@ func cutRewatchAnsweredTimerPings(trace, name string) int {
 			}
 		}
 	}
-	// The trace cannot distinguish timer PINGs from the handshake PING or the
-	// Flush PING in nats.go's doReconnect. Exclude both from the count.
 	return max(0, replies-2)
 }

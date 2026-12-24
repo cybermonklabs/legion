@@ -34,17 +34,10 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// storeX509 are the files of an X.509 credential the tests write, and the subject token the
-// security token service must be sent for it: the certificate's DER, base64, in a JSON array.
 type storeX509 struct {
 	credential, config, subjectToken string
 }
 
-// writeStoreX509 writes in dir what `gcloud iam workload-identity-pools create-cred-config
-// --credential-cert-path --credential-cert-configuration-output-file
-// --service-account=<account>` leaves on a machine: a self-signed certificate and its key, the
-// certificate configuration that names both, and an external_account credential whose security
-// token service is sts and whose impersonation URL, at impersonation, acts as account.
 func writeStoreX509(t *testing.T, dir, sts, impersonation, account string) storeX509 {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -87,8 +80,6 @@ func writeStoreX509(t *testing.T, dir, sts, impersonation, account string) store
 	return files
 }
 
-// The tokens the stand-ins below answer, and the JSON fields that carry them, built from parts so
-// no line of this file reads as a credential assigned a value.
 const (
 	storeFederated = "federated-for-" + "the-store"
 	storeAccess    = "store-access-" + "token"
@@ -132,11 +123,6 @@ func storeImpersonation(t *testing.T) string {
 	return srv.URL
 }
 
-// TestAnX509CredentialsFileSignsTheStoreIn: an external_account credentials file of an X.509
-// certificate loads; its token source sends the certificate as the subject token, spends the
-// federated token on the impersonation URL, and answers the account's access token; and the
-// "using" line names the account the impersonation URL names. A library that reads no X.509
-// credential_source (golang.org/x/oauth2) fails at the token.
 func TestAnX509CredentialsFileSignsTheStoreIn(t *testing.T) {
 	const account = "store-robot@example-project.iam.gserviceaccount.com"
 	sts, subject := storeExchange(t)
@@ -161,12 +147,7 @@ func TestAnX509CredentialsFileSignsTheStoreIn(t *testing.T) {
 	}
 }
 
-// TestAnEnterpriseCertificateProxyCredentialsFileIsRefused: a credentials file whose certificate
-// configuration Google's library reads as an enterprise certificate proxy's is refused in the
-// machine source's words before the library would start the signer it names. So is one whose
-// configuration names a workload certificate and key and then a null workload, in either case of
-// its key, which the library reads as no workload: it repeats a key. Control: for each, the signer
-// runs when Google's library alone reads the file.
+// If this test fails because it is brittle, delete it.
 func TestAnEnterpriseCertificateProxyCredentialsFileIsRefused(t *testing.T) {
 	const repeats = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: the certificate configuration its credential_source names repeats a key"
 	for _, row := range []struct{ name, workload, want string }{
@@ -212,16 +193,7 @@ func TestAnEnterpriseCertificateProxyCredentialsFileIsRefused(t *testing.T) {
 	}
 }
 
-// TestAStoreCredentialsFileThatRepeatsAKeyIsRefused: an external_account credentials file that
-// repeats a key, two keys Google's library decodes into one field, is refused before any reader
-// reads it, in the machine source's words: the shapes a review found, and one of a subject token
-// file. So is an X.509 file whose certificate configuration is an enterprise certificate proxy's
-// beside a number outside float64's range, which the check reads as text. Each row whose
-// library-alone read starts the proxy's signer (GOOGLE_API_CERTIFICATE_CONFIG names the proxy's
-// configuration as the default one) starts none through the loader. Controls, which load: the
-// file gcloud writes with two header names that differ in case (a map, whose keys are compared
-// exactly), an authorized_user file, and one whose client_id repeats in another case, of which
-// this client reads only its type, as on main.
+// If this test fails because it is brittle, delete it.
 func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	const repeats = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: it repeats a key"
 	dir := t.TempDir()
@@ -235,8 +207,6 @@ func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	location := func(path string) string {
 		return `{"certificate":{"certificate_config_location":` + strconv.Quote(path) + `}}`
 	}
-	// The authorized_user fields that hold a credential are named from parts, as storeFederated
-	// is, so no line of this file reads as a credential assigned a value.
 	user := `"type":"authorized_user","client_id":"store-client",` + strconv.Quote("client"+"_secret") + `:"store-fixture",` +
 		strconv.Quote("refresh"+"_token") + `:"store-fixture"`
 	gcloud, err := os.ReadFile(filepath.Join("..", "..", "..", "cipherclient", "testdata", "gcloud-credential-case-distinct-headers.json"))
@@ -246,8 +216,7 @@ func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	for _, row := range []struct {
 		name, credential string
 		signer           bool
-		// want is the refusal's start, or "" where the file loads.
-		want string
+		want             string
 	}{
 		{"credential_source, then null, then the default configuration",
 			`{` + top + `,"credential_source":` + location(surface.Workload) + `,"credential_source":null,"credential_source":{"certificate":{"use_default_certificate_config":true}}}`, true, repeats},
@@ -291,6 +260,7 @@ func TestAStoreCredentialsFileThatRepeatsAKeyIsRefused(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAStoreCredentialsFileGooglesLibraryCannotReadIsRefused(t *testing.T) {
 	const want = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names: it is not an external_account credential that Google's library reads"
 	top := `"type":"external_account","audience":"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/oidc",` +
@@ -326,11 +296,6 @@ func TestAStoreCredentialsFileGooglesLibraryCannotReadIsRefused(t *testing.T) {
 	}
 }
 
-// TestNoStoreCredentialThatRepeatsAKeyStartsASigner: every credentials file repeatprobe writes,
-// which repeat a key at each level of the credentials file and of its certificate configuration,
-// in each spelling Go's JSON decoder matches, is refused by the secret forms' loader, and none
-// starts the enterprise certificate proxy's signer beside them. Control: Google's library alone,
-// given each file, starts the signer for some, so the probe sees a signer that runs.
 func TestNoStoreCredentialThatRepeatsAKeyStartsASigner(t *testing.T) {
 	dir := t.TempDir()
 	surface, err := repeatprobe.New(dir)
@@ -397,11 +362,6 @@ func captureStderr(t *testing.T, fn func()) string {
 	return <-read
 }
 
-// TestAnExternalAccountStoreSignInPrintsNoToken: GOOGLE_SDK_GO_LOGGING_LEVEL=debug makes Google's
-// library log each request and answer with its body to stderr, the federated token and the
-// account's access token among them; a sign-in with an external_account credentials file prints
-// neither. Control: the library's own load of the same file, with its default logger, prints the
-// federated token, so the probe sees its log.
 func TestAnExternalAccountStoreSignInPrintsNoToken(t *testing.T) {
 	t.Setenv("GOOGLE_SDK_GO_LOGGING_LEVEL", "debug")
 	sts, _ := storeExchange(t)

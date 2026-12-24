@@ -12,13 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// workingCopyShellArgs runs the rendered command with a shell function in place of jj. Its
-// NUL-separated output preserves every argument boundary and byte; no repository command runs.
 func workingCopyShellArgs(t *testing.T, command, workspace string) []string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", `jj() { printf '%s\000' "$@"; }; `+command)
+	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", `jj() { printf '%s\000' "$@"; }; `+command)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/expanded-home", "LEGION_WORKSPACE=" + workspace}
 	var stderr bytes.Buffer
@@ -30,10 +29,6 @@ func workingCopyShellArgs(t *testing.T, command, workspace string) []string {
 	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 }
 
-// A remedy's -R argument preserves a task directory as one literal argument, including spaces,
-// both kinds of quote, variable expansion and command substitution. The issue's own working copy
-// still expands LEGION_WORKSPACE intentionally. The old double-quoted concatenation either splits
-// this path or expands its bytes; neither can satisfy the exact argv assertion.
 func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 	t.Parallel()
 	const where = `/work/a space/'single'/"double"/$HOME/$(printf expanded)`
@@ -69,10 +64,6 @@ func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 	}
 }
 
-// Every repair command names the task directory as exactly one literal argument. Each form of a
-// join repair keeps the subsequent argv intact, including the merge message and revset. The old
-// bare path concatenation cannot pass these checks. Existing join-text tests retain the complete
-// expected repair instructions; this test checks what their commands do at the shell boundary.
 func TestTheJoinRepairCommandsKeepTheWorkingCopyAsOneLiteralShellArgument(t *testing.T) {
 	t.Parallel()
 	const where = `/work/a space/'single'/"double"/$HOME/$(printf expanded)`
@@ -160,8 +151,6 @@ func TestJoinRepairSelectsRemoteBranchesNotTheirTags(t *testing.T) {
 	}{
 		{"first repair", branch, planTold{conflicts: conflicts}, true, 0, []string{branch, needC, needA}},
 		{"repair the join branch", branch, planTold{join: join, conflicts: conflicts}, true, 0, []string{join, needC, needA}},
-		// The task is still at the common base, so heads must choose the repaired join alone.
-		// The old command also succeeds here, but chooses the tag at main instead.
 		{"start from the repaired head", "main", planTold{join: join, conflicts: conflicts}, true, 1, []string{join}},
 		{"merge the join branch", branch, planTold{join: join, unmerged: true}, true, 0, []string{branch, join}},
 		{"first repair without tags", branch, planTold{conflicts: conflicts}, false, 0, []string{branch, needC, needA}},
@@ -170,7 +159,6 @@ func TestJoinRepairSelectsRemoteBranchesNotTheirTags(t *testing.T) {
 			t.Parallel()
 			run, clone, heads, _ := fixturegit.RemoteBranchFixture(t, tc.withTags, branch, join, needC, needA)
 			if tc.told.join == "" {
-				// Give @- its own sibling commit, so each parent must survive the repair.
 				run.Run(clone, "jj", "new", heads[branch])
 			}
 			text := joinToRepair("LEGION-208", tc.branch, clone, []string{"c", "a"}, tc.told)

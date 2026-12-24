@@ -34,9 +34,6 @@ import {
   withAddressFields,
 } from "./page-address";
 
-/** `AddressRedirect` drawn on the bare project path and nowhere else, as `ProjectPage` draws it,
- *  over a history with an entry beneath the page, so a test can see whether the move replaced
- *  the page's entry or pushed one. */
 function renderRedirect(redirect: AddressRedirectProps, from: string) {
   return renderHook(() => ({ back: useNavigate(), location: useLocation() }), {
     wrapper: ({ children }: { children: ReactNode }) =>
@@ -68,13 +65,10 @@ test("a query over the cap is cut to the cap", () => {
 });
 
 test("a cut that would split a surrogate pair drops the lone high surrogate", () => {
-  // The emoji starts at the last character the cap allows, so the cut lands inside it: half a
-  // code point in the address is what this rule exists to prevent.
   const split = `${"x".repeat(SEARCH_QUERY_MAX - 1)}😀`;
   expect(split.length).toBe(SEARCH_QUERY_MAX + 1);
   expect(capSearchQuery(split)).toBe("x".repeat(SEARCH_QUERY_MAX - 1));
 
-  // A pair that ends exactly on the cap is kept whole.
   const whole = `${"x".repeat(SEARCH_QUERY_MAX - 2)}😀`;
   expect(capSearchQuery(whole)).toBe(whole);
 });
@@ -84,8 +78,6 @@ test("a cut drops a lone low surrogate at the cap", () => {
   expect(capSearchQuery(query)).toBe("x".repeat(SEARCH_QUERY_MAX - 1));
 });
 
-// The one rule every page's write holds to: a reader trying filters out must be able to press
-// Back once to leave the page, not once per pick.
 test("the one write replaces the history entry rather than pushing one", () => {
   const hook = renderAddress(useAddressUpdate, ["/elsewhere", "/page?q=one"]);
   try {
@@ -102,7 +94,6 @@ test("the one write replaces the history entry rather than pushing one", () => {
       })
     );
     expect(hook.result.current.location.search).toBe("?q=three");
-    // Both writes replaced their entry, so one Back leaves the page altogether.
     act(() => hook.result.current.back(-1));
     expect(hook.result.current.location.pathname).toBe("/elsewhere");
   } finally {
@@ -110,7 +101,6 @@ test("the one write replaces the history entry rather than pushing one", () => {
   }
 });
 
-// The pathname and everything else the address holds are the page's, not this write's.
 test("a write leaves the pathname and the other parameters alone", () => {
   const hook = renderAddress(useAddressUpdate, ["/projects/CORE/issues?label=a&q=ship"]);
   try {
@@ -142,8 +132,6 @@ test("a capped parameter cuts what it writes and deletes an empty value", () => 
   }
 });
 
-// A value longer than the cap that arrived on a link is read as it arrived: the page filters by
-// what it holds rather than rewriting the reader's address behind them.
 test("a capped parameter reads back what a link carried, uncut", () => {
   const long = "y".repeat(SEARCH_QUERY_MAX + 3);
   const hook = renderAddress(() => useCappedAddressParam("q"), [`/page?q=${long}`]);
@@ -174,15 +162,12 @@ test("a comma list round-trips and leaves the address when it is emptied", () =>
   }
 });
 
-/** What `MACHINES` reads out of a `?machine=` holding `text` as it stands. */
 function readMachines(text: string): readonly string[] {
   const params = copyAddress();
   params.set("machine", text);
   return MACHINES.read(params, "machine");
 }
 
-// Only `\,` and `\\` are escapes, so an address holding neither reads as it always has: a lone
-// backslash is itself, wherever it stands, and an empty item is dropped.
 test.each([
   ["a,b", ["a", "b"]],
   ["a,,b", ["a", "b"]],
@@ -194,8 +179,6 @@ test.each([
   expect(readMachines(text)).toEqual(values);
 });
 
-// A comma or a backslash inside a value is written escaped, so the value reads back whole rather
-// than splitting in two or losing the backslash before a comma.
 test("a value holding a comma, and one holding a backslash, round-trip through the address", () => {
   const values = ["relay,1", "C:\\hosts\\", "a\\,b", "plain"];
   const params = copyAddress();
@@ -205,8 +188,6 @@ test("a value holding a comma, and one holding a backslash, round-trip through t
   expect(MACHINES.read(params, "machine")).toEqual(values);
 });
 
-// Nothing is cut: a list past `SEARCH_QUERY_MAX` a link carried is written back whole, and a
-// link to a page names such a list whole too. Only an empty item, which the read drops, has none.
 test("a comma list past the cap is written whole, and a link carries it", () => {
   const values = Array.from({ length: 150 }, (_, index) => `host-${index}`);
   expect(commaListText(values).length).toBeGreaterThan(SEARCH_QUERY_MAX);
@@ -252,7 +233,6 @@ test("a repeatable, a flag, a choice and a number round-trip under the page's ow
   }
 });
 
-// A control at its default says nothing, so a shared link carries only what was changed.
 test("a parameter is absent from the address until the reader sets it", () => {
   const hook = renderAddress(() => useAddressFields(PAGE_FIELDS));
   try {
@@ -263,7 +243,6 @@ test("a parameter is absent from the address until the reader sets it", () => {
       size: 25,
       view: "list",
     });
-    // Setting a field to its own default writes nothing, and clearing one takes it back out.
     act(() => hook.result.current.value[1]({ size: 25, view: "list" }));
     expect(hook.result.current.location.search).toBe("");
     act(() => hook.result.current.value[1]({ "needs-you": true, label: ["a"] }));
@@ -275,8 +254,6 @@ test("a parameter is absent from the address until the reader sets it", () => {
   }
 });
 
-// A move that keeps the rest of the address, the Architecture page's move from a key to another
-// component, writes its own fields onto a copy: the live address is never mutated.
 test("fields written onto an address go through the spec, keep every other parameter, and leave the given address as it was", () => {
   const given = copyAddress("other=1&other=2&view=board&size=50&label=a");
   const written = withAddressFields(given, PAGE_FIELDS, {
@@ -300,7 +277,6 @@ test("every value of a repeatable parameter is read, and an absent one reads as 
       parentAgent: [],
       repo: ["acme/widgets", "acme/api"],
     });
-    // The same address renders the same arrays, so a query keyed off them is not refetched.
     const first = hook.result.current.value;
     hook.rerender();
     expect(hook.result.current.value).toBe(first);
@@ -319,7 +295,6 @@ test("an address is rewritten with one parameter replaced, keeping the pathname 
   ).toBe("/projects/CORE/documents/spec?ask=1234abcd&version=2#b-1");
 });
 
-// The bare project path leaving for its Issues: what a link narrowed the page to goes with it.
 test("a redirect that keeps the query carries the page's query onto its path, replacing the entry", () => {
   const hook = renderRedirect(
     { keepQuery: true, to: "/projects/CORE/issues" },
@@ -328,9 +303,7 @@ test("a redirect that keeps the query carries the page's query onto its path, re
   try {
     expect(hook.result.current.location.pathname).toBe("/projects/CORE/issues");
     expect(hook.result.current.location.search).toBe("?label=a&q=ship");
-    // The query alone goes with it, as the bare project path always carried it; the hash does not.
     expect(hook.result.current.location.hash).toBe("");
-    // Back leaves for the page the reader came from, not the address that only sent them on.
     act(() => hook.result.current.back(-1));
     expect(hook.result.current.location.pathname).toBe("/elsewhere");
   } finally {
@@ -338,8 +311,6 @@ test("a redirect that keeps the query carries the page's query onto its path, re
   }
 });
 
-// The Architecture tab carries no query, and a document address rewritten with a whole id is the
-// whole address already: either lands on exactly what the caller wrote.
 test.each([
   ["/projects/CORE/architecture", "/projects/CORE/architecture", "", ""],
   [
@@ -392,8 +363,6 @@ test("a table's view round-trips under the names a single-table page has always 
   }
 });
 
-// Every change but the page itself returns to the first page: a filter that leaves fewer rows
-// than the page the reader was on would otherwise show nothing.
 test("a narrowing change takes the table back to its first page", () => {
   const hook = renderAddress(() => useTableAddress(PLAIN_TABLE), ["/page?page=4"]);
   try {
@@ -406,9 +375,6 @@ test("a narrowing change takes the table back to its first page", () => {
   }
 });
 
-// The reader's own edit of the box cuts the search; an unrelated write leaves the address's own
-// value whole. The grammar rewrites every field, so a cut on the way out would shorten a longer
-// `?q=` a link carried as soon as the reader sorted or paged.
 test("a sort leaves a longer ?q= a link carried whole, and the box's own edit still cuts it", () => {
   const long = "z".repeat(SEARCH_QUERY_MAX + 7);
   const hook = renderAddress(() => useTableAddress(PLAIN_TABLE), [`/page?q=${long}`]);
@@ -423,8 +389,6 @@ test("a sort leaves a longer ?q= a link carried whole, and the box's own edit st
   }
 });
 
-// The one join of a path to a query built here: a link or a navigation takes this rather than
-// writing the `?` itself, so an empty query leaves a bare path and the hash stays last.
 test("an address built from a path and a query carries its `?` only while the query has one", () => {
   expect(addressPath("/projects/CORE/issues", copyAddress())).toBe("/projects/CORE/issues");
   expect(addressPath("/projects/CORE/issues", copyAddress("only=CORE-1&onlyLabel=Ship"))).toBe(
@@ -434,8 +398,6 @@ test("an address built from a path and a query carries its `?` only while the qu
   expect(addressPath("/page", copyAddress(), "#anchor")).toBe("/page#anchor");
 });
 
-// Two tables on one page: each keeps its own sorting, grouping, search, paging and filters, and
-// neither reads the other's.
 test("two prefixed table addresses on one page do not read each other", () => {
   const hook = renderAddress(() => ({
     left: useTableAddress(LEFT_TABLE),
@@ -462,7 +424,6 @@ test("two prefixed table addresses on one page do not read each other", () => {
     expect(hook.result.current.value.right.view.search).toBe("");
     expect(hook.result.current.value.right.view.sorting).toEqual([]);
 
-    // Each page size is its own, and the one the table opens with stays out of the address.
     expect(hook.result.current.value.left.view.pageSize).toBe(50);
     act(() => hook.result.current.value.right.setPagination({ pageIndex: 1, pageSize: 100 }));
     expect(hook.result.current.value.left.view.pageSize).toBe(50);
@@ -474,17 +435,11 @@ test("two prefixed table addresses on one page do not read each other", () => {
   }
 });
 
-/** The grammars of the rows below that give no option of a table's own: the bare names a
- *  single-table page writes, and a table under a prefix that opens with ten rows a page. */
 const FIXTURE_TABLES = {
   plain: PLAIN_TABLE,
   d10: tableAddressGrammar({ prefix: "d", pageSize: 10 }),
 };
 
-/** One link and what a grammar made of it: the view it read (sorting, grouping, filters, search,
- *  page, page size), then the three addresses `expectTableAddress` names, `null` for one the
- *  capture did not hold. Every row holds all eleven, since Bun hands a row shorter than its
- *  callback a `done` in the gap. */
 type NoColumnsFixture = readonly [
   grammar: keyof typeof FIXTURE_TABLES,
   link: string,
@@ -499,9 +454,6 @@ type NoColumnsFixture = readonly [
   withoutFilters: string | null,
 ];
 
-// Every spelling a saved link holds reads and writes as these rows say, for a table that gives no
-// column, default sort or page sizes; the rows were captured from the grammar before it took those
-// options, so such a page keeps its links.
 test.each<NoColumnsFixture>([
   ["plain", "", [], [], [], "", 0, 25, "", "", null],
   [
@@ -652,8 +604,6 @@ test.each<NoColumnsFixture>([
   }
 );
 
-/** A table that gives every option: `a` filters by typing, `b` filters by picking and groups,
- *  and `c` has no filter; it opens sorted by `a`, ten rows a page, out of the sizes 10 and 20. */
 const OPTION_COLUMNS: readonly TableAddressColumn[] = [
   { id: "a", groups: false, filter: "text" },
   { id: "b", groups: true, filter: "values" },
@@ -667,7 +617,6 @@ const OPTION_TABLE = tableAddressGrammar({
   pageSize: 10,
 });
 
-/** What `OPTION_TABLE` reads from an address that names nothing. */
 const OPENED: TableAddressView = {
   sorting: [{ id: "a", desc: false }],
   grouping: [],
@@ -677,8 +626,6 @@ const OPENED: TableAddressView = {
   pageSize: 10,
 };
 
-/** One rule an option brings: the link that shows it, the view `OPTION_TABLE` reads from it, and
- *  the three addresses `expectTableAddress` names. */
 type OptionRule = readonly [
   rule: string,
   link: string,
@@ -688,8 +635,6 @@ type OptionRule = readonly [
   withoutFilters: string | null,
 ];
 
-// Each rule an option brings, on a table that gives every option: one link a rule decides, the
-// view the table reads from it, and the addresses it writes from that view.
 test.each<OptionRule>([
   [
     "a sort part of a column the grammar does not name is dropped",
@@ -799,14 +744,8 @@ test.each<OptionRule>([
   expectTableAddress(OPTION_TABLE, link, view, rewritten, fromEmpty, cleared);
 });
 
-/** A link that names something for each rule an option changes: a sort with no column in it, a
- *  group of a column that does not group, a typed filter with two values, an empty pick, a
- *  filter of a column that has none and one of a column no grammar names, and a size that no
- *  list of page sizes offers. */
 const EVERY_RULE = "?sort=-&group=a&f.a=x&f.a=y&f.b=&f.c=1&f.z=2&q=s&page=2&size=15";
 
-/** One option given alone, the fields of the view it reads otherwise than a table that gives
- *  none, and the address it writes back over `EVERY_RULE`. */
 type OptionAlone = readonly [
   option: string,
   options: TableAddressOptions,
@@ -814,8 +753,6 @@ type OptionAlone = readonly [
   rewritten: string,
 ];
 
-// Each option changes its own rules and no other: the view is the one a table that gives no
-// option reads from the same link, but for the fields that option rules.
 test.each<OptionAlone>([
   [
     "columns",
