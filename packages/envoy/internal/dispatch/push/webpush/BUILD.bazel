@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "webpush",
+    srcs = [
+        "doc.go",
+        "encrypt.go",
+        "send.go",
+        "vapid.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/push/webpush",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/redirects",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+    ],
+)

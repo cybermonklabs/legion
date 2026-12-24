@@ -19,11 +19,6 @@ all_files()
 workspace_sources(name = "tree")
 
 workspace_sources(
-    name = "context_tree",
-    kind = "context",
-)
-
-workspace_sources(
     name = "go_tree",
     kind = "go",
 )
