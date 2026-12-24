@@ -68,6 +68,7 @@ func githubUseReadsAMinuteInParts(t *testing.T, store *telemetrytest.Store, at t
 	if err := publish(whole); err != nil {
 		t.Fatal(err)
 	}
+	store.Settle(t)
 	windows, callers, holds = githubRateLargestMinute(at, parted)
 	parts, err := githubrateevents.Envelopes(identity, parted, 1, at, nil, true, windows, callers, holds)
 	if err != nil {
@@ -80,6 +81,7 @@ func githubUseReadsAMinuteInParts(t *testing.T, store *telemetrytest.Store, at t
 		if err := publish(part); err != nil {
 			t.Fatal(err)
 		}
+		store.Settle(t)
 	}
 	accumulator := githubrate.NewAccumulator()
 	for _, caller := range callers {
