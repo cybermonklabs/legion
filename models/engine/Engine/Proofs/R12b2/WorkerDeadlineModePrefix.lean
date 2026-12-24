@@ -128,6 +128,132 @@ theorem spentAtFence (merge : OpaqueMerge.State) :
     ((p.state 24).native.drain.rows 0).dispositions (.start, 7) = some .completed :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+private theorem noneHeld (merge : OpaqueMerge.State) (id : Nat) :
+    ¬ NativeDrain.HeldPendingGrant (addressed merge 6).fleet 0 id := by
+  rintro ⟨res, listed, rfl, _, _, _, unanswered, _⟩
+  have eq : res = (⟨3, key, ⟨1, 0⟩, .needsGrant⟩ : Admission.Reservation) :=
+    List.eq_of_mem_singleton listed
+  subst res
+  cases unanswered
+
+private theorem emptyCut (merge : OpaqueMerge.State) :
+    let s := addressed merge 6
+    s.native.dutyDrain.covered s.fleet 0 .a2 0 := by
+  let before := spent merge
+  refine ⟨?_, ?_⟩
+  · intro duty debt recorded
+    change (NativeDutyDrain.eligible before.fleet 0 duty).orElse (fun _ => none) = some debt at recorded
+    have found : NativeDutyDrain.eligible before.fleet 0 duty = some debt := by
+      cases eq : NativeDutyDrain.eligible before.fleet 0 duty with
+      | none => rw [eq] at recorded; cases recorded
+      | some _ => exact recorded
+    have opened := (NativeDutyDrain.eligibleSource found).2.2.2
+    cases duty with
+    | work id =>
+      obtain ⟨d, hit, _, undecided⟩ := opened
+      by_cases nine : id = 9
+      · subst id; cases undecided
+      · change put (fun _ => none) 9 (some (⟨key, 0, 1⟩ : OwedRecord)) id = some d at hit
+        simp [put, nine] at hit
+    | refusal _ => obtain ⟨_, found, _, _⟩ := opened; cases found
+    | parent _ => obtain ⟨_, _, ⟨_, found⟩, _, _⟩ := opened; cases found
+  · intro _ _ proposed
+    cases proposed
+
+private theorem allEffectsDisposed (merge : OpaqueMerge.State) :
+    ((addressed merge 6).native.drain.ledger (addressed merge 6).fleet 0).covered := by
+  intro addr effect found
+  obtain ⟨kind, id⟩ := addr
+  cases kind <;> try cases found
+  case start =>
+    by_cases three : id = 3
+    · subst id; exact ⟨.completed, rfl⟩
+    by_cases seven : id = 7
+    · subst id; exact ⟨.completed, rfl⟩
+    have notThree : (3 : Nat) ≠ id := Ne.symm three
+    have notSeven : (7 : Nat) ≠ id := Ne.symm seven
+    change ((if decide (7 = id ∧ _ ∧ _) && _ then _ else none).orElse fun _ =>
+      if decide (3 = id ∧ _ ∧ _) && _ then _ else none) = some effect at found
+    split at found
+    · rename_i guard
+      exact notSeven (of_decide_eq_true (Bool.and_eq_true.mp guard).1).1
+    · change (if decide (3 = id ∧ _ ∧ _) && _ then _ else none) = some effect at found
+      split at found
+      · rename_i guard
+        exact notThree (of_decide_eq_true (Bool.and_eq_true.mp guard).1).1
+      · cases found
+  case executionGrant =>
+    by_cases three : id = 3
+    · subst id; exact ⟨.completed, rfl⟩
+    by_cases seven : id = 7
+    · subst id; exact ⟨.completed, rfl⟩
+    change ((if id = 7 then _ else none).orElse fun _ =>
+      if id = 3 then _ else none) = some effect at found
+    rw [ite_eq_right seven] at found
+    change (if id = 3 then _ else none) = some effect at found
+    rw [ite_eq_right three] at found
+    cases found
+  case admissionGrant generation =>
+    by_cases three : id = 3
+    · subst id
+      by_cases atZero : generation = 0
+      · subst generation; exact ⟨.completed, rfl⟩
+      · change (if decide ((0 : Nat) = generation) then _ else none) = some effect at found
+        rw [decide_eq_false (Ne.symm atZero)] at found
+        cases found
+    · change (if decide (3 = id ∧ _) && _ then _ else none) = some effect at found
+      split at found
+      · rename_i guard
+        exact three (of_decide_eq_true (Bool.and_eq_true.mp guard).1).1.symm
+      · cases found
+  case workDecision =>
+    by_cases nine : id = 9
+    · subst id; exact ⟨.completed, rfl⟩
+    change (if decide (9 = id ∧ _) && _ then _ else none) = some effect at found
+    split at found
+    · rename_i guard
+      exact nine (of_decide_eq_true (Bool.and_eq_true.mp guard).1).1.symm
+    · cases found
+
+private noncomputable def aborted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := addressed merge 6
+  let d := s.native.drain.setControl 0 { phase := .active .a2, epoch := 2 }
+  afterDrain s (.abortSwitch 0 1) d (NativeDrain.reflect s.fleet 0 { row with modeEpoch := 1 } .a2 2)
+
+private theorem abortStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (addressed merge 6) .dispatch (.drain (.abortSwitch 0 1)) (aborted merge) := by
+  let s := addressed merge 6
+  have cover := NativeDrain.State.coveredAtSwitchOfNoneHeld s.native.drain s.fleet 0 2
+    (allEffectsDisposed merge) (noneHeld merge) (by intro _ absent; cases absent)
+  have native := NativeDrain.Step.abortSwitch s.native.drain s.fleet 0 { row with modeEpoch := 1 } .a2 .a1 1
+    rfl (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl cover
+  rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld merge)] at native
+  exact .drain _ rfl native (by intro _ h; cases h)
+    (Or.inr (Or.inr (by decide : (none : Option IssueId) ≠ some 0)))
+    (Or.inr (Or.inr (emptyCut merge)))
+
+private theorem retireStep (merge : OpaqueMerge.State) :
+    let s := aborted merge
+    RuleRunner.Step Original s .daemon (.retireOlder 7)
+      { s with fleet := NativeTiming.retireOlder s.fleet 7 worker } := by
+  let s := aborted merge
+  have stale : s.staleNativeIncumbent 7 worker := by
+    exact ⟨rfl, rfl, ⟨{ row with modeEpoch := 2 }, rfl, rfl, rfl, rfl, rfl⟩,
+      ⟨⟨key, .worker, 1⟩, 0, rfl, rfl, rfl, rfl, (by decide : 0 < 2)⟩⟩
+  exact .retireOlder s 7 worker { row with modeEpoch := 2 } rfl rfl (Or.inr stale)
+    (by decide : AttemptPhase.running ≠ .ended)
+
+/-- The budget is spent before the fence. The real retirement after
+the same logical run returns to A2 leaves its exhaustion table unchanged. -/
+noncomputable def spentModeRetirementPrefix (merge : OpaqueMerge.State) : Prefix Original 26 :=
+  let after := appendNative (drainedPrefix merge) .dispatch (.drain (.abortSwitch 0 1))
+    (aborted merge) (abortStep merge) (Or.inr (Or.inl trivial))
+  let s := aborted merge
+  appendNative after .daemon (.retireOlder 7) { s with fleet := NativeTiming.retireOlder s.fleet 7 worker }
+    (retireStep merge) (Or.inr (Or.inl trivial))
+
+#print axioms spentModeRetirementPrefix
+
 #print axioms spentAtFence
 
 end Engine.V7.Proofs.R12b2.WorkerDeadlineModePrefix
