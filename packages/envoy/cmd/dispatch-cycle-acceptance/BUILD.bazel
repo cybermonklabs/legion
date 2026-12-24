@@ -36,6 +36,7 @@ go_binary(
 
 go_test(
     name = "dispatch-cycle-acceptance_test",
+    size = "small",
     srcs = [
         "alter_test.go",
         "collect_test.go",

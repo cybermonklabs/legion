@@ -20,6 +20,7 @@ go_binary(
 
 go_test(
     name = "dispatch-gauge-test_test",
+    size = "small",
     srcs = [
         "mutants_test.go",
         "scrub_test.go",

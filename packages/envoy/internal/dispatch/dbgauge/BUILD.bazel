@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "dbgauge_test",
+    size = "small",
     srcs = [
         "cloudsql_test.go",
         "fixed_test.go",

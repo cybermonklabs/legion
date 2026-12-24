@@ -72,7 +72,7 @@ harness_test(
 
 tool_harness_test(
     name = "index_upkeep_copy_ported_test",
-    size = "medium",
+    size = "small",
     src = "index-upkeep-copy-ported.test.sh",
     data = glob(["e2e/index-upkeep-copy/**"]),
     tags = [

@@ -373,7 +373,6 @@ _DISPATCH_TEST_PARTS = [
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
             },
             services = ["postgres_posix_dsm"],
-            tools = ["source_tree_git"],
         ),
     ),
     dict(

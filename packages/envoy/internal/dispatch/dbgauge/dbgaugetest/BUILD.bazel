@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "dbgaugetest_test",
+    size = "small",
     srcs = ["readings_test.go"],
     data = glob(["testdata/**"]),
     deps = [
