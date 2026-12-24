@@ -358,6 +358,10 @@ func (r *CIResultsRepair) listRuns(ctx context.Context, c *ciResultsCounts, proj
 		window = r.runsPerWindow
 	}
 	err := ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, key.path, since, until, window, window, func() error {
+		if c.runPages >= CIResultsPagesPerPass {
+			c.pagesCapped, ended = true, true
+			return errRunsEnded
+		}
 		if r.cutShort(ctx, c) {
 			ended = true
 			return errRunsEnded
