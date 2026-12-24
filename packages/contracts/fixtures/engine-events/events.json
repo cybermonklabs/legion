@@ -69,7 +69,7 @@
     },
     {
       "run_epoch": 1,
-      "mode": "a1",
+      "mode": "a2",
       "mode_epoch": 1,
       "repo": "sjawhar/legion-smoke",
       "number": 13,
@@ -78,7 +78,7 @@
       "base_ref": "main",
       "protected_base": true,
       "in_delivery_set": false,
-      "obligation_id": null
+      "obligation_id": "1c3e5a7b-9d1f-4b3d-8e5f-7a9b1c3d5e7f"
     },
     {
       "run_epoch": 1,
