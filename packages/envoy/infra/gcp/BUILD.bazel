@@ -358,6 +358,7 @@ go_tagged_test(
     srcs = [
         "clusteredhub_config_automation_test.go",
         "export_test.go",
+        "shell_test.go",
     ],
     of = "gcp_test",
     data = ["@pulumi_kubernetes_linux_amd64//:plugin"],
