@@ -23,12 +23,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `//:gazelle_test` reads the whole tree to check that its Go build files are current.
 
 - New runnable Bazel tests must be `small` with an effective timeout of `short`, no deadline above 60 seconds, and at most one shard.
-  The inventory check compares `bazel/test-size-exceptions.tsv` with the test declarations and the comparison base.
+  The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
   Remove or lower exceptions as tests get smaller.
   When moving an exception, name the removed base row in the fifth column, `from`.
-  Only one replacement may use the removed row, and it must stay within that row's limits.
+  Only one replacement may use that row. The replacement stays within the row's limits and the budget its runnable test had at the base.
   The inventory check also refuses increases to the four CI timeouts in `.bazelrc`.
+  If inventory checker files change, the comparison base's checker runs on both trees before the candidate's checker runs. A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
 

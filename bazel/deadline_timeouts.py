@@ -1,9 +1,39 @@
 #!/usr/bin/env python3
-"""Fail when a Bazel test's declared deadline exceeds its timeout or deadline wrapper.
+"""deadline_timeouts.py [--rules FILE] [--ci-leg FILE]: fail when a test's deadline is longer than
+the timeout it runs under.
 
-Reads the evaluated rule graph, including manual test fixtures. CI uses the four timeout
-categories in .bazelrc. The only excluded target deliberately tests deadline clipping.
-Exit 2 means unreadable input or a graph with no deadlines, not a passing comparison.
+A test given a deadline (bazel/sh/defs.bzl, deadline_test) carries the tag deadline:<seconds>, the
+deadline its BUILD call declares. Bazel ends every test at its timeout's seconds, so a test whose
+deadline is longer than those seconds runs under the timeout and never reaches its deadline: the
+deadline that the BUILD call shows the reader, and that a Go test's waits budget from through
+t.Deadline(), is not the bound it runs under. The check reads each test's timeout as Bazel applies
+it: its `timeout` where its rule sets one, else the one its `size` implies, else Bazel's default
+(moderate, as a medium test). The test macros give each test they write the timeout it runs under,
+so the timeout a macro picks (go_vet_darwin's long) and the one a go_test_part takes from its base
+count as Bazel sees them, not as the BUILD call spells them.
+
+The seconds of each category are the CI timeout values (60, 300, 900, 4200). With --ci-leg FILE,
+an image step's explicit --test_timeout in that file bounds Bazel instead.
+
+A test that bazel/sh/deadline.sh runs (the src of a deadline_test's sh_test, the executable of a
+timed_service_test: bazel/sh/defs.bzl) also runs under the seconds the macro gives deadline.sh as its
+first arg, and the check holds its deadline to them as well, a shared image's too: the step's
+--test_timeout bounds Bazel, not deadline.sh. A macro that cuts a deadline to its timeout's seconds
+gives deadline.sh those, so a shared image whose timeout is shorter than its deadline fails although
+its step's flag holds it.
+
+A test fails by label, naming its deadline and what bounds it. A test with more than one deadline
+tag, or one that is no whole number, is unreadable, and so is a deadline.sh first arg that is no
+whole number and a ci-leg.sh that builds no image with such a flag. The macro fixtures CUT_FIXTURES
+name, which test how the macros run a test whose deadline is longer than its timeout, are longer on
+purpose: the check reads no other exemption.
+
+The tests are every rule whose class ends in _test, including manual tests. --rules FILE reads
+the existing graph; otherwise the command asks Bazel. BAZEL names the command (default: bazel).
+
+Exits 0 when every test's timeout holds its deadline, 1 when a test's does not, 2 on a usage error,
+a failed query, an unreadable deadline or ci-leg.sh, or an answer in which no test carries a
+deadline (UNKNOWN: nothing was compared).
 """
 
 import sys
@@ -12,6 +42,7 @@ from pathlib import Path
 REPO = Path(__file__).absolute().parents[1]
 sys.path.insert(0, str(REPO / "bazel"))
 from bazel_patterns import QueryFailed, RuleGraph  # noqa: E402
+from size_ratchet import image_test_timeouts  # noqa: E402
 
 # Bazel's timeout categories, shortest first, with the seconds .bazelrc's --test_timeout gives each.
 TIMEOUT_SECONDS = {"short": 60, "moderate": 300, "long": 900, "eternal": 4200}
@@ -24,7 +55,7 @@ CUT_FIXTURES = frozenset({"//bazel/go/testdata/wrapped:cut_deadline_test"})
 # timed_service_test, which names it in no srcs. Its first arg is the seconds it runs the test under.
 DEADLINE_RUNNER = "//bazel/sh:deadline.sh"
 TIMED_SERVICE = "timed_service_test"
-USAGE = "usage: deadline_timeouts.py [--rules FILE]"
+USAGE = "usage: deadline_timeouts.py [--rules FILE] [--ci-leg FILE]"
 
 
 class Unreadable(Exception):
@@ -58,7 +89,22 @@ def deadline_of(graph, name):
     return int(values[0])
 
 
+def invocation_seconds(path):
+    """{label: seconds} of each image target ci-leg.sh runs with its own --test_timeout, read as
+    size_ratchet.image_test_timeouts reads them; a flag that reader refuses is unreadable."""
+    try:
+        found = image_test_timeouts(path)
+    except OSError as error:
+        raise Unreadable(f"cannot read {path}, which says the --test_timeout of each image step: {error}") from None
+    except ValueError as error:
+        raise Unreadable(str(error)) from None
+    if not found:
+        raise Unreadable(f"{path} builds no image with one --test_timeout value, so no image step's bound was read")
+    return found
+
+
 def holding(deadline):
+    """The shortest category whose seconds hold the deadline, None where none does."""
     return next((category for category, seconds in TIMEOUT_SECONDS.items() if seconds >= deadline), None)
 
 
@@ -83,7 +129,7 @@ def runner_seconds(graph, name):
 
 
 def main(argv):
-    options = {"--rules": None}
+    options = {"--rules": None, "--ci-leg": None}
     if len(argv) % 2 or any(flag not in options for flag in argv[::2]):
         print(USAGE, file=sys.stderr)
         return 2
@@ -94,12 +140,14 @@ def main(argv):
         print(f"::error::deadline_timeouts.py: bazel query {RuleGraph.QUERY} failed, so no test's timeout was "
               f"compared with its deadline: {error.reason}", file=sys.stderr)
         return 2
-    return check(graph)
+    override = options["--ci-leg"]
+    return check(graph, Path(override) if override is not None else None)
 
 
-def check(graph):
+def check(graph, ci_leg=None):
     checked = faults = cut = wrapped = 0
     try:
+        steps = {} if ci_leg is None else invocation_seconds(ci_leg)
         for name in sorted(graph.tests()):
             deadline = deadline_of(graph, name)
             if deadline is None:
@@ -111,7 +159,13 @@ def check(graph):
             timeout = timeout_of(graph, name)
             runner = runner_seconds(graph, name)
             wrapped += runner is not None
-            if deadline > TIMEOUT_SECONDS[timeout]:
+            if name in steps:
+                if deadline > steps[name]:
+                    faults += 1
+                    print(f"::error::{name}: its deadline of {deadline} s is longer than the --test_timeout={steps[name]} "
+                          f"its image step in ci-leg.sh runs it under: raise that value, or shorten the deadline")
+                    continue
+            elif deadline > TIMEOUT_SECONDS[timeout]:
                 faults += 1
                 print(f"::error::{name}: its deadline of {deadline} s is longer than its timeout {timeout} "
                       f"({TIMEOUT_SECONDS[timeout]} s), so Bazel ends it before its deadline: {timeout_fix(deadline)}")

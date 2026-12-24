@@ -12,7 +12,10 @@ exports_files(
 
 exports_files(
     ["size_ratchet.py"],
-    visibility = ["//bazel/casecap:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//bazel/casecap:__pkg__",
+    ],
 )
 
 exports_files([
@@ -54,6 +57,7 @@ harness_test(
         "bazel_patterns.py",
         "deadline_timeouts.py",
         "deadline_timeouts_test.py",
+        "size_ratchet.py",
     ],
 )
 

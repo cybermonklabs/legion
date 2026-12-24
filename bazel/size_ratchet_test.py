@@ -17,6 +17,7 @@ RC = "test:ci --test_timeout=60,300,900,4200\n"
 LABEL = "//pkg:budget_test"
 MOVED = "//pkg:moved_test"
 SHORT = "//pkg:short_deadline"
+SHARDED = "//pkg:sharded_test"
 BASE = "a" * 40
 
 
@@ -107,9 +108,7 @@ class SizeRatchetTest(unittest.TestCase):
         self.read_base_graph = size_ratchet.base_graph
         self.base_graph = self.enterContext(patch.object(size_ratchet, "base_graph"))
 
-    def check(
-        self, rules, rows="", *, errors=(), inherited=(), summary=None, base=BASE_RULES
-    ):
+    def check(self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES):
         self.head_list.write_text(rows)
         self.base_graph.return_value = RuleGraph(base)
         output = io.StringIO()
@@ -119,13 +118,6 @@ class SizeRatchetTest(unittest.TestCase):
         self.assertEqual(len(actual), len(errors), actual)
         for error in errors:
             self.assertTrue(any(error in line for line in actual), (error, actual))
-        report = self.work / "test-size-inherited"
-        warnings = report.read_text().splitlines() if report.is_file() else []
-        self.assertEqual(len(warnings), len(inherited), warnings)
-        for warning in inherited:
-            self.assertTrue(
-                any(warning in line for line in warnings), (warning, warnings)
-            )
         if summary:
             self.assertIn(summary, output.getvalue())
 
@@ -218,66 +210,293 @@ class SizeRatchetTest(unittest.TestCase):
             errors=("exception added after the change base",),
         )
 
-    def test_inherited_size_findings_warn_but_added_or_increased_findings_fail(self):
-        unlisted = rule(MOVED, size="small", timeout="moderate", deadline=120)
-        sharded = "//pkg:sharded"
-        base = (rule(deadline=180), unlisted, rule(sharded, size="small", shards=2))
-        budget = f"{MOVED}: unlisted test budget (small, moderate, 120)"
-        shard_count = f"{sharded}: unlisted shard_count 2"
-        self.check(base, row(), inherited=(budget, shard_count), base=base)
+    def test_a_finding_the_base_already_has_is_the_bases(self):
+        inherited = [
+            rule(deadline=120),
+            rule(MOVED),
+            rule(SHORT, size="small", deadline=30),
+            rule(SHARDED, size="small", shards=2),
+        ]
+        rows = row() + row(SHORT, deadline=30)
         self.check(
-            (*base, rule("//pkg:planted", size="small", timeout="moderate", deadline=120)),
-            row(),
-            errors=("//pkg:planted: unlisted test budget (small, moderate, 120)",),
-            inherited=(budget, shard_count),
-            base=base,
+            inherited,
+            rows,
+            base=inherited,
+            summary=f"each test's budget with the rule graph at {BASE}",
         )
         self.check(
-            (base[0], rule(MOVED, size="small", timeout="moderate", deadline=121), base[2]),
-            row(),
-            errors=(f"{MOVED}: unlisted test budget (small, moderate, 121)",),
-            inherited=(shard_count,),
-            base=base,
-        )
-        self.check(
-            (*base[:2], rule(sharded, size="small", shards=3)),
-            row(),
-            errors=(f"{sharded}: unlisted shard_count 3",),
-            inherited=(budget,),
-            base=base,
-        )
-
-    def test_unchanged_mismatch_and_stale_row_do_not_give_new_budget(self):
-        base = (rule(deadline=181), rule(SHORT, size="small", deadline=30))
-        self.check(
-            base,
-            row() + row(SHORT, deadline=30),
-            inherited=(f"{LABEL}: exception disagrees", f"{SHORT}: stale exception"),
-            base=base,
-        )
-        self.check(
-            base,
-            row(deadline=181) + row(SHORT, deadline=30),
-            errors=(f"{LABEL}: deadline rose from 180 to 181",),
-            inherited=(f"{SHORT}: stale exception",),
-            base=base,
-        )
-        self.check(
-            (rule(deadline=180),),
-            row(),
-            errors=(f"{LABEL}: the change base has no runnable {LABEL}",),
-            base=(base[1],),
-        )
-
-    def test_unreadable_base_graph_does_not_excuse_a_finding(self):
-        self.base_graph.side_effect = ValueError("cannot query base rules")
-        self.check(
-            (rule(MOVED),),
+            inherited,
+            rows,
+            base=[rule("//pkg:baseline", size="small")],
             errors=(
-                f"{MOVED}: unlisted test budget",
-                "comparison UNKNOWN: cannot query base rules",
+                "exception disagrees with target",
+                f"{MOVED}: unlisted test budget (medium, moderate, -)",
+                f"{SHORT}: stale exception",
+                f"{SHARDED}: unlisted shard_count 2",
+                f"{LABEL}: the change base has no runnable {LABEL} whose budget this exception keeps",
             ),
         )
+
+    def test_an_inherited_finding_fails_nothing_and_is_listed_for_a_warning(self):
+        inherited = self.work / "test-size-inherited"
+        base = [rule(deadline=180), rule(MOVED)]
+        unlisted = f"{MOVED}: unlisted test budget (medium, moderate, -)"
+        self.check(base, row(), base=base)
+        self.assertEqual(len(inherited.read_text().splitlines()), 1)
+        self.assertIn(unlisted, inherited.read_text())
+        self.check(
+            [*base, rule("//pkg:new_test")],
+            row(),
+            base=base,
+            errors=("//pkg:new_test: unlisted test budget (medium, moderate, -)",),
+        )
+        self.assertEqual(len(inherited.read_text().splitlines()), 1)
+        self.assertIn(unlisted, inherited.read_text())
+
+    def test_a_change_still_fails_where_it_is_worse_than_its_base(self):
+        base = [
+            rule(deadline=120),
+            rule(MOVED),
+            rule(SHORT, size="small", deadline=30),
+            rule(SHARDED, size="small", shards=2),
+            rule("//pkg:baseline", size="small"),
+        ]
+        rows = row() + row(SHORT, deadline=30)
+
+        def head(label, replacement):
+            return [
+                replacement if json.loads(line)["rule"]["name"] == label else line
+                for line in base
+            ]
+
+        for field, graph, entries, errors in (
+            (
+                "unlisted budget rises",
+                head(MOVED, rule(MOVED, timeout="long")),
+                rows,
+                (f"{MOVED}: unlisted test budget (medium, long, -)",),
+            ),
+            (
+                "unlisted deadline finding introduced on an existing test",
+                head("//pkg:baseline", rule("//pkg:baseline", size="small", deadline=61)),
+                rows,
+                ("//pkg:baseline: unlisted test budget (small, short, 61)",),
+            ),
+            (
+                "unlisted budget falls",
+                head(MOVED, rule(MOVED, size="small", timeout="moderate")),
+                rows,
+                (),
+            ),
+            (
+                "more shards",
+                head(SHARDED, rule(SHARDED, size="small", shards=3)),
+                rows,
+                (f"{SHARDED}: unlisted shard_count 3",),
+            ),
+            (
+                "new target",
+                [*base, rule("//pkg:new_test")],
+                rows,
+                ("//pkg:new_test: unlisted test budget",),
+            ),
+            (
+                "disagreeing row edited",
+                base,
+                row(deadline=150) + row(SHORT, deadline=30),
+                ("exception disagrees with target (medium, moderate, 150 in list",),
+            ),
+            (
+                "disagreeing target edited",
+                head(LABEL, rule(deadline=100)),
+                rows,
+                (
+                    "exception disagrees with target (medium, moderate, 180 in list, medium, moderate, 100 in graph)",
+                ),
+            ),
+            (
+                "row removed",
+                base,
+                row(SHORT, deadline=30),
+                (f"{LABEL}: unlisted test budget (medium, moderate, 120)",),
+            ),
+            (
+                "stale row edited",
+                base,
+                row() + row(SHORT, deadline=40),
+                (f"{SHORT}: stale exception",),
+            ),
+            (
+                "row added",
+                base,
+                rows + row(MOVED, deadline=None),
+                ("exception added after the change base",),
+            ),
+        ):
+            with self.subTest(field=field):
+                self.check(graph, entries, base=base, errors=errors)
+
+    def test_rose_is_judged_against_the_base_graph(self):
+        base = [rule(timeout="eternal", deadline=180)]
+        self.check([rule(timeout="eternal", deadline=180)], row(), base=base)
+        self.check(
+            [rule(timeout="eternal", deadline=200)],
+            row(),
+            base=base,
+            errors=("deadline rose from 180 to 200", "exception disagrees with target"),
+        )
+        self.check(
+            [rule(timeout="eternal", deadline=180)],
+            row(),
+            errors=(
+                "timeout rose from moderate to eternal",
+                "exception disagrees with target",
+            ),
+        )
+
+    def test_a_row_keeps_no_budget_above_its_base_row_or_without_a_base_test(self):
+        above_row = [rule(timeout="eternal", deadline=180), rule(SHORT, size="small", deadline=30)]
+        stale_row = [rule(SHORT, size="small", deadline=30)]
+        rows = row() + row(SHORT, deadline=30)
+        for case, base, graph, entries, errors in (
+            (
+                "a row raised to the base graph's budget above it",
+                above_row,
+                above_row,
+                row(timeout="eternal") + row(SHORT, deadline=30),
+                (f"{LABEL}: timeout rose from moderate to eternal",),
+            ),
+            (
+                "a move from a row the base graph's budget is above",
+                above_row,
+                [rule(MOVED, timeout="eternal", deadline=180), stale_row[0]],
+                row(MOVED, timeout="eternal", moved_from=LABEL) + row(SHORT, deadline=30),
+                (f"{MOVED}: timeout rose from moderate to eternal",),
+            ),
+            (
+                "a new test that fills a row the base held for no test",
+                stale_row,
+                [rule(deadline=180), *stale_row],
+                rows,
+                (f"{LABEL}: the change base has no runnable {LABEL} whose budget",),
+            ),
+            (
+                "the same, with the base's other row dropped",
+                stale_row,
+                [rule(deadline=180), *stale_row],
+                row(),
+                (f"{LABEL}: the change base has no runnable {LABEL} whose budget",),
+            ),
+            (
+                "a move from a row the base held for no test",
+                stale_row,
+                [rule(MOVED, deadline=180), *stale_row],
+                row(MOVED, moved_from=LABEL) + row(SHORT, deadline=30),
+                (f"{MOVED}: the change base has no runnable {LABEL} whose budget",),
+            ),
+            ("an unchanged row the base held for no test", stale_row, stale_row, rows, ()),
+        ):
+            with self.subTest(case=case):
+                self.check(graph, entries, base=base, errors=errors)
+
+    def test_an_unread_base_graph_is_unknown_and_excuses_nothing(self):
+        self.base_graph.side_effect = ValueError(
+            "cannot read the rule graph at change base x: bazel failed"
+        )
+        self.check(
+            [rule(deadline=180), rule(MOVED)],
+            row(),
+            errors=(
+                f"{MOVED}: unlisted test budget",
+                "comparison UNKNOWN: cannot read the rule graph at change base x",
+            ),
+        )
+
+    def test_listed_shard_reduction_still_requires_removing_a_stale_row(self):
+        base = [rule(SHORT, size="small", deadline=30, shards=2)]
+        rows = row(SHORT, size="small", timeout="short", deadline=30)
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text(rows)
+        self.check(base, rows, base=base)
+        head = [rule(SHORT, size="small", deadline=30)]
+        self.check(head, rows, base=base, errors=(f"{SHORT}: stale exception",))
+        self.check(head, base=base)
+
+    def test_image_test_timeouts_reads_shell_words(self):
+        leg = self.work / "image-steps.sh"
+        targets = "SMOKE_IMAGE_TARGET=//p:smoke\nHELD_PORT_IMAGE_TARGET=//p:held\n"
+        smoke = 'build_image A "a" "$r" \\\n  --test_timeout=1200 --test_env=A "$SMOKE_IMAGE_TARGET"\n'
+        held = 'build_image B "b" "$r" --test_timeout=900 "$HELD_PORT_IMAGE_TARGET"\n'
+        smoke_command = smoke.replace(" \\\n  ", " ").rstrip("\n")
+        with_hash = smoke_command.replace(
+            "--test_timeout", "--test_env=FOO=foo#bar --test_timeout"
+        ) + "\n"
+        for text, smoke_seconds in (
+            (smoke + held + "fast=(--test_timeout_filters=short,moderate)\n", 1200),
+            (smoke.replace("1200", "900") + held, 900),
+            (smoke + held.replace("=900", " 900"), 1200),
+            (with_hash.replace("1200", "3600") + held, 3600),
+            (with_hash.replace("--test_timeout=1200", "--test_time\\\nout=3600") + held, 3600),
+            (with_hash.rstrip("\n") + " # not a flag: --test_timeout=3600\n" + held, 1200),
+            (smoke.rstrip("\n") + " # not a flag: --test_timeout=3600\n" + held, 1200),
+            (with_hash.replace("foo#bar", "'foo #bar'") + held, 1200),
+            (with_hash.replace("foo#bar", "foo\\ #bar") + held, 1200),
+            (smoke.replace("=1200", " 3600") + held, 3600),
+            (smoke.replace("--test_timeout", '--test_"timeout"') + held, 1200),
+        ):
+            with self.subTest(text=text):
+                leg.write_text(targets + text)
+                self.assertEqual(
+                    size_ratchet.image_test_timeouts(leg),
+                    {"//p:smoke": smoke_seconds, "//p:held": 900},
+                )
+
+    def test_image_test_timeouts_refuses_ambiguous_shell_words(self):
+        leg = self.work / "image-steps.sh"
+        targets = "SMOKE_IMAGE_TARGET=//p:smoke\nHELD_PORT_IMAGE_TARGET=//p:held\n"
+        smoke = 'build_image A "a" "$r" \\\n  --test_timeout=1200 --test_env=A "$SMOKE_IMAGE_TARGET"\n'
+        held = 'build_image B "b" "$r" --test_timeout=900 "$HELD_PORT_IMAGE_TARGET"\n'
+        mangled = "--test_time\\\\out"
+        smoke_command = smoke.replace(" \\\n  ", " ").rstrip("\n")
+        for text, diagnostic in (
+            (
+                smoke + held + "bazel test --test_timeout=60,300 //x\n",
+                "passes --test_timeout to no one image target",
+            ),
+            (
+                smoke.replace("1200", '"$t"') + held,
+                "//p:smoke: expected positive whole seconds, got '$t'",
+            ),
+            (
+                smoke + held + "t=--test_timeout=3600\n",
+                "'t=--test_timeout=3600' is a --test_timeout form this check does not read",
+            ),
+            (
+                smoke + "# a note that ends in a backslash \\\n" + smoke.replace("1200", "3600") + held,
+                "//p:smoke has more than one --test_timeout",
+            ),
+            (
+                smoke + "# an unmatched ' in a comment ending in a backslash \\\n" + smoke.replace("1200", "3600") + held,
+                "//p:smoke has more than one --test_timeout",
+            ),
+            (
+                smoke + smoke.replace("--test_timeout=1200", "--test_time\\\nout=3600") + held,
+                "//p:smoke has more than one --test_timeout",
+            ),
+            (
+                smoke + held + f"x {mangled}\n",
+                "spells --test_timeout in a form this check does not read",
+            ),
+            (
+                f"{smoke_command} {mangled}\n" + held,
+                "spells --test_timeout in a form this check does not read",
+            ),
+        ):
+            with self.subTest(text=text):
+                leg.write_text(targets + text)
+                with self.assertRaises(ValueError) as raised:
+                    size_ratchet.image_test_timeouts(leg)
+                self.assertIn(diagnostic, str(raised.exception))
 
     def test_empty_base_graph_is_unknown(self):
         self.check(
@@ -317,7 +536,10 @@ class SizeRatchetTest(unittest.TestCase):
         for text, diagnostic in (
             ("", "expected one test:ci --test_timeout= line"),
             (RC + RC, "expected one test:ci --test_timeout= line"),
+            (RC.replace("=60,", "=61,"), "CI short timeout rose from 60 to 61"),
             (RC.replace(",300,", ",301,"), "CI moderate timeout rose from 300 to 301"),
+            (RC.replace(",900,", ",901,"), "CI long timeout rose from 900 to 901"),
+            (RC.replace(",4200", ",4201"), "CI eternal timeout rose from 4200 to 4201"),
             (
                 RC + "test:ci --config=ratchet_probe\n"
                 "test:ratchet_probe --test_timeout=600,600,900,4200\n",
@@ -373,12 +595,20 @@ class SizeRatchetTest(unittest.TestCase):
             head = RuleGraph([rule(size="medium", deadline=180)])
             base = RuleGraph([rule(size="small", deadline=30)])
             Path("go.mod").write_text(files["go.mod"] + "\ngo 1.27\n")
+
+            def load_base(*args, **kwargs):
+                self.assertEqual(Path("go.mod").read_text(), files["go.mod"])
+                return base
+
             with (
-                patch.object(RuleGraph, "load", return_value=base) as query,
-                patch.object(size_ratchet, "base_exceptions", return_value=({}, "fixture")),
+                patch.object(RuleGraph, "load", side_effect=load_base) as query,
+                patch.object(
+                    size_ratchet, "base_exceptions", return_value=({}, "fixture")
+                ),
             ):
                 size_ratchet.check(head, self.work)
-            self.assertIn("unlisted test budget", (self.work / "test-size-problems").read_text())
+            finding = f"{LABEL}: unlisted test budget (medium, moderate, 180)"
+            self.assertIn(finding, (self.work / "test-size-problems").read_text())
             self.assertEqual((self.work / "test-size-inherited").read_text(), "")
             query.assert_called_once()
 
