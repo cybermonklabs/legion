@@ -1,0 +1,17 @@
+Control ack-before-hold-batch: the checkpoint, and with it the acknowledgements, pass the queued writes' sources before the batch that records the hold position, so a crash between loses them.
+It must fail TestQueuedWritesEnterTheHoldWhenItsCauseBegins:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestQueuedWritesEnterTheHoldWhenItsCauseBegins$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -135,6 +135,10 @@
+ 	} else {
+ 		h.causes[key] = &holdCause{position: position, head: head, checkAt: p.clock.Now().Add(p.retryEvery())}
+ 	}
++	// Control ack-before-hold-batch: the checkpoint, and with it the acknowledgements, pass the
++	// queued writes' sources before the batch that records the hold position.
++	_ = p.drain(context.Background())
++	_ = p.commitProgress(context.Background())
+ 	h.mark(key.Context, position, at)
+ 	p.log.Info("a session is held", "session", sid, "cause", key.Cause, "context", key.Context, "seq", position.Seq)
+ }

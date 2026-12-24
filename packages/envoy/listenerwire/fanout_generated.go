@@ -107,7 +107,7 @@ const (
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 1832
 	FanoutNonceMaxBytes          = 74
-	FanoutContextStateMaxBytes   = 34605
+	FanoutContextStateMaxBytes   = 34760
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
 )
@@ -386,12 +386,13 @@ type FanoutNonce struct {
 // router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in
 // envoy_context_records at the writer's checkpoint (the change in force, the registration's cut,
 // the retirement in force, the digests of the accepted and followed topics and the number of
-// authority parts), the revision and epoch of the newest head read, and the context's absence
-// clock. It holds digests and a count, never a topic's text or the authority's bytes, which the
-// reader loads from envoy_context_records, and no follow history. Compatibility: a field added
-// later is optional; a reader keeps each field it does not know in Unknown and writes it back
-// unchanged after its own fields when it writes the record again, and refuses a record that lacks a
-// required field.
+// authority parts), the revision and epoch of the newest head read, the context's absence clock,
+// and the hold position of a session hold that this context began. It holds digests and a count,
+// never a topic's text or the authority's bytes, which the reader loads from envoy_context_records,
+// no follow history and no hold cause, which an owner derives again at each activation.
+// Compatibility: a field added later is optional; a reader keeps each field it does not know in
+// Unknown and writes it back unchanged after its own fields when it writes the record again, and
+// refuses a record that lacks a required field.
 type FanoutContextState struct {
 	// What the head in force says of the context.
 	Status FanoutContextStatus `json:"status"`
@@ -399,8 +400,10 @@ type FanoutContextState struct {
 	// collection record, or the same head a restore stores again) takes no effect.
 	Change string `json:"change"`
 	// The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at
-	// which its commit's sourced head landed.
-	Cut uint64 `json:"cut"`
+	// which its commit's sourced head landed. Absent from a held value whose head the owner has not
+	// put in force: the head at the hold position, which it could not resolve, whose status, change,
+	// revision, epoch, parts and topics the value then holds.
+	Cut *uint64 `json:"cut,omitempty"`
 	// The sequence in ENVOY_NOTIFICATIONS of the retirement in force, at which it took effect; absent
 	// while no retirement is in force.
 	RetiredSeq *uint64 `json:"retired_seq,omitempty"`
@@ -424,6 +427,19 @@ type FanoutContextState struct {
 	// The absence clock: milliseconds of stream time the session has been absent while an owner was
 	// active, paused across owner outages; at 72 hours the owner requests the context's retirement.
 	AbsenceMs uint64 `json:"absence_ms"`
+	// The identity of ENVOY_NOTIFICATIONS that hold_seq is a sequence of; absent, with hold_seq, while
+	// this context began no hold of its session that is still stored.
+	HoldStreamID string `json:"hold_stream_id,omitempty"`
+	// The context's hold position: the earliest source of its session that the hold this context began
+	// holds back, or the stream's first retained source once retention passed it and its retention gap
+	// is written. The session's copies and markers are written again from the lowest such position of
+	// its contexts, in order, when the hold ends; the owner writes it in the checkpoint batch that
+	// first passes it and removes it only in the checkpoint batch stored after the hold's drain has
+	// caught up and every source the drain read has settled.
+	HoldSeq *uint64 `json:"hold_seq,omitempty"`
+	// When the hold this context began started: the earliest start of its causes on this context, kept
+	// across restarts and takeovers until the hold position is removed.
+	HoldAt time.Time `json:"hold_at,omitzero"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -582,10 +598,10 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "nonce", goName: "Nonce", kind: fanoutRandomID},
 		{json: "settle_seq", goName: "SettleSeq", kind: fanoutSeq, min: 1},
 	}},
-	"FanoutContextState": {fields: []fanoutField{
+	"FanoutContextState": {together: [][]string{{"hold_stream_id", "hold_seq"}}, fields: []fanoutField{
 		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status"},
 		{json: "change", goName: "Change", kind: fanoutRandomID},
-		{json: "cut", goName: "Cut", kind: fanoutSeq, min: 1},
+		{json: "cut", goName: "Cut", kind: fanoutSeq, min: 1, optional: true},
 		{json: "retired_seq", goName: "RetiredSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "revision", goName: "Revision", kind: fanoutSeq, min: 1},
 		{json: "epoch", goName: "Epoch", kind: fanoutSeq, min: 1},
@@ -594,6 +610,9 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "follows", goName: "Follows", kind: fanoutList, item: &fanoutField{kind: fanoutDigest}, minItems: 0, maxItems: 256, sorted: true},
 		{json: "presence_at", goName: "PresenceAt", kind: fanoutTime, optional: true},
 		{json: "absence_ms", goName: "AbsenceMs", kind: fanoutSeq, min: 0},
+		{json: "hold_stream_id", goName: "HoldStreamID", kind: fanoutStreamID, optional: true},
+		{json: "hold_seq", goName: "HoldSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "hold_at", goName: "HoldAt", kind: fanoutTime, optional: true},
 	}},
 	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}}, fields: []fanoutField{
 		{json: "project", goName: "Project", kind: fanoutProject},
