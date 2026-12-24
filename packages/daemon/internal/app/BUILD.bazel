@@ -19,6 +19,7 @@ go_library(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/daemon/intakelimit",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",

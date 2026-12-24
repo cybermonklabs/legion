@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -71,7 +72,7 @@ func testDSN(t *testing.T) string {
 	t.Helper()
 	testdb.RequireUnderBazel(t)
 	dsn := testdb.ServerDSN(t)
-	if dsn != processDSN {
+	if dsn != testsupport.ProcessDSN() {
 		return dsn
 	}
 	if clone, ok := testClones.Load(t); ok {

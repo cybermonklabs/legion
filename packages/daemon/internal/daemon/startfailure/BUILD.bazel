@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "startfailure",
+    srcs = ["start_failure_queue.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/startfailure",
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/supervise",
+    ],
+)
+
+go_test(
+    name = "startfailure_test",
+    size = "small",
+    srcs = ["start_failure_queue_test.go"],
+    embed = [":startfailure"],
+    race = "on",  # keep
+    tags = ["x86_64"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/supervise",
+    ],
+)

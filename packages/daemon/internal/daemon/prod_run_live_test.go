@@ -15,12 +15,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
 func TestProdRunRehearsalLive(t *testing.T) {
-	r := startRig(t, rigOptions{script: "scripts/e2e/prod-run.sh", model: rigModelGateway, dispatch: true})
+	r := startRig(t, rigOptions{script: "scripts/e2e/prod-run.sh", model: testsupport.RigModelGateway, dispatch: true})
 	const project = "PRODRUN"
 	const key = project + "-1"
 	r.cfg.Project = project

@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "sessionprompt_test",
+    size = "small",
+    srcs = ["session_lost_prompt_test.go"],
+    race = "on",  # keep
+    tags = ["x86_64"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/supervise",
+    ],
+)

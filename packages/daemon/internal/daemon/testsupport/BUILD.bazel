@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags e2e
+
+go_library(
+    name = "testsupport",
+    testonly = True,
+    srcs = [
+        "main.go",
+        "rig_model.go",
+        "rig_notices.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/testsupport",
+    visibility = ["//packages/daemon/internal/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testpg",
+        "//packages/envoy/testtransport",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
