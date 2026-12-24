@@ -55,6 +55,7 @@ var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
 	{"internal/dispatch/api/issue_patch_rank.go", "server.writeIssue"},
+	{"internal/dispatch/api/close_basis.go", "server.closeChecks"},
 	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},
 	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWording"},

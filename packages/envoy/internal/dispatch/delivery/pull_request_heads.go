@@ -458,7 +458,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	var finalized []model.Event
-	if outcome := finalizedOutcome(head, stateBefore); outcome != "" && (applied || outcome == finalizedLeftQueue) {
+	if outcome := finalizedOutcome(head, stateBefore); applied && outcome != "" {
 		if finalized, err = finalizePullRequest(ctx, tx, broker, head, outcome); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}

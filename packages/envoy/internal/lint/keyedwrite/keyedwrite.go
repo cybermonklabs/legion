@@ -111,6 +111,7 @@ const pool = "the pool itself: its statement methods are what the rule looks for
 var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
+	{Function: Function{"internal/dispatch/api/close_basis.go", "server.closeChecks"}, Reason: "reads the issue's checks as the results route does, before the close's own write; what it stores is GitHub's word on the issue's commits, which no key marks"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},

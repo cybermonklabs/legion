@@ -22,7 +22,7 @@ var schemaFiles = []struct{ name, source string }{
 	{"engine-records.schema.json", RecordJSONSchema},
 }
 
-var compiledSchemas = sync.OnceValues(func() (*jsonschema.Compiler, error) {
+var compiledSchemas = sync.OnceValues(func() (map[string]*jsonschema.Schema, error) {
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	compiler.AssertFormat()
@@ -35,21 +35,7 @@ var compiledSchemas = sync.OnceValues(func() (*jsonschema.Compiler, error) {
 			return nil, err
 		}
 	}
-	return compiler, nil
-})
-
-var validators sync.Map
-
-// Validator checks a JSON document against one definition of the engine schemas, named as
-// its $defs key, such as EngineWorkDecisionRequest or work.session_requested.
-func Validator(definition string) (func([]byte) error, error) {
-	if cached, ok := validators.Load(definition); ok {
-		return cached.(func([]byte) error), nil
-	}
-	compiler, err := compiledSchemas()
-	if err != nil {
-		return nil, err
-	}
+	schemas := map[string]*jsonschema.Schema{}
 	for _, file := range schemaFiles {
 		var defs struct {
 			Defs map[string]json.RawMessage `json:"$defs"`
@@ -57,24 +43,35 @@ func Validator(definition string) (func([]byte) error, error) {
 		if err := json.Unmarshal([]byte(file.source), &defs); err != nil {
 			return nil, err
 		}
-		if _, ok := defs.Defs[definition]; !ok {
-			continue
-		}
-		schema, err := compiler.Compile(schemaBase + file.name + "#/$defs/" + definition)
-		if err != nil {
-			return nil, err
-		}
-		validate := func(data []byte) error {
-			value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+		for definition := range defs.Defs {
+			schema, err := compiler.Compile(schemaBase + file.name + "#/$defs/" + definition)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			return schema.Validate(value)
+			schemas[definition] = schema
 		}
-		validators.Store(definition, validate)
-		return validate, nil
 	}
-	return nil, fmt.Errorf("the engine schemas define no %s", definition)
+	return schemas, nil
+})
+
+// Validator checks a JSON document against one definition of the engine schemas, named as
+// its $defs key, such as EngineWorkDecisionRequest or work.session_requested.
+func Validator(definition string) (func([]byte) error, error) {
+	schemas, err := compiledSchemas()
+	if err != nil {
+		return nil, err
+	}
+	schema, ok := schemas[definition]
+	if !ok {
+		return nil, fmt.Errorf("the engine schemas define no %s", definition)
+	}
+	return func(data []byte) error {
+		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+		if err != nil {
+			return err
+		}
+		return schema.Validate(value)
+	}, nil
 }
 
 // RequestValidator returns the Validator of a request type of this package, and nil for any

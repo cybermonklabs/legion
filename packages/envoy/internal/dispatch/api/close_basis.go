@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workrecord"
@@ -51,21 +50,23 @@ func (s *server) closeChecks(ctx context.Context, key string) (closeChecks, erro
 	}
 	pool := s.deps.Store.Pool
 	held := closeChecks{artifactID: read.VerificationArtifactID, checks: read.Checks}
-	if held.artifactID != "" {
-		review, err := docs.NewestReview(ctx, pool, held.artifactID)
-		if err != nil {
-			return closeChecks{}, err
-		}
-		var latest int64
-		if err := pool.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, held.artifactID).Scan(&latest); err != nil {
-			return closeChecks{}, err
-		}
-		if review != nil && review.State == "approved" && int64(review.Version) == latest {
-			held.approved = &latest
-		}
+	if held.approved, err = closeApproval(ctx, pool, held.artifactID); err != nil {
+		return closeChecks{}, err
 	}
 	held.inputs, err = closeInputs(ctx, pool, key, held.artifactID)
 	return held, err
+}
+
+func closeApproval(ctx context.Context, q queryer, artifactID string) (*int64, error) {
+	if artifactID == "" {
+		return nil, nil
+	}
+	version, err := approvedVerificationVersion(ctx, q, artifactID)
+	if err != nil || version == 0 {
+		return nil, err
+	}
+	approved := int64(version)
+	return &approved, nil
 }
 
 func closeInputs(ctx context.Context, q store.Queryer, key, artifactID string) (string, error) {
@@ -73,8 +74,6 @@ func closeInputs(ctx context.Context, q store.Queryer, key, artifactID string) (
 	err := q.QueryRow(ctx, `select concat_ws('/',
 			(select count(*) from check_results where check_artifact_id::text = $2),
 			(select count(*) from check_result_retractions x join check_results c on c.id = x.result_id where c.check_artifact_id::text = $2),
-			(select coalesce(max(number), 0) from artifact_versions where artifact_id::text = $2),
-			(select count(*) from artifact_reviews where artifact_id::text = $2),
 			(select count(*) from pull_request_heads where issue_key = $1 and state = 'merged'))`, key, artifactID).Scan(&inputs)
 	return inputs, err
 }
@@ -84,7 +83,11 @@ func (s *server) engineCloseBasis(ctx context.Context, tx pgx.Tx, issue workreco
 	if err != nil {
 		return engineCloseBasis{}, err
 	}
-	if moved != checks.inputs {
+	approved, err := closeApproval(ctx, tx, checks.artifactID)
+	if err != nil {
+		return engineCloseBasis{}, err
+	}
+	if moved != checks.inputs || (approved == nil) != (checks.approved == nil) || approved != nil && *approved != *checks.approved {
 		return engineCloseBasis{}, errCloseInputsMoved
 	}
 	basis := engineCloseBasis{verificationVersion: checks.approved, unmet: []engineevent.EngineCloseCondition{}}
