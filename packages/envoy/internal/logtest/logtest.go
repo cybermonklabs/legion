@@ -13,8 +13,10 @@ package logtest
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -101,6 +103,9 @@ func (r *Recorder) Handle(_ context.Context, record slog.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.records = append(r.records, record.Clone())
+	if strings.HasPrefix(record.Message, "a witnessed state chunk") || strings.HasPrefix(record.Message, "a takeover's read of the partition's state") {
+		fmt.Fprintf(os.Stderr, "DIAGCHUNK %s %q\n", record.Level, record.Message)
+	}
 	return nil
 }
 
