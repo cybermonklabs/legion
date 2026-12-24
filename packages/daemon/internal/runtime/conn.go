@@ -50,8 +50,11 @@ func RefusalReason(err error) string {
 
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
-const UnpushedReadTimeout = 5 * time.Minute
-
+// CompactTimeout is how long Oh My Pi is given to shorten a session: the operation's own bound,
+// not worker_rpc_timeout_seconds, because the handoff that shortens it is a model call over the
+// whole transcript. It is a constant rather than a setting so callers do not wait indefinitely.
+// Ten minutes is the ladder's own widest step (supervise's promptRetryMax), so a compaction never
+// outlasts the wait the stuck claim is already in.
 const CompactTimeout = 10 * time.Minute
 
 type Conn interface {
@@ -59,8 +62,6 @@ type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
 	Shutdown(ctx context.Context) error
 	Compact(ctx context.Context, customInstructions string, bound time.Duration) error
-	WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (WorkspaceWork, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, timeout time.Duration) (UnpushedWork, error)
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
 	AgentSecretsToken(ctx context.Context) (string, error)
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
@@ -73,18 +74,6 @@ type Conns interface {
 
 type ConnState struct {
 	IsStreaming bool
-}
-
-type UnpushedRead struct {
-	Issue       string
-	Merged      bool
-	Sessions    []string
-	MergedHeads []string
-}
-
-type UnpushedWork struct {
-	Commits            int
-	WorkingCopyChanged bool
 }
 
 type LaunchTotals struct {

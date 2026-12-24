@@ -52,9 +52,7 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommitted
 		`insert into pod_releases (project, issue, generation, roles, at, issue_release_id, claims)
 		select 'legion', 'LEGION-3', 1, 'implementer', now(), id, 'legion-legion-legion-3-implementer' from issue_releases where issue = 'LEGION-3'`)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("upgrade the store: %v", err)
-	}
+	migrateThrough(t, st, endKeptTaskVersion)
 
 	if got, want := rowsAsText(t, st, `select issue from issue_releases order by issue`), []string{"LEGION-1", "LEGION-3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the release marks are those of %q, want %q: the committed and the recorded release's, and not the uncommitted one's", got, want)

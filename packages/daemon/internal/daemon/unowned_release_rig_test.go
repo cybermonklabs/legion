@@ -18,7 +18,7 @@ const (
 	idleRigQueuedStart   = "queued-phase-start"
 )
 
-const idleRigUnownedTeardown = "outbox: released the pod of an issue no role can use; the release suspended no role"
+const idleRigUnownedTeardown = "outbox: released the issue's pod"
 
 const idleRigUnownedFoundNothing = "outbox: the release found no Sandbox of the issue to release and released nothing"
 

@@ -47,10 +47,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.SessionConflicts(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}},
-		{name: "IssueReleaseCheck", run: func(ctx context.Context, s *Store) error {
-			_, err := s.IssueReleaseCheck(ctx, "legion", "LEGION-208", 1)
-			return err
-		}},
 		{name: "SchemaVersion", run: func(ctx context.Context, s *Store) error {
 			_, err := s.SchemaVersion(ctx)
 			return err

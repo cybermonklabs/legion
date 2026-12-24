@@ -349,6 +349,8 @@ go_test(
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
         "@io_k8s_client_go//tools/cache",
+        "@io_k8s_client_go//tools/clientcmd",
+        "@io_k8s_client_go//tools/clientcmd/api",
         "@io_k8s_client_go//tools/watch",
         "@io_k8s_client_go//util/flowcontrol",
         "@org_golang_google_api//option",

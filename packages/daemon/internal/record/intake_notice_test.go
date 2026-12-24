@@ -406,7 +406,7 @@ func TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) 
 	if class, classed := ControllerNoticeClass(IntakeGaveUpNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", IntakeGaveUpNotice, class, classed)
 	}
-	if validNoticeKind(IntakeGaveUpNotice) {
+	if ValidNoticeKind(IntakeGaveUpNotice) {
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a give-up meant for the controller", IntakeGaveUpNotice)
 	}
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)

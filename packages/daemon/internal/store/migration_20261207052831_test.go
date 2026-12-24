@@ -22,8 +22,12 @@ const legacyReviewerRunsVersion = 20261210084214
 
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
+const flowRunsVersion = 20261223063823
+
+const flowRunsRelease = "the release that records flow runs"
+
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
-	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion}
+	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion, flowRunsVersion}
 
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version) || migration.Version >= idleReleaseRemovedVersion

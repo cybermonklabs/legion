@@ -31,7 +31,6 @@ go_library(
         "volumeusage.go",
         "volumewalk.go",
         "watchman.go",
-        "workspaceread.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/launcher",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -145,9 +144,6 @@ go_test(
         "volumewalk_test.go",
         "watchman_env_test.go",
         "watchman_test.go",
-        "workspaceread_admin_test.go",
-        "workspaceread_answer_test.go",
-        "workspaceread_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":postgres_locale",

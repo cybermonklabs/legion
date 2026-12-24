@@ -114,6 +114,18 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 	return started, nil
 }
 
+func mergedAncestry(mergedHeads []string) string {
+	named := make([]string, len(mergedHeads))
+	for i, head := range mergedHeads {
+		named[i] = "present(commit_id(" + head + "))"
+	}
+	return "::(" + strings.Join(named, " | ") + ")"
+}
+
+func leftBehindRevset(mergedHead string) string {
+	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
+}
+
 func sinceFirstRead(mergedHead, parents string) string {
 	if parents == "" {
 		return leftBehindRevset(mergedHead)

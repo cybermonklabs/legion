@@ -261,7 +261,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		if child {
 			tree = rig.issue(parent).key
 		}
-		rig.pods.addIssueWorkspace(keys[i])
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
@@ -412,7 +411,7 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			return ready(ctx)
 		}
 	}
-	r.pods.podReady(cluster.prefix, pod, uid, key, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
+	r.pods.podReady(cluster.prefix, pod, uid, wanted, prepare, func(role, dir string, _ *idleRigPodProcesses) { r.agents.setPrivate(key, role, dir) })
 }
 
 func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
@@ -744,7 +743,7 @@ func (r *idleWakeRig) restart() {
 	r.boot()
 }
 
-func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
+func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	held func() bool,
 ) (legionruntime.Runtime, error) {
@@ -757,7 +756,7 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
+	opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
@@ -791,7 +790,6 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
-	_ = tokens
 	return rt, nil
 }
 

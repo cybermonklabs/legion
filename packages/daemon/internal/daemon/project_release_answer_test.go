@@ -31,7 +31,7 @@ func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testin
 			})
 			if answered {
 				releaser := askingReleaser(rig, token, worker)
-				if err := releaser.Answer(rig.ctx, token, held.Session, held.Generation, passedOverHead); err != nil {
+				if err := releaser.Answer(rig.ctx, token, held.Session, held.Generation, releaseTestHead); err != nil {
 					t.Fatalf("the release's answer of %s: %v", token, err)
 				}
 				if ask := releaser.run.result.Sandboxes[0].Asked[0]; ask.AnsweredAt == nil {

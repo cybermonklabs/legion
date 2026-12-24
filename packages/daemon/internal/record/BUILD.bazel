@@ -363,7 +363,6 @@ go_test(
         "worker_claim_test.go",
         "worker_event_test.go",
         "worker_order_test.go",
-        "workspace_no_reader_test.go",
         "write_issue_fixture_test.go",
     ],
     args = [

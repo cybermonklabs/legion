@@ -165,15 +165,11 @@ func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]Tak
 	takenOver := make([]TakenOverIdleRelease, 0, len(marks))
 	for _, taken := range marks {
 		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and id between $2 and $3
-			and kind in ('issue_bundle', 'issue_release')`,
+			and kind = 'issue_release'`,
 			taken.issue, taken.mark.first, taken.mark.last); err != nil {
 			return nil, fmt.Errorf("finish the rows of the release of %s: %w", taken.issue, err)
 		}
 		takenOver = append(takenOver, TakenOverIdleRelease{Issue: taken.issue})
-	}
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
-		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
-		return nil, fmt.Errorf("finish the queued close checks of %s: %w", project, err)
 	}
 	return takenOver, nil
 }

@@ -300,7 +300,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		stops     = "it ends processes' sessions and starts none, which a release needs of a left pod's claims"
 		hands     = "it hands the controller a grant or a credential, and starts or prompts no role"
 		fact      = "it records a fact of the project or of its intake, and a start the fact leads to waits in the outbox until the next boot (record.HeldByProjectRelease)"
-		consents  = "it records a person's confirmation and starts or prompts no role"
 		names     = "it changes what a claim's record holds of its sessions, and starts or prompts no role"
 		pauses    = "a project pause, which the store refuses while a release runs (store.ProjectReleasingError), or its resume, whose launches wait in the outbox until the next boot (record.HeldByProjectRelease)"
 		ownRoutes = "the project release's own route"
@@ -353,8 +352,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/project/resume":                           pauses,
 		"POST /legion/v1/project/p0-bound":                         fact,
 		"POST /legion/v1/project/p0-bound/clear":                   fact,
-		"POST /legion/v1/issues/pod-release-confirmation":          consents,
-		"GET /legion/v1/issues/pod-release-records":                reads,
 		"GET /legion/v1/operator/claims":                           reads,
 		"POST /legion/v1/operator/claims/{token}/suspend":          removed,
 		"POST /legion/v1/operator/claims/{token}/resume":           removed,
@@ -370,8 +367,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"GET " + ProjectReleaseRoute:                               ownRoutes,
 		"POST /legion/v1/operator/project/p0-bound":                fact,
 		"POST /legion/v1/operator/project/p0-bound/clear":          fact,
-		"POST /legion/v1/operator/issues/pod-release-confirmation": consents,
-		"GET /legion/v1/operator/issues/pod-release-records":       reads,
 		"/": "the catch-all, which answers no route",
 	}
 

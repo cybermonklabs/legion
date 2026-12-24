@@ -126,14 +126,12 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	}
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	podUID := w.runningPod(issue)
 	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.PodUID = podUID
 		decision = workflow.UnownedPodRelease(view, now, podQuietPeriod, true)
-		if decision.TurnsOnKeptVolume() {
-			_, present := w.idleRuntime.IssueSandbox(issue)
-			view.KeptVolume = present && w.idleRuntime.IssueKeepsVolume(issue, now)
-			decision = workflow.UnownedPodRelease(view, now, podQuietPeriod, present)
+		if decision.Release {
+			if _, present := w.idleRuntime.IssueSandbox(issue); !present {
+				decision = workflow.IdleDecision{Hold: workflow.IdleHoldUnownedSandboxGone}
+			}
 		}
 		since, found := view.QuietSince()
 		quiet = found && now.Sub(since) >= podQuietPeriod
@@ -141,12 +139,16 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		if !decision.Release {
 			return store.IdleReleaseMark{}, nil
 		}
-		return unownedReleaseRows(view, decision, now)
+		pod, known := w.idleRuntime.IssuePod(issue)
+		if !known {
+			return store.IdleReleaseMark{}, fmt.Errorf("identify the pod of %s: runtime metadata is unavailable", issue)
+		}
+		return unownedReleaseRows(view, now, pod)
 	}, func(ctx context.Context) error {
 		pg.OnCommit(ctx, func() {
 			w.log.Debug("unowned release: releasing an issue's pod, which no claim of it can use",
 				"issue", issue, "idle", podQuietPeriod.String())
-			w.wakeOutbox(issue, record.OutboxKindSupervise)
+			w.wakeOutbox(issue, record.OutboxKindIssueRelease)
 		})
 		return nil
 	})
@@ -183,10 +185,8 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 	now := w.clockNow().UTC()
 	var decision workflow.IdleDecision
 	var quiet, holding bool
-	podUID := w.runningPod(issue)
 	var gone bool
 	closed, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		view.PodUID = podUID
 		decision = workflow.LeftPodClose(view, now, podQuietPeriod)
 		since, found := view.QuietSince()
 		quiet = found && now.Sub(since) >= podQuietPeriod
@@ -199,7 +199,11 @@ func (w *workflowRuntime) closeLeftPod(ctx context.Context, issue string) {
 			gone = true
 			return store.IdleReleaseMark{}, nil
 		}
-		return leftPodCloseRows(view, decision, now)
+		pod, known := w.idleRuntime.IssuePod(issue)
+		if !known {
+			return store.IdleReleaseMark{}, fmt.Errorf("identify the pod of %s: runtime metadata is unavailable", issue)
+		}
+		return leftPodStopRows(view, decision, now, view.NewestTurnStart(), pod)
 	}, func(ctx context.Context) error {
 		return w.closedLeftPod(ctx, issue, decision, holding)
 	})
@@ -222,24 +226,11 @@ func (w *workflowRuntime) closedLeftPod(ctx context.Context, issue string, decis
 	}
 	claims := len(decision.Claims)
 	pg.OnCommit(ctx, func() {
-		if claims > 0 {
-			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on, before its close stops a live role",
-				"issue", issue, "idle", podQuietPeriod.String(), "roles", claims)
-		} else {
-			w.log.Info("left pod close: reading the workspace of the pod of an issue that left the workflow while its tree runs on through the pod's launcher, before its close deletes the disk; no role process runs there",
-				"issue", issue, "idle", podQuietPeriod.String(), "roles", claims)
-		}
+		w.log.Info("left pod close: queued cleanup for a quiet pod of an issue that left the workflow",
+			"issue", issue, "idle", podQuietPeriod.String(), "roles", claims)
 		w.wakeOutbox(issue, record.OutboxKindIssueSuspend)
 	})
 	return nil
-}
-
-func (w *workflowRuntime) runningPod(issue string) string {
-	pod, read := w.idleRuntime.IssuePod(issue)
-	if !read {
-		return ""
-	}
-	return pod
 }
 
 func recordableHold(hold workflow.IdleHold) bool {
@@ -291,19 +282,9 @@ func releaseHold(cause store.ReleaseCause) (workflow.IdleHold, string) {
 	case store.ReleaseCauseOvertaken:
 		return workflow.IdleHoldOvertaken, "the pod was given work after its release was marked"
 	case store.ReleaseCausePaused:
-		return workflow.IdleHoldPaused, "the project was paused before the release checked its workspace"
+		return workflow.IdleHoldPaused, "the project was paused before the release committed"
 	}
 	return workflow.IdleHoldUnauthorized, "the store no longer authorizes it"
-}
-
-func checkOf(view pods.IdleView, live []store.ReleasedClaim) (record.IssueWorkspaceCheck, error) {
-	told := live[0]
-	named, err := record.SuperviseClaimNamed(view.Project, view.Issue, told.Role, told.Token)
-	if err != nil {
-		return record.IssueWorkspaceCheck{}, fmt.Errorf("name the claim %s's workspace check reads through: %w", view.Issue, err)
-	}
-	return record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, Role: told.Role, Claim: named, PodUID: view.PodUID}, nil
 }
 
 type markRows struct {
@@ -321,41 +302,6 @@ func (m *markRows) add(payload record.OutboxPayload, boundary bool) error {
 	return nil
 }
 
-func leftPodCloseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
-	var check record.IssueWorkspaceCheck
-	if decision.Read {
-		check = launcherCheck(view)
-		check.Close = true
-	} else {
-		var err error
-		if check, err = checkOf(view, decision.Claims); err != nil {
-			return store.IdleReleaseMark{}, err
-		}
-		check.CloseRoles = decision.Roles()
-	}
-	check.TurnStart = view.NewestTurnStart()
-	rows := markRows{issue: view.Issue, act: "close", now: now}
-	if err := rows.add(check, false); err != nil {
-		return store.IdleReleaseMark{}, err
-	}
-	return store.IdleReleaseMark{Generation: view.Generation, Close: true, Rows: rows.rows}, nil
-}
-
-func launcherCheck(view pods.IdleView) record.IssueWorkspaceCheck {
-	return record.IssueWorkspaceCheck{Tree: view.Tree, Generation: view.Generation,
-		TreeGeneration: view.Root.Generation, Launcher: true, PodUID: view.PodUID}
-}
-
-func leftPodStopsAfterCheck(now, turnStart time.Time, pod string) func(pods.IdleView) (store.IdleReleaseMark, error) {
-	return func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		decision := workflow.LeftPodCloseAfterCheck(view, turnStart)
-		if !decision.Close {
-			return store.IdleReleaseMark{}, nil
-		}
-		return leftPodStopRows(view, decision, now, turnStart, pod)
-	}
-}
-
 func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, turnStart time.Time, pod string) (store.IdleReleaseMark, error) {
 	rows := markRows{issue: view.Issue, act: "close", now: now}
 	fence := &turnStart
@@ -366,7 +312,7 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 			return store.IdleReleaseMark{}, fmt.Errorf("name the claim whose session %s's close ends for its %s: %w", view.Issue, c.Role, err)
 		}
 		if err := rows.add(record.SuperviseRequest{Op: "end_session", Tree: view.Tree, Role: c.Role, Claim: named,
-			Generation: view.Generation, Reason: reason, TurnStart: fence}, false); err != nil {
+			Generation: view.Generation, Reason: reason, TurnStart: fence, PodUID: pod}, false); err != nil {
 			return store.IdleReleaseMark{}, err
 		}
 	}
@@ -377,16 +323,8 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 	return store.IdleReleaseMark{Generation: view.Generation, Close: true, Rows: rows.rows}, nil
 }
 
-func unownedReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now time.Time) (store.IdleReleaseMark, error) {
+func unownedReleaseRows(view pods.IdleView, now time.Time, pod string) (store.IdleReleaseMark, error) {
 	rows := markRows{issue: view.Issue, act: "release", now: now}
-	pod := ""
-	if decision.Read {
-		check := launcherCheck(view)
-		pod = check.PodUID
-		if err := rows.add(check, false); err != nil {
-			return store.IdleReleaseMark{}, err
-		}
-	}
 	if err := rows.add(record.IssueRelease{Tree: view.Tree, Generation: view.Generation,
 		TreeGeneration: view.Root.Generation, PodUID: pod}, true); err != nil {
 		return store.IdleReleaseMark{}, err

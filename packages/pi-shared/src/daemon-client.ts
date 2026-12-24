@@ -40,8 +40,6 @@ import {
   LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
-  LegionPodReleaseConfirmationRequest,
-  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundClearRequest,
@@ -179,9 +177,6 @@ export interface LegionDaemonClient {
   readonly controllerNotice: (
     input: z.input<typeof LegionControllerNoticeRequest>
   ) => Promise<z.output<typeof LegionControllerNoticeResponse>>;
-  readonly podReleaseConfirmation: (
-    input: z.input<typeof LegionPodReleaseConfirmationRequest>
-  ) => Promise<z.output<typeof LegionPodReleaseRecordsResponse>>;
   readonly projectPause: (
     input: z.input<typeof LegionProjectPauseRequest>
   ) => Promise<z.output<typeof LegionProjectPauseResponse>>;
@@ -792,13 +787,6 @@ export function createLegionDaemonClient(
         "/legion/v1/controller/notice",
         LegionControllerNoticeRequest,
         LegionControllerNoticeResponse,
-        input
-      ),
-    podReleaseConfirmation: (input) =>
-      post(
-        "/legion/v1/issues/pod-release-confirmation",
-        LegionPodReleaseConfirmationRequest,
-        LegionPodReleaseRecordsResponse,
         input
       ),
     projectPause: (input) =>

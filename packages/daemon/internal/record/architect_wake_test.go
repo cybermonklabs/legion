@@ -17,7 +17,7 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
 	}
-	if validNoticeKind(ArchitectStalledNotice) {
+	if ValidNoticeKind(ArchitectStalledNotice) {
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a wake meant for the controller", ArchitectStalledNotice)
 	}
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)

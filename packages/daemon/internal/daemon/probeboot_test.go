@@ -200,7 +200,7 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Broker: true}) {
 		t.Errorf("built from %+v, want the Options boot reads from the configuration", opts)
 	}
-	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
+	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.StreamURL != "" {
 		t.Errorf("built with supervision's options (%+v); probe-boot has none", opts)
 	}
 	if n := dispatched.Load(); n != 0 {

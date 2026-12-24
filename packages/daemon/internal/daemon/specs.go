@@ -68,7 +68,6 @@ type specs struct {
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
-	mergedHeads             func(ctx context.Context, issue string) ([]string, error)
 }
 
 func rolePromptPath(stateDir string, token claim.Token) string {
@@ -181,11 +180,6 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
-	}
-	if s.mergedHeads != nil {
-		if spec.MergedHeads, err = s.mergedHeads(ctx, c.Issue); err != nil {
-			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
-		}
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {

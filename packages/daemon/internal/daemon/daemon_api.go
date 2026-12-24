@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"golang.org/x/sync/errgroup"
@@ -89,10 +88,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
-	}
-	var issuePods runtime.IssuePodReader
-	if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
-		issuePods = reader
 	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
@@ -167,8 +162,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
-		PodReleases:             st,
-		IssuePods:               issuePods,
 	})
 
 	group, serving := errgroup.WithContext(ctx)
@@ -260,7 +253,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 }
 
 func callerPodOf(rt runtime.Runtime) func(netip.Addr) (runtime.CallerPod, bool) {
-	if pods, ok := rt.(*sandbox.Runtime); ok {
+	if pods, ok := rt.(interface {
+		PodAt(netip.Addr) (runtime.CallerPod, bool)
+	}); ok {
 		return pods.PodAt
 	}
 	return nil

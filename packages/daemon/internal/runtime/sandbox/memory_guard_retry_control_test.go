@@ -38,11 +38,11 @@ func TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt(t *test
 			controllerReceive := func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error {
 				return receive(ctx, "", token, podUID, report)
 			}
-			launchers := newLaunchers(testLeakCheck, nil, nil, receive, nil, nil, slogTo(&logs))
+			launchers := newLaunchers(testLeakCheck, nil, receive, nil, nil, slogTo(&logs))
 			if tc.issue == "" {
-				launchers = newLaunchers(testLeakCheck, nil, nil, nil, controllerReceive, nil, slogTo(&logs))
+				launchers = newLaunchers(testLeakCheck, nil, nil, controllerReceive, nil, slogTo(&logs))
 			}
-			session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "pod-retry", LauncherID: "launcher-retry"})
+			session := launchers.accept(tc.token, tc.issue, shimwire.LauncherHello{PodUID: "pod-retry", LauncherID: "launcher-retry"})
 			writer, _ := serveLauncherPipe(t, session)
 			report := memoryKillReport(17)
 			report.Cause = shimwire.MemoryKillCauseKernelProtected

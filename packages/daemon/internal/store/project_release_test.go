@@ -140,22 +140,20 @@ func TestStartProjectReleaseTakesOverThePodReleasesAndAnswersItsStopSet(t *testi
 	seedProjectClaim(t, st, "legion", "LEGION-211", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "other", "OTHER-1", claim.RoleImplementer, supervise.StateWorking)
 
-	check := queueReleaseRow(t, st, "LEGION-209", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester"}`)
 	notice := queueReleaseRow(t, st, "LEGION-209", "notice", `{}`)
 	teardown := queueReleaseRow(t, st, "LEGION-209", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
-	markPodRelease(t, st, "legion", "LEGION-209", check, teardown)
+	markPodRelease(t, st, "legion", "LEGION-209", teardown, teardown)
 	start := queueReleaseRow(t, st, "LEGION-209", "supervise", `{"op":"start","tree":"LEGION-208","role":"tester","generation":3}`)
 	unowned := queueReleaseRow(t, st, "LEGION-210", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
 	markPodRelease(t, st, "legion", "LEGION-210", unowned, unowned)
-	otherCheck := queueReleaseRow(t, st, "OTHER-2", "issue_bundle", `{"tree":"OTHER-2","generation":3,"treeGeneration":1,"role":"architect"}`)
 	otherTeardown := queueReleaseRow(t, st, "OTHER-2", "issue_release", `{"tree":"OTHER-2","generation":3,"treeGeneration":1}`)
-	markPodRelease(t, st, "legion", "OTHER-2", otherCheck, otherTeardown)
+	markPodRelease(t, st, "legion", "OTHER-2", otherTeardown, otherTeardown)
 	otherRow := queueReleaseRow(t, st, "OTHER-1", "issue_release", `{"tree":"OTHER-1","generation":1,"treeGeneration":1}`)
 	markPodRelease(t, st, "other", "OTHER-1", otherRow, otherRow)
-	closeCheck := queueReleaseRow(t, st, "LEGION-211", "issue_bundle",
-		`{"tree":"LEGION-208","generation":2,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
-	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_bundle",
-		`{"tree":"OTHER-1","generation":1,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
+	closeRow := queueReleaseRow(t, st, "LEGION-211", "issue_suspend",
+		`{"tree":"LEGION-208","generation":2,"treeGeneration":1}`)
+	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_suspend",
+		`{"tree":"OTHER-1","generation":1,"treeGeneration":1}`)
 
 	release, takenOver, stop, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
 	if err != nil {
@@ -195,9 +193,8 @@ func TestStartProjectReleaseTakesOverThePodReleasesAndAnswersItsStopSet(t *testi
 		if !slices.Equal(marks, []string{"other/OTHER-1"}) {
 			t.Fatalf("marks after the take-over = %v, want the other project's alone", marks)
 		}
-		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, otherRow, otherClose}; !slices.Equal(got, wantIDs) {
-			t.Fatalf("outbox rows after the take-over = %v, want the notice %d, the later start %d and the other project's rows %d and %d (the releases' rows %d, %d and %d, OTHER-2's check %d and teardown %d and the close check %d gone)",
-				got, notice, start, otherRow, otherClose, check, teardown, unowned, otherCheck, otherTeardown, closeCheck)
+		if got, wantIDs := outboxIDs(t, st), []int64{notice, start, otherRow, closeRow, otherClose}; !slices.Equal(got, wantIDs) {
+			t.Fatalf("outbox rows after take-over = %v, want %v: only the three superseded release rows go", got, wantIDs)
 		}
 	})
 
@@ -334,7 +331,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	growing := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted_clean"}]}`)
+	growing := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted"}]}`)
 	if err := st.RecordProjectRelease(ctx, release.ID, growing); err != nil {
 		t.Fatalf("RecordProjectRelease: %v", err)
 	}
@@ -344,7 +341,7 @@ func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	}
 
 	finishedAt := releaseStart.Add(12 * time.Minute)
-	last := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted_clean"}],"claims":[]}`)
+	last := json.RawMessage(`{"sandboxes":[{"name":"legion-legion-208","outcome":"deleted"}],"claims":[]}`)
 	if err := st.FinishProjectRelease(ctx, release.ID, last, finishedAt); err != nil {
 		t.Fatalf("FinishProjectRelease: %v", err)
 	}

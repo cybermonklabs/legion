@@ -183,6 +183,35 @@ type deploymentRolesQueued struct {
 	waiting bool
 }
 
+type deploymentRolesWorkspaceCheck struct {
+	Tree           string       `json:"tree"`
+	Generation     uint64       `json:"generation"`
+	TreeGeneration uint64       `json:"treeGeneration"`
+	Role           claim.Role   `json:"role"`
+	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
+}
+
+func (deploymentRolesWorkspaceCheck) OutboxKind() record.OutboxKind { return "issue_bundle" }
+
+func deploymentRolesOutboxRow(issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
+	if old, ok := payload.(deploymentRolesWorkspaceCheck); ok {
+		body, err := json.Marshal(old)
+		return record.OutboxRow{Kind: old.OutboxKind(), Issue: issue, Payload: body, NextAt: at}, err
+	}
+	return record.NewOutboxRow(issue, payload, at)
+}
+
+func decodeDeploymentRolesOutboxRow(row record.OutboxRow) (record.OutboxPayload, error) {
+	var old deploymentRolesWorkspaceCheck
+	if row.Kind != old.OutboxKind() {
+		return record.DecodeOutboxPayload(row)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(&old)
+	return old, err
+}
+
 const (
 	deploymentRolesRollingBack            = "LEGION"
 	deploymentRolesStaying                = "OTHER"
@@ -317,9 +346,9 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 			Body: conflictBody, Conflict: conflictAt(phase.Step)}),
 		keeps("a conflict notice to the tester's claim", issue, record.RoleMessage{Role: string(testerClaim), Body: conflictBody,
 			Conflict: conflictAt(phase.Testing)}),
-		keeps("an idle release's workspace check read through a role of the deployment", issue, record.IssueWorkspaceCheck{Tree: issue,
+		keeps("an idle release's workspace check read through a role of the deployment", issue, deploymentRolesWorkspaceCheck{Tree: issue,
 			Generation: 1, TreeGeneration: 1, Role: checker}),
-		keeps("a left pod's close check that stops a role of the deployment", issue, record.IssueWorkspaceCheck{Tree: issue,
+		keeps("a left pod's close check that stops a role of the deployment", issue, deploymentRolesWorkspaceCheck{Tree: issue,
 			Generation: 1, TreeGeneration: 1, Role: checker, CloseRoles: []claim.Role{checker, claim.RoleImplementer}}),
 		keeps("a step record of a step of a role of the deployment", issue, record.StepRecord{ID: "6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b",
 			Task: "a", Step: 2, Kind: "step", Role: string(checker), Type: "testing", Agent: string(checker), Generation: 1}),
@@ -346,9 +375,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	t.Helper()
 	ctx := context.Background()
 	store := emptyStore(t)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, 20261222043506)
 	queuedAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 	const retryError = "publish the merge-forward review: the listener answered 503"
@@ -358,7 +385,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 	for _, project := range projects {
 		queued[project] = deploymentRolesWayBackRows(project)
 		for _, q := range queued[project] {
-			row, err := record.NewOutboxRow(q.keyed, q.payload, queuedAt)
+			row, err := deploymentRolesOutboxRow(q.keyed, q.payload, queuedAt)
 			if err != nil {
 				t.Fatalf("queue %s of project %s: %v", q.name, project, err)
 			}
@@ -421,7 +448,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 						"every attempt: %v", q.name, project, err))
 				}
 			}
-			decoded, err := record.DecodeOutboxPayload(row)
+			decoded, err := decodeDeploymentRolesOutboxRow(row)
 			switch {
 			case err != nil:
 				problems = append(problems, fmt.Sprintf("this release's decode of %s of project %s after the way back: %v", q.name, project, err))
@@ -444,7 +471,7 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	for _, q := range deploymentRolesWayBackRows(deploymentRolesRollingBack) {
-		row, err := record.NewOutboxRow(q.keyed, q.payload, time.Now())
+		row, err := deploymentRolesOutboxRow(q.keyed, q.payload, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s: %v", q.name, err)
 		}
@@ -456,7 +483,7 @@ func TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) 
 		if q.left == nil || !cleared {
 			continue
 		}
-		left, err := record.NewOutboxRow(q.keyed, q.left, time.Now())
+		left, err := deploymentRolesOutboxRow(q.keyed, q.left, time.Now())
 		if err != nil {
 			t.Fatalf("queue %s with its role of the deployment taken out: %v", q.name, err)
 		}

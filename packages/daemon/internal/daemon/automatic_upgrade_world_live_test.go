@@ -34,6 +34,7 @@ const upgradeHoldBound = 15 * time.Minute
 type upgradeAction struct {
 	kind     string
 	n        int
+	round    string
 	held     []string
 	gate     func() bool
 	holdTurn bool
@@ -166,7 +167,14 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 	m.issued[id] = act
 	r.toolUse = id
 	m.mu.Unlock()
-	call := anthropicToolUse(id, "bash", map[string]any{"command": m.command(act)})
+	tool, args := "bash", map[string]any{"command": m.command(act)}
+	switch act.kind {
+	case "answer":
+		tool, args = "legion", map[string]any{"op": "ready_for_update", "round": act.round}
+	case "writer":
+		args["async"] = true
+	}
+	call := anthropicToolUse(id, tool, args)
 	if !act.holdTurn {
 		streamAnthropicBlocks(w, model, "tool_use", call)
 		return
@@ -293,6 +301,11 @@ func (m *upgradeModel) command(act upgradeAction) string {
 			fmt.Sprintf(`jj bookmark set '%s' -r @- --allow-backwards 2>&1`, branch),
 			fmt.Sprintf(`jj git push --bookmark '%s' 2>&1`, branch),
 			fmt.Sprintf(`echo "UPGRADE-PUSHED $(jj log --no-graph --limit 1 -r 'present("%s"@origin)' -T commit_id 2>&1)"`, branch))
+	case "writer":
+		lines = append(lines, `while [ ! -e /tmp/legion-proof-writer-stop ]; do
+  date -u +%s >> /tmp/legion-proof-writer-heartbeat
+  sleep 1
+done`)
 	}
 	return strings.Join(lines, "\n")
 }

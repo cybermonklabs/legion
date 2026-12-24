@@ -10,11 +10,11 @@ import (
 type launchRounds struct {
 	read   runtime.RoundPodEnds
 	record runtime.LaunchTakes
-	tell   runtime.LaunchTook
+	finish runtime.LaunchTook
 }
 
-func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTakes, tell runtime.LaunchTook) {
-	l.read, l.record, l.tell = read, record, tell
+func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTakes, finish runtime.LaunchTook) {
+	l.read, l.record, l.finish = read, record, finish
 }
 
 func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string) (bool, error) {
@@ -32,7 +32,7 @@ func (l *launchRounds) takes(ctx context.Context, taken runtime.TakenPod) error 
 }
 
 func (l *launchRounds) took(ctx context.Context, taken runtime.TakenPod) {
-	if l.tell != nil {
-		l.tell(ctx, taken)
+	if l.finish != nil {
+		l.finish(ctx, taken)
 	}
 }

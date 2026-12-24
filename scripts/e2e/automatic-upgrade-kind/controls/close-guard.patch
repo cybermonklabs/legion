@@ -1,0 +1,27 @@
+diff --git a/packages/daemon/internal/daemon/idle.go b/packages/daemon/internal/daemon/idle.go
+--- a/packages/daemon/internal/daemon/idle.go
++++ b/packages/daemon/internal/daemon/idle.go
+@@ -202,8 +202,23 @@
+ 		pod, known := w.idleRuntime.IssuePod(issue)
+ 		if !known {
+ 			return store.IdleReleaseMark{}, fmt.Errorf("identify the pod of %s: runtime metadata is unavailable", issue)
+ 		}
++		var tableExists, confirmed bool
++		if err := w.pool.QueryRow(ctx, `select to_regclass('workspace_release_confirmations') is not null`).Scan(&tableExists); err != nil {
++			return store.IdleReleaseMark{}, err
++		}
++		if tableExists {
++			err := w.pool.QueryRow(ctx, `select exists (select 1 from workspace_release_confirmations where project = $1 and issue = $2 and pod_uid = $3 and used_at is null)`,
++				w.projectID, issue, pod).Scan(&confirmed)
++			if err != nil {
++				return store.IdleReleaseMark{}, err
++			}
++		}
++		if !confirmed {
++			w.log.Info("control close-guard is waiting for a confirmation", "issue", issue, "pod", pod)
++			return store.IdleReleaseMark{}, nil
++		}
+ 		return leftPodStopRows(view, decision, now, view.NewestTurnStart(), pod)
+ 	}, func(ctx context.Context) error {
+ 		return w.closedLeftPod(ctx, issue, decision, holding)
+ 	})

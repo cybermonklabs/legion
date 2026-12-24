@@ -152,7 +152,7 @@ func TestAPauseIsRefusedWhileAReleaseRuns(t *testing.T) {
 	t.Parallel()
 	const check = "E18"
 	implementer := []claim.Role{claim.RoleImplementer}
-	answers := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 2}, AnswerRelease: true}
+	answers := idleRigPlan{TakeTurn: true, AnswerRelease: true}
 	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			pauseReleaseConfiguration(cfg)

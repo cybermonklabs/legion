@@ -268,9 +268,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		}
 		rig.w.releaseMark.unmark()
 		queued = rig.queuedBy(t, func() { rig.w.idlePass(context.Background()) })
-		if marked := rig.marked(t); !slices.Equal(queued, []string{"issue_bundle", "issue_release"}) || !marked {
-			t.Fatalf("the tick with the mark clear queued %v and marked a release (%t), want the release of the pod no claim owns: "+
-				"its workspace check and its teardown, marked", queued, marked)
+		if marked := rig.marked(t); !slices.Equal(queued, []string{"issue_release"}) || !marked {
+			t.Fatalf("the tick with the mark clear queued %v and marked a release (%t), want one marked teardown", queued, marked)
 		}
 	})
 
@@ -349,7 +348,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
 		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
 		record.OutboxKindWaitDue:           {{"the time of a worker's declared wait", record.WaitDue{}, true}},
-		record.OutboxKindIssueBundle:       {{"an idle release's workspace check", record.IssueWorkspaceCheck{}, true}},
 		record.OutboxKindIssueRelease:      {{"an idle release's teardown", record.IssueRelease{}, true}},
 		record.OutboxKindDispatchStatus:    {{"a status write", record.StatusWrite{}, false}},
 		record.OutboxKindDispatchMessage:   {{"a message post", record.MessagePost{}, false}},

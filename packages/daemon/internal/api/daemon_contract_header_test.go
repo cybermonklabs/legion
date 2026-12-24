@@ -50,8 +50,13 @@ func routeAnswerProblems() []string {
 		routes[answer.ID] = answer.Routes
 	}
 	problems := []string{}
+	removed := RemovedRoutes()
 	for pair := range answersWritten.pairs {
 		if pair.pattern == "" || pair.id == AnswerRefusal || pair.id == answerUnparsed {
+			continue
+		}
+		if removed[pair.pattern] != 0 {
+			problems = append(problems, fmt.Sprintf("%s wrote %s after its removal", pair.pattern, pair.id))
 			continue
 		}
 		if pair.id == AnswerObservedState {

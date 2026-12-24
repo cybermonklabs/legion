@@ -93,7 +93,7 @@ func TestAnIssueCloseDeletesItsPodOnlyWithAuthorization(t *testing.T) {
 				record.IssueSuspend{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1}); err != nil {
 				t.Fatalf("close the issue: %v", err)
 			}
-			if _, deleted := rt.reads(); deleted != tc.deleted {
+			if deleted := rt.authorizedTeardowns(); deleted != tc.deleted {
 				t.Fatalf("pod deletions = %d, want %d", deleted, tc.deleted)
 			}
 		})

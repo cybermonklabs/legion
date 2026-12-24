@@ -33,8 +33,6 @@ const movePoll = 40 * time.Millisecond
 
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-const moveRefusal = "Unknown command: read-unpushed"
-
 type projectMove struct {
 	rig                                                                    *idleWakeRig
 	legion                                                                 string
@@ -97,11 +95,11 @@ func newProjectMove(t *testing.T) *projectMove {
 	},
 		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
 		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
-		idleRigSeed{name: "silent", roles: implementer},
+		idleRigSeed{name: "silent", roles: implementer, plan: &idleRigPlan{Background: []string{"subagent"}}},
 		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
-		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, RefuseRead: moveRefusal, AnswerRelease: true}},
+		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
@@ -196,6 +194,12 @@ func (m *projectMove) leaveWork(t *testing.T, move string) {
 	}()
 	if err := errors.Join(pushErr, answerErr); err != nil {
 		t.Fatal(err)
+	}
+	for _, issue := range []idleRigIssue{m.push, m.answer, m.old} {
+		plan := m.rig.agents.planOf(issue.key, string(issue.role))
+		plan.Background = []string{"subagent"}
+		m.rig.agents.setPlan(issue.key, string(issue.role), plan)
+		m.rig.awaitReported(m.rig.token(issue), "subagent")
 	}
 }
 
@@ -445,10 +449,11 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	previous, _ := r.releaseNow()
 	done := m.runRelease(moveBound)
 	if during != nil {
-		m.awaitLine(t, m.clean.pod, api.ReleaseDeletedClean)
+		m.awaitLine(t, m.clean.pod, api.ReleaseDeleted)
 		during(rd)
 	}
-	m.advanceReleaseToBound(t, name, previous.ID, atBound)
+	id := m.finishAnsweredBackground(t, previous.ID)
+	m.advanceReleaseToBound(t, name, id, atBound)
 	ran := testwait.Receive(t, "the end of the "+name+" run of legion project release", done)
 	rd.command, rd.release = ran.command, ran.release
 	t.Logf("the %s release exited %d; stdout %s; stderr %q", name, rd.command.code, rd.command.stdout, rd.command.stderr)
@@ -460,7 +465,22 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	return rd
 }
 
-func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous int64, atBound []idleRigIssue) {
+func (m *projectMove) finishAnsweredBackground(t *testing.T, previous int64) int64 {
+	t.Helper()
+	r := m.rig
+	var id int64
+	moveEventually(t, "the new release recorded", func() bool {
+		view, ok := r.releaseNow()
+		id = view.ID
+		return ok && id > previous
+	})
+	for _, issue := range []idleRigIssue{m.push, m.answer, m.old} {
+		r.finishBackgroundAfterReleaseAsk(issue, issue.role, id)
+	}
+	return id
+}
+
+func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, id int64, atBound []idleRigIssue) {
 	t.Helper()
 	waiting := make(map[string]idleRigIssue, len(atBound))
 	for _, issue := range atBound {
@@ -469,7 +489,7 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 	var bound time.Time
 	moveEventually(t, "the "+name+" release waiting only for its bound", func() bool {
 		running, ok := m.rig.releaseNow()
-		if !ok || running.ID == previous {
+		if !ok || running.ID != id {
 			return false
 		}
 		if got := running.BoundAt.Sub(running.StartedAt); got != moveBound {

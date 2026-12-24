@@ -31,8 +31,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	workershim "github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -68,27 +66,19 @@ type idleRigMessage struct {
 }
 
 type idleRigPlan struct {
-	HoldsTurn                   bool                 `json:"holdsTurn"`
-	TakeTurn                    bool                 `json:"takeTurn"`
-	Topics                      []string             `json:"topics"`
-	Background                  []string             `json:"background"`
-	HoldsStop                   bool                 `json:"holdsStop"`
-	ExitsAsReleasedInProduction bool                 `json:"exitsAsReleasedInProduction"`
-	HoldsBeforeEnvoy            bool                 `json:"holdsBeforeEnvoy"`
-	HoldTurn                    bool                 `json:"holdTurn"`
-	WorkspaceChanged            bool                 `json:"workspaceChanged"`
-	ExitBeforeReady             bool                 `json:"exitBeforeReady"`
-	Unpushed                    *idleRigReadUnpushed `json:"unpushed,omitempty"`
-	RefuseRead                  string               `json:"refuseRead,omitempty"`
-	AnswerRelease               bool                 `json:"answerRelease,omitempty"`
-	PushOnRelease               bool                 `json:"pushOnRelease,omitempty"`
-	StayInTurn                  bool                 `json:"stayInTurn,omitempty"`
-	WithholdRole                bool                 `json:"withholdRole,omitempty"`
-}
-
-type idleRigReadUnpushed struct {
-	Commits            int  `json:"commits"`
-	WorkingCopyChanged bool `json:"workingCopyChanged"`
+	HoldsTurn                   bool     `json:"holdsTurn"`
+	TakeTurn                    bool     `json:"takeTurn"`
+	Topics                      []string `json:"topics"`
+	Background                  []string `json:"background"`
+	HoldsStop                   bool     `json:"holdsStop"`
+	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
+	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
+	HoldTurn                    bool     `json:"holdTurn"`
+	ExitBeforeReady             bool     `json:"exitBeforeReady"`
+	AnswerRelease               bool     `json:"answerRelease,omitempty"`
+	PushOnRelease               bool     `json:"pushOnRelease,omitempty"`
+	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
+	WithholdRole                bool     `json:"withholdRole,omitempty"`
 }
 
 type idleRigWorkspaceAnswer struct {
@@ -1185,54 +1175,10 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 			if err := p.prompted(f); err != nil {
 				return err
 			}
-		case shimwire.WorkspaceWork:
-			plan, err := p.plan()
-			if err != nil {
-				return err
-			}
-			if err := p.write(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.WorkspaceChanged, SideHeads: true,
-			}); err != nil {
-				return err
-			}
-		case shimwire.ReadUnpushed:
-			go func() {
-				if err := p.readUnpushed(f); err != nil {
-					fmt.Fprintf(os.Stderr, "idle rig role process: answer the read of %s's workspace: %v\n", p.pod, err)
-				}
-			}()
 		case shimwire.Shutdown:
 			return nil
 		}
 	}
-}
-
-func (p *idleRigRoleProcess) readUnpushed(read shimwire.ReadUnpushed) error {
-	plan, err := p.plan()
-	if err != nil {
-		return err
-	}
-	if plan.RefuseRead != "" {
-		return p.write(shimwire.Response{ID: read.ID, Command: shimwire.TypeReadUnpushed, Success: false, Error: plan.RefuseRead})
-	}
-	answer := shimwire.ReadUnpushedResult{ID: read.ID, OK: true}
-	if plan.Unpushed != nil {
-		answer.Commits, answer.WorkingCopyChanged = plan.Unpushed.Commits, plan.Unpushed.WorkingCopyChanged
-		return p.write(answer)
-	}
-	ws, ok, err := p.workspace()
-	switch {
-	case err != nil:
-		answer.OK, answer.Error = false, err.Error()
-	case ok:
-		work, err := workershim.ReadUnpushed(context.Background(), procgroup.NoReaper, ws.Dir, ws.Env, read)
-		if err != nil {
-			answer.OK, answer.Error = false, err.Error()
-		} else {
-			answer.Commits, answer.WorkingCopyChanged = work.Commits, work.WorkingCopyChanged
-		}
-	}
-	return p.write(answer)
 }
 
 func (p *idleRigRoleProcess) prompted(prompt shimwire.Prompt) error {

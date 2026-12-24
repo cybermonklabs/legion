@@ -7,7 +7,6 @@ import {
   LEGION_PHASES,
   LEGION_WORKFLOW_PHASES,
   type LegionPhase,
-  LegionPodReleaseConfirmationRequest,
   LegionProjectP0BoundClearRequest,
   LegionProjectP0BoundRequest,
   type LegionState,
@@ -3418,104 +3417,6 @@ test("the controller asks for the replacement of an issue's pod with its own gra
   ]);
 });
 
-test("confirm pod release uses the controller identity", async () => {
-  const route = "/legion/v1/issues/pod-release-confirmation";
-  const { posted, daemon } = goldenDaemon({ [route]: "pod-release-confirmation.json" });
-  const minted: string[] = [];
-  const tool = controllerTool(daemon, minted);
-  const run = (parameters: Record<string, unknown>) =>
-    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
-  const reason = "The person answered the ask and lets the workspace go.";
-  const confirmation = {
-    issue: "LEGION-208",
-    pod_uid: "pod-a",
-    reason,
-    confirmed_by: "a person",
-    source: "dispatch://ACME-1115/ask/7",
-  };
-
-  const confirmed = await run({ op: "confirm_pod_release", ...confirmation });
-  expect(confirmed.isError).toBeUndefined();
-  expect(confirmed.details).toEqual(daemonFixture("pod-release-confirmation.json"));
-  expect(posted).toEqual([
-    [
-      route,
-      {
-        grantId: "controller-grant-1",
-        issue: "LEGION-208",
-        podUid: "pod-a",
-        reason,
-        confirmedBy: "a person",
-        source: "dispatch://ACME-1115/ask/7",
-      },
-    ],
-  ]);
-  expect(LegionPodReleaseConfirmationRequest.safeParse(posted[0]?.[1]).success).toBeTrue();
-  expect(minted).toEqual(["ses_controller"]);
-
-  for (const field of Object.keys(confirmation)) {
-    const without = Object.fromEntries(
-      Object.entries(confirmation).filter(([key]) => key !== field)
-    );
-    for (const parameters of [without, { ...confirmation, [field]: " " }]) {
-      await expect(run({ op: "confirm_pod_release", ...parameters })).resolves.toEqual({
-        content: [{ type: "text", text: `confirm_pod_release requires ${field}` }],
-        details: {},
-        isError: true,
-      });
-    }
-  }
-  const extra = await run({ op: "confirm_pod_release", ...confirmation, role: "tester" });
-  expect(extra.isError).toBe(true);
-  expect(extra.content).toEqual([
-    {
-      type: "text",
-      text: expect.stringContaining('confirm_pod_release does not accept field "role"'),
-    },
-  ]);
-  expect(posted).toHaveLength(1);
-  expect(minted).toHaveLength(1);
-
-  const older = goldenDaemon({ [route]: { status: 404, body: { error: "no route" } } });
-  const unknown = await controllerTool(older.daemon, []).execute(
-    "",
-    { op: "confirm_pod_release", ...confirmation },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(unknown.isError).toBe(true);
-  expect(unknown.content).toEqual([
-    {
-      type: "text",
-      text: "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded.",
-    },
-  ]);
-
-  const refusing = goldenDaemon({
-    [route]: {
-      status: 409,
-      body: {
-        code: "POD_NOT_NO_READER",
-        error:
-          "The daemon does not keep the pod pod-a of LEGION-208 because no path can read its workspace. Nothing is recorded.",
-      },
-    },
-  });
-  const refused = await controllerTool(refusing.daemon, []).execute(
-    "",
-    { op: "confirm_pod_release", ...confirmation },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(refused.isError).toBe(true);
-  expect(refused.content).toEqual([
-    { type: "text", text: expect.stringContaining("POD_NOT_NO_READER") },
-  ]);
-});
-
-// If this test fails because it is brittle, delete it.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
@@ -3574,7 +3475,6 @@ test("an architect's operation set is the tree's operations and none of the agen
     "read_state",
     "set_status",
     "replace_pod",
-    "confirm_pod_release",
     "fresh_session",
     "compact",
     "stop",

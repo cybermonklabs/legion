@@ -6,7 +6,6 @@ go_library(
         "conn.go",
         "events.go",
         "listener.go",
-        "unpushed.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/stream",
     visibility = ["//packages/daemon:__subpackages__"],

@@ -1489,44 +1489,35 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rows := []struct {
-		name      string
-		kind      record.OutboxKind
-		queue     func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
-		recipient store.NoReaderRecipient
+		name  string
+		kind  record.OutboxKind
+		queue func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
 	}{
-		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt, ""},
-		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded, ""},
-		{"a kept prompt to a claim", record.OutboxKindCapPrompt, queueCapPrompt, ""},
+		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt},
+		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded},
+		{"a kept prompt to a claim", record.OutboxKindCapPrompt, queueCapPrompt},
 		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
-		}, ""},
-		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
-		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
-		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
-		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
-		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
-		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
-		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
-		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
-		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
+		}},
+		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice},
+		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval},
+		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward},
+		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage},
+		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice},
+		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk},
 	}
 	answers := []struct {
-		name          string
-		status        int
-		body          string
-		refusal       string
-		refusesRecord bool
+		name    string
+		status  int
+		body    string
+		refusal string
 	}{
-		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError, false},
-		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, listenerFieldRequiredError, false},
-		{"the listener's 413, the store refusing the record of the read", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError, true},
-		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "", false},
+		{"the listener's 413 for a message past the max payload", http.StatusRequestEntityTooLarge, listenerTooLarge, listenerTooLargeError},
+		{"the listener's 400 for a field it requires", http.StatusBadRequest, listenerFieldRequired, listenerFieldRequiredError},
+		{"control: the listener's 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, ""},
 	}
 	for _, kind := range rows {
 		for _, answer := range answers {
-			if answer.refusesRecord && kind.recipient == "" {
-				continue
-			}
 			t.Run(kind.name+", "+answer.name, func(t *testing.T) {
 				listener := newListenerStandIn(t, answer.status, answer.body)
 				runner, id, topic := kind.queue(t, listener)
@@ -1537,30 +1528,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					t.Fatalf("UNKNOWN: the outbox holds %v, row %d of kind %q among them: %t; want a %s row", queuedRows(t, runner.pool), id, queued.Kind, ok, kind.kind)
 				}
 				before, key := queuedRows(t, runner.pool), publishKey(t, runner.pool, id)
-				var read store.NoReaderObservation
-				if kind.recipient != "" {
-					read = noReaderObservation(t, runner.pool)
-				}
-				recordIs := func(when, outcome string) {
-					t.Helper()
-					if kind.recipient == "" {
-						return
-					}
-					mine, other := noReaderEnds(noReaderObservation(t, runner.pool), kind.recipient)
-					_, otherBefore := noReaderEnds(read, kind.recipient)
-					if !strings.HasPrefix(mine.Outcome, outcome) || (outcome == "" && mine.Outcome != "") || !mine.DeliveredAt.IsZero() || other != otherBefore {
-						t.Fatalf("%s: the %s's end of the record = %+v and the other end %+v; want the outcome %q with no moment of delivery, and the other end as it was: %+v",
-							when, kind.recipient, mine, other, outcome, otherBefore)
-					}
-					if outcome != "" && !strings.Contains(mine.Outcome, answer.refusal) {
-						t.Fatalf("%s: the %s's outcome = %q, want it to say the listener's refusal %q", when, kind.recipient, mine.Outcome, answer.refusal)
-					}
-				}
-				var lift func()
-				if answer.refusesRecord {
-					lift = refuseWrites(t, runner.pool, "workspace_no_reader_observations", "true")
-				}
-
 				if err := runner.runRow(ctx, queued); err != nil {
 					t.Fatalf("run row %d: %v", id, err)
 				}
@@ -1575,32 +1542,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 						t.Fatalf("after the 503 the row is kept: %t with %d attempts, and the refusal lines are %v; want the row retried on its backoff, %d attempts, and no refusal line",
 							kept, retried.Attempts, refusedLines, queued.Attempts+1)
 					}
-					recordIs("after the 503", "")
-					return
-				}
-				if answer.refusesRecord {
-					unrecorded := loggedMessages(t, logs.String(), "outbox row finish not recorded")
-					if _, kept := outboxRowOf(t, runner.pool, id); !kept || len(refusedLines) != 0 || len(unrecorded) != 1 || unrecorded[0]["row"] != float64(id) {
-						t.Fatalf("after the store refused the record the row is kept: %t, with the refusal lines %v and the unrecorded finishes %v; want the row kept for its retry, no refusal line and one line of the finish not recorded for row %d",
-							kept, refusedLines, unrecorded, id)
-					}
-					recordIs("after the store refused the record", "")
-					lift()
-					expired := runner.now().Add(outboxLease + time.Second)
-					runner.now = func() time.Time { return expired }
-					if err := runner.runRow(ctx, queued); err != nil {
-						t.Fatalf("run row %d again: %v", id, err)
-					}
-					if published := listener.publishes(); len(published) != 2 {
-						t.Fatalf("publishes = %+v, want the row's two publishes, one for each run", published)
-					}
-					if _, kept := outboxRowOf(t, runner.pool, id); kept {
-						t.Fatalf("the row is kept after its run once the store takes the record, want it finished:\n%s", logs.String())
-					}
-					if refused := loggedLines(t, logs.String(), messageRefusedLine); len(refused) != 1 || refused[0]["row"] != float64(id) {
-						t.Fatalf("the refusal lines are %v, want the one line of the run that finished row %d", refused, id)
-					}
-					recordIs("after the run once the store takes the record", refusedNoReaderOutcome)
 					return
 				}
 				want := slices.DeleteFunc(slices.Clone(before), func(row string) bool { return strings.HasPrefix(row, fmt.Sprintf("%d ", id)) })
@@ -1624,7 +1565,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 				if failed := loggedLines(t, logs.String(), `"msg":"outbox row failed"`); len(failed) != 0 {
 					t.Errorf("logged %v, want no failed row: the refusal line is the row's one line", failed)
 				}
-				recordIs("after the refusal", refusedNoReaderOutcome)
 			})
 		}
 	}
@@ -1918,51 +1858,85 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
-func queueNoReaderNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	return rig.runner, rig.row, architectTopic(t, "LEGION-1")
-}
-
-func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	ctx := context.Background()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	if _, err := rig.pool.Exec(ctx, `delete from outbox where id = $1`, rig.row); err != nil {
-		t.Fatalf("finish the architect's row %d: %v", rig.row, err)
+func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
+	t.Parallel()
+	decided := map[record.OutboxKind]bool{
+		record.OutboxKindNotice:                   true,
+		record.OutboxKindControllerNotice:         true,
+		record.OutboxKindMergeQueueRemoval:        true,
+		record.OutboxKindMergeForward:             true,
+		record.OutboxKindHookPrompt:               true,
+		record.OutboxKindPhaseEnded:               true,
+		record.OutboxKindCapPrompt:                true,
+		record.OutboxKindRoleMessage:              true,
+		record.OutboxKindUpdateAsk:                true,
+		record.OutboxKindAgentMessage:             false,
+		record.OutboxKindMergeQueueRead:           false,
+		record.OutboxKindConflictConfirm:          false,
+		record.OutboxKindPullRequestLinkRead:      false,
+		record.OutboxKindPullRequestBranchRead:    false,
+		record.OutboxKindSupervise:                false,
+		record.OutboxKindWaitDue:                  false,
+		record.OutboxKindGateSeed:                 false,
+		record.OutboxKindPendingBasisSeed:         false,
+		record.OutboxKindReparentSeed:             false,
+		record.OutboxKindLingerClose:              false,
+		record.OutboxKindIssueSuspend:             false,
+		record.OutboxKindWorkspaceRemove:          false,
+		record.OutboxKindIssueRelease:             false,
+		record.OutboxKindGatewayClass:             false,
+		record.OutboxKindTaskPullRequestsClose:    false,
+		record.OutboxKindTaskCopyRemove:           false,
+		record.OutboxKindIssueBranch:              false,
+		record.OutboxKindTaskBranch:               false,
+		record.OutboxKindCheckWake:                false,
+		record.OutboxKindCheckLook:                false,
+		record.OutboxKindCheckBound:               false,
+		record.OutboxKindRetroBound:               false,
+		record.OutboxKindDispatchStatus:           false,
+		record.OutboxKindDispatchMessage:          false,
+		record.OutboxKindGatedStepsPublish:        false,
+		record.OutboxKindProjectControllerPublish: false,
+		record.OutboxKindDesignGatesPublish:       false,
+		record.OutboxKindRoleHoldersPublish:       false,
+		record.OutboxKindCloseWaitPublish:         false,
+		record.OutboxKindCoreOutage:               false,
+		record.OutboxKindCorePoint:                false,
+		record.OutboxKindClaimRelease:             false,
+		record.OutboxKindDesignChanges:            false,
+		record.OutboxKindCloseRead:                false,
+		record.OutboxKindMergeRead:                false,
+		record.OutboxKindForwardMergeRead:         false,
+		record.OutboxKindStepRecord:               false,
+		record.OutboxKindPlanRecord:               false,
+		record.OutboxKindAttestationRecord:        false,
+		record.OutboxKindStateChange:              false,
+		record.OutboxKindStateAdmission:           false,
+		record.OutboxKindStateBoot:                false,
+		record.OutboxKindWorkerEvent:              false,
 	}
-	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, "LEGION-1", rig.copyOf(1), rig.clock))
-	var id int64
-	if err := rig.pool.QueryRow(ctx, `select id from outbox where kind = 'notice' and (payload->>'resend_of')::bigint = $1`, rig.row).Scan(&id); err != nil {
-		t.Fatalf("read the copy of the architect's row %d: %v", rig.row, err)
+	run := map[record.OutboxKind]bool{}
+	for _, lane := range record.OutboxLanes() {
+		for _, kind := range record.LaneKinds(lane) {
+			run[kind] = true
+			want, ok := decided[kind]
+			if !ok {
+				t.Errorf("%s runs on the %s lane and nobody decided whether it waits for its role: write it in this test, with its answer of WaitsForRole", kind, lane)
+				continue
+			}
+			if got := kind.WaitsForRole(); got != want {
+				t.Errorf("%s.WaitsForRole() = %t, want %t", kind, got, want)
+			}
+		}
 	}
-	return rig.runner, id, architectTopic(t, "LEGION-1")
-}
-
-func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
-}
-
-func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservation {
-	t.Helper()
-	read, err := store.ReadOnly(context.Background(), pool, "read the records of LEGION-1", func(ctx context.Context, tx pgx.Tx) (store.WorkspaceReleaseRecords, error) {
-		return store.WorkspaceReleaseRecordsTx(ctx, tx, "legion", "LEGION-1")
-	})
-	if err != nil || len(read.Observations) != 1 {
-		t.Fatalf("the records of LEGION-1 = %+v, %v; want the one observation of pod-a", read, err)
+	for kind := range decided {
+		if !run[kind] {
+			t.Errorf("this test decides %s, which no lane runs", kind)
+		}
 	}
-	return read.Observations[0]
-}
-
-func noReaderEnds(observation store.NoReaderObservation, recipient store.NoReaderRecipient) (mine, other store.NoReaderDelivery) {
-	if recipient == store.NoReaderController {
-		return observation.Controller, observation.Architect
+	if record.OutboxKind("unsupported").WaitsForRole() {
+		t.Error(`OutboxKind("unsupported").WaitsForRole() = true, want false for a kind that is not one`)
 	}
-	return observation.Architect, observation.Controller
 }
 
 func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {

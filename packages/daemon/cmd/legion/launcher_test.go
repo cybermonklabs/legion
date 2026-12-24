@@ -306,7 +306,7 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 	}
 }
 
-func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
+func TestTheLaunchersWorkspaceFlagReachesItsConfiguration(t *testing.T) {
 	t.Parallel()
 	const workspace = "/vws/workspaces/acme/widgets/legion-208"
 	base := []string{"--connect", "tcp://127.0.0.1:1", "--sandbox", "legion-legion-legion-208", "--roles-dir", "/var/run/legion/roles", "--role", "tester"}
@@ -333,60 +333,6 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 			}
 			if read.Workspace != tc.want {
 				t.Errorf("legion launcher %q hands the launcher the workspace %q, want %q", tc.args, read.Workspace, tc.want)
-			}
-		})
-	}
-}
-
-func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {
-	t.Parallel()
-	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"legion", "launcher", "--help"}, &stdout, &stderr); code != 0 || strings.Contains(stdout.String()+stderr.String(), launcher.WorkspaceReadSubcommand) {
-		t.Fatalf("launcher --help: exit %d, stdout %q, stderr %q; want its usage without the hidden %s", code, stdout.String(), stderr.String(), launcher.WorkspaceReadSubcommand)
-	}
-	cover := launcher.RoleCover{
-		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
-	}
-	mergedHeads := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
-	for _, mode := range []struct {
-		name    string
-		microVM bool
-		refusal string
-	}{
-		{"a gVisor pod", false, "workspace-read: not the init of a PID namespace of its own"},
-		{"a microVM pod", true, "workspace-read: runs only under the launcher"},
-	} {
-		t.Run(mode.name, func(t *testing.T) {
-			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, mergedHeads)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WorkspaceReadSubcommand {
-				t.Fatalf("the launcher runs its workspace read as %q, want this binary's launcher %s", argv, launcher.WorkspaceReadSubcommand)
-			}
-			for _, head := range mergedHeads {
-				if !slices.Contains(argv, head) {
-					t.Fatalf("the launcher runs its workspace read as %q, which names no merged head %s", argv, head)
-				}
-			}
-			for _, tc := range []struct {
-				name, says string
-				args       []string
-			}{
-				{"the launcher's own command line", mode.refusal, argv[3:]},
-				{"a relative workspace", `workspace-read: the workspace "acme-4" is no absolute path`,
-					append(slices.Clone(argv[3:len(argv)-4]), "--workspace", "acme-4", "--budget-ms", "1000")},
-				{"no budget", "workspace-read: the budget 0s is no budget",
-					append(slices.Clone(argv[3:len(argv)-4]), "--workspace", "/legion/workspaces/acme/widgets/acme-4")},
-				{"a merged head that is no commit id", `workspace-read: the merged head "main" is not a commit id`,
-					append(slices.Clone(argv[3:]), "--"+launcher.MergedHeadFlag, "main")},
-			} {
-				var stdout, stderr bytes.Buffer
-				code := run(context.Background(), append([]string{"legion", "launcher", launcher.WorkspaceReadSubcommand}, tc.args...), &stdout, &stderr)
-				if code != 1 || !strings.Contains(stderr.String(), tc.says) || stdout.Len() != 0 {
-					t.Errorf("%s (%q): exit %d, stdout %q, stderr %q; want exit 1, %q and no answer", tc.name, tc.args, code, stdout.String(), stderr.String(), tc.says)
-				}
 			}
 		})
 	}

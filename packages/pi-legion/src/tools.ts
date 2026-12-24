@@ -28,7 +28,6 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
-  LegionDaemonApiError,
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
   type StateReader,
@@ -113,7 +112,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_state",
     "set_status",
     "replace_pod",
-    "confirm_pod_release",
     ...AGENT_ACTIONS,
     "pause",
     "resume",
@@ -140,7 +138,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   read_state: ["issue", "issues", "phase", "settings"],
   set_status: ["issue", "status", "sequence"],
   replace_pod: ["issue"],
-  confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
   resume: [],
@@ -506,7 +503,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -576,24 +573,6 @@ function toolSchema(pi: PiApi): unknown {
       .boolean()
       .describe(
         "set_p0_bound's no bound: true sets no P0 bound, whatever legion.yaml's admission_p0_bound says. Name it or bound, never both"
-      )
-      .optional(),
-    pod_uid: z
-      .string()
-      .describe(
-        "confirm_pod_release's pod: the exact uid of the pod the daemon keeps, as its workspace-no-reader notice and the person's answer name it"
-      )
-      .optional(),
-    confirmed_by: z
-      .string()
-      .describe(
-        "confirm_pod_release's person: who answered Done in Dispatch on the ask that names the pod's uid"
-      )
-      .optional(),
-    source: z
-      .string()
-      .describe(
-        "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
       )
       .optional(),
     repo: z
@@ -1023,19 +1002,12 @@ export function createLegionTool(deps: {
         "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
         "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
-        "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
-        "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
-        "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +
-        "answered, no turn runs and each role's report since its last turn names no running background work, or at " +
-        "the round's bound whatever the roles said. Then the daemon reads the workspace of the pod. It replaces the " +
-        "pod only if that read finds nothing that no branch or tag on origin holds. If the read finds such work, or " +
-        "if the read fails, the round keeps the pod and ends with no replacement, and the daemon tells the open " +
-        "phase's worker or the issue's architect. So a round that ended did not always replace the pod. Before you " +
-        "tell a person that the pod was replaced, read the pod uid on the issue's claims (read_state, " +
-        "locator.sandbox.podUid): the same uid as before the request means that the round kept the pod. " +
-        "Remove an issue pod whose workspace can hold work with replace_pod: a delete of its Sandbox, where your " +
-        "deployment grants it, takes the pod's disk and its unpushed work with it. The " +
-        "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
+        "replace_pod (issue) opens an update round for the current pod of an issue of this project. " +
+        "The daemon asks eligible running roles to push their work and answer ready_for_update. " +
+        "The replacement becomes due when the asked roles have answered, no turn runs, and activity reports show no running background work, or when the round reaches its time limit. " +
+        "The answer names the round and its reasons. The opened field is false if the round was already open. " +
+        "The answer does not confirm replacement. " +
+        "To check whether Kubernetes replaced the pod, compare locator.sandbox.podUid in read_state before and after. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
         "(NO_CLAIM), for an issue whose claims run no worker in a pod (NO_POD), for an issue whose pod it replaces " +
         "already (POD_CHANGING), and while a limit of the project holds the round back (POD_UPDATE_LIMITED, which " +
@@ -1048,28 +1020,6 @@ export function createLegionTool(deps: {
         "before you ask again. It refuses replace_pod while the project is paused (PROJECT_PAUSED, naming the pause that " +
         "stands), and where the project was paused after the daemon read it as running (POD_HELD_BY_PAUSE): no update " +
         "round opens while the project is paused, so ask again after the resume. " +
-        "Where no reader can read the pod, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
-        "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
-        "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
-        "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
-        "Give that person as confirmed_by. Give the reference to that answer as source, such as dispatch://<KEY>/ask/<id>. " +
-        "All five arguments are required. The tool refuses a missing or blank argument before it asks the daemon. " +
-        "Each refusal of the daemon's records nothing. " +
-        "The daemon refuses a pod that is not the issue's pod now, or not the pod of the decline on record (POD_UID_MISMATCH). " +
-        "It refuses a pod unless the daemon keeps that pod because no reader can read it (POD_NOT_NO_READER). " +
-        "It also refuses with POD_NOT_NO_READER while the decline keeps work that an earlier read of that pod found. " +
-        "A role must push that work, and a later read must find it gone. " +
-        "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
-        "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
-        "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
-        "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
-        "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
-        "The same request for the same pod and fence answers the original record if the refusal checks still pass. " +
-        "A later start or turn of a role of the issue ends the confirmation. " +
-        "After that, confirm again only on a person's Done that covers the work written since. " +
-        "The operation stops no role and ends no turn. " +
-        "Its answer does not show that the pod went: read locator.sandbox.podUid on the issue's claims for that. " +
-        "A daemon older than this operation has no route for it, and the tool says so. " +
         "fresh_session starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
@@ -1263,30 +1213,6 @@ export function createLegionTool(deps: {
             const reason = requiredString(parameters, operation, "reason");
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
-          }
-          if (operation === "confirm_pod_release") {
-            const request = {
-              issue: requiredString(parameters, operation, "issue"),
-              podUid: requiredString(parameters, operation, "pod_uid"),
-              reason: requiredString(parameters, operation, "reason"),
-              confirmedBy: requiredString(parameters, operation, "confirmed_by"),
-              source: requiredString(parameters, operation, "source"),
-            };
-            const { grantId } = await controllerGrant(active.sessionID);
-            try {
-              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
-            } catch (error) {
-              if (
-                error instanceof LegionDaemonApiError &&
-                error.status === 404 &&
-                error.code === undefined
-              ) {
-                throw new Error(
-                  "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded."
-                );
-              }
-              throw error;
-            }
           }
           if (operation === "replace_pod") {
             const issue = requiredString(parameters, operation, "issue");

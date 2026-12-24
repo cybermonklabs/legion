@@ -423,7 +423,7 @@ rename pass, which reads a configured pair's installations), `credential_refresh
 runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repository cache pass
 after boot and at each orphan sweep tick), `controller_credential`
 (the API's build of an operator-run controller's GitHub credential), `close_root_read` (the root
-close check's branch and pull request reads), `pod_update` (the update round's workspace reads),
+close check's branch and pull request reads),
 `handoff_pull_request`, `review_assign`, `review_submit`,
 `token_identity`, `leak_check`, `rate_reading`, and
 `other` for a call no code path names). A read inside a code path that names a narrower kind keeps
@@ -807,7 +807,7 @@ Dispatch read them, delete the files, then install every App from
   deletes it when the pod goes, so an issue's clone, workspace and caches live as long as its pod
   and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
   conversation, which the session database holds.
-  The daemon releases a pod no live claim uses only when a read of its workspace finds no unpushed work, and saves and restores nothing.
+  The daemon does not release pods merely because live roles are idle. A separate cleanup can end a pod with no live claim.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
@@ -1844,9 +1844,8 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake`, `legion issue status <issue> <status> --sequence <last_seq>`,
-  `legion issue confirm-pod-release` and `legion issue pod-release-records` from an operator's
-  shell. Make one long random string in a file only you can read:
+  `legion project`, `legion intake` and `legion issue status <issue> <status> --sequence <last_seq>`
+  from an operator's shell. Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -2159,8 +2158,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    counts from the first move back after the upgrade.
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with until it is replaced.
-   A new image opens no update round: an issue pod on another image keeps working, and a launch into it keeps it, until the daemon replaces it at a quiet moment, when no turn of the issue runs and no role in the pod reports work of its own still running (`docs/kubernetes/the-disk-dies-with-its-pod.md` in the repository, "The disk dies with its pod").
-   The issue's next pod, made by that quiet replacement, after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
+   An image change alone does not open an update round. The issue's next pod runs the configured image, and each agent comes back on it in its own session.
    A release whose daemon can no longer serve an older pod raises the floor, and the round
    that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
    "Pinning a release that drops what a running pod still uses"). At a release that moves the
@@ -2760,27 +2758,6 @@ refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
 A root in `icebox` stops its tree: its agents stop and the slots its issues held go to the next issues in line.
 `todo` admits a labelled root in `icebox` again: as one next change of it where its work merged, and as a new generation that starts from its architect where its work never merged ([The close](/legion/legion/concepts/#the-close)).
-
-## Confirm the release of a pod no reader can read
-
-These two commands read the records of an issue pod whose workspace no reader can read, and
-record a person's confirmation that its workspace may go.
-[A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
-says when the daemon keeps such a pod, what its notice and its records hold, what ends the hold,
-when to confirm, what each refusal means, and what ends a confirmation. Read it before you
-confirm. [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read)
-says how to find such a pod.
-
-```sh
-legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
-legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its work is pushed, so the pod may go' \
-  --confirmed-by '<person>' --source 'dispatch://WIDGETS-12/ask/<id>' \
-  --config legion.yaml --operator-token-file operator-token
-```
-
-`--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
-without it the record names `operator`. `--source` is the reference to that word, such as the
-answered ask.
 
 ## Narrow a stopped daemon's GitHub consumer
 

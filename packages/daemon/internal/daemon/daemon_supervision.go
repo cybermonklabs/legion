@@ -159,12 +159,15 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	if p.wrapRuntime != nil {
+		rt = p.wrapRuntime(rt)
+	}
 	var sessionStops sessionStopsInFlight
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   listener,
 		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), planRole),
 		WorkerEvent:             p.workerEvent,
 		WorkerPrompt:            p.workerPrompt,
 		WorkerRelease:           p.workerRelease,

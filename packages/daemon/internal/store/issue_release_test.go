@@ -54,23 +54,24 @@ func markReleaseOf(t *testing.T, store *Store, issue string, first, boundary, la
 	}
 }
 
-func TestAReleaseCheckReadsTheDaemonsProjectPause(t *testing.T) {
+func TestReleaseIdleIssueReadsTheDaemonsProjectPause(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, paused string
-		want         ReleaseAct
-		cause        ReleaseCause
+		paused string
+		want   bool
 	}{
-		{"the daemon's project is paused", "LEGION", ReleaseCancel, ReleaseCausePaused},
-		{"the issue's project alone is paused", "OTHER", ReleaseActs, ReleaseCauseNone},
+		{"LEGION", false},
+		{"OTHER", true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.paused, func(t *testing.T) {
 			st := migratedStore(t)
-			markReleaseOf(t, st, "OTHER-5", 18, 20, 22, 0)
+			openRunningTree(t, st)
 			pauseProject(t, st, tc.paused, pausedAt)
-			got, err := st.IssueReleaseCheck(context.Background(), "legion", "OTHER-5", 18)
-			if err != nil || got.Act != tc.want || got.Cause != tc.cause {
-				t.Fatalf("release check = %s for %s, %v; want %s for %s", got.Act, got.Cause, err, tc.want, tc.cause)
+			got, err := st.ReleaseIdleIssue(context.Background(), "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+				return releaseRows(view), nil
+			}, nil)
+			if err != nil || got != tc.want || releaseMarked(t, st) != tc.want {
+				t.Fatalf("marked = %t, %v; want %t after pausing %s", got, err, tc.want, tc.paused)
 			}
 		})
 	}
@@ -101,6 +102,9 @@ func TestAnUnownedReleaseCannotBeCancelledAfterCommitOrRecord(t *testing.T) {
 					t.Fatalf("record again = %d, %t, %v; want the existing record %d", again, wrote, err, id)
 				}
 			}
+			if stage != "uncommitted" {
+				pauseProject(t, st, "LEGION", pausedAt)
+			}
 			rootClaim(t, st, claim.RoleImplementer, supervise.StateWorking)
 			got, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
 			if err != nil {
@@ -110,8 +114,14 @@ func TestAnUnownedReleaseCannotBeCancelledAfterCommitOrRecord(t *testing.T) {
 				if got.Act != ReleaseCancel || got.Cause != ReleaseCauseOvertaken {
 					t.Fatalf("uncommitted release = %+v, want a cancel for new work", got)
 				}
-				if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil || releaseMarked(t, st) {
-					t.Fatalf("cancel uncommitted release: %v; want the mark cleared", err)
+				if cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil || !cancelled.Cancelled || releaseMarked(t, st) {
+					t.Fatalf("cancel uncommitted release = %+v, %v; want the mark cleared", cancelled, err)
+				}
+				if cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil || cancelled.Cancelled {
+					t.Fatalf("cancel again = %+v, %v; want no change", cancelled, err)
+				}
+				if queued := startRows(t, st); len(queued) != 0 {
+					t.Fatalf("starts queued = %v; want none because the release stopped no roles", queued)
 				}
 				return
 			}
@@ -140,6 +150,15 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 	}{
 		{name: "every role released", state: supervise.StateQueued, want: ReleaseActs},
 		{name: "no mark: the release was cancelled or is over", state: supervise.StateQueued, noMark: true, want: ReleaseOver},
+		{
+			name: "the project paused after marking", state: supervise.StateQueued,
+			want: ReleaseCancel, wantCause: ReleaseCausePaused,
+			change: `insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'held')`,
+		},
+		{
+			name: "another project paused after marking", state: supervise.StateQueued, want: ReleaseActs,
+			change: `insert into project_pauses (project, began_at, by_kind, reason) values ('OTHER', now(), 'operator', 'held')`,
+		},
 		{name: "held turn", state: supervise.StateWorking, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "uncertain launch", state: supervise.StateLaunching, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken},
 		{name: "a role resumed into the pod", state: supervise.StateIdle, wantWait: "stored claim"},
@@ -195,31 +214,17 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 				(9,'supervise','LEGION-208','{"op":"end_session","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
 		},
 		{
-			name: "the release's own workspace check is still queued", state: supervise.StateQueued, wantWait: "workspace check",
-			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error,lease_token,lease_until) values
-				(5,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
-				3,now() + interval '1 hour','the workspace could not be read','expired',now() - interval '1 minute')`,
-		},
-		{
-			name: "an earlier release's check is still queued", state: supervise.StateQueued, want: ReleaseActs,
-			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
-				(4,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
-				2,now() + interval '1 hour','the workspace could not be read')`,
-		},
-		{
-			name: "the tree's cleanup is reserved while the check is queued", state: supervise.StateQueued, want: ReleaseCancel,
+			name: "the tree's cleanup is reserved while a role stop is queued", state: supervise.StateQueued, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
 			change: `update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208';
 				insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
-				(5,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
-				1,now() + interval '1 hour','the workspace could not be read')`,
+				(9,'supervise','LEGION-208','{"op":"end_session","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
 		},
 		{
-			name: "a role started again while the check is queued", state: supervise.StateQueued,
+			name: "a role started again while a role stop is queued", state: supervise.StateQueued,
 			lastStart: 7, want: ReleaseCancel, wantCause: ReleaseCauseOvertaken,
 			change: `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error) values
-				(5,'issue_bundle','LEGION-208','{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"architect"}',
-				1,now() + interval '1 hour','the workspace could not be read')`,
+				(9,'supervise','LEGION-208','{"op":"end_session","tree":"LEGION-208","role":"architect","generation":1}',0,now(),'')`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,6 +261,15 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 			}
 			if decision.Cause != tc.wantCause {
 				t.Fatalf("the cancel's cause = %s, want %s", decision.Cause, tc.wantCause)
+			}
+			if tc.wantCause == ReleaseCausePaused {
+				committed, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+				if err != nil || committed.Act != ReleaseCancel || committed.Cause != ReleaseCausePaused || committed.Committed {
+					t.Fatalf("commit under pause = %+v, %v; want cancellation without commitment", committed, err)
+				}
+				if cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil || !cancelled.Cancelled {
+					t.Fatalf("cancel after refused commitment = %+v, %v; want the uncommitted mark cleared", cancelled, err)
+				}
 			}
 		})
 	}
@@ -339,7 +353,8 @@ func releaseThroughTheStore(t *testing.T, st *Store, issue string) (first, bound
 	return first, boundary, last
 }
 
-func TestAWorkspaceCheckOfAReleaseGivenWorkSinceItsMarkIsCancelled(t *testing.T) {
+// A turn can start and finish after the release mark without changing the start row.
+func TestAReleaseGivenACompletedTurnSinceItsMarkIsCancelled(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -356,7 +371,7 @@ func TestAWorkspaceCheckOfAReleaseGivenWorkSinceItsMarkIsCancelled(t *testing.T)
 			openRunningTree(t, st)
 			if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
 				Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1,
-				State: supervise.StateIdle}); err != nil {
+				State: supervise.StateQueued}); err != nil {
 				t.Fatal(err)
 			}
 			turnAt := func(at time.Time) {
@@ -367,15 +382,16 @@ func TestAWorkspaceCheckOfAReleaseGivenWorkSinceItsMarkIsCancelled(t *testing.T)
 			}
 			turned := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
 			turnAt(turned)
-			first, _, _ := releaseThroughTheStore(t, st, rootIssue)
+			_, teardown, _ := releaseThroughTheStore(t, st, rootIssue)
 
 			turnAt(turned.Add(tc.later))
-			decision, err := st.IssueReleaseCheck(ctx, "legion", rootIssue, first)
+			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: teardown}
+			decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
 			if err != nil {
-				t.Fatalf("IssueReleaseCheck: %v", err)
+				t.Fatalf("IssueRelease: %v", err)
 			}
 			if decision.Act != tc.want || decision.Cause != tc.cause {
-				t.Fatalf("the check = %s for %s, want %s for %s", decision.Act, decision.Cause, tc.want, tc.cause)
+				t.Fatalf("release = %s for %s, want %s for %s", decision.Act, decision.Cause, tc.want, tc.cause)
 			}
 		})
 	}
@@ -411,316 +427,6 @@ func startRows(t *testing.T, st *Store) []string {
 		t.Fatalf("read the queued starts of %s: %v", rootIssue, err)
 	}
 	return roles
-}
-
-func TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel(t *testing.T) {
-	t.Parallel()
-	const first, boundary, last = 18, 20, 22
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	markRelease(t, st, first, boundary, last, 0)
-	rootClaim(t, st, claim.RoleArchitect, supervise.StateQueued)
-	if _, err := st.Pool().Exec(ctx, `update claims set last_start_row = 9 where issue = $1`, rootIssue); err != nil {
-		t.Fatal(err)
-	}
-	at := time.Now().UTC().Truncate(time.Millisecond)
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
-	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
-		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, Message: &message}
-	counts := func() (declines, messages int) {
-		t.Helper()
-		if err := st.Pool().QueryRow(ctx, `select (select count(*) from idle_release_declines where issue = $1),
-			(select count(*) from outbox where issue = $1 and kind = 'role_message')`, rootIssue).Scan(&declines, &messages); err != nil {
-			t.Fatalf("count the decline rows of %s: %v", rootIssue, err)
-		}
-		return declines, messages
-	}
-
-	declined, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, decline)
-	if err != nil || !declined.Declined {
-		t.Fatalf("decline the release = %+v, %v; want it declined", declined, err)
-	}
-	if releaseMarked(t, st) {
-		t.Fatal("the decline left the release's mark standing")
-	}
-	if declines, messages := counts(); declines != 1 || messages != 1 {
-		t.Fatalf("after the decline the store holds %d decline rows and %d messages, want one of each", declines, messages)
-	}
-	var row struct {
-		at              time.Time
-		role, reason    string
-		head            string
-		commits         int
-		changed         bool
-		started         int64
-		messageRole     string
-		messageBodyRead string
-	}
-	if err := st.Pool().QueryRow(ctx, `select d.declined_at, d.role, d.reason, d.head, d.commits, d.changed, d.started_row,
-		o.payload->>'role', o.payload->>'body'
-		from idle_release_declines d, outbox o where d.issue = $1 and o.issue = $1 and o.kind = 'role_message'`, rootIssue).Scan(
-		&row.at, &row.role, &row.reason, &row.head, &row.commits, &row.changed, &row.started, &row.messageRole, &row.messageBodyRead); err != nil {
-		t.Fatalf("read the decline of %s: %v", rootIssue, err)
-	}
-	if !row.at.Equal(at) || row.role != "architect" || row.reason != pods.DeclineUnpushedWork || row.head != decline.Head ||
-		row.commits != 1 || row.changed || row.started != 9 {
-		t.Fatalf("decline row = %+v, want the check's own findings at %s with the claims' newest start row 9", row, at)
-	}
-	if row.messageRole != "legion-legion-legion-208-architect" || row.messageBodyRead != "push your work" {
-		t.Fatalf("message row = %q to %q, want the decline's own message to the architect", row.messageBodyRead, row.messageRole)
-	}
-
-	again, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, decline)
-	if err != nil || again.Declined {
-		t.Fatalf("a decline of a release that is over = %+v, %v; want nothing declined", again, err)
-	}
-	if declines, messages := counts(); declines != 1 || messages != 1 {
-		t.Fatalf("after the second decline the store holds %d decline rows and %d messages, want the first decline's one of each", declines, messages)
-	}
-	if queued := startRows(t, st); len(queued) != 0 {
-		t.Fatalf("starts queued = %v, want none: a decline resumes nothing", queued)
-	}
-}
-
-func TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
-	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
-		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a", Message: &message}
-	declineAt := func(first, started int64, d IdleReleaseDecline) ReleaseCancelled {
-		t.Helper()
-		markRelease(t, st, first, first+2, first+4, started)
-		rootClaim(t, st, claim.RoleArchitect, supervise.StateQueued)
-		if _, err := st.Pool().Exec(ctx, `update claims set last_start_row = $2 where issue = $1`, rootIssue, started); err != nil {
-			t.Fatal(err)
-		}
-		declined, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, d)
-		if err != nil || !declined.Declined {
-			t.Fatalf("decline the release at %s = %+v, %v; want it declined", d.At, declined, err)
-		}
-		return declined
-	}
-	type declineRow struct {
-		declined, checked time.Time
-		commits           int
-		started           int64
-		pod               string
-		messages          int
-	}
-	read := func() declineRow {
-		t.Helper()
-		var row declineRow
-		if err := st.Pool().QueryRow(ctx, `select declined_at, checked_at, commits, started_row, pod_uid,
-			(select count(*) from outbox where issue = $1 and kind = 'role_message')
-			from idle_release_declines where issue = $1`, rootIssue).Scan(
-			&row.declined, &row.checked, &row.commits, &row.started, &row.pod, &row.messages); err != nil {
-			t.Fatalf("read the decline of %s: %v", rootIssue, err)
-		}
-		return row
-	}
-
-	if first := declineAt(18, 9, decline); !first.Told {
-		t.Fatalf("the first decline = %+v, want its message queued", first)
-	}
-	if row := read(); !row.declined.Equal(at) || !row.checked.Equal(at) || row.started != 9 || row.pod != "pod-a" || row.messages != 1 {
-		t.Fatalf("after the first decline the row = %+v, want it declined and checked at %s in pod-a at start row 9, with one message", row, at)
-	}
-
-	again := decline
-	again.At, again.PodUID = at.Add(20*time.Minute), "pod-b"
-	if second := declineAt(30, 11, again); second.Told {
-		t.Fatalf("the decline of the same work = %+v, want nobody told", second)
-	}
-	if row := read(); !row.declined.Equal(at) || !row.checked.Equal(again.At) || row.started != 11 || row.pod != "pod-b" || row.messages != 1 {
-		t.Fatalf("after the decline of the same work the row = %+v, want it declined at %s, checked at %s in pod-b at start row 11, and still one message",
-			row, at, again.At)
-	}
-
-	other := decline
-	other.At, other.Commits = at.Add(40*time.Minute), 2
-	if third := declineAt(40, 11, other); !third.Told {
-		t.Fatalf("the decline of other work = %+v, want its message queued", third)
-	}
-	if row := read(); !row.declined.Equal(other.At) || !row.checked.Equal(other.At) || row.commits != 2 || row.messages != 2 {
-		t.Fatalf("after the decline of other work the row = %+v, want it declined and checked at %s with 2 commits, and a second message",
-			row, other.At)
-	}
-}
-
-func TestALeftPodCloseDeclineRecordsWithNoMark(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
-		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1,
-		State: supervise.StateIdle, LastStartRow: 7}); err != nil {
-		t.Fatal(err)
-	}
-	message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
-	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
-		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a", Message: &message}
-	read := func() (declined, checked time.Time, started int64, messages, marks int) {
-		t.Helper()
-		if err := st.Pool().QueryRow(ctx, `select declined_at, checked_at, started_row,
-			(select count(*) from outbox where issue = $1 and kind = 'role_message'),
-			(select count(*) from issue_releases where issue = $1)
-			from idle_release_declines where issue = $1`, rootIssue).Scan(&declined, &checked, &started, &messages, &marks); err != nil {
-			t.Fatalf("read the decline of %s: %v", rootIssue, err)
-		}
-		return declined, checked, started, messages, marks
-	}
-
-	if _, err := st.DeclineLeftPodClose(ctx, "", rootIssue, decline); err == nil {
-		t.Fatal("a decline with no project was taken")
-	}
-	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, decline); err != nil || !told {
-		t.Fatalf("decline the close = %t, %v; want the role told", told, err)
-	}
-	if declined, checked, started, messages, marks := read(); !declined.Equal(at) || !checked.Equal(at) || started != 7 || messages != 1 || marks != 0 {
-		t.Fatalf("after the decline: declined %s, checked %s, start row %d, %d messages, %d marks; want %s, %s, 7, one message and no mark",
-			declined, checked, started, messages, marks, at, at)
-	}
-
-	again := decline
-	again.At = at.Add(20 * time.Minute)
-	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, again); err != nil || told {
-		t.Fatalf("decline the close over the same work = %t, %v; want nobody told", told, err)
-	}
-	if declined, checked, _, messages, _ := read(); !declined.Equal(at) || !checked.Equal(again.At) || messages != 1 {
-		t.Fatalf("after the same work: declined %s, checked %s, %d messages; want %s, %s and still one message",
-			declined, checked, messages, at, again.At)
-	}
-}
-
-func TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	openRunningTree(t, st)
-	if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
-		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
-		t.Fatal(err)
-	}
-	messageTo := func(role claim.Role) *IdleReleaseRow {
-		return &IdleReleaseRow{Kind: "role_message", Payload: []byte(fmt.Sprintf(`{"role":"legion-legion-legion-208-%s","body":"push your work"}`, role))}
-	}
-	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	work := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
-		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a", Message: messageTo(claim.RoleArchitect)}
-	type declineRow struct {
-		declined, checked time.Time
-		role, reason      string
-		head              string
-		commits           int
-		changed           bool
-		messages          int
-	}
-	read := func() declineRow {
-		t.Helper()
-		var row declineRow
-		if err := st.Pool().QueryRow(ctx, `select declined_at, checked_at, role, reason, head, commits, changed,
-			(select count(*) from outbox where issue = $1 and kind = 'role_message')
-			from idle_release_declines where issue = $1`, rootIssue).Scan(
-			&row.declined, &row.checked, &row.role, &row.reason, &row.head, &row.commits, &row.changed, &row.messages); err != nil {
-			t.Fatalf("read the decline of %s: %v", rootIssue, err)
-		}
-		return row
-	}
-	decline := func(d IdleReleaseDecline) bool {
-		t.Helper()
-		told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, d)
-		if err != nil {
-			t.Fatalf("decline at %s through the %s: %v", d.At, d.Role, err)
-		}
-		return told
-	}
-
-	if !decline(work) {
-		t.Fatal("the first decline told nobody")
-	}
-
-	toImplementer := work
-	toImplementer.At, toImplementer.Role, toImplementer.Message = at.Add(10*time.Minute), claim.RoleImplementer, messageTo(claim.RoleImplementer)
-	if !decline(toImplementer) {
-		t.Fatal("the same work read through the implementer told nobody; the implementer was never told of it")
-	}
-	if row := read(); row.role != "implementer" || !row.declined.Equal(toImplementer.At) || row.messages != 2 {
-		t.Fatalf("after the read through the implementer the row = %+v, want it the implementer's, declined at %s, with a second message",
-			row, toImplementer.At)
-	}
-
-	unread := IdleReleaseDecline{At: at.Add(20 * time.Minute), Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a"}
-	if decline(unread) {
-		t.Fatal("a read that failed told a role")
-	}
-	row := read()
-	if row.reason != pods.DeclineWorkspaceUnread || !row.checked.Equal(unread.At) || !row.declined.Equal(toImplementer.At) ||
-		row.role != "implementer" || row.head != work.Head || row.commits != 1 || row.changed || row.messages != 2 {
-		t.Fatalf("after the failed read the row = %+v, want the reason %s and the check at %s, and the work, the role and the moment of the read before",
-			row, pods.DeclineWorkspaceUnread, unread.At)
-	}
-	if view := idleViewOf(t, st, rootIssue); !view.Declined.Work || view.Declined.Reason != pods.DeclineWorkspaceUnread {
-		t.Fatalf("the idle view's decline after the failed read = %+v, want the work the read before found", view.Declined)
-	}
-
-	again := toImplementer
-	again.At = at.Add(30 * time.Minute)
-	if decline(again) {
-		t.Fatal("the same work read again through the role told of it told it again")
-	}
-	if row := read(); row.reason != pods.DeclineUnpushedWork || !row.declined.Equal(toImplementer.At) || !row.checked.Equal(again.At) || row.messages != 2 {
-		t.Fatalf("after the same work again the row = %+v, want the reason back at %s, declined at %s, checked at %s and no third message",
-			row, pods.DeclineUnpushedWork, toImplementer.At, again.At)
-	}
-}
-
-func TestAFailedReadInAnotherPodKeepsNoWork(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		pod  string
-		work bool
-	}{
-		{name: "another pod", pod: "pod-b"},
-		{name: "the same pod", pod: "pod-a", work: true},
-		{name: "a pod the runtime could not name", pod: "", work: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := migratedStore(t)
-			ctx := context.Background()
-			openRunningTree(t, st)
-			if _, err := st.PutClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
-				Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
-				t.Fatal(err)
-			}
-			at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-			message := IdleReleaseRow{Kind: "role_message", Payload: []byte(`{"role":"legion-legion-legion-208-architect","body":"push your work"}`)}
-			if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: at, Role: claim.RoleArchitect,
-				Reason: pods.DeclineUnpushedWork, Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, PodUID: "pod-a",
-				Message: &message}); err != nil {
-				t.Fatalf("decline for the work in pod-a: %v", err)
-			}
-			if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: at.Add(10 * time.Minute),
-				Role: claim.RoleArchitect, Reason: pods.DeclineWorkspaceUnread, PodUID: tc.pod}); err != nil {
-				t.Fatalf("decline for a read that failed in %q: %v", tc.pod, err)
-			}
-			var commits int
-			if err := st.Pool().QueryRow(ctx, `select commits from idle_release_declines where issue = $1`, rootIssue).Scan(&commits); err != nil {
-				t.Fatalf("read the decline: %v", err)
-			}
-			view := idleViewOf(t, st, rootIssue)
-			if view.Declined.Work != tc.work || (commits == 1) != tc.work || view.Declined.Reason != pods.DeclineWorkspaceUnread {
-				t.Fatalf("after a failed read in %q the decline = %+v with %d commits, want work on record %t", tc.pod, view.Declined, commits, tc.work)
-			}
-		})
-	}
 }
 
 func rootClaim(t *testing.T, st *Store, role claim.Role, state supervise.ClaimState) {

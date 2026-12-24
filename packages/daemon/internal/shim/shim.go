@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -55,7 +54,6 @@ func init() {
 type Clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
-	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 type realClock struct{}
@@ -64,10 +62,8 @@ func (realClock) Now() time.Time { return time.Now() }
 
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-func (realClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, d)
-}
-
+// Config is one shim's resolved flags. Every refusal belongs to the readers in config.go and has
+// happened before Run: Run dials, and spawns once acked.
 type Config struct {
 	Network, Address  string
 	BootToken         string
@@ -113,11 +109,13 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	s.loop, s.stop = context.WithCancel(context.Background())
 	s.warm, s.stopWarm = context.WithCancel(s.loop)
 	if cfg.SessionEvidenceID != "" {
+		var cancelStartup context.CancelFunc
+		s.evidenceStartup, cancelStartup = context.WithCancel(ctx)
+		defer cancelStartup()
+		defer context.AfterFunc(s.loop, cancelStartup)()
 		s.evidenceContext, s.cancelEvidence = context.WithCancel(s.loop)
 		defer s.cancelEvidence()
 	}
-	s.commands, s.cancelCommands = context.WithCancel(ctx)
-	context.AfterFunc(s.loop, s.endCommands)
 	defer s.drainWarmUp()
 	defer func() {
 		if s.child == nil {
@@ -125,7 +123,6 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		}
 	}()
 	defer s.renewers.Wait()
-	defer s.drainCommands()
 	defer s.stop()
 	go s.watch(ctx)
 	return s.run()
@@ -142,6 +139,7 @@ type shim struct {
 	totals          totals
 	evidence        *ompsessions.Evidence
 	evidenceErr     error
+	evidenceStartup context.Context
 	evidenceContext context.Context
 	cancelEvidence  context.CancelFunc
 	stateSizeLogged sync.Once
@@ -155,12 +153,6 @@ type shim struct {
 	warm     context.Context
 	stopWarm context.CancelFunc
 	started  time.Time
-
-	commands         context.Context
-	cancelCommands   context.CancelFunc
-	commandsEnded    atomic.Int64
-	commandRuns      sync.WaitGroup
-	commandsInFlight atomic.Int64
 
 	mu          sync.Mutex
 	child       *exec.Cmd
@@ -272,7 +264,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
+		case shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
 		}
@@ -282,12 +274,6 @@ func (s *shim) fromDaemon(line []byte) {
 	switch f := frame.(type) {
 	case shimwire.Shutdown:
 		s.terminate("the daemon's shutdown")
-		return
-	case shimwire.ReadUnpushed:
-		s.answer(func() { s.readUnpushed(f) })
-		return
-	case shimwire.WorkspaceWork:
-		s.answer(func() { s.workspaceWork(f) })
 		return
 	case shimwire.AgentSecretsEnrollment:
 		s.enroll(f)
@@ -385,7 +371,7 @@ func (s *shim) spawnOnce() bool {
 		s.finish(1, err)
 		return false
 	}
-	if s.evidence != nil && s.commands.Err() != nil {
+	if s.evidence != nil && s.evidenceStartup.Err() != nil {
 		s.exiting = true
 		s.finish(1, errors.New("session evidence startup was cancelled before spawning the agent"))
 		return false
@@ -703,7 +689,6 @@ func (s *shim) terminate(reason string) bool {
 
 	s.log.Printf("[worker-shim] %s: sending SIGTERM to the wrapped process", reason)
 	s.stopWarm()
-	s.endCommands()
 	_ = child.Process.Signal(syscall.SIGTERM)
 	expired := s.clock.After(s.grace)
 	go func() {

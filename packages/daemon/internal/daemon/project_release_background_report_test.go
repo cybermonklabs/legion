@@ -26,7 +26,7 @@ func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWor
 		Locator: workingPane(reviewer), ActivityAt: time.Now(), ActivityBackground: true, ActivityKinds: []string{"subagent"}}, ""); err != nil {
 		t.Fatal(err)
 	}
-	rel := releaseOverReports(t, sup, "LEGION-209", nil, time.Minute)
+	rel := releaseOverReports(t, sup, "LEGION-209", time.Minute)
 	rel.awaitAnswered(t, "its reviewer, in no turn, reports a running subagent")
 	rel.heldWhileReported(t, "its reviewer reports a running subagent")
 
@@ -66,7 +66,7 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			rel := releaseOverReports(t, sup, "LEGION-208", &runtime.UnpushedWork{}, tc.bound)
+			rel := releaseOverReports(t, sup, "LEGION-208", tc.bound)
 			rel.awaitAnswered(t, "its implementer is in a turn")
 			if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer}); err != nil {
 				t.Fatalf("end the implementer's turn: %v", err)
@@ -87,9 +87,9 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 					at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
 			}
 			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-208")
-			if line.Outcome != api.ReleaseDeletedClean || len(line.Asked) != 1 || line.Asked[0].Token != implementer ||
+			if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 1 || line.Asked[0].Token != implementer ||
 				line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
-				t.Errorf("the pod's line is %s, want deleted_clean with its implementer answered before the bound", lineJSON(line))
+				t.Errorf("the pod's line is %s, want deleted with its implementer answered before the bound", lineJSON(line))
 			}
 			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-208"}) {
 				t.Errorf("the release deleted the pods of %v, want LEGION-208's", deleted)
@@ -106,14 +106,13 @@ type reportRelease struct {
 	boundAt  time.Time
 }
 
-func releaseOverReports(t *testing.T, sup *supervisor, issue string, unpushed *runtime.UnpushedWork, bound time.Duration) *reportRelease {
+func releaseOverReports(t *testing.T, sup *supervisor, issue string, bound time.Duration) *reportRelease {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	rel := &reportRelease{pods: &releasePods{
 		sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-" + strings.ToLower(issue), Kind: runtime.ProjectSandboxIssue,
 			Issue: issue, Tree: issue, PodUID: "uid-" + issue, ConfiguredImage: true}},
-		unpushed: unpushed, launcherAnswers: []launcherAnswer{{work: runtime.WorkspaceWork{Head: passedOverHead}}},
 	}}
 	rel.records = &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
 		activityRead: func(claim.Token) { rel.reads.Add(1) }}

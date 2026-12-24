@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
@@ -299,7 +298,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string
 	t.Run("the fixture", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows(t))...)
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows())...)
 	})
 	t.Run("the project fixture", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ProjectFixture), projectRows())...)
@@ -322,7 +321,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 
 func outOfWorkflow(status string) bool { return status == "done" }
 
-func fixtureRows(t *testing.T) []planRow {
+func fixtureRows() []planRow {
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	records := func(f *planFixture) *PodRecords { return &PodRecords{store: f.st, project: "legion"} }
 	tx := func(body func(ctx context.Context, tx pgx.Tx, f *planFixture) error) func(ctx context.Context, f *planFixture) error {
@@ -332,8 +331,6 @@ func fixtureRows(t *testing.T) []planRow {
 	}
 	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}], "approved": 1, "latest": 2}`)
 	release := byIssueScan(2)
-	const pod = "pod-plan"
-	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -439,10 +436,6 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			},
 		},
-		one("internal/store Store.LeftPodTurned 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.LeftPodTurned(ctx, "legion", planIssue, at)
-			return err
-		}),
 		one("internal/store Store.LeftPods 1", byIssue(planProbed), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.LeftPods(ctx, "legion", "legion", []string{"done"})
 			return err
@@ -459,10 +452,6 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
-		one("internal/store Store.MergedHeads 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.MergedHeads(ctx, "legion", planIssue)
-			return err
-		}),
 		one("internal/store Store.RecordClaimsTx 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
@@ -482,8 +471,20 @@ func fixtureRows(t *testing.T) []planRow {
 				{Bound: scans(byTokenScan(), release), claimsMayBePruned: true},
 				{Bound: byIssue(2)},
 			},
-			call: func(ctx context.Context, f *planFixture) error {
-				_, err := f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
+			call: func(ctx context.Context, f *planFixture) (result error) {
+				var pause int64
+				err := f.st.pool.QueryRow(ctx, `update project_pauses
+					set ended_at = began_at, ended_by_kind = 'operator', ended_by_session = ''
+					where project = 'LEGION' and ended_at is null returning id`).Scan(&pause)
+				if err != nil {
+					return err
+				}
+				defer func() {
+					_, err := f.st.pool.Exec(ctx, `update project_pauses
+						set ended_at = null, ended_by_kind = null, ended_by_session = null where id = $1`, pause)
+					result = errors.Join(result, err)
+				}()
+				_, err = f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
 					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
 				return err
 			},
@@ -535,41 +536,10 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			}),
 		},
-		one("internal/store Store.PodKeepOf 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PodKeepOf(ctx, "legion", "LEGION-41")
-			return err
-		}),
 		one("internal/store Store.PlanAgents 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
 			return err
 		}),
-		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := recordDecline(ctx, tx, "legion", planIssue, noReader)
-			return err
-		})),
-		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
-				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
-			return err
-		}),
-		one("internal/store confirmationHolds 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := confirmationHolds(ctx, tx, "legion", planIssue, pod, PodReleaseConfirmation{PodUID: pod})
-			return err
-		})),
-		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := recordDecline(ctx, tx, "legion", planIssue, IdleReleaseDecline{At: at, Role: claim.RoleImplementer, Reason: pods.DeclineWorkspaceUnread})
-			return err
-		})),
-		one("internal/store recordDecline 4", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
-				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
-			return err
-		})),
-		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
-				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
-			return err
-		})),
 		one("internal/store projectReleaseStopSet 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.ProjectReleaseStopSet(ctx, "legion")
 			return err

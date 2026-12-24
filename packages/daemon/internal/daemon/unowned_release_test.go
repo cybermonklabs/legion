@@ -98,6 +98,34 @@ func (s *countedSandboxReads) IssueSandbox(issue string) (string, bool) {
 	return s.issuePods.IssueSandbox(issue)
 }
 
+type unreadablePodIdentity struct{ issuePods }
+
+func (unreadablePodIdentity) IssuePod(string) (string, bool) { return "", false }
+
+func TestASweepQueuesNoCleanupWhenItCannotIdentifyThePod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, want string
+		parked     bool
+	}{
+		{name: "unowned release", want: "issue_release"},
+		{name: "left pod close", want: "issue_suspend", parked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := noRoleRig(t, tc.parked)
+			rig.w.idleRuntime = unreadablePodIdentity{rig.rt}
+			if rows := rig.queuedBy(t, func() { idlePasses(rig) }); len(rows) != 0 || rig.marked(t) {
+				t.Fatalf("unreadable pod identity: queued %v, marked = %t; want no cleanup", rows, rig.marked(t))
+			}
+			rig.w.idleRuntime = rig.rt
+			if rows := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(rows, []string{tc.want}) {
+				t.Fatalf("control with observed pod identity: queued %v, want one %s", rows, tc.want)
+			}
+		})
+	}
+}
+
 func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -106,11 +134,15 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 		rig := newIdleRig(t)
 		rig.stoppedImplementer(t, false)
 
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
-			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: this release stops no role, and reads the disk it deletes (R6)", got)
+		rig.rt.ScriptIssuePod(rig.issue.Key, releasedPodUID)
+		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_release"}) {
+			t.Fatalf("queued rows = %v, want one teardown and no role stop", got)
 		}
 		if kind, role := rig.releaseMark(t); kind != "unowned" || role != "" {
 			t.Fatalf("the mark = kind %q for role %q, want the unowned kind naming no role", kind, role)
+		}
+		if pod, _, queued := rig.teardownRow(t); !queued || pod != releasedPodUID {
+			t.Fatalf("teardown queued = %t, pod = %q; want a teardown of %q", queued, pod, releasedPodUID)
 		}
 
 		rig.drain(t)
@@ -127,18 +159,11 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 		if stored.Pending == nil || stored.Pending.ID != "outbox:7" || stored.Pending.Phase != phase.Implementing {
 			t.Fatalf("the claim's task = %+v, want the task it was holding kept", stored.Pending)
 		}
-		read, suspended := rig.rt.reads()
-		if suspended != 1 {
+		if suspended := rig.rt.authorizedTeardowns(); suspended != 1 {
 			t.Fatalf("Sandbox teardowns = %d, want the one this release is made of", suspended)
 		}
 		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
 			t.Fatalf("teardowns asked = %v, want the release's alone: the issue stays in the workflow", asked)
-		}
-		if len(read) != 0 {
-			t.Fatalf("the workspace was read through %v, want no role: no shim is left to read it", read)
-		}
-		if rig.declined(t) {
-			t.Fatal("the release recorded a decline, which only an idle release's check writes")
 		}
 		if rig.marked(t) {
 			t.Fatal("the finished release left its mark behind")
@@ -173,7 +198,7 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 			t.Fatalf("holds recorded = %+v, want none: a pod that is gone is no pod this rule kept",
 				records.Holds)
 		}
-		if _, suspended := rig.rt.reads(); suspended != 0 {
+		if suspended := rig.rt.authorizedTeardowns(); suspended != 0 {
 			t.Fatalf("Sandbox teardowns = %d, want none", suspended)
 		}
 	})
@@ -227,8 +252,8 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 		rig.wrote(t, rig.token, 11)
 		rig.wrote(t, architect, 11)
 
-		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
-			t.Fatalf("queued rows = %v, want the launcher's workspace check and the teardown: the pod has recorded nothing for 11 minutes", got)
+		if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_release"}) {
+			t.Fatalf("queued rows = %v, want one teardown after eleven quiet minutes", got)
 		}
 		if !rig.marked(t) {
 			t.Fatal("the release left no mark")
@@ -295,8 +320,8 @@ func TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain(t *testing.T) {
 	ctx := context.Background()
 	rig := newIdleRig(t)
 	rig.stoppedImplementer(t, false)
-	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_bundle", "issue_release"}) {
-		t.Fatalf("queued rows = %v, want the first release's workspace check and teardown", got)
+	if got := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(got, []string{"issue_release"}) {
+		t.Fatalf("queued rows = %v, want the first release's teardown", got)
 	}
 
 	rig.w.idleRuntime = &releasedBetweenReads{issuePods: rig.rt, finish: func() {
@@ -394,8 +419,8 @@ func TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone(t *testing.T) {
 			var hold workflow.IdleHold
 			var marked bool
 			queued := rig.queuedBy(t, func() { hold, marked = rig.w.releaseUnownedPod(ctx, rig.issue.Key) })
-			if !marked || !slices.Equal(queued, []string{"issue_bundle", "issue_release"}) {
-				t.Fatalf("the pass = %s, released %t, queued %v; want the launcher's workspace check and the release's teardown queued", hold, marked, queued)
+			if !marked || !slices.Equal(queued, []string{"issue_release"}) {
+				t.Fatalf("the pass = %s, released %t, queued %v; want one marked teardown", hold, marked, queued)
 			}
 			if !tc.keeps {
 				return

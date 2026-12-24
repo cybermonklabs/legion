@@ -255,24 +255,3 @@ func TestAReplacedPhaseWorkerWhosePhaseIsOverIsSentNothing(t *testing.T) {
 		t.Fatalf("the new process was sent %+v, want nothing: its phase is over", sent)
 	}
 }
-
-func TestAnUpdateThatKeepsItsPodSendsItsWorkerNothing(t *testing.T) {
-	t.Parallel()
-	rig, _ := aWorkerWithItsPhasesTask(t)
-	worker := claim.RoleImplementer
-	conn := rig.workers[worker]
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-	rig.answersInsideItsTask(worker, func() {
-		newPodUpdateRoute(t, rig.s, rig.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
-	})
-	rig.roundEndsKept("over the unpushed commit", worker)
-
-	rig.drain()
-	rig.settle(worker)
-	if got := rig.starts(); len(got) != 0 {
-		t.Fatalf("the supervise rows of %s = %+v, want none: the pod and its worker's process are kept", podUpdateIssue, got)
-	}
-	if sent := conn.Prompts(); len(sent) != 1 {
-		t.Fatalf("the worker was sent %d prompts, want only the task it took before the round: %+v", len(sent), sent)
-	}
-}

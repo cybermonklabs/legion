@@ -15,135 +15,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*releasePod) []releaseRead {
-	reads := make([]releaseRead, len(pods))
-	var wg sync.WaitGroup
-	for i, pod := range pods {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ctx := pg.Worker(ctx, pg.ClassSupervise)
-			if pod.class == releaseByLauncher {
-				reads[i] = r.launcherRead(ctx, pod.sandbox.Issue)
-			} else {
-				reads[i] = r.readPod(ctx, pod.sandbox.Issue)
-			}
-			r.noteRead(run, pod, reads[i])
-		}()
-	}
-	wg.Wait()
-	return reads
-}
-
-func (r *projectReleaser) readPod(ctx context.Context, issue string) releaseRead {
-	if read := r.read(ctx, issue); read.read {
-		return read
-	}
-	return r.launcherRead(ctx, issue)
-}
-
-func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
-	running := runningClaims(r.issueViews(issue))
-	i := slices.IndexFunc(running, func(c supervise.ClaimView) bool { return c.Role != claim.RoleReviewer })
-	if i < 0 {
-		return releaseRead{}
-	}
-	picked := running[i]
-	request, err := r.unpushedRead(ctx, issue)
-	var work runtime.UnpushedWork
-	if err == nil {
-		work, err = r.pods.ReadUnpushed(ctx, request, picked.Token)
-	}
-	if err != nil {
-		return releaseRead{read: true, refusal: r.keepWhole(err.Error(), "issue", issue, "claim", picked.Token, "role", picked.Role)}
-	}
-	return releaseRead{read: true, work: work}
-}
-
-func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releaseRead {
-	work, err := readWithMergedHeads(ctx, r.store, r.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.pods.PodWorkspaceWork(ctx, issue, heads)
-	})
-	if err != nil {
-		return releaseRead{launcher: true, refusal: r.keepWhole(err.Error(), "issue", issue, "read", "launcher")}
-	}
-	return releaseRead{read: true, launcher: true, work: runtime.UnpushedWork{Commits: work.Count, WorkingCopyChanged: work.Changed}}
-}
-
-func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runtime.UnpushedRead, error) {
-	merged, err := r.store.PullRequestMerged(ctx, issue)
-	if err != nil {
-		return runtime.UnpushedRead{}, fmt.Errorf("read whether the pull request of %s merged, for the read of its workspace: %w", issue, err)
-	}
-	heads, err := r.store.MergedHeads(ctx, r.project, issue)
-	if err != nil {
-		return runtime.UnpushedRead{}, fmt.Errorf("read the merged heads of %s, for the read of its workspace: %w", issue, err)
-	}
-	claims, err := r.store.IssueClaims(ctx, r.project, issue)
-	if err != nil {
-		return runtime.UnpushedRead{}, fmt.Errorf("for the read of %s's workspace: %w", issue, err)
-	}
-	var sessions []string
-	for _, c := range claims {
-		holds, err := r.store.ClaimHolds(ctx, r.project, c.Token)
-		if err != nil {
-			return runtime.UnpushedRead{}, fmt.Errorf("read the session names %s holds, for the read of %s's workspace: %w", c.Token, issue, err)
-		}
-		for _, h := range holds {
-			if (h.Kind == supervise.HoldSessionID || h.Kind == supervise.HoldFileID) && claim.SessionIDRule.MatchString(h.Name) {
-				sessions = append(sessions, h.Name)
-			}
-		}
-	}
-	slices.Sort(sessions)
-	sessions = slices.Compact(sessions)
-	if len(sessions) > shimwire.MaxReadUnpushedSessions {
-		return runtime.UnpushedRead{}, fmt.Errorf("the claims of %s hold %d session names, more than the %d a read of its workspace carries, so the daemon did not read it",
-			issue, len(sessions), shimwire.MaxReadUnpushedSessions)
-	}
-	return runtime.UnpushedRead{Issue: issue, Merged: merged, Sessions: sessions, MergedHeads: heads}, nil
-}
-
-func (r *projectReleaser) noteRead(run *releaseRun, pod *releasePod, read releaseRead) {
-	run.mu.Lock()
-	defer run.mu.Unlock()
-	writeRead(&run.result.Sandboxes[pod.line], read)
-}
-
-func writeRead(line *api.ReleasedSandbox, read releaseRead) {
-	line.Commits, line.WorkingCopyChanged, line.Refusal = nil, nil, ""
-	if read.launcher {
-		line.Reason = launcherReason(read)
-	}
-	if !read.read {
-		return
-	}
-	if read.refusal != "" {
-		line.Refusal = read.refusal
-		return
-	}
-	commits, changed := read.work.Commits, read.work.WorkingCopyChanged
-	line.Commits, line.WorkingCopyChanged = &commits, &changed
-}
-
-func launcherReason(read releaseRead) string {
-	if !read.read {
-		return releaseLauncherUnread + read.refusal
-	}
-	return releaseLauncherRead
-}
-
-func (r *projectReleaser) asks(ctx context.Context, read releaseRead, claims []supervise.ClaimView) (bool, backgroundHold) {
-	if !read.read && len(runningClaims(claims)) == 0 {
+func (r *projectReleaser) asks(ctx context.Context, claims []supervise.ClaimView) (bool, backgroundHold) {
+	if !slices.ContainsFunc(claims, runningReleaseClaim) {
 		return false, backgroundHold{}
 	}
-	if read.work.Commits > 0 || read.refusal != "" || inTurn(claims) {
+	if inTurn(claims) {
 		return true, backgroundHold{}
 	}
 	hold := r.background(ctx, claims)
@@ -170,14 +51,13 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 }
 
 func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
-	if pod.class == releaseByLauncher {
-		r.stopAndDelete(ctx, run, pod, releaseRead{})
-		return
+	issue := pod.sandbox.Issue
+	views := r.issueViews(issue)
+	needsPush, hold := r.asks(ctx, views)
+	if !needsPush && slices.ContainsFunc(views, runningReleaseClaim) {
+		needsPush, hold = r.asks(ctx, r.issueViews(issue))
 	}
-	first := r.read(ctx, pod.sandbox.Issue)
-	r.noteRead(run, pod, first)
-	firstAsks, hold := r.asks(ctx, first, r.issueViews(pod.sandbox.Issue))
-	if firstAsks {
+	if needsPush {
 		asked, err := r.ask(ctx, run, pod, hold)
 		if asked {
 			err = r.wait(ctx, run, pod)
@@ -187,31 +67,9 @@ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *rel
 			return
 		}
 	}
-	last := r.read(ctx, pod.sandbox.Issue)
-	lastAsks := false
-	if !firstAsks {
-		lastAsks, hold = r.asks(ctx, last, r.issueViews(pod.sandbox.Issue))
+	if ctx.Err() == nil {
+		r.stopAndDelete(ctx, run, pod)
 	}
-	if lastAsks {
-		asked, err := r.ask(ctx, run, pod, hold)
-		if last.read && (asked || err != nil) {
-			r.noteRead(run, pod, last)
-		}
-		if asked {
-			err = r.wait(ctx, run, pod)
-		}
-		if err != nil {
-			r.leave(ctx, run, pod, err.Error())
-			return
-		}
-		if asked {
-			last = r.read(ctx, pod.sandbox.Issue)
-		}
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	r.stopAndDelete(ctx, run, pod, last)
 }
 
 func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *releasePod, hold backgroundHold) (bool, error) {
@@ -374,7 +232,7 @@ func (run *releaseRun) passBound(pod *releasePod) (dropped []claim.Token, kept b
 	return dropped, len(line.Asked) > 0
 }
 
-func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, pod *releasePod, last releaseRead) {
+func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, pod *releasePod) {
 	tokens := releaseStopTokens(pod.stop)
 	pending := r.stopClaims(ctx, run, tokens, "the project release stops it to delete its pod")
 	if ctx.Err() != nil {
@@ -383,9 +241,6 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 	if len(pending) > 0 {
 		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
 		return
-	}
-	if !last.read && run.unreached(pod) {
-		last = r.launcherRead(ctx, pod.sandbox.Issue)
 	}
 	authorized, unsettled := false, ""
 	err := r.pods.SuspendIssue(ctx, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
@@ -409,22 +264,13 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		return
 	}
 	run.mu.Lock()
-	line := &run.result.Sandboxes[pod.line]
-	writeDeleted(line, last)
-	outcome := line.Outcome
+	run.result.Sandboxes[pod.line].Outcome = api.ReleaseDeleted
 	run.mu.Unlock()
-	r.log.Info("project release: deleted an issue pod", "release", run.id, "sandbox", pod.sandbox.Name, "outcome", outcome)
+	r.log.Info("project release: deleted an issue pod", "release", run.id, "sandbox", pod.sandbox.Name)
 	if err := r.store.EndPodHoldStreaks(ctx, r.project, pod.sandbox.Issue); err != nil {
 		r.log.Warn("project release: could not end a deleted pod's hold streaks", "release", run.id, "issue", pod.sandbox.Issue, "error", err)
 	}
 	r.record(ctx, run)
-}
-
-func (run *releaseRun) unreached(pod *releasePod) bool {
-	run.mu.Lock()
-	defer run.mu.Unlock()
-	line := run.result.Sandboxes[pod.line]
-	return line.Commits == nil && line.Refusal == ""
 }
 
 func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, read runtime.ActRead) string {
@@ -458,27 +304,6 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, 
 			"issue", issue, "pod", recorded.PodUID, "operation", recorded.Operation)
 	}
 	return ""
-}
-
-func writeDeleted(line *api.ReleasedSandbox, last releaseRead) {
-	if !last.read && (line.Commits != nil || line.Refusal != "") {
-		line.Outcome, line.Reason = api.ReleaseDeletedReadRefused, releaseNoRoleAtLastRead
-		return
-	}
-	writeRead(line, last)
-	line.Outcome = deletedOutcome(last)
-}
-
-func deletedOutcome(read releaseRead) api.ReleaseOutcome {
-	switch {
-	case !read.read:
-		return api.ReleaseDeletedUnread
-	case read.refusal != "":
-		return api.ReleaseDeletedReadRefused
-	case read.work.Commits > 0:
-		return api.ReleaseDeletedLost
-	}
-	return api.ReleaseDeletedClean
 }
 
 func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *releasePod, why string) {

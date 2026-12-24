@@ -235,6 +235,15 @@ func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-" + strings.ToLower(issue), r.sandboxes[issue]
 }
 
+func (r *pauseRuntime) IssuePod(issue string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.sandboxes[issue] {
+		return "", true
+	}
+	return "pod-" + strings.ToLower(issue), true
+}
+
 func (r *pauseRuntime) ReleaseIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	writing func(context.Context) error) (bool, error) {
 	return r.teardown(ctx, issue, authorize, writing)
@@ -264,16 +273,10 @@ func (r *pauseRuntime) teardown(ctx context.Context, issue string, authorize fun
 	return true, nil
 }
 
-func (r *pauseRuntime) podReads() (deleted, read []string) {
-	for _, call := range r.CallsOf("WorkspaceWork") {
-		read = append(read, call.Issue)
-	}
-	for _, call := range r.CallsOf("PodWorkspaceWork") {
-		read = append(read, call.Issue)
-	}
+func (r *pauseRuntime) deletedPods() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return slices.Clone(r.deleted), read
+	return slices.Clone(r.deleted)
 }
 
 func (r *pauseRuntime) suspendedOf(token claim.Token) int {

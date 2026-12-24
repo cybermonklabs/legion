@@ -28,7 +28,7 @@ func TestAPodReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	}
 	closeRows := func(view pods.IdleView) IdleReleaseMark {
 		return IdleReleaseMark{Generation: view.Generation, Close: true, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
+			{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}
 	}
 	written := func() (rows, marks int) {

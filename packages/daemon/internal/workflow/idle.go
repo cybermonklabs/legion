@@ -23,8 +23,9 @@ const (
 	IdleHoldNotIdle
 	IdleHoldNoPod
 	IdleHoldReleasing
-	IdleHoldUnpushedWork
-	IdleHoldWorkspaceUnread
+	// IdleHoldOvertaken: the pod was given work after the release of it was marked — a claim of it
+	// was started or resumed, or holds a process, at the release's teardown — so the teardown
+	// cancelled the release and the roles go on in the same pod (store.ReleaseCauseOvertaken).
 	IdleHoldOvertaken
 	IdleHoldUnauthorized
 
@@ -38,30 +39,21 @@ const (
 	IdleHoldUnownedNotIdle
 
 	IdleHoldPaused
-
-	IdleHoldUnownedUnpushedWork
-	IdleHoldUnownedWorkspaceUnread
-
-	IdleHoldWorkspaceNoReader
-	IdleHoldUnownedWorkspaceNoReader
-
 	IdleHoldVerifying
 )
 
 var idleHoldNames = map[IdleHold]string{
-	IdleHoldNone:            "none",
-	IdleHoldTreeNotLive:     "tree_not_live",
-	IdleHoldInTurn:          "in_turn",
-	IdleHoldDelivery:        "delivery_waiting",
-	IdleHoldBackgroundWork:  "background_work",
-	IdleHoldUnreported:      "unreported",
-	IdleHoldNotIdle:         "not_idle",
-	IdleHoldNoPod:           "no_pod",
-	IdleHoldReleasing:       "releasing",
-	IdleHoldUnpushedWork:    pods.DeclineUnpushedWork,
-	IdleHoldWorkspaceUnread: pods.DeclineWorkspaceUnread,
-	IdleHoldOvertaken:       "overtaken",
-	IdleHoldUnauthorized:    "unauthorized",
+	IdleHoldNone:           "none",
+	IdleHoldTreeNotLive:    "tree_not_live",
+	IdleHoldInTurn:         "in_turn",
+	IdleHoldDelivery:       "delivery_waiting",
+	IdleHoldBackgroundWork: "background_work",
+	IdleHoldUnreported:     "unreported",
+	IdleHoldNotIdle:        "not_idle",
+	IdleHoldNoPod:          "no_pod",
+	IdleHoldReleasing:      "releasing",
+	IdleHoldOvertaken:      "overtaken",
+	IdleHoldUnauthorized:   "unauthorized",
 
 	IdleHoldUnownedClaimLive:    "unowned_claim_live",
 	IdleHoldUnownedNoClaim:      "unowned_no_claim",
@@ -72,14 +64,8 @@ var idleHoldNames = map[IdleHold]string{
 	IdleHoldUnownedReleasing:    "unowned_releasing",
 	IdleHoldUnownedNotIdle:      "unowned_not_idle",
 
-	IdleHoldPaused: "paused",
-
-	IdleHoldUnownedUnpushedWork:    "unowned_unpushed_work",
-	IdleHoldUnownedWorkspaceUnread: "unowned_workspace_unread",
-	IdleHoldVerifying:              "verifying",
-
-	IdleHoldWorkspaceNoReader:        pods.DeclineWorkspaceNoReader,
-	IdleHoldUnownedWorkspaceNoReader: "unowned_workspace_no_reader",
+	IdleHoldPaused:    "paused",
+	IdleHoldVerifying: "verifying",
 }
 
 func (h IdleHold) String() string {
@@ -90,88 +76,15 @@ func (h IdleHold) String() string {
 }
 
 type IdleDecision struct {
-	Release   bool
-	Close     bool
-	Hold      IdleHold
-	Claims    []store.ReleasedClaim
-	Read      bool
+	Release bool
+	Close   bool
+	Hold    IdleHold
+	Claims []store.ReleasedClaim
 	HoldKinds []string
 }
 
-func (d IdleDecision) Roles() []claim.Role {
-	roles := make([]claim.Role, len(d.Claims))
-	for i, c := range d.Claims {
-		roles[i] = c.Role
-	}
-	return roles
-}
-
-func (d IdleDecision) TurnsOnKeptVolume() bool {
-	return d.Read || d.Hold == IdleHoldUnownedWorkspaceUnread || d.Hold == IdleHoldUnownedWorkspaceNoReader
-}
-
+// LeftPodClose covers a child that left the workflow but runs under a tree that will not close it again.
 func LeftPodClose(view pods.IdleView, now time.Time, idle time.Duration) IdleDecision {
-	if view.Found && view.WorkspaceCheckQueued {
-		return IdleDecision{Hold: IdleHoldReleasing}
-	}
-	decision := leftPodStops(view)
-	if !decision.Close {
-		return decision
-	}
-	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
-		return IdleDecision{Hold: IdleHoldNotIdle}
-	}
-	if len(decision.Claims) > 0 {
-		if view.Declined.Stands(view, now) {
-			return IdleDecision{Hold: declineHold(view.Declined)}
-		}
-		return decision
-	}
-	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
-		return IdleDecision{Hold: hold}
-	}
-	decision.Read = true
-	return decision
-}
-
-func declineHold(declined pods.IdleDecline) IdleHold {
-	switch declined.Reason {
-	case pods.DeclineWorkspaceUnread:
-		return IdleHoldWorkspaceUnread
-	case pods.DeclineWorkspaceNoReader:
-		return IdleHoldWorkspaceNoReader
-	}
-	return IdleHoldUnpushedWork
-}
-
-func NoRoleDiskHold(view pods.IdleView, now time.Time) IdleHold {
-	if view.Declined.HoldsUnpushedWork(view) {
-		return IdleHoldUnownedUnpushedWork
-	}
-	if view.KeptVolume || !view.Declined.Stands(view, now) {
-		return IdleHoldNone
-	}
-	switch view.Declined.Reason {
-	case pods.DeclineWorkspaceUnread:
-		return IdleHoldUnownedWorkspaceUnread
-	case pods.DeclineWorkspaceNoReader:
-		return IdleHoldUnownedWorkspaceNoReader
-	}
-	return IdleHoldNone
-}
-
-func LeftPodCloseAfterCheck(view pods.IdleView, turnStart time.Time) IdleDecision {
-	decision := leftPodStops(view)
-	if !decision.Close {
-		return decision
-	}
-	if view.NewestTurnStart().After(turnStart) {
-		return IdleDecision{Hold: IdleHoldNotIdle}
-	}
-	return decision
-}
-
-func leftPodStops(view pods.IdleView) IdleDecision {
 	if !view.Found {
 		return IdleDecision{Hold: IdleHoldNoPod}
 	}
@@ -181,22 +94,28 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 	if !leftUnderRunningTree(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
-	claims := liveReleaseClaims(view)
-	if len(claims) == 0 && view.IssueSuspendQueued {
+	var liveCount int
+	var busy, stoppedWithProcess bool
+	for i := range view.Claims {
+		c := &view.Claims[i]
+		if c.Live() {
+			liveCount++
+			busy = busy || (c.State != supervise.StateReady && c.State != supervise.StateIdle)
+		} else {
+			stoppedWithProcess = stoppedWithProcess || c.HasProcess
+		}
+	}
+	if liveCount == 0 && view.IssueSuspendQueued {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
 	if view.Paused {
 		return IdleDecision{Hold: IdleHoldPaused}
 	}
-	for _, c := range view.Claims {
-		if c.Live() && !idleStateReleasable(c) {
-			return IdleDecision{Hold: IdleHoldInTurn}
-		}
+	if busy {
+		return IdleDecision{Hold: IdleHoldInTurn}
 	}
-	for _, c := range view.Claims {
-		if !c.Live() && c.HasProcess {
-			return IdleDecision{Hold: IdleHoldUnownedClaimProcess}
-		}
+	if stoppedWithProcess {
+		return IdleDecision{Hold: IdleHoldUnownedClaimProcess}
 	}
 	if view.Waiting {
 		return IdleDecision{Hold: IdleHoldDelivery}
@@ -212,17 +131,20 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 			return IdleDecision{Hold: IdleHoldBackgroundWork, HoldKinds: c.ActivityKinds}
 		}
 	}
-	return IdleDecision{Close: true, Claims: claims}
-}
-
-func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
-	var live []store.ReleasedClaim
-	for _, c := range view.Claims {
-		if c.Live() {
-			live = append(live, store.ReleasedClaim{Token: c.Token, Role: c.Role})
+	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
+		return IdleDecision{Hold: IdleHoldNotIdle}
+	}
+	var claims []store.ReleasedClaim
+	if liveCount > 0 {
+		claims = make([]store.ReleasedClaim, 0, liveCount)
+		for i := range view.Claims {
+			c := &view.Claims[i]
+			if c.Live() {
+				claims = append(claims, store.ReleasedClaim{Token: c.Token, Role: c.Role})
+			}
 		}
 	}
-	return live
+	return IdleDecision{Close: true, Claims: claims}
 }
 
 func leftUnderRunningTree(view pods.IdleView) bool {
@@ -260,22 +182,11 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldUnownedNotIdle}
 	}
-	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
-		return IdleDecision{Hold: hold}
-	}
 	if view.Paused {
 		return IdleDecision{Hold: IdleHoldPaused}
 	}
 	if view.Phase == phase.Verifying {
 		return IdleDecision{Hold: IdleHoldVerifying}
 	}
-	return IdleDecision{Release: true, Read: !view.KeptVolume}
-}
-
-func idleStateReleasable(c pods.IdleClaim) bool {
-	switch c.State {
-	case supervise.StateReady, supervise.StateIdle:
-		return true
-	}
-	return false
+	return IdleDecision{Release: true}
 }

@@ -506,7 +506,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly stopAgent: (body: object) => Promise<unknown>;
     readonly retryAgent: (body: object) => Promise<unknown>;
     readonly issuePodUpdate: (body: object) => Promise<unknown>;
-    readonly podReleaseConfirmation: (body: object) => Promise<unknown>;
     readonly projectPause: (body: object) => Promise<unknown>;
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
@@ -588,19 +587,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/issues/pod-update",
       { grantId: "grant-208", issue: "LEGION-209" },
       "issue-pod-update.json",
-    ],
-    [
-      "podReleaseConfirmation",
-      "/legion/v1/issues/pod-release-confirmation",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        podUid: "pod-a",
-        reason: "The person answered the ask and lets the workspace go.",
-        confirmedBy: "a person",
-        source: "dispatch://ACME-1115/ask/7",
-      },
-      "pod-release-confirmation.json",
     ],
     [
       "projectPause",

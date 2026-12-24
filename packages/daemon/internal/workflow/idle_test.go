@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -10,9 +11,8 @@ import (
 )
 
 var (
-	idleNow      = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	idlePeriod   = 10 * time.Minute
-	idleContract = 47
+	idleNow    = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	idlePeriod = 10 * time.Minute
 )
 
 func idleChild() pods.IdleView {
@@ -34,5 +34,23 @@ func idleChild() pods.IdleView {
 				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
+	}
+}
+
+func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
+	t.Parallel()
+	seen := map[string]IdleHold{}
+	for hold := IdleHoldNone; hold <= IdleHoldVerifying; hold++ {
+		name := hold.String()
+		if name == "unknown" {
+			t.Fatalf("hold %d has no name", int(hold))
+		}
+		if other, taken := seen[name]; taken {
+			t.Fatalf("holds %d and %d are both %q", int(other), int(hold), name)
+		}
+		seen[name] = hold
+	}
+	if got := (IdleHoldVerifying + 1).String(); got != "unknown" {
+		t.Fatalf("an unmapped hold prints %q, want unknown", got)
 	}
 }

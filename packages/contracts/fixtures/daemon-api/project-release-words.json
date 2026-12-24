@@ -1,10 +1,6 @@
 {
   "outcomes": [
     "waiting",
-    "deleted_clean",
-    "deleted_unread",
-    "deleted_lost",
-    "deleted_read_refused",
     "deleted",
     "left"
   ],

@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The daemon API no longer serves pod release confirmation or pod release records for controllers
+  or operators. Issue state no longer includes the release records. The state and issue record
+  routes still require a daemon credential. Project release reports omit checkout fields and read
+  the four old checkout-specific deletion outcomes as `deleted`.
+time: 2026-12-22T17:59:47Z
+custom:
+  Issue: INFRA-9487

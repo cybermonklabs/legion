@@ -378,8 +378,12 @@ func releaseCancelUnknown(t *testing.T) {
 	rig.fault.Refuse(false)
 	rig.later()
 	rig.drain(t)
-	if got := count(rig.logs, "outbox release workspace check finished without acting"); got != 1 {
-		t.Errorf("check rows that found the release over = %d, want 1", got)
+	if got := count(rig.logs, "outbox release teardown finished without acting: the pod's release is over"); got != 1 {
+		t.Errorf("teardown retries that found the release over = %d, want 1", got)
+	}
+	if rig.marked(t) || len(rig.rows(t)) != 0 || len(rig.rt.teardownsAsked()) != 0 {
+		t.Errorf("after cancellation retry: marked = %t, rows = %v, teardowns = %v; want none",
+			rig.marked(t), rig.rows(t), rig.rt.teardownsAsked())
 	}
 	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
 		"the cancel's line once the store says it committed", func() bool { return count(rig.logs, cancelLine) == 1 })
@@ -388,20 +392,25 @@ func releaseCancelUnknown(t *testing.T) {
 	}
 }
 
-const leftCloseLine = "the close of the pod of an issue that left the workflow read its workspace and found nothing"
-
 type leftCloseRig struct {
-	*cancelRig
-	row     record.OutboxRow
-	payload record.IssueWorkspaceCheck
+	*idleRig
+	fault *testdb.CommitFault
+	logs  *syncBuffer
+	wakes func() int
 }
 
 func newLeftCloseRig(t *testing.T) *leftCloseRig {
 	t.Helper()
-	rig := newLeftPodRig(t, false)
-	row, check := queuedLeftPodCheck(t, rig)
-	return &leftCloseRig{cancelRig: faultedRig(t, rig), row: row, payload: check}
+	rig := newLeftPodRig(t, true)
+	resumeLeftPlannerInPod(t, rig, "left-close-pod")
+	faulted, fault := faultedStoreOf(t, rig.st)
+	logs, log := watchedLog()
+	rig.w.idleStore, rig.w.log = faulted, log
+	wakes := recordWakes(rig.w, record.LaneKey{Issue: rig.issue.Key, Lane: record.LaneOf(record.OutboxKindIssueSuspend)})[0]
+	return &leftCloseRig{idleRig: rig, fault: fault, logs: logs, wakes: wakes}
 }
+
+const leftCloseLine = "left pod close: queued cleanup for a quiet pod of an issue that left the workflow"
 
 func leftPodCloseOwner(t *testing.T) *ownerRig {
 	rig := newLeftCloseRig(t)
@@ -409,11 +418,29 @@ func leftPodCloseOwner(t *testing.T) *ownerRig {
 		db:    rig.pool,
 		fault: rig.fault,
 		run: func(*testing.T) error {
-			return rig.runner.checkIssueWorkspace(context.Background(), rig.row, rig.payload)
+			const refusal = "left pod close: could not decide an issue's pod"
+			before := count(rig.logs, refusal)
+			rig.w.closeLeftPods(context.Background())
+			if count(rig.logs, refusal) > before {
+				return errors.New("the sweep could not queue the left pod's close")
+			}
+			return nil
 		},
-		changed: func(t *testing.T) bool { return slices.Contains(rig.rows(t), "issue_suspend") },
-		work: func(t *testing.T) map[string]int {
-			return map[string]int{"close journal lines": count(rig.logs, leftCloseLine)}
+		changed: func(t *testing.T) bool {
+			rows := rig.rows(t)
+			var cleanup []string
+			for _, row := range rows {
+				if row == "supervise:end_session" || row == "issue_suspend" {
+					cleanup = append(cleanup, row)
+				}
+			}
+			if len(cleanup) > 0 && !slices.Equal(cleanup, []string{"supervise:end_session", "issue_suspend"}) {
+				t.Fatalf("close rows = %v, want one stop and one suspension in the same transaction", cleanup)
+			}
+			return len(cleanup) != 0
+		},
+		work: func(*testing.T) map[string]int {
+			return map[string]int{"close journal lines": count(rig.logs, leftCloseLine), "lifecycle lane wakes": rig.wakes()}
 		},
 	}
 }
@@ -421,38 +448,32 @@ func leftPodCloseOwner(t *testing.T) *ownerRig {
 func leftPodCloseUnknown(t *testing.T) {
 	rig := newLeftCloseRig(t)
 	fired := rig.fault.Cut("insert into outbox", testdb.CutAfterCommitRefusing)
-	rig.later()
-	if err := rig.runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the outbox: %v", err)
-	}
+	rig.w.closeLeftPods(t.Context())
 	testdb.Met(t, fired)
 	if !strings.Contains(rig.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
-		t.Errorf("the row's failure names no unknown outcome: %q", rig.logs.String())
+		t.Errorf("the sweep's failure names no unknown outcome: %q", rig.logs.String())
 	}
-	rig.rt.FailWorkspaceWork(rig.issue.Key, errors.New("the planner's shim is gone"))
+	if rows := rig.rows(t); !slices.Equal(rows, []string{"supervise:end_session", "issue_suspend"}) {
+		t.Fatalf("rows before the store answers = %v, want the committed stop and suspension", rows)
+	}
+	if lines, wakes := count(rig.logs, leftCloseLine), rig.wakes(); lines != 0 || wakes != 0 {
+		t.Fatalf("before the store answers: %d close lines, %d lane wakes; want none", lines, wakes)
+	}
 	rig.fault.Refuse(false)
-	rig.later()
-	rig.drain(t)
-	if read, _ := rig.rt.reads(); !slices.Equal(read, []claim.Role{claim.RolePlanner}) {
-		t.Errorf("the workspace was read through %v, want the close's one read through the planner", read)
-	}
-	if rig.declined(t) {
-		t.Error("the close that committed was declined after its stop ran")
-	}
-	if held := holdsOf(t, rig.idleRig, workflow.IdleHoldWorkspaceUnread); len(held) != 0 {
-		t.Errorf("holds = %+v, want no %s", held, workflow.IdleHoldWorkspaceUnread)
-	}
-	for _, left := range rig.rows(t) {
-		if left == "issue_bundle" || left == "supervise:end_session" || left == "issue_suspend" {
-			t.Errorf("rows after the drain = %v, want the check finished with the close and its stops run", rig.rows(t))
-			break
-		}
-	}
-	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateQueued {
-		t.Errorf("the stored planner = %s, want it suspended by the close's stop", got.State)
-	}
 	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the close's line once the store says it committed", func() bool { return count(rig.logs, leftCloseLine) == 1 })
+		"one close line and wake after the store reports the commit", func() bool {
+			return count(rig.logs, leftCloseLine) == 1 && rig.wakes() == 1
+		})
+	rig.drain(t)
+	if rows := rig.rows(t); len(rows) != 0 {
+		t.Errorf("rows after the drain = %v, want the stop and suspension finished", rows)
+	}
+	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateQueued || got.Locator != nil {
+		t.Errorf("the stored planner = %s with locator %+v, want it queued without a process", got.State, got.Locator)
+	}
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) || rig.rt.authorizedTeardowns() != 1 {
+		t.Errorf("teardowns = %v, authorized = %d; want one close", asked, rig.rt.authorizedTeardowns())
+	}
 }
 
 type podHoldRow struct {
@@ -513,7 +534,7 @@ func TestALateCancelHookLeavesANewerHoldStreak(t *testing.T) {
 	want("once the late hook ran")
 	rig.later()
 	rig.drain(t)
-	want("after the check row ran again")
+	want("after the teardown row ran again")
 }
 
 func seedStoppedIssue(t *testing.T, rig *idleRig, key string) {
@@ -521,6 +542,7 @@ func seedStoppedIssue(t *testing.T, rig *idleRig, key string) {
 	ctx := context.Background()
 	issue := rig.issue
 	issue.Key, issue.Tree = key, key
+	rig.rt.ScriptIssuePod(key, "second-pod")
 	putOutboxIssue(t, rig.pool, rig.issues, issue)
 	token := mustClaimToken(t, key, claim.RoleImplementer)
 	if _, err := rig.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,

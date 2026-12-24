@@ -153,18 +153,8 @@ type outboxTrees interface {
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	CancelIssueRelease(ctx context.Context, project, issue string) (store.ReleaseCancelled, error)
-	DeclineIssueRelease(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (store.ReleaseCancelled, error)
-	ForgetIdleDecline(ctx context.Context, project, issue string) error
-	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
-	DeclineLeftPodClose(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (bool, error)
-	LeftPodTurned(ctx context.Context, project, issue string, turnStart time.Time) (bool, error)
-	PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (store.PodReleaseConfirmation, bool, error)
-	UsePodReleaseConfirmation(ctx context.Context, project, issue, pod string, id int64, act store.PodReleaseAct, at time.Time) (bool, error)
-	ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide store.IdleReleaseDecide) (bool, error)
 	ClearIssueRelease(ctx context.Context, project, issue string) error
-	DeleteIssuePodDisks(ctx context.Context, issue string) error
 	NoteReleaseTeardown(ctx context.Context, project, issue string, release int64, teardown store.ReleaseTeardown) error
 	StoredClaimMayRun(ctx context.Context, token claim.Token, row int64) (bool, error)
 	StoredClaimMayRunIn(ctx context.Context, token claim.Token, tree string) (bool, error)
@@ -495,15 +485,8 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause error) error {
 	kept := storetext.FarSideError(cause.Error())
 	if messageRefused(row.Kind, cause) {
-		noReader, err := r.refusedNoReaderEnd(row, kept)
-		if err != nil {
-			return err
-		}
 		told := func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
-		}
-		if noReader != nil {
-			return r.endRefusedNoReader(ctx, row, noReader, told)
 		}
 		var follow func(context.Context, pgx.Tx) error
 		if row.Kind == record.OutboxKindRoleMessage {
@@ -661,18 +644,6 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 			if err := follow(ctx, tx); err != nil {
 				return err
 			}
-		}
-		return r.finishRefusedRow(ctx, tx, row, told)
-	}); err != nil {
-		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
-	}
-	return nil
-}
-
-func (r *outbox) endRefusedNoReader(ctx context.Context, row record.OutboxRow, end func(context.Context, pgx.Tx) error, told func()) error {
-	if err := store.TransactScoped(ctx, r.pool, "finish a refused no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := end(ctx, tx); err != nil {
-			return err
 		}
 		return r.finishRefusedRow(ctx, tx, row, told)
 	}); err != nil {
@@ -949,8 +920,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.linger(ctx, row, value)
 	case record.IssueSuspend:
 		return r.suspendIssue(ctx, row, value)
-	case record.IssueWorkspaceCheck:
-		return r.checkIssueWorkspace(ctx, row, value)
 	case record.IssueRelease:
 		return r.releaseIssue(ctx, row, value)
 	case record.WorkspaceRemove:
@@ -1978,7 +1947,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
+		return nil
 	}
 	var superseded changesSuperseded
 	if errors.As(err, &superseded) {
@@ -1988,7 +1957,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
+		return nil
 	}
 	if err != nil {
 		return err
@@ -2074,12 +2043,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
-			return err
-		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
+		return nil
 	}
 	launch, err := r.deliveryLaunchOf(ctx, architect)
 	if err != nil {
@@ -2515,7 +2481,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	case err != nil:
 		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
 	}
-	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
+	return nil
 }
 
 func alertText(notice record.Notice) string {
@@ -2822,6 +2788,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 	}
 	if (payload.Op == "end_session" || payload.Op == "tree_close") && payload.Tree != issue.Tree {
+		if payload.PodUID != "" || payload.TurnStart != nil {
+			return nil
+		}
 		return r.stopInLeftTree(ctx, row, payload, issue, token)
 	}
 	if payload.Op == "retire_look" {
@@ -3010,7 +2979,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil || finished {
 			return err
 		}
-		if held, err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role, check); err != nil || held {
+		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
 		if err := r.stopElsewhere(ctx, issue); err != nil {
@@ -3279,12 +3248,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		if fence, turned := payload.TurnStart, machine.Claim().LastTurnStart.Truncate(time.Microsecond); fence != nil && turned.After(*fence) {
-			r.log.Info("outbox suspend of a left pod's close held: the claim started a turn after the close's check; finished without acting",
-				"row", row.ID, "issue", issue.Key, "role", payload.Role, "turn-start", turned, "check-turn-start", *fence)
-			return nil
-		}
-		if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: payload.Reason}); err != nil {
+		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart}
+		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
 			}
@@ -3303,7 +3268,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
 		}
-		r.forgetIssuePods(ctx, row.Issue)
 		return nil
 	case "tree_close":
 		if !found {
@@ -3321,7 +3285,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
-		r.forgetIssuePods(ctx, row.Issue)
 		return nil
 	default:
 		return fmt.Errorf("outbox row %d has unknown supervise operation %q", row.ID, payload.Op)
@@ -3505,7 +3468,6 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 			return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
 	}
-	r.forgetIssuePods(ctx, row.Issue)
 	if err := r.trees.CleanupReservedTree(ctx, r.project, payload.Tree, lifecycle.Epoch, r.supervisor.deps.Runtime); err != nil {
 		if errors.Is(err, treelifecycle.ErrLifecycleClosed) {
 			return false, nil
@@ -3602,6 +3564,19 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 	return nil
 }
 
+func (r *outbox) holdsPod(issue, pod string) bool {
+	now, read := r.issuePodUID(issue)
+	return read && now == pod
+}
+
+func (r *outbox) issuePodUID(issue string) (string, bool) {
+	pods, ok := r.supervisor.deps.Runtime.(runtime.IssuePodReader)
+	if !ok {
+		return "", false
+	}
+	return pods.IssuePod(issue)
+}
+
 func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value record.IssueSuspend) error {
 	if r.supervisor == nil {
 		return errors.New("issue suspension executor has no claim supervisor")
@@ -3615,8 +3590,8 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	ended := true
 	if err := suspender.SuspendIssue(ctx, row.Issue, value.Tree, func(ctx context.Context) (bool, error) {
 		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
-			r.log.Info("outbox: the pod the close's check read is no longer the issue's pod; the suspension takes nothing",
-				"issue", row.Issue, "readPod", value.PodUID)
+			r.log.Info("outbox suspension finished without acting: the runtime did not confirm the target pod",
+				"issue", row.Issue, "pod", value.PodUID)
 			ended = false
 			return false, nil
 		}
@@ -3656,8 +3631,16 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		return r.cancelRelease(ctx, row.Issue, hold, why)
 	}
 	decision := first
+	var targetGone, differentPod bool
 	authorize := func(ctx context.Context) (bool, error) {
-		gone := payload.PodUID != "" && !r.holdsPod(row.Issue, payload.PodUID)
+		current := payload.PodUID
+		if current != "" {
+			var read bool
+			if current, read = r.issuePodUID(row.Issue); !read {
+				return false, fmt.Errorf("release issue %s: the runtime could not confirm the target pod %s", row.Issue, payload.PodUID)
+			}
+		}
+		gone := current != payload.PodUID
 		read := r.trees.CommitIssueRelease
 		if gone {
 			read = r.trees.IssueRelease
@@ -3668,11 +3651,17 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		}
 		if gone && inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
 			r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
-				"issue", row.Issue, "readPod", payload.PodUID)
+				"issue", row.Issue, "pod", payload.PodUID)
 			inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
+			targetGone = true
 		}
 		decision = inner
-		return inner.Act == store.ReleaseActs, nil
+		differentPod = gone && current != ""
+		if differentPod && inner.Act == store.ReleaseActs {
+			r.log.Info("outbox release teardown skipped the pod that replaced its target",
+				"issue", row.Issue, "targetPod", payload.PodUID, "currentPod", current)
+		}
+		return inner.Act == store.ReleaseActs && !differentPod, nil
 	}
 	sandboxName := r.issueSandboxName(row.Issue)
 	claims, err := r.trees.ClaimStatesIn(ctx, r.project, row.Issue)
@@ -3699,6 +3688,9 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			return nil
 		case store.ReleaseCancel:
 			hold, why := releaseHold(decision.Cause)
+			if targetGone {
+				why = "the pod that the release names is no longer present"
+			}
 			return r.cancelRelease(ctx, row.Issue, hold, why)
 		}
 		records = recordsAnyway || released
@@ -3709,13 +3701,13 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			return err
 		}
 		if wrote {
-			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role",
+			r.log.Info("outbox: released the issue's pod",
 				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
 				"sandbox", sandboxName, "claims", claims)
 		}
 	}
 	r.endPods(ctx, row.Issue)
-	if !records {
+	if !records && !differentPod {
 		r.log.Info("outbox: the release found no Sandbox of the issue to release and released nothing",
 			"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation, "claims", claims)
 	}
@@ -4367,42 +4359,20 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 	return wait.Errorf("%s waits for Dispatch to show the approval of each gated document standing: %s", what, strings.Join(held, "; "))
 }
 
-func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role, check *record.ProductionCheck) (bool, error) {
+func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	pod, made, err := r.missingStartPodRole(ctx, issue, slot, role)
 	if err != nil {
 		if row.AwaitsPodSince == nil {
-			return false, err
+			return err
 		}
 		r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
 			"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
-		return false, wait.Errorf("%w", heldPodWait(row.LastError))
+		return wait.Errorf("%w", heldPodWait(row.LastError))
 	}
 	if made == "" {
-		return false, nil
+		return nil
 	}
-	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
-	mayHoldCheck := check != nil && !record.InWorkflow(issue)
-	if !told || mayHoldCheck {
-		notice, holdCheck, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made, mayHoldCheck)
-		if err == nil && notice.Kind != "" {
-			if holdCheck {
-				return true, r.endUnreportedCheckLook(ctx, row, *check, notice.Reason, true)
-			}
-			if !told {
-				err = r.enqueueNotice(ctx, issue.Key, notice.Kind, notice)
-				told = err == nil
-			}
-		}
-		if err != nil {
-			r.log.Warn("outbox could not handle the pod wait; the next start attempt tries again",
-				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "pod", pod, "made", made, "error", err)
-		}
-	}
-	prefix := pods.StartWaitsForPodPrefix
-	if told {
-		prefix = startWaitToldPrefix
-	}
-	return false, wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", pods.StartWaitsForPodPrefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
 
 func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, slot claim.Agent, role claim.Role) (pod, made string, err error) {
@@ -4436,87 +4406,6 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 		return "without " + lack.Names(slot, role)
 	}
 	return "before the issue's plan named " + string(role)
-}
-
-type podStartWait struct {
-	decline workflow.IdleHold
-}
-
-func (w podStartWait) holdsCheck(mayHoldCheck bool) bool {
-	return mayHoldCheck && (w.decline == workflow.IdleHoldUnownedUnpushedWork || w.decline == workflow.IdleHoldUnownedWorkspaceNoReader)
-}
-
-func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string, mayHoldCheck bool) (
-	record.ControllerNotice, bool, error,
-) {
-	w, err := r.readPodStartWait(ctx, issue, role, pod)
-	if err != nil || w.decline == workflow.IdleHoldNone {
-		return record.ControllerNotice{}, false, err
-	}
-	holdCheck := w.holdsCheck(mayHoldCheck)
-	reason := podWaitDeclinedWords(issue, pod, role, made, w.decline, holdCheck)
-	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
-}
-
-func (r *outbox) readPodStartWait(ctx context.Context, issue string, role claim.Role, pod string) (podStartWait, error) {
-	claims, err := r.supervisor.IssueClaims(ctx, issue)
-	if err != nil {
-		return podStartWait{}, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
-	}
-	_, byIssue := r.supervisor.podUpdateGroups(claims)
-	if ownership, _ := walkOwnsPod(byIssue[issue]); ownership != walkOwnsNoPod {
-		return podStartWait{}, nil
-	}
-	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
-	if err != nil {
-		return podStartWait{}, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
-	}
-	return podStartWait{decline: r.podlessDeclineHold(issue, pod, claims, declined)}, nil
-}
-
-func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim, declined pods.IdleDecline) workflow.IdleHold {
-	var ofIssue []supervise.Claim
-	for _, c := range claims {
-		if c.Issue == issue {
-			ofIssue = append(ofIssue, c)
-		}
-	}
-	now := r.now().UTC()
-	view := declineView(issue, pod, ofIssue)
-	view.Declined = declined
-	hold := workflow.NoRoleDiskHold(view, now)
-	if (workflow.IdleDecision{Hold: hold}).TurnsOnKeptVolume() {
-		volumes, ok := r.supervisor.deps.Runtime.(runtime.IssueVolumeReader)
-		view.KeptVolume = ok && volumes.IssueKeepsVolume(issue, now)
-		hold = workflow.NoRoleDiskHold(view, now)
-	}
-	return hold
-}
-
-const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
-
-func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold, holdCheck bool) string {
-	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
-		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
-			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
-			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			role, issue, pod, issue, made, noReaderRules)
-	}
-	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := "Have a role push that work first."
-	if !holdCheck {
-		ends = fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. %s", issue, ends)
-	}
-	then := "Then the daemon reads the workspace again before it releases the pod. " +
-		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims deliver`, which starts a role whose session ended, or `legion claims retry` for a failed or stopped one.", issue)
-	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
-		found = "The last read of its workspace failed."
-		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
-	}
-	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. %s "+
-		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s %s You are told this once.",
-		role, issue, pod, issue, made, found, ends, then)
 }
 
 func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.NoticeKind, payload record.OutboxPayload) error {
@@ -4765,9 +4654,7 @@ func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload recor
 	now := r.now().UTC()
 	var check *record.ProductionCheck
 	var issue *record.Issue
-	var worker claim.Token
 	var blocked bool
-	_, checksPods := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		check, err = r.records.ProductionCheckAt(ctx, tx, key, payload.OpenedAt)
@@ -4787,32 +4674,12 @@ func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload recor
 			return err
 		}
 		blocked = !found || life.CleanupStarted
-		if !blocked && checksPods {
-			worker, err = record.CheckWorker(ctx, r.records, tx, key, issue.Project, *check)
-		}
-		return err
+		return nil
 	}); err != nil {
 		return false, fmt.Errorf("recheck the start hold of %s's production check: %w", key, err)
 	}
 	if issue == nil {
 		return false, nil
-	}
-	if !blocked && checksPods {
-		_, slot, err := claim.ResolveSlot(r.project, key, check.Role, worker)
-		if err != nil {
-			return false, err
-		}
-		pod, made, err := r.missingStartPodRole(ctx, *issue, slot, check.Role)
-		if err != nil {
-			return false, err
-		}
-		if made != "" {
-			w, err := r.readPodStartWait(ctx, key, check.Role, pod)
-			if err != nil {
-				return false, err
-			}
-			blocked = w.holdsCheck(!record.InWorkflow(*issue))
-		}
 	}
 	if !blocked {
 		return true, nil
@@ -5150,6 +5017,10 @@ func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Resu
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s",
 			branch, result.Tip, why)}
+}
+
+func farSideQuoted(text string) string {
+	return strconv.Quote(storetext.FarSideError(text))
 }
 
 func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
