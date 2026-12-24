@@ -25,12 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// listenerAnswer is one answer the Envoy listener gives a publish: a status and a body, a body cut
-// short, its connection closed before the length it declared, so the publisher's read of it fails
-// (cut), or no answer at all, the connection closed before a status (hangUp). refusal marks the
-// answers the role service a listener hands the daemon's sends to records under the publish's key:
-// its refusals of the send. elsewhere marks a 200 that names a session other than the one the
-// message was for, and delivered an answer lost after the holder took the send.
 type listenerAnswer struct {
 	name      string
 	status    int
@@ -42,13 +36,6 @@ type listenerAnswer struct {
 	hangUp    bool
 }
 
-// The answers these tests give, each body as the listener writes it (notify/testdata/publish holds
-// the captured ones): its refusals of a role publish, among them two reasons the daemon does not
-// know, bodies that are no JSON and a 404 whose body the publisher cannot read; its answers that
-// are no refusal, among them a 504 for a holder that did not confirm the forward, a 502 whose body
-// the publisher cannot read and no answer at all; and its 200, a live holder that took the
-// message, which names the session it stored the message for where the listener says, another
-// session among them, and one whose answer is lost after the holder took the send.
 var (
 	refusedUnclaimed = listenerAnswer{name: "404 unclaimed", status: http.StatusNotFound, body: listenerNoHolder, refusal: true}
 	refusedLapsed    = listenerAnswer{name: "404 holder_lapsed, its holder unresponsive", status: http.StatusNotFound, refusal: true,
@@ -88,7 +75,6 @@ var (
 	answeredElsewhere   = takenBy("ses_other")
 )
 
-// takenBy is the listener's 200 for a send it stored for session, which the send was not for.
 func takenBy(session string) listenerAnswer {
 	return listenerAnswer{name: "200 for " + session, status: http.StatusOK, body: fmt.Sprintf(`{"holder":%q}`, session), elsewhere: true}
 }
@@ -113,24 +99,6 @@ func (a listenerAnswer) write(w http.ResponseWriter) {
 	}
 }
 
-// roleService is the listener answering each publish as the role service a listener hands the
-// daemon's sends to answers it, by the first rule that applies:
-//
-//  1. the answer scripted for the send (answer, intercept): a refusal, whatever its body, is
-//     recorded under its key in full, one whose body it cut off included, and so is a take by
-//     another session and a take whose answer is lost, each as the delivery it is; any other
-//     answer, such as no answer, a 401, a 421, a 5xx or a 504, records nothing;
-//  2. a key it refused is refused again in the same words, in full, as the service answers one
-//     publication id with the outcome it recorded for it for 72 hours, whatever the role's holder
-//     does meanwhile;
-//  3. a key whose forward it reported failed (forwardFailed, which drops that key's delivery, or a
-//     scripted 504, which records nothing) is decided again, by rule 5;
-//  4. any other key it delivered is answered delivered again, to the session that took it, and
-//     forwards nothing more;
-//  5. any other key is delivered to the session that holds the role live, the target
-//     (holderTakes) or another (otherHolds), or refused 404 unclaimed, recorded, while none does.
-//
-// taken is each key the target took, in the order of its delivery.
 type roleService struct {
 	listener *listenerStandIn
 	script   *listenerAnswer
@@ -141,8 +109,6 @@ type roleService struct {
 	before   func(listenerwire.PublishRequest) (listenerAnswer, bool)
 }
 
-// answersAsRoleService has l answer as a roleService that answers each send first until told
-// otherwise.
 func (l *listenerStandIn) answersAsRoleService(first listenerAnswer) *roleService {
 	service := &roleService{listener: l, script: &first, outcome: map[string]listenerAnswer{}}
 	l.mu.Lock()
@@ -153,7 +119,6 @@ func (l *listenerStandIn) answersAsRoleService(first listenerAnswer) *roleServic
 	return service
 }
 
-// serve is the service's answer to request, under the listener's lock.
 func (s *roleService) serve(request listenerwire.PublishRequest) listenerAnswer {
 	key := request.DedupeKey
 	scripted, ok := listenerAnswer{}, false
@@ -192,8 +157,6 @@ func (s *roleService) serve(request listenerwire.PublishRequest) listenerAnswer 
 	return answer
 }
 
-// forwardFailed has the service decide key again at its next send, as it does a key whose forward
-// to its holder an earlier listener reported failed.
 func (s *roleService) forwardFailed(key string) {
 	s.listener.mu.Lock()
 	defer s.listener.mu.Unlock()
@@ -206,15 +169,12 @@ func (s *roleService) answer(next listenerAnswer) {
 	s.script = &next
 }
 
-// holderTakes has the service answer by its record from now on, the target holding the role.
 func (s *roleService) holderTakes() {
 	s.listener.mu.Lock()
 	defer s.listener.mu.Unlock()
 	s.script, s.live, s.other = nil, true, ""
 }
 
-// otherHolds has the service answer by its record from now on, session, which no send is for,
-// holding the role, and the listener's role route name session the holder of role.
 func (s *roleService) otherHolds(role, session string) {
 	s.listener.holds(role, session)
 	s.listener.mu.Lock()
@@ -240,12 +200,6 @@ func (s *roleService) read(read func()) {
 	read()
 }
 
-// refusalRow is a row of one kind that publishes to a role, queued so its run reaches its publish,
-// as TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal queues it, and the refusals on
-// which its executor finishes the row with no further send (ends), beside the message refused for
-// itself, which ends every row; on every other refusal the row is held for a later attempt.
-// heldMessage marks a row deliverHeld publishes, which waits where the listener stored its message
-// for a session other than its role's launch.
 type refusalRow struct {
 	name        string
 	kind        record.OutboxKind
@@ -254,9 +208,6 @@ type refusalRow struct {
 	heldMessage bool
 }
 
-// refusalRows is every executor that publishes to a role, each with the decision it takes on each
-// refusal. It holds every kind the lanes run that publishes to one role
-// (record.OutboxKind.WaitsForRole), which TestEveryExecutorPublishesThroughTheOneKeyRule checks.
 var refusalRows = []refusalRow{
 	{name: "a hook prompt", kind: record.OutboxKindHookPrompt, queue: queueHookPrompt},
 	{name: "a phase-ended message", kind: record.OutboxKindPhaseEnded, queue: queuePhaseEnded},
@@ -272,16 +223,11 @@ var refusalRows = []refusalRow{
 	{name: "the ask of the project release this process runs", kind: record.OutboxKindUpdateAsk, queue: queueReleaseAsk},
 }
 
-// queueWorkingArchitectsNotice is queueNotice's row to an architect whose claim works on ses_live.
 func queueWorkingArchitectsNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	return queueNotice(t, listener, supervise.StateWorking, "ses_live")
 }
 
-// queueWokenRoleMessage is queueRoleMessage's row to an implementer a wake brought back: its claim
-// is launched and its resume is open with no first turn, as
-// TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession records one, so the row stays
-// owed to the role while the listener answers that no session holds its topic (wokenMessageOwed).
 func queueWokenRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, id, topic := queueRoleMessage(t, listener)
@@ -293,10 +239,6 @@ func queueWokenRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, in
 	return runner, id, topic
 }
 
-// queueReleaseAsk is queueUpdateAsk's ask as the project release this process runs makes it: the
-// runner holds the release's mark with its record committed (projectRelease.recorded), and the
-// ask's round is that release's own (projectReleaseRound), so publishReleaseAsk publishes it and
-// waits for a holder until the release's bound, an hour away.
 func queueReleaseAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)
@@ -313,8 +255,6 @@ func queueReleaseAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, s
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
-// runRowAt runs outbox row id at runner's moment moved on by after, so a row its last run gave a
-// backoff, or whose lease that run left standing, is due and free.
 func runRowAt(t *testing.T, runner *outbox, id int64, after time.Duration) {
 	t.Helper()
 	at := runner.now().Add(after)
@@ -328,16 +268,12 @@ func runRowAt(t *testing.T, runner *outbox, id int64, after time.Duration) {
 	}
 }
 
-// restarted is an outbox over runner's store, publisher and claims, as the boot after a daemon's
-// stop builds one: only what the store holds carries over from runner's runs.
 func restarted(runner *outbox) *outbox {
 	return &outbox{log: runner.log, pool: runner.pool, records: runner.records, dispatch: runner.dispatch, notices: runner.notices,
 		supervisor: runner.supervisor, trees: runner.trees, project: runner.project, dispatchProject: runner.dispatchProject,
 		now: runner.now, owedDelivered: runner.owedDelivered, corePoint: runner.corePoint, coreNow: runner.coreNow}
 }
 
-// launchSession is the session the launch of role's claim records, which a send deliverHeld
-// publishes is for.
 func launchSession(t *testing.T, runner *outbox, role string) string {
 	t.Helper()
 	launch, err := runner.heldClaim(context.Background(), nil, claim.Token(role))
@@ -347,9 +283,6 @@ func launchSession(t *testing.T, runner *outbox, role string) string {
 	return string(launch.Session)
 }
 
-// targetTakes has service deliver each send to its target from now on, and, for a row deliverHeld
-// publishes, the listener's role route name the session of the target's launch the role's live
-// holder, which the daemon's holder read before that publish reads.
 func targetTakes(t *testing.T, listener *listenerStandIn, service *roleService, runner *outbox, row refusalRow, topic string) {
 	t.Helper()
 	if row.heldMessage {
@@ -359,9 +292,6 @@ func targetTakes(t *testing.T, listener *listenerStandIn, service *roleService, 
 	service.holderTakes()
 }
 
-// relaunchedOn is the operator's stop and retry of role's claim, whose next launch comes up
-// registering session, an id its claim did not record before: a relaunch that resumes that
-// session.
 func relaunchedOn(t *testing.T, runner *outbox, role, session string) {
 	t.Helper()
 	token := claim.Token(role)
@@ -768,8 +698,6 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// refusedOnce runs a working architect's notice whose first attempt the listener refuses, and
-	// answers its runner, its row and its key.
 	refusedOnce := func(t *testing.T) (*listenerStandIn, *roleService, *outbox, int64, string) {
 		t.Helper()
 		listener := newListenerStandIn(t, 0, "")
@@ -779,13 +707,10 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		runRowAt(t, runner, id, 0)
 		return listener, service, runner, id, first
 	}
-	// report has runner read an earlier listener's report that it did not complete the forward of
-	// published to its holder.
 	report := func(t *testing.T, runner *outbox, published listenerwire.PublishRequest) error {
 		return runner.rehold(ctx, laneReport{"evt-" + published.DedupeKey, "delivery_failed", published.Topic, published.Message,
 			json.RawMessage(*published.Payload), published.DedupeKey, "ses_live"}.envelope(t))
 	}
-	// copyOf is the copy of row the re-hold queued, the one row left.
 	copyOf := func(t *testing.T, runner *outbox, id int64) int64 {
 		t.Helper()
 		if _, kept := outboxRowOf(t, runner.pool, id); kept {
@@ -833,8 +758,6 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 		t.Parallel()
 		listener, service, runner, id, first := refusedOnce(t)
 		taken, next := record.AfterRefusals(first, 1), record.AfterRefusals(first, 2)
-		// The report is read by an outbox of its own on the runner's store, with a clock of its own,
-		// as the daemon reads one on the lane's subscription beside the row's run.
 		reporter := restarted(runner)
 		reportedAt := runner.now().Add(5 * time.Minute)
 		reporter.now = func() time.Time { return reportedAt }
@@ -861,8 +784,6 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			t.Fatalf("read the copy of the notice: %v", err)
 		}
 		runRowAt(t, runner, id, 5*time.Minute)
-		// The copy is due at once, the architect having said ready (copyDueAtOnce), and waits behind
-		// its notice, which is still in the outbox (earlierNoticeFor): it sends nothing yet.
 		runRowAt(t, runner, copied, 0)
 		var waited string
 		if err := runner.pool.QueryRow(ctx, `select last_error from outbox where id = $1`, copied).Scan(&waited); err != nil ||
