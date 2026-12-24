@@ -9,5 +9,5 @@
 // so the list names what a reply reaches.
 //
 // It imports no package of the server, so events, the outbox and the API can all import it: the
-// model's rules come in as SQL text, and its address bound as a number (Rules).
+// model's rules come in as SQL text, and the store's address bound as a number (Rules).
 package recipients

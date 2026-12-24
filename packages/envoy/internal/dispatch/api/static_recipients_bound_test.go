@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -9,19 +10,37 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Route validation has no length bound. A session's update notifies nobody, so only
-// the person's comment exercises the route arm for an oversized stored address.
-func TestAPersonsCommentOnAnIssueWhoseRouteIsPastTheAddressBoundCommits(t *testing.T) {
+// Neither route validation nor a follow bounds an addressee's length. A session's update notifies
+// nobody, so only the person's comment exercises the route arm for an oversized stored address.
+func TestAPersonsCommentReachesEachRecipientWithinTheAddressBoundAndCommitsPastIt(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
-	handler, database := newTestHandlerWithStore(t)
+	published := &recordingOutboxPublisher{}
+	handler, database, _ := newTestServer(t, testServerOptions{outboxPublisher: published, relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "A route past the bound", "A spec")
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	comment := func(body map[string]any) string {
+		t.Helper()
+		commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", body, "alice")
+		if commented.Code != http.StatusCreated {
+			t.Fatalf("a person's comment on the issue: status=%d body=%s, with the errors %.2000q",
+				commented.Code, strings.TrimSpace(commented.Body.String()), logs.Lines("level=ERROR"))
+		}
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, commented).ID
+	}
 	commentOn := func(route string) int64 {
 		t.Helper()
 		if patched := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -29,16 +48,7 @@ func TestAPersonsCommentOnAnIssueWhoseRouteIsPastTheAddressBoundCommits(t *testi
 		}); patched.Code != http.StatusOK {
 			t.Fatalf("a session routes the issue: status=%d body=%s", patched.Code, patched.Body.String())
 		}
-		commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-			"body": "Who reads this?",
-		}, "alice")
-		if commented.Code != http.StatusCreated {
-			t.Fatalf("a person's comment on the issue: status=%d body=%s, with the errors %.2000q",
-				commented.Code, strings.TrimSpace(commented.Body.String()), logs.Lines("level=ERROR"))
-		}
-		return boundEventOf(t, database, "comment.created", decodeBody[struct {
-			ID string `json:"id"`
-		}](t, commented).ID)
+		return boundEventOf(t, database, "comment.created", comment(map[string]any{"body": "Who reads this?"}))
 	}
 
 	route := "session:" + randText(3000)
@@ -54,28 +64,52 @@ func TestAPersonsCommentOnAnIssueWhoseRouteIsPastTheAddressBoundCommits(t *testi
 		}
 	}
 
-	if reasons := recordedReasons(t, database, commentOn("session:"+randText(model.MaxAddressBytes))); !slices.Contains(reasons, model.RecipientReasonRoute) {
+	if reasons := recordedReasons(t, database, commentOn("session:"+randText(store.MaxRecipientAddressBytes))); !slices.Contains(reasons, model.RecipientReasonRoute) {
 		t.Errorf("routed to a session of %d bytes, the comment's event records rows of the reasons %v, want its route's",
-			model.MaxAddressBytes, reasons)
+			store.MaxRecipientAddressBytes, reasons)
+	}
+
+	follower := randText(native.NativeSessionIDMaxBytes)
+	ask := createChangeableAsk(t, handler, issue.Key)
+	if followed := sessionRequest(t, handler, http.MethodPut, "/api/v1/asks/"+ask.ID+"/followers/"+follower, map[string]any{
+		"actor": map[string]any{"kind": "session", "id": follower},
+	}); followed.Code != http.StatusNoContent {
+		t.Fatalf("a session of %d bytes follows the ask: status=%d body=%.300s", len(follower), followed.Code, followed.Body.String())
+	}
+	reply := comment(map[string]any{"body": "Which pool size do you need?", "ask_id": ask.ID})
+	if reason := recordedReasonOf(t, database, boundEventOf(t, database, "comment.created", reply), follower); reason != model.RecipientReasonFollower {
+		t.Errorf("the reply's event records the follower of %d bytes with the reason %q, want %q", len(follower), reason, model.RecipientReasonFollower)
+	}
+	awaitOutboxSettled(t, database, issue.Key, reply)
+	if _, sent := published.copiesOf(t, "comment.created", reply)[contracts.LegacyAgentSubject(follower)]; !sent {
+		t.Errorf("the reply was handed on no copy to the follower of %d bytes", len(follower))
+	}
+	answers := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+follower+"/answers", nil, "alice")
+	if answers.Code != http.StatusOK {
+		t.Fatalf("read the answers of the follower of %d bytes: status=%d body=%.300s", len(follower), answers.Code, answers.Body.String())
+	}
+	if listed := decodeBody[displaymodel.SessionAnswersResponse](t, answers); listed.Total != 1 || len(listed.Items) != 1 ||
+		listed.Items[0].ID != reply || listed.Items[0].Relation != model.SessionAnswerRelationRepliedOnYourAsk {
+		t.Errorf("the follower's answers hold %d item(s) %+v, want the reply %s on the ask it follows", listed.Total, listed.Items, reply)
 	}
 }
 
-// text.MaxTargetBytes exceeds model.MaxAddressBytes, so a valid answer can name an unrecordable role.
-func TestAnAnswerNamingARolePastTheAddressBoundRecordsNoRowOfIt(t *testing.T) {
+// An answer's parties are the references its text cites, and a party's target id, its name, is at
+// most text.MaxTargetBytes, so the longest role an answer can name gets its row.
+func TestAnAnswerNamingTheLongestRoleItsTextCanCiteRecordsItsRow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "TEST", "An answer party past the bound", "A spec")
+	issue := createInteractionIssue(t, handler, "TEST", "An answer party at the bound", "A spec")
 	ask := createChangeableAsk(t, handler, issue.Key)
-	role := randText(1500)
+	role := randText(text.MaxTargetBytes)
 	answerWithText(t, handler, ask.ID, "Ship it. [@Long](dispatch://role/"+role+") confirms.", nil)
 	if recorded := answeredParties(t, database, ask.ID); len(recorded) != 1 || !slices.Equal(recorded[0].targets, []string{"role:" + role}) {
-		t.Fatalf("the answer records the parties %.300v, want the role it names past the bound", recorded)
+		t.Fatalf("the answer records the parties %.300v, want the role of %d bytes it names", recorded, len(role))
 	}
 	event := boundEventOf(t, database, "ask.answered", ask.ID)
-	if reasons := recordedReasons(t, database, event); slices.Contains(reasons, model.RecipientReasonAnswerParty) {
-		t.Errorf("the answer's event records rows of the reasons %v, want no row of its party", reasons)
+	if reasons := recordedReasons(t, database, event); !slices.Contains(reasons, model.RecipientReasonAnswerParty) {
+		t.Errorf("the answer's event records rows of the reasons %v, want its party's", reasons)
 	}
-	requireNoAddresseePastTheBound(t, database)
 }
 
 func boundEventOf(t *testing.T, database *store.Store, eventType, id string) int64 {
@@ -116,14 +150,29 @@ func recordedReasons(t *testing.T, database *store.Store, event int64) []string 
 	return reasons
 }
 
+func recordedReasonOf(t *testing.T, database *store.Store, event int64, session string) string {
+	t.Helper()
+	var reason string
+	err := database.Pool.QueryRow(context.Background(), `
+		select reason from event_recipients where event_id = $1 and addressee_kind = $2 and addressee = $3
+	`, event, model.RecipientKindSession, session).Scan(&reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read the row of event %d for the session of %d bytes: %v", event, len(session), err)
+	}
+	return reason
+}
+
 func requireNoAddresseePastTheBound(t *testing.T, database *store.Store) {
 	t.Helper()
 	var long int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from event_recipients where octet_length(addressee) > $1`, model.MaxAddressBytes).Scan(&long); err != nil {
+		`select count(*) from event_recipients where octet_length(addressee) > $1`, store.MaxRecipientAddressBytes).Scan(&long); err != nil {
 		t.Fatalf("count the addressees past the bound: %v", err)
 	}
 	if long != 0 {
-		t.Errorf("event_recipients holds %d row(s) whose addressee is past the %d-byte bound, want none", long, model.MaxAddressBytes)
+		t.Errorf("event_recipients holds %d row(s) whose addressee is past the %d-byte bound, want none", long, store.MaxRecipientAddressBytes)
 	}
 }

@@ -484,6 +484,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",

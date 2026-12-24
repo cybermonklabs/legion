@@ -762,7 +762,7 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 		// event_recipients keys a row by its addressee, and Postgres refuses an index row past
 		// about 2,704 bytes: one such row would fail the batch's one record statement and hold
 		// back every event of the owner. The write leaves the same addressees out of its rows.
-		if !graphstore.AddressFits(row.Addressee) {
+		if len(row.Addressee) > store.MaxRecipientAddressBytes {
 			continue
 		}
 		rows = append(rows, row)

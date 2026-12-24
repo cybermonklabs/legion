@@ -28,7 +28,7 @@ const KindValue = "value"
 
 const NoEvent int64 = 0
 
-const MaxAddressBytes = model.MaxAddressBytes
+const MaxAddressBytes = 1024
 
 func AddressFits(address string) bool { return len(address) <= MaxAddressBytes }
 

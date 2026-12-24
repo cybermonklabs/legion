@@ -3,6 +3,8 @@ package store_test
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -512,6 +514,19 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			t.Fatalf("the cursor is at event %v; want it past both, at event %d", eventID, last.ID)
 		}
 	})
+
+	t.Run("a session past the address bound gets no row, and one at the bound gets its row", func(t *testing.T) {
+		t.Parallel()
+		database := catchUpDatabase(t)
+		atBound := incompressibleSession(t, store.MaxRecipientAddressBytes)
+		pastBound := incompressibleSession(t, store.MaxRecipientAddressBytes+1)
+		event := aPersonsComment(t, database)
+		published := publishAsAnOlderOutbox(t, database, event.ID,
+			contracts.LegacyAgentSubject(pastBound), contracts.LegacyAgentSubject(atBound))
+		pastTheCatchUpMargin(t, database, published)
+		passOn(t, database, catchUpOptions{})
+		requirePublishedRows(t, database, event.ID, atBound)
+	})
 }
 
 type passResult struct {
@@ -570,6 +585,15 @@ func aPersonsComment(t *testing.T, database *store.Store) model.Event {
 
 func anIntentSubject() string {
 	return "intent:" + uuid.NewString()
+}
+
+func incompressibleSession(t *testing.T, length int) string {
+	t.Helper()
+	raw := make([]byte, (length+1)/2)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(raw)[:length]
 }
 
 func publishAsAnOlderOutbox(t *testing.T, database *store.Store, eventID int64, subjects ...string) time.Time {

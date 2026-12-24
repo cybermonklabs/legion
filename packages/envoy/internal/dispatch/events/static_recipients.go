@@ -17,7 +17,7 @@ var staticRecipientRules = recipients.Rules{
 	RoleRoutePattern:    model.RoleRoutePattern,
 	SessionRoutePattern: model.SessionRoutePattern,
 	PersonWordsTypes:    model.PersonWordsEventTypesSQL,
-	MaxAddressBytes:     model.MaxAddressBytes,
+	MaxAddressBytes:     store.MaxRecipientAddressBytes,
 }
 
 // The statement finds the event as store.LatestEventID, so it is queued right after

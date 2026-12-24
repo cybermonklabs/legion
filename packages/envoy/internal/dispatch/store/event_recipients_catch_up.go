@@ -18,6 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// MaxRecipientAddressBytes bounds the addressee of a row of event_recipients, which the table's
+// primary key (event_id, addressee_kind, addressee) and event_recipients_session (addressee,
+// event_at) key. A btree entry holds at most 2,704 bytes on an 8 KiB page; at the bound, an
+// addressee that does not compress makes a primary-key entry of 2,080 bytes, the widest of the
+// two. The API bounds neither a route nor a session id, so each writer of a row (the write at its
+// commit, through recipients.Statement, the outbox's lookup path and CatchUpRecipients) leaves an
+// addressee past the bound out rather than fail the statement it is part of. The bound holds every
+// session id of the native path (native.NativeSessionIDMaxBytes, 1,905 bytes).
+const MaxRecipientAddressBytes = 2048
+
 // CatchUp is what one pass of CatchUpRecipients came to: the published events its batches read,
 // the rows it wrote, the bound it computed (zero where none) and whether a transaction start it
 // cannot read kept it from computing one, which stops its cursor.
@@ -55,8 +65,8 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // store may not import), each read by contracts.SessionOfSubject. A row is not written at the
 // commit, is of a person's words, takes its event's created_at and its subject's place among the
 // event's sessions, and leaves a row that stands as it is. An owner, role or intent subject, a
-// null element and an event whose created_at is not finite give no row; such an event is logged
-// once, by the batch that reads it, and passed.
+// session past MaxRecipientAddressBytes, a null element and an event whose created_at is not
+// finite give no row; such an event is logged once, by the batch that reads it, and passed.
 //
 // The pass first computes its bound, in READ COMMITTED statements of their own, as
 // ComputeTextVersionsReach computes the keyword table's reach: T0, the database's time, and Tm, T0
@@ -300,7 +310,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 			continue
 		}
 		session, ok := contracts.SessionOfSubject(subject.String)
-		if !ok || slices.Contains(r.addressees[first:], session) {
+		if !ok || len(session) > MaxRecipientAddressBytes || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
 		r.eventIDs = append(r.eventIDs, eventID)
