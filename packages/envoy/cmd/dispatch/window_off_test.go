@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -46,7 +47,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
 		testwait.Until(t, "the named repository's queue read, rules read and posted check", func() (withOutput[[]string], bool) {
-			got := github.requests(true)
+			got := github.repositoryRequests()
 			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
 		})
 		if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
@@ -57,12 +58,17 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		t.Parallel()
 		process, github := startWindowOffRun(t, false)
 		if evaluator, reconcile := windowLoops(t, process); evaluator || reconcile {
-			t.Fatalf("with no repository named, merge-window evaluator running = %t, reconcile running = %t; want neither", evaluator, reconcile)
+			t.Fatalf("with %s configured for the project but not for the merge window, evaluator running = %t, reconcile running = %t; want neither", windowOffRepo, evaluator, reconcile)
 		}
 		process.Terminate(t)
-		process.WaitExit(t, "the server to finish processing with no repository configured")
-		if got := github.requests(true); len(got) != 0 {
-			t.Errorf("GitHub saw window requests with no repository named: %q", got)
+		process.WaitExit(t, "the server to finish processing with the merge window off")
+		want := []string{
+			"GET /repos/acme/window/installation",
+			"POST /app/installations/1/access_tokens",
+			"GET /repos/acme/window",
+		}
+		if got := github.repositoryRequests(); !slices.Equal(got, want) {
+			t.Errorf("GitHub requests with the merge window off = %q; want only the repository metadata read and its authentication %q", got, want)
 		}
 	})
 }
@@ -112,7 +118,11 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	publisher := connectEventPublisher(t, natsURL)
 
 	handled := make(chan struct{})
-	github := &windowOffGitHub{t: t, handled: handled}
+	branch := "trunk"
+	if enabled {
+		branch = "main"
+	}
+	github := &windowOffGitHub{t: t, handled: handled, defaultBranch: branch}
 	base := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	_, pemText := githubtest.Key(t)
 	env := map[string]string{
@@ -129,31 +139,41 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
-	consumer := func() (bound bool, acknowledged uint64) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-		if err != nil {
-			return false, 0
-		}
-		return info.PushBound, info.AckFloor.Stream
-	}
 	testwait.Eventually(t, "the delivery intake to bind", func() bool {
-		bound, _ := consumer()
-		return bound
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.PushBound
 	})
-	sequence := publishWindowOffPullRequest(t, publisher)
-	testwait.Until(t, "the delivery intake to acknowledge the pull request", func() (uint64, bool) {
-		_, acknowledged := consumer()
-		return acknowledged, acknowledged >= sequence
-	})
+	publishWindowOffPullRequest(t, publisher)
 	var state, head string
 	if err := database.Pool.QueryRow(t.Context(), `select state, head_sha from pull_request_heads where repo = $1 and number = 7`, windowOffRepo).Scan(&state, &head); err != nil || state != "open" || head != windowOffHead {
 		t.Fatalf("intake did not store the open pull request at %s: state=%q head=%q err=%v\n%s", windowOffHead, state, head, err, process.Output.String())
 	}
 	close(handled)
+	if !enabled {
+		assertWindowOffStoredDefault(t, database, process)
+	}
 	return process, github
 }
 
-func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
+func assertWindowOffStoredDefault(t *testing.T, database *store.Store, process *dispatchProcess) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, "GitHub's default branch to be stored without the merge window", func() (withOutput[string], bool) {
+		var branch string
+		err := database.Pool.QueryRow(ctx, `select base_ref from repository_protected_bases
+			where repo=$1 and source='github_default'`, windowOffRepo).Scan(&branch)
+		return readWith(fmt.Sprintf("base=%q err=%v", branch, err), process.Output), err == nil && branch == "trunk"
+	})
+	var windowState bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select from merge_window_repositories)
+		or exists (select from merge_window_queues) or exists (select from merge_window_verdicts)
+		or exists (select from merge_window_events) or exists (select from merge_window_passes)
+		or exists (select from merge_window_post_attempts)`).Scan(&windowState); err != nil || windowState {
+		t.Fatalf("merge-window state was written with the window off: present=%t err=%v", windowState, err)
+	}
+}
+
+func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) {
 	t.Helper()
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
@@ -161,8 +181,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 		Body: map[string]any{
 			"action": "opened", "number": float64(7), "repository": repo,
 			"pull_request": map[string]any{
-				"number": float64(7),
-				"state":  "open", "title": "ACME-1: Window test", "user": map[string]any{"login": "octocat"},
+				"number": float64(7), "state": "open", "title": "ACME-1: Window test", "user": map[string]any{"login": "octocat"},
 				"body": "Dispatch: ACME-1",
 				"head": map[string]any{"sha": windowOffHead, "ref": "feature", "repo": repo},
 				"base": map[string]any{"ref": "main"},
@@ -176,46 +195,49 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 	if err != nil {
 		t.Fatalf("publish %s: %v", items[0].Topic, err)
 	}
-	return ack.Sequence
-}
-
-type windowOffRequest struct {
-	label  string
-	window bool
+	testwait.Until(t, "the delivery intake to acknowledge the pull request", func() (uint64, bool) {
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		if err != nil {
+			return 0, false
+		}
+		return info.AckFloor.Stream, info.AckFloor.Stream >= ack.Sequence
+	})
 }
 
 type windowOffGitHub struct {
-	t       *testing.T
-	handled <-chan struct{}
-	mu      sync.Mutex
-	seen    []windowOffRequest
+	t             *testing.T
+	handled       <-chan struct{}
+	defaultBranch string
+	mu            sync.Mutex
+	seen          []string
 }
 
-func (g *windowOffGitHub) requests(windowOnly bool) []string {
+func (g *windowOffGitHub) repositoryRequests() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	var out []string
-	for _, req := range g.seen {
-		if !windowOnly || req.window {
-			out = append(out, req.label)
-		}
-	}
-	return out
+	return slices.Clone(g.seen)
 }
 
 func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	const installation = `{"id":1,"permissions":{"checks":"write","contents":"read","metadata":"read","pull_requests":"read"}}`
 	label := r.Method + " " + r.URL.Path
-	window, status, answer := true, http.StatusOK, ""
+	record, status, answer := true, http.StatusOK, ""
 	switch label {
 	case "GET /app/installations", "GET /app/hook/deliveries":
-		window, answer = false, `[]`
+		record, answer = false, `[]`
 	case "GET /app":
-		window, answer = false, `{"id":1,"slug":"window-off"}`
+		record, answer = false, `{"id":1,"slug":"window-off"}`
+	case "GET " + windowOffRepoPath + "/actions/workflows/" + contracts.CIResultsPushPath + "/runs",
+		"GET " + windowOffRepoPath + "/actions/workflows/" + contracts.CIResultsPath + "/runs":
+		record, answer = false, `{"total_count":0,"workflow_runs":[]}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
 		answer = installation
 	case "GET " + windowOffRepoPath:
-		answer = `{"id":1,"full_name":"` + windowOffRepo + `"}`
+		if r.URL.RawQuery != "" || r.Header.Get("Authorization") != "Bearer ghs_window_read" {
+			g.t.Errorf("%s needs the installation token and no query string", label)
+		}
+		answer = fmt.Sprintf(`{"id":1,"name":%q,"full_name":%q,"owner":{"login":%q},"default_branch":%q}`,
+			windowOffName, windowOffRepo, windowOffOwner, g.defaultBranch)
 	case "POST /app/installations/1/access_tokens":
 		var grant struct {
 			Permissions   map[string]string `json:"permissions"`
@@ -269,9 +291,11 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		label += " (" + run.Name + ")"
 		status, answer = http.StatusCreated, `{"id":1}`
 	}
-	g.mu.Lock()
-	g.seen = append(g.seen, windowOffRequest{label, window})
-	g.mu.Unlock()
+	if record {
+		g.mu.Lock()
+		g.seen = append(g.seen, label)
+		g.mu.Unlock()
+	}
 	if answer == "" {
 		githubtest.Unexpected(g.t, w, r)
 		return
