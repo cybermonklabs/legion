@@ -46,6 +46,19 @@ theorem foreignRankRunnerControl :
   exact ⟨_, fleetState g, fleetState b, .next .initial (fleetMove good),
     .next .initial (fleetMove bad), fleetMove bad, changed⟩
 
+/-- R58: a rank commit must not free a held slot. The original keeps the
+    reservation; the mutant's rank commit gives it up. -/
+theorem rankFreesSlotRunnerControl :
+    ∃ before good bad : State, ∃ held : Admission.Reservation, Path {} before good ∧
+      Path { fleet := .releasesSlotOnRank } before bad ∧
+      held ∈ before.fleet.fleet.occupied ∧ held ∈ good.fleet.fleet.occupied ∧
+      held ∉ bad.fleet.fleet.occupied := by
+  obtain ⟨_, g, b, held, _, member, good, kept, bad, dropped⟩ := TimedFleet.Audit.rankFreesHeldSlotControl
+  exact ⟨_, fleetState g, fleetState b, held, .next .initial (fleetMove good), .next .initial (fleetMove bad),
+    member, kept, dropped⟩
+
+#print axioms rankFreesSlotRunnerControl
+
 private theorem admissionCapacityPreserved {s t : Admission.State} {p e}
     (move : Admission.Step s p e t) (bounded : s.occupied.length ≤ s.capacity) :
     t.occupied.length ≤ t.capacity := by

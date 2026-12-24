@@ -3456,6 +3456,17 @@ def r12_16_prematureSlotRelease (mutant : Rules) : Prop :=
     (fun r _ n w => w.1 ∈ (fleet (r.state (n + 1))).occupied)
     (fun r _ n w => (timed (r.state (n + 1))).current w.1.key ∧
       w.1 ∉ (fleet (r.state (n + 1))).occupied)
+/-- Decision 5, R58: "Only a stop, `done` or refusal of an uncommitted grant
+releases it." A committed rank change cannot free a held slot; the mutant's
+rank commit gives one up. -/
+def r12_decision5_rankFreesSlot : Prop :=
+  ExactControl { fleet := .releasesSlotOnRank } admission false
+    (fun r _ n (w : Admission.Reservation × IssueId) =>
+      w.1 ∈ (fleet (r.state n)).occupied ∧ ¬ IssueReplaced r n w.1.key ∧
+      (∀ why, (fleet (r.state n)).grantReplies w.1.id ≠ some (.refused why)) ∧
+      Seen r n (.base (.engine (.engine (.rankCommitted w.2)))))
+    (fun r _ n w => w.1 ∈ (fleet (r.state (n + 1))).occupied)
+    (fun r _ n w => w.1 ∉ (fleet (r.state (n + 1))).occupied)
 
 def r12_17_foreignMove : Prop := r12_04_foreignFact
 

@@ -7,7 +7,7 @@ open Fleet.AdmissionFixture
 
 inductive Variant where
   | original | refusesReadyClose | writesForeignRank | startsBeforeGrant | releasesSlotOnWait
-  | replacesPersonWait | dropsWake | dropsDeadlineWake
+  | replacesPersonWait | dropsWake | dropsDeadlineWake | releasesSlotOnRank
   | ignoresBlockerVerdict | oversubscribes | losesStopRelease
   | staleReleaseCompletion
   | staleParentChoice
@@ -152,6 +152,11 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
           occupied := t.fleet.occupied.filter (fun r => r.key.issue != i)
           engine := { t.fleet.engine with world := { t.fleet.engine.world with daemon := {
             t.fleet.engine.world.daemon with slots := t.fleet.engine.world.daemon.slots.filter (· != i) } } } } }
+  | releasesSlotOnRank (s t : State) (i : IssueId) (freed : Admission.Reservation)
+      (mutant : variant = .releasesSlotOnRank)
+      (actual : Step s .dispatch (.base (.engine (.engine (.rankCommitted i)))) t)
+      (held : freed ∈ t.fleet.occupied) :
+      MoveWith variant s .dispatch (.base (.engine (.engine (.rankCommitted i)))) (releaseRegisteredSlot t freed)
   | replacesPersonWait (s : State) (key : EscalationKey) (id : SessionId)
       (mutant : variant = .replacesPersonWait) (wait : s.fleet.engine.world.openPersonWait key)
       (current : s.current key) (held : s.fleet.hasAdmittedSlot key) (openRelease : s.fleet.startsOpen)
@@ -486,6 +491,28 @@ theorem foreignRankWriteControl :
   intro same
   have changed := congrFun same 0
   cases changed
+
+/-- R58: ranking cannot free a slot. The original commits the rank and keeps
+    the held reservation; the mutant's rank commit gives it up. -/
+theorem rankFreesHeldSlotControl :
+    ∃ before original mutant : State, ∃ held : Admission.Reservation, Reachable before ∧
+      held ∈ before.fleet.occupied ∧
+      MoveWith .original before .dispatch (.base (.engine (.engine (.rankCommitted 0)))) original ∧
+      held ∈ original.fleet.occupied ∧
+      MoveWith .releasesSlotOnRank before .dispatch (.base (.engine (.engine (.rankCommitted 0)))) mutant ∧
+      held ∉ mutant.fleet.occupied := by
+  let w := granted.engine.world
+  let proposed := { w with controller := { w.controller with proposedRank := put w.controller.proposedRank 0 (some 1) } }
+  let before := start { granted with engine := { granted.engine with world := proposed } }
+  have propose : Step (start granted) .controller (.base (.engine (.engine (.rankProposed 0)))) before :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.proposeRank w 0 1) rfl) trivial trivial) trivial trivial
+  have commit := Step.base before .dispatch (.engine (.engine (.rankCommitted 0))) _
+    (.engine _ _ _ _ (.engine _ _ _ _ (.commitRank proposed 0 1 rfl) rfl) trivial trivial) trivial trivial
+  obtain ⟨_, held, member, _⟩ := grantWanted
+  exact ⟨before, _, _, held, .next reachedGranted propose, member, .native commit, member,
+    .releasesSlotOnRank _ _ 0 held rfl commit member, by simp [releaseRegisteredSlot, List.mem_filter]⟩
+
+#print axioms rankFreesHeldSlotControl
 
 private def pendingFleet : Fleet.State := { granted with engine := { granted.engine with world := {
   granted.engine.world with daemon := { granted.engine.world.daemon with
