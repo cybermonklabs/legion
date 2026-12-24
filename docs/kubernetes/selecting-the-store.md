@@ -220,7 +220,8 @@ Neither variable may be the operator's (`pod.env`) or a provider key's, and neit
 ### Session database privileges
 
 By default, Oh My Pi creates its session tables and indexes in `public` when they are missing.
-That mode needs `USAGE, CREATE ON SCHEMA public`. `CREATE` on the database does not grant `CREATE` on the schema.
+That mode needs `USAGE, CREATE ON SCHEMA public`.
+`CREATE` on the database does not grant `CREATE` on the schema.
 
 To run pods without schema `CREATE`, have the database owner create the tables and indexes from the pinned Oh My Pi build's `docs/session.md`.
 Grant the pod login `USAGE ON SCHEMA public` and `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the session tables.

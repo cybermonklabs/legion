@@ -29,7 +29,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )

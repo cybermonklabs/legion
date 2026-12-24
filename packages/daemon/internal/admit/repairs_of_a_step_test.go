@@ -214,8 +214,6 @@ func mixedPhaseSteps(t *testing.T, pool *pgxpool.Pool) claim.Token {
 	return reviewer
 }
 
-// The tick list and stalled-tree measure read b's own phase. Its own reviewing work covers b;
-// another phase, generation or claim does not. Admission sends only the entry that b still owes.
 func TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -14,7 +14,7 @@ plugin() {
   @sjawhar/pi-envoy)
     entry=envoy
     skills=(
-      agent-secrets asd-ste100 asking-well dispatch-first dispatch-writing-specs
+      agent-secrets asd-ste100 asking-well dispatch-decision-support dispatch-first dispatch-writing-specs
       envoy plain-words spec-statement-review thermonuclear-code-quality
       thermonuclear-deep-review using-dispatch
     )

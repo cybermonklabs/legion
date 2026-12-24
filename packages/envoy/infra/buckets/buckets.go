@@ -1,75 +1,3 @@
-// Package buckets is `envoy-infra buckets`: the one command that creates the buckets a listener
-// copies (bus.CopiedBuckets), and checks that no writer of them runs.
-//
-// A write such a bucket acknowledged is lost when the bucket is deleted and created again, and the
-// listener that made it told its caller it landed: the ack names the stream and its sequence, never
-// the bucket's incarnation. So no listener creates one, and recreate, which would delete one,
-// refuses outside the writer hold, `envoy-infra hold` (recreateRefusal). A listener that finds a
-// bucket missing serves its writes 503 and names it on /healthz until this command creates it.
-//
-// create takes no writer proof (createBuckets). A bucket that is absent holds no write to lose: the
-// writes its deleted stream acknowledged were lost with it, and every listener has answered the
-// writes that need it 503 since, so a create while listeners run loses nothing more. create makes
-// each absent bucket at the copies asked for, with the bucket's own configuration
-// (bus.CopiedBucketConfig, the configuration the listeners' bus declares for it), and never
-// changes a bucket that is there. So it can run again: a bucket there at those copies with that
-// configuration is present and left as it is, and one there with other copies or another
-// configuration refuses the run, naming each difference, before anything is created. That lets a
-// provisioning step run on every start, such as the single-node compose file's buckets service,
-// which `docker compose up` runs again while the listener it provisioned still serves, and a Job
-// run on every apply.
-//
-// recreate refuses before it reads or calls anything, whatever its arguments: it opens no NATS
-// connection, runs no kubectl, ssh or sh, sends no HTTP request and deletes nothing. No observation
-// stands in for the hold, because no observation excludes a writer: a writer can connect, write
-// and leave between two reads; the canonical auth.conf shows neither the grants each server has
-// loaded nor the auth service's per-connection decisions; and a server-side writer (a stream
-// source, a republish, a push consumer) needs no open connection. The held recreate replaces the
-// refusal. It runs only inside an established and verified `buckets-recreate` hold, from before
-// its first delete through its last create.
-//
-// check's proof is best effort, observation of the places the operator names, and each of its runs
-// says so (bestEffortWarning). It changes nothing and holds nothing once it returns, for a step
-// another tool makes, such as a `nats stream restore`. It reads:
-//
-//   - Kubernetes, for each --kube-context: no pod the API lists runs a writer container that has
-//     not terminated, and no node's kubelet runtime list (/api/v1/nodes/<node>/proxy/runningpods/)
-//     holds one either, since a pod deleted with --force leaves its containers running after the
-//     API forgets it. A node whose runtime list does not answer blocks.
-//   - Hosts, for each --host, through ssh (or --ssh, a program taking ssh's arguments): no process
-//     on the host is named envoy-listener (or envoy-dispatch). An unreachable host blocks, and so
-//     does a query that did not run to its end or enumerated no process at all.
-//   - This machine, with --this-machine: the same query, run here through sh with no ssh, read and
-//     judged as a host's. In a container it reads the processes the container's PID namespace
-//     holds, so it proves the machine only where the container shares the machine's (docker's
-//     --pid host, compose's pid: host).
-//   - The census, for each --connz (a hub server's monitoring URL): no connection named as a
-//     writer's is open. It can only add a blocker: an empty census proves no process absent.
-//
-// --first-deployment adds one check to the proof, and replaces none of it: the server must hold
-// neither the notification stream, which a shared listener creates at its first connect, nor any
-// of the buckets. An empty server is no proof that no writer runs - a hub on a new disk is empty
-// while its old clients still run - so the inventory is required with it as without.
-// create takes none of these flags (createUsage): it would check nothing with them.
-//
-// The command takes its replies under --inbox-prefix: InboxPrefix, the buckets user's, by default,
-// and _INBOX. for a listener's user, which subscribes _INBOX.> and no other reply prefix, such as
-// a Job that runs create as the clustered hub's gke user. A request of create that the server
-// refuses under the run's grant is sent again for up to refusalWait, since a grant just applied
-// reaches a hub at its next reload (untilGranted).
-//
-// Until the auth service's cutover lets the operator connect through the auth service, an operator
-// who holds no key of the buckets user - the deployment repository declares that user with none -
-// runs `create --break-glass` as the NATS user of a listener of the same hub. That user may create
-// these buckets and receive replies on nats.go's default inbox prefix. The run logs the operator
-// (createCommand). The pull request that removes the create grant from listener users at the
-// cutover deletes the flag with it.
-//
-// A check whose proof or last line cannot be written ends 1, as a refused one does: a caller that
-// reads its output must not take a cut-off proof for a whole one. A create line that cannot be
-// written before the first create ends the run before any change; once a create has begun, output
-// failure does not interrupt the creates or replace their own error, and an otherwise completed run
-// exits 1 if its output could not be written (printResult).
 package buckets
 
 import (
@@ -94,13 +22,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// Runner runs a program with args and returns its standard output; an error carries what it wrote
-// to standard error. The command runs kubectl and ssh through it.
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 func execRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -114,8 +40,6 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 	return out, nil
 }
 
-// Command runs `envoy-infra buckets` with args, the words after "buckets", and returns its exit
-// code: 0 done, 1 refused or failed, 2 a usage error.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return command(ctx, clock.Real(), args, stdout, stderr, execRunner, http.DefaultClient)
 }
@@ -127,28 +51,10 @@ func operatorEnvironment(name string) (string, bool) {
 	return os.LookupEnv(name)
 }
 
-// InboxPrefix is the prefix the command's reply inboxes take by default (--inbox-prefix,
-// bus.WithInboxPrefix), so the deployment's buckets user is granted subscribe on InboxPrefix.>
-// alone: a user granted _INBOX.> would receive every other client's replies, a session's push
-// deliveries among them.
 const InboxPrefix = "_INBOX_envoy_buckets"
 
 const connectionName = "envoy-infra-buckets"
 
-// Grant is the NATS grant the command's user needs, and nothing more. It publishes to the
-// notification stream's info, which every connection reads and --first-deployment reads again, and
-// for each bucket a listener copies, its stream's info, which create and --first-deployment read,
-// and its create; create reads the account's JetStream info before each create, as nats.go's own
-// create does. It subscribes to its own reply inboxes alone (InboxPrefix). No command sends a
-// stream update (create raises and changes no bucket) or a stream delete (recreate refuses before
-// it connects), so the grant holds neither. The same user runs the restore after check (`nats
-// stream restore` with --inbox-prefix=_INBOX_envoy_buckets), which no command of this package
-// sends, so the grant also holds each copied bucket's restore request and the subject its chunks
-// go to (nats-server 2.15.1, jetstream_api.go:91-94 and 170-172).
-// TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep runs every step and that restore under it,
-// and fails on a subject it holds that none of them sends. The deployment's buckets user is
-// granted exactly this until the auth service's auth callout replaces the static user at the
-// cutover.
 func Grant() (publish, subscribe []string) {
 	publish = []string{"$JS.API.INFO", "$JS.API.STREAM.INFO." + bus.Stream}
 	for _, bucket := range bus.CopiedBuckets() {

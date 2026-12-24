@@ -463,6 +463,8 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/access/person":                      "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
 	"GET /api/v1/projects/{key}/membership":          "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
 	"GET /api/v2/projects/{key}/membership":          "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v1/projects/{key}/privacy-state":       "a listed privacy store, which the probe's person is not",
+	"GET /api/v2/projects/{key}/privacy-state":       "a listed privacy store, which the probe's person is not",
 	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
 
 	"GET /api/v1/request-keys/{key}/received": "a keyed request whose body this process is still reading",

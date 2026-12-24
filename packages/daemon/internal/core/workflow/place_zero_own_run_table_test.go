@@ -30,23 +30,6 @@ func placeZeroReport(claim string, entry int64) Report {
 		Commit: "t1", Summary: "merged", Record: "rec-t", Version: 1, Session: "s-t"}
 }
 
-// A report whose role works no step of its task (rolePlace 0) reads and writes its own run's row:
-// the run reportedRun names, where it is a run of that task and role, never the role's newest run
-// of another task. t's late merger completion, of entry 0 (a start of no entry), leaves m's merge
-// row and step record alone whether m holds a pull request or not: under the merger's one claim,
-// which reportedRun reads as m's newer run, it is refused, nothing written; under a claim of t's own
-// it completes t's row. The control: t's own run as the merger's newest, which the read before took
-// too, still completes t's row.
-//
-// The worker and entry checks read the role's newest run of the issue: where that run is m's under
-// another claim, t's report under its own claim is refused HANDOFF_NOT_THE_STEPS_WORKER, naming m's
-// claim, unspent and nothing written, though its own run is t's; under the merger's one claim, a
-// report naming t's entry 1 against m's newest entry 2, with no merger running at t's phase, is
-// refused HANDOFF_NOT_CURRENT_PHASE, unspent and nothing written.
-//
-// The fault it catches is the place-0 report read on the role's newest run of the issue
-// (roleEntryRun): t's completion takes m's merge row and names m's step, so m stalls at its merge
-// with no pull request and, holding one, its merge reads as completed.
 func TestAPlaceZeroReportReadsItsOwnRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -162,13 +145,6 @@ func placeZeroRaceState(mStarted bool) State {
 	}
 }
 
-// The route reads the runs before it writes the handoff record and the core applies the report
-// after, so the core judges a report whose role works no step of its task on the runs as they stand
-// at the apply. m's test step started under the tester's claim in between: t's late pass naming t's
-// entry 1, against the tester's newest entry 2 with no tester running at t's phase, is refused
-// HANDOFF_NOT_CURRENT_PHASE, unspent; naming no entry, its own run is m's, no run of t, so it is
-// refused HANDOFF_NOT_CURRENT_PHASE, spent. Neither writes a row or names a step of t or m. The
-// control: on the runs the route read, before m's test step started, the pass completes t's row.
 func TestAPlaceZeroReportIsJudgedOnTheRunsAtApply(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

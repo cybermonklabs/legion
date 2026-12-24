@@ -49,10 +49,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := FlowIssueFactsTx(ctx, tx, testpg.Project, time.Now())
 			return err
 		},
-		"record Postgres.AdmitCloseComment": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("A-1", "acme/widgets", 1, "closed"), time.Now())
-			return err
-		},
 		"record Postgres.AcceptBlockerMerges": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := blockerMerges.AcceptBlockerMerges(ctx, tx, "A-1", 1, "merge", []string{"A-2"})
 			return err
@@ -271,7 +267,6 @@ var silentRefusals = []string{
 	"record Postgres.RecordLiveStartFailure",
 	"record Postgres.RecordOwnWriteAsker",
 	"record Postgres.RecordRefusedStart",
-	"record Postgres.RefuseBranch",
 	"record Postgres.ReleaseTask",
 	"record Postgres.ReportJoinedStep",
 	"record Postgres.RetractJoinedReport",

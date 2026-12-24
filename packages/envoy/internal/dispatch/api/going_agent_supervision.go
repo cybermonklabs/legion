@@ -106,7 +106,6 @@ func (a *AgentListener) goingRunStopped(ctx context.Context, run string) (bool, 
 	return stopped, err
 }
 
-// LastRenewal is zero until this listener receives a renew.
 func (a *AgentListener) LastRenewal() time.Time {
 	if nanos := a.renewed.Load(); nanos != 0 {
 		return time.Unix(0, nanos)
@@ -126,8 +125,6 @@ func (a *AgentListener) SetRunSlots(slots int) {
 	a.s.goingRunEvents.Notify("")
 }
 
-// AgentExited releases this listener's worker leases; it reports whether the worker died
-// while holding one run, so the supervisor can distinguish that from a shared resource fault.
 func (a *AgentListener) AgentExited(ctx context.Context, stopping bool) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

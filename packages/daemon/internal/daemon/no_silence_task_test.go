@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A phase worker that is up, between turns, holds no task and has taken no step for longer than
-// `worker_silence_minutes` is sent nothing by the sweep, and its architect is told nothing: the
-// sweep runs with a period a test can wait out, and the test waits for two whole passes of it.
-// Each pass asks the runtime to reconcile its orphans before anything else, so the third such
-// call after the sweep starts comes after two passes have run to their end.
 func TestReconcileOrphansSendsASilentPhaseWorkerNothing(t *testing.T) {
 	t.Parallel()
 	rig := aSilentPhaseWorker(t)

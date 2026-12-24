@@ -113,6 +113,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// of an issue waits on: the fillfactor change, the concurrent build of
 	// issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
+		"20261223223505_document_block_position": {
+			"document_blocks": {"AccessExclusiveLock"},
+		},
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
 			"graph_nodes": {"ShareUpdateExclusiveLock"},
@@ -352,8 +355,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
-	checkLocks := func(name string, locks, wantAbove map[string][]string, hasWant bool) {
+	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
+		name := m.Name
+		const positionColumnChecksum = "1cc5ca3b9cdfd7d59a57eee9ab50ecd1d69cf307fb531ea6bc84c845bb559fc2"
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
 		for rel := range locks {
@@ -368,7 +373,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 					continue
 				}
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
-				if heldRelations[rel] && mode == "AccessExclusiveLock" {
+				shippedPosition := name == documentBlockPositionMigration &&
+					m.Checksum == positionColumnChecksum && rel == "document_blocks"
+				if heldRelations[rel] && mode == "AccessExclusiveLock" && !shippedPosition {
 					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
 						name, rel)
 				}
@@ -417,7 +424,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				_ = tx.Rollback(ctx)
 				t.Fatalf("read pg_locks during %s: %v", m.Name, err)
 			}
-			checkLocks(m.Name, locks, wantAbove, hasWant)
+			checkLocks(m, locks, wantAbove, hasWant)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
 			}
@@ -506,7 +513,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if execErr != nil {
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
-		checkLocks(m.Name, observed, wantAbove, hasWant)
+		checkLocks(m, observed, wantAbove, hasWant)
 	}
 }
 

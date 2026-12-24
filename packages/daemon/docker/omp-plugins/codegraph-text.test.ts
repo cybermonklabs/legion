@@ -1225,7 +1225,7 @@ for (const { label, warning, ...terminal } of terminalModes)
       base = fresh("base");
       writeSources(base);
       init(base);
-    }, timeout);
+    }, 35_000);
 
     async function live(dir: string, params: Params, extra: Env = {}) {
       const cwd = process.cwd();
@@ -1262,362 +1262,276 @@ for (const { label, warning, ...terminal } of terminalModes)
       );
     }
 
-    test(
-      "01 no index",
-      async () => {
-        const dir = fresh("never-initialized");
-        const readers = readerProbes.filter(
-          ([params]) => params.action !== "init" && !(params.action === "node" && params.symbol)
-        );
-        await probe(dir, [
-          ...readers.map(
-            ([params]): Probe => [
-              params,
-              dir,
-              params.action === "status"
-                ? "Not initialized"
-                : /no \.codegraph\/ index exists|CodeGraph not initialized/,
-              NO_INDEX,
-            ]
-          ),
-          [{ action: "index" }, dir, "CodeGraph not initialized", NO_INDEX, 1],
-          [{ action: "unlock" }, dir, "CodeGraph not initialized", NO_INDEX, 0],
-        ]);
-      },
-      timeout
-    );
-    test("02 indexed and clean", () => probe(base, readerProbes), timeout);
-    test(
-      "03 empty index",
-      async () => {
-        const dir = fresh("empty");
-        init(dir);
-        await probe(dir, [[fileParams, "No files indexed.", EMPTY_INDEX]]);
-      },
-      timeout
-    );
-    test(
-      "04 modified, added, and removed files",
-      async () => {
-        const dir = copy("drift");
-        const markerLine = "// fixture drift: marker appears only on disk";
-        writeFileSync(
-          join(dir, "src/a.ts"),
-          `${markerLine}\nexport function fixtureTarget() { return 1000; }\n`
-        );
-        writeFileSync(join(dir, "src/added.ts"), "export const added = true;\n");
-        rmSync(join(dir, "src/c.test.ts"));
-        await probe(dir, [
-          [
-            { action: "status" },
-            "Pending Changes:",
-            /Added: +1 files/,
-            /Modified: +1 files/,
-            /Removed: +1 files/,
-            CHANGED_STATUS,
-          ],
-          [{ action: "explore", query: "fixtureTarget" }, "src/a.ts", CHANGED_FILE],
-          [{ action: "node", file: "src/a.ts" }, "src/a.ts", markerLine],
-          [{ action: "node", symbol: "fixtureTarget" }, "src/a.ts", "fixtureTarget"],
-          [{ action: "callers", symbol: "fixtureTarget" }, "src/a.ts", CHANGED_FILE],
-          [{ action: "impact", symbol: "fixtureTarget" }, "src/a.ts"],
-          ...readerProbes.slice(6),
-        ]);
-      },
-      timeout
-    );
-    test(
-      "05 file lock held by a live process",
-      async () => {
-        const dir = copy("live-lock");
-        const lock = join(indexDir(dir), "codegraph.lock");
-        writeFileSync(lock, String(process.pid));
-        await probe(dir, [[{ action: "sync" }, `PID ${process.pid}`, lock], ...readerProbes]);
-      },
-      timeout
-    );
-    test(
-      "06 unlock removes a stale file lock",
-      async () => {
-        const dir = copy("stale-lock");
-        const lock = join(indexDir(dir), "codegraph.lock");
-        writeFileSync(lock, "2147483647");
-        const unlocked = textOf(await live(dir, { action: "unlock" }));
-        clean(unlocked, "stale lock");
-        includes(unlocked, "Removed stale lock artifacts.", "unlock");
-        expect(unlocked).not.toContain("You can now run indexing again.");
-        expect(existsSync(lock)).toBe(false);
-      },
-      timeout
-    );
-    test(
-      "07 oversized WAL",
-      async () => {
-        const dir = copy("wal");
-        await holdWalReader(dir, env, async () => {
-          sql(
+    test("01 no index", async () => {
+      const dir = fresh("never-initialized");
+      const readers = readerProbes.filter(
+        ([params]) => params.action !== "init" && !(params.action === "node" && params.symbol)
+      );
+      await probe(dir, [
+        ...readers.map(
+          ([params]): Probe => [
+            params,
             dir,
-            `PRAGMA wal_autocheckpoint = 0;
+            params.action === "status"
+              ? "Not initialized"
+              : /no \.codegraph\/ index exists|CodeGraph not initialized/,
+            NO_INDEX,
+          ]
+        ),
+        [{ action: "index" }, dir, "CodeGraph not initialized", NO_INDEX, 1],
+        [{ action: "unlock" }, dir, "CodeGraph not initialized", NO_INDEX, 0],
+      ]);
+    }, 35_000);
+    test("02 indexed and clean", () => probe(base, readerProbes), 35_000);
+    test("03 empty index", async () => {
+      const dir = fresh("empty");
+      init(dir);
+      await probe(dir, [[fileParams, "No files indexed.", EMPTY_INDEX]]);
+    }, 35_000);
+    test("04 modified, added, and removed files", async () => {
+      const dir = copy("drift");
+      const markerLine = "// fixture drift: marker appears only on disk";
+      writeFileSync(
+        join(dir, "src/a.ts"),
+        `${markerLine}\nexport function fixtureTarget() { return 1000; }\n`
+      );
+      writeFileSync(join(dir, "src/added.ts"), "export const added = true;\n");
+      rmSync(join(dir, "src/c.test.ts"));
+      await probe(dir, [
+        [
+          { action: "status" },
+          "Pending Changes:",
+          /Added: +1 files/,
+          /Modified: +1 files/,
+          /Removed: +1 files/,
+          CHANGED_STATUS,
+        ],
+        [{ action: "explore", query: "fixtureTarget" }, "src/a.ts", CHANGED_FILE],
+        [{ action: "node", file: "src/a.ts" }, "src/a.ts", markerLine],
+        [{ action: "node", symbol: "fixtureTarget" }, "src/a.ts", "fixtureTarget"],
+        [{ action: "callers", symbol: "fixtureTarget" }, "src/a.ts", CHANGED_FILE],
+        [{ action: "impact", symbol: "fixtureTarget" }, "src/a.ts"],
+        ...readerProbes.slice(6),
+      ]);
+    }, 35_000);
+    test("05 file lock held by a live process", async () => {
+      const dir = copy("live-lock");
+      const lock = join(indexDir(dir), "codegraph.lock");
+      writeFileSync(lock, String(process.pid));
+      await probe(dir, [[{ action: "sync" }, `PID ${process.pid}`, lock], ...readerProbes]);
+    }, 35_000);
+    test("06 unlock removes a stale file lock", async () => {
+      const dir = copy("stale-lock");
+      const lock = join(indexDir(dir), "codegraph.lock");
+      writeFileSync(lock, "2147483647");
+      const unlocked = textOf(await live(dir, { action: "unlock" }));
+      clean(unlocked, "stale lock");
+      includes(unlocked, "Removed stale lock artifacts.", "unlock");
+      expect(unlocked).not.toContain("You can now run indexing again.");
+      expect(existsSync(lock)).toBe(false);
+    }, 35_000);
+    test("07 oversized WAL", async () => {
+      const dir = copy("wal");
+      await holdWalReader(dir, env, async () => {
+        sql(
+          dir,
+          `PRAGMA wal_autocheckpoint = 0;
         INSERT INTO project_metadata VALUES ('test_wal_padding', hex(zeroblob(262144)), 0);
         DELETE FROM project_metadata WHERE key = 'test_wal_padding';`,
-            env
-          );
-          expect(statSync(`${database(dir)}-wal`).size).toBeGreaterThan(
-            statSync(database(dir)).size
-          );
-          const text = textOf(
-            await live(dir, { action: "status" }, { CODEGRAPH_WAL_HEAL_MB: "0.001" })
-          );
-          clean(text, "oversized WAL");
-          expect(text.split("\n")).toContain(`${warning} ${OVERSIZED_WAL}`);
-        });
-      },
-      timeout
-    );
-    test(
-      "08 build in progress",
-      async () => {
-        const dir = copy("building");
-        writeFileSync(
-          join(indexDir(dir), "rebuild.pid"),
-          JSON.stringify({ pid: process.pid, mode: "rebuild", startedAt: Date.now(), ready: false })
-        );
-        await probe(dir, [
-          ...readerProbes.map(([params, ...facts]): Probe => [params, ...facts, BUILD_RUNNING]),
-          [{ action: "index" }, "Failed to index:", BUILD_RUNNING],
-        ]);
-      },
-      timeout
-    );
-    for (const [state, fact] of states)
-      test(
-        `09 unfinished state: ${state}`,
-        async () => {
-          const dir = copy(state);
-          sql(dir, setMetadata("index_state", state), env);
-          await probe(dir, [
-            [{ action: "status" }, fact, INCOMPLETE_INDEX],
-            [{ action: "init" }, "index is incomplete", fact, INCOMPLETE_INDEX],
-          ]);
-        },
-        timeout
-      );
-    test(
-      "10 older engine",
-      async () => {
-        const dir = copy("old-engine");
-        sql(
-          dir,
-          setMetadata("indexed_with_extraction_version", "1") +
-            setMetadata("indexed_with_version", "1.6.3"),
           env
         );
+        expect(statSync(`${database(dir)}-wal`).size).toBeGreaterThan(statSync(database(dir)).size);
+        const text = textOf(
+          await live(dir, { action: "status" }, { CODEGRAPH_WAL_HEAL_MB: "0.001" })
+        );
+        clean(text, "oversized WAL");
+        expect(text.split("\n")).toContain(`${warning} ${OVERSIZED_WAL}`);
+      });
+    }, 35_000);
+    test("08 build in progress", async () => {
+      const dir = copy("building");
+      writeFileSync(
+        join(indexDir(dir), "rebuild.pid"),
+        JSON.stringify({ pid: process.pid, mode: "rebuild", startedAt: Date.now(), ready: false })
+      );
+      await probe(dir, [
+        ...readerProbes.map(([params, ...facts]): Probe => [params, ...facts, BUILD_RUNNING]),
+        [{ action: "index" }, "Failed to index:", BUILD_RUNNING],
+      ]);
+    }, 35_000);
+    for (const [state, fact] of states)
+      test(`09 unfinished state: ${state}`, async () => {
+        const dir = copy(state);
+        sql(dir, setMetadata("index_state", state), env);
         await probe(dir, [
-          [{ action: "status" }, "Index was built by v1.6.3", INCOMPLETE_INDEX],
-          [{ action: "sync" }, "built by an older CodeGraph engine", INCOMPLETE_INDEX],
+          [{ action: "status" }, fact, INCOMPLETE_INDEX],
+          [{ action: "init" }, "index is incomplete", fact, INCOMPLETE_INDEX],
         ]);
-      },
-      timeout
-    );
-    test(
-      "11 index of uninitialized child names the indexed parent",
-      async () => {
-        const parent = copy("parent");
-        const child = join(parent, "sub");
-        mkdirSync(child);
-        await probe(child, [
-          [{ action: "index" }, child, `The nearest initialized project is ${parent}`, NO_INDEX],
-        ]);
-      },
-      timeout
-    );
-    test(
-      "12 unsafe home root without force",
-      async () => {
-        const dir = fresh("fakehome");
-        const answers = new Map<string, string>();
-        for (const action of ["init", "index"]) {
-          answers.set(action, textOf(await live(dir, { action }, { HOME: dir })));
-        }
-        for (const [action, text] of answers) {
-          clean(text, `${action} unsafe home`);
-          includes(text, dir, "unsafe path");
-          includes(text, "Refusing to", action);
-          expect(text, `unsafe ${action} still offers --force`).not.toContain("--force");
-          expect(existsSync(indexDir(dir))).toBe(false);
-        }
-      },
-      timeout
-    );
-    test(
-      "13 pending references",
-      async () => {
-        const dir = copy("pending-refs");
-        sql(
-          dir,
-          `DELETE FROM unresolved_refs;
+      }, 35_000);
+    test("10 older engine", async () => {
+      const dir = copy("old-engine");
+      sql(
+        dir,
+        setMetadata("indexed_with_extraction_version", "1") +
+          setMetadata("indexed_with_version", "1.6.3"),
+        env
+      );
+      await probe(dir, [
+        [{ action: "status" }, "Index was built by v1.6.3", INCOMPLETE_INDEX],
+        [{ action: "sync" }, "built by an older CodeGraph engine", INCOMPLETE_INDEX],
+      ]);
+    }, 35_000);
+    test("11 index of uninitialized child names the indexed parent", async () => {
+      const parent = copy("parent");
+      const child = join(parent, "sub");
+      mkdirSync(child);
+      await probe(child, [
+        [{ action: "index" }, child, `The nearest initialized project is ${parent}`, NO_INDEX],
+      ]);
+    }, 35_000);
+    test("12 unsafe home root without force", async () => {
+      const dir = fresh("fakehome");
+      const answers = new Map<string, string>();
+      for (const action of ["init", "index"]) {
+        answers.set(action, textOf(await live(dir, { action }, { HOME: dir })));
+      }
+      for (const [action, text] of answers) {
+        clean(text, `${action} unsafe home`);
+        includes(text, dir, "unsafe path");
+        includes(text, "Refusing to", action);
+        expect(text, `unsafe ${action} still offers --force`).not.toContain("--force");
+        expect(existsSync(indexDir(dir))).toBe(false);
+      }
+    }, 35_000);
+    test("13 pending references", async () => {
+      const dir = copy("pending-refs");
+      sql(
+        dir,
+        `DELETE FROM unresolved_refs;
       INSERT INTO unresolved_refs(from_node_id, reference_name, reference_kind, line, col, file_path, language)
       SELECT id, 'fixtureMissing', 'call', 1, 0, file_path, 'typescript' FROM nodes WHERE file_path = 'src/a.ts' LIMIT 1;`,
-          env
-        );
-        await probe(dir, [
-          [
-            { action: "status" },
-            "1 references from an interrupted run",
-            "some callers/impact edges are missing",
-            INCOMPLETE_INDEX,
-          ],
-        ]);
-      },
-      timeout
-    );
+        env
+      );
+      await probe(dir, [
+        [
+          { action: "status" },
+          "1 references from an interrupted run",
+          "some callers/impact edges are missing",
+          INCOMPLETE_INDEX,
+        ],
+      ]);
+    }, 35_000);
     for (const count of [1, 2])
-      test(
-        `14 missing symbols in ${count} files`,
-        async () => {
-          const dir = copy(`missing-symbols-${count}`);
-          const paths = count === 1 ? "'src/a.ts'" : "'src/a.ts', 'src/b.ts'";
-          sql(dir, `UPDATE files SET node_count = 0, errors = NULL WHERE path IN (${paths});`, env);
-          await probe(dir, [
-            [
-              { action: "status" },
-              count === 1 ? "1 file is missing its symbols" : "2 files are missing their symbols",
-              paths.replaceAll("'", ""),
-              count === 1 ? CHANGED_FILE : CHANGED_FILES,
-            ],
-          ]);
-        },
-        timeout
-      );
-    test(
-      "15 frameworks changed",
-      async () => {
-        const dir = copy("frameworks");
-        sql(
-          dir,
-          setMetadata("frameworks_since_index", '{"added":["react"],"removed":["vue"]}'),
-          env
-        );
-        await probe(dir, [[{ action: "status" }, "added react", "removed vue", INCOMPLETE_INDEX]]);
-      },
-      timeout
-    );
-    test(
-      "16 foreign database",
-      async () => {
-        const dir = fresh("foreign");
-        mkdirSync(indexDir(dir));
-        writeFileSync(database(dir), "not a sqlite db");
-        await probe(dir, [[{ action: "init" }, database(dir), "is not a SQLite database"]]);
-      },
-      timeout
-    );
-    test(
-      "17 corrupt SQLite database",
-      async () => {
-        const dir = copy("corrupt");
-        const path = database(dir);
-        const fd = openSync(path, "r+");
-        try {
-          writeSync(fd, Buffer.alloc(4096 - 100, 0xff), 0, 4096 - 100, 100);
-        } finally {
-          closeSync(fd);
-        }
-        await probe(dir, [[{ action: "status" }, path, "SQLITE_CORRUPT", INCOMPLETE_INDEX]]);
-      },
-      timeout
-    );
-    test(
-      "18 linked Git worktree shares parent index",
-      async () => {
-        const dir = fresh("git-main");
-        writeSources(dir);
-        git(dir, "init", "-q");
-        git(dir, "add", "src");
-        git(
-          dir,
-          "-c",
-          "user.name=Fixture",
-          "-c",
-          "user.email=fixture@example.invalid",
-          "-c",
-          "commit.gpgsign=false",
-          "commit",
-          "-qm",
-          "Fixture"
-        );
-        init(dir);
-        const linked = join(dir, "linked");
-        git(dir, "worktree", "add", "--detach", linked);
-        expect(existsSync(indexDir(linked))).toBe(false);
-        await probe(linked, [
-          [
-            { action: "status" },
-            `Running in: ${linked}`,
-            `Index from: ${dir}`,
-            "often a different branch",
-            NO_INDEX,
-          ],
-          [
-            { action: "explore", query: "fixtureTarget" },
-            `(${linked})`,
-            `(${dir})`,
-            "may reflect another branch",
-            NO_INDEX,
-          ],
-          [
-            { action: "node", file: "src/a.ts" },
-            `(${linked})`,
-            `(${dir})`,
-            "may reflect another branch",
-            NO_INDEX,
-          ],
-        ]);
-      },
-      timeout
-    );
-    test(
-      "19 watching disabled for fresh non-Git project",
-      async () => {
-        const dir = fresh("no-watch");
-        writeSources(dir);
-        await probe(
-          dir,
-          [[{ action: "init" }, "Live file watching is disabled here", FROZEN_INDEX]],
-          { CODEGRAPH_NO_WATCH: "1" }
-        );
-      },
-      timeout
-    );
-    test(
-      "20 nested Git repo excluded by gitignore",
-      async () => {
-        const dir = fresh("ignored-parent");
-        git(dir, "init", "-q");
-        writeFileSync(join(dir, ".gitignore"), "sub/\n");
-        const sub = join(dir, "sub");
-        mkdirSync(sub);
-        git(sub, "init", "-q");
-        writeFileSync(join(sub, "nested.ts"), "export const nested = 42;\n");
+      test(`14 missing symbols in ${count} files`, async () => {
+        const dir = copy(`missing-symbols-${count}`);
+        const paths = count === 1 ? "'src/a.ts'" : "'src/a.ts', 'src/b.ts'";
+        sql(dir, `UPDATE files SET node_count = 0, errors = NULL WHERE path IN (${paths});`, env);
         await probe(dir, [
           [
-            { action: "init" },
-            "Your .gitignore excludes a nested git repository",
-            "not indexed: sub.",
-            EXCLUDED_REPOS,
+            { action: "status" },
+            count === 1 ? "1 file is missing its symbols" : "2 files are missing their symbols",
+            paths.replaceAll("'", ""),
+            count === 1 ? CHANGED_FILE : CHANGED_FILES,
           ],
         ]);
-      },
-      timeout
-    );
-    for (const action of maintenance)
-      test(
-        `21 Commander help: ${action}`,
-        async () => {
-          await probe(base, [[{ action, project_path: "--help" }, MAINTENANCE_ONLY]]);
-        },
-        timeout
+      }, 35_000);
+    test("15 frameworks changed", async () => {
+      const dir = copy("frameworks");
+      sql(dir, setMetadata("frameworks_since_index", '{"added":["react"],"removed":["vue"]}'), env);
+      await probe(dir, [[{ action: "status" }, "added react", "removed vue", INCOMPLETE_INDEX]]);
+    }, 35_000);
+    test("16 foreign database", async () => {
+      const dir = fresh("foreign");
+      mkdirSync(indexDir(dir));
+      writeFileSync(database(dir), "not a sqlite db");
+      await probe(dir, [[{ action: "init" }, database(dir), "is not a SQLite database"]]);
+    }, 35_000);
+    test("17 corrupt SQLite database", async () => {
+      const dir = copy("corrupt");
+      const path = database(dir);
+      const fd = openSync(path, "r+");
+      try {
+        writeSync(fd, Buffer.alloc(4096 - 100, 0xff), 0, 4096 - 100, 100);
+      } finally {
+        closeSync(fd);
+      }
+      await probe(dir, [[{ action: "status" }, path, "SQLITE_CORRUPT", INCOMPLETE_INDEX]]);
+    }, 35_000);
+    test("18 linked Git worktree shares parent index", async () => {
+      const dir = fresh("git-main");
+      writeSources(dir);
+      git(dir, "init", "-q");
+      git(dir, "add", "src");
+      git(
+        dir,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "Fixture"
       );
+      init(dir);
+      const linked = join(dir, "linked");
+      git(dir, "worktree", "add", "--detach", linked);
+      expect(existsSync(indexDir(linked))).toBe(false);
+      await probe(linked, [
+        [
+          { action: "status" },
+          `Running in: ${linked}`,
+          `Index from: ${dir}`,
+          "often a different branch",
+          NO_INDEX,
+        ],
+        [
+          { action: "explore", query: "fixtureTarget" },
+          `(${linked})`,
+          `(${dir})`,
+          "may reflect another branch",
+          NO_INDEX,
+        ],
+        [
+          { action: "node", file: "src/a.ts" },
+          `(${linked})`,
+          `(${dir})`,
+          "may reflect another branch",
+          NO_INDEX,
+        ],
+      ]);
+    }, 35_000);
+    test("19 watching disabled for fresh non-Git project", async () => {
+      const dir = fresh("no-watch");
+      writeSources(dir);
+      await probe(
+        dir,
+        [[{ action: "init" }, "Live file watching is disabled here", FROZEN_INDEX]],
+        { CODEGRAPH_NO_WATCH: "1" }
+      );
+    }, 35_000);
+    test("20 nested Git repo excluded by gitignore", async () => {
+      const dir = fresh("ignored-parent");
+      git(dir, "init", "-q");
+      writeFileSync(join(dir, ".gitignore"), "sub/\n");
+      const sub = join(dir, "sub");
+      mkdirSync(sub);
+      git(sub, "init", "-q");
+      writeFileSync(join(sub, "nested.ts"), "export const nested = 42;\n");
+      await probe(dir, [
+        [
+          { action: "init" },
+          "Your .gitignore excludes a nested git repository",
+          "not indexed: sub.",
+          EXCLUDED_REPOS,
+        ],
+      ]);
+    }, 35_000);
+    for (const action of maintenance)
+      test(`21 Commander help: ${action}`, async () => {
+        await probe(base, [[{ action, project_path: "--help" }, MAINTENANCE_ONLY]]);
+      }, 35_000);
   });
 
 function runWalFlush(script: string, db: string, log: string) {

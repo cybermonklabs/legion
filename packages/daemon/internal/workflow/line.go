@@ -292,19 +292,27 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
 	if place != w.Place || state != w.State {
-		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || w.State == record.TaskStopped)
+		stopped := w.State == record.TaskStopped
+		starts := state == record.TaskRunning && (w.State == record.TaskWaiting || stopped)
 		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
-			since := e.now()
-			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
-			if err != nil {
+		if starts {
+			if err := e.snapshotTaskInputs(ctx, tx, s); err != nil {
 				return err
 			}
-			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
+		}
+		if starts && s.plan.TaskAttestations && !s.plan.Implements(w.Task) {
+			row, _ := s.plan.TaskOf(w.Task)
+			if stopped || row.Counts.Pass > 0 {
+				attempt, err := e.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, w.Task)
+				if err != nil {
+					return err
+				}
+				w.JoinAttempt = attempt
+			}
 		}
 	}
 	if issue.OwnState == record.IssueVerifying && !w.Merges {
@@ -356,10 +364,6 @@ func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 
 func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) ([]record.RunningStep, error) {
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
-}
-
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
 }
 
 func (e *Engine) readRunning(ctx context.Context, tx pgx.Tx, s *TaskScope) error {

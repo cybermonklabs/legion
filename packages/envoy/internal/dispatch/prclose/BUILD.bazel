@@ -35,6 +35,7 @@ go_test(
         "repair_test.go",
         "rules_fixture_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/prclose/prclose_test.tsv",
     embed = [":prclose"],
     services = ["postgres"],
     deps = [

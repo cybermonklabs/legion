@@ -19,8 +19,6 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	return transactScoped(ctx, pool, what, scope, pgx.ReadWrite, write)
 }
 
-// ReadScoped uses the same runner as TransactScoped. A standalone read opens read-only,
-// with no epoch lock or transaction ID; a nested read keeps the outer transaction's mode.
 func ReadScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, read func(context.Context, pgx.Tx) error) error {
 	return transactScoped(ctx, pool, what, scope, pgx.ReadOnly, read)
 }

@@ -56,7 +56,7 @@ from pathlib import Path
 # against the module's own nats-server compiles them; that script's go test is where they are
 # compiled).
 # Passing one as a tag would make a constraint on it true where the toolchain makes it false.
-NOT_TAGS = frozenset({"unix", "cgo", "gc", "gccgo", "race", "msan", "asan", "ignore", "boringcrypto", "odatrace"})
+NOT_TAGS = frozenset({"unix", "cgo", "gc", "gccgo", "race", "msan", "asan", "ignore", "boringcrypto", "odatrace", "leanlink"})
 NOT_TAG_PATTERN = re.compile(r"go1\.\d+|goexperiment\..+")
 # The GOOS and GOARCH values go/build knows beyond `go tool dist list`'s ports (its syslist):
 # names a constraint can use that are platforms, so never tags.

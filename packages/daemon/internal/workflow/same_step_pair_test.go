@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A step that runs again at its own place counts that return as the pair of its phase with itself
-// (phase.IsMovePair), as every other return counts its pair, so the
-// work_back hook counts it at its own cadence: here a hook of every: 2. A reviewer that requests
-// changes twice, with no step of the type implementation before it, runs its review again each
-// time (the engine's review round, the transition of TriggerReviewRejected), and the hook prompts
-// the reviewer at the second return, whether it names reviewing-reviewing or selects any move. The
-// task keeps running at its review: nothing stops it or holds its issue.
 func TestARepeatedReviewerRejectionWithNoImplementationStepFiresTheWorkBackHook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -47,9 +40,6 @@ func TestARepeatedReviewerRejectionWithNoImplementationStepFiresTheWorkBackHook(
 	}
 }
 
-// The control: the same two rejections under a hook whose moves do not name reviewing-reviewing
-// prompt nobody, though the hook fires on every return it selects, and the task keeps running at
-// its review.
 func TestARepeatedReviewerRejectionDoesNotFireAHookOnOtherMoves(t *testing.T) {
 	t.Parallel()
 	pool, engine, root := reviewerRejection(t, true)
@@ -65,10 +55,6 @@ func TestARepeatedReviewerRejectionDoesNotFireAHookOnOtherMoves(t *testing.T) {
 	assertNoStop(t, pool, root.Key)
 }
 
-// The tester's path through the workflow core (its returnPlace, whose return the adapter's Save
-// counts through the same recordPass): a tester's fail with no step of the type implementation
-// before it runs testing again at its own place and counts testing-testing, so a hook on that pair
-// of every: 2 prompts the tester at its second fail, and the task keeps running at its test.
 func TestARepeatedTesterFailWithNoImplementationStepFiresTheWorkBackHook(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

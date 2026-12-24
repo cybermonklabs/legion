@@ -272,10 +272,6 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 	queueStamp(b, fromKind, fromID, nil)
 }
 
-func QueueStampAt(b *store.WriteBatch, fromKind, fromID string, eventID int64) {
-	queueStamp(b, fromKind, fromID, &eventID)
-}
-
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
 	blocksID, blocksArgs := store.LatestEventID, []any{fromID}

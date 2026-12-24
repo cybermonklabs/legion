@@ -135,11 +135,6 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return nil
 }
 
-// SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key,
-// in the fact's transaction (workflow.NewSignOff): the core judges it as the sign_off route judged
-// it (JudgeSignOff), and answers its refusal; otherwise the acceptance's sign-off is written (Save)
-// and the task moves where the settle's sign-off pass moves it, its start carried as any move's.
-// The event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
 func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error) {
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
 	if err != nil {
@@ -153,12 +148,6 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 	return nil, nil
 }
 
-// JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
-// names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
-// its kept effects among it (corerun.Runner.StateIn), and never written
-// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, nil where
-// none refuses it, and the task it judged: the task it accepts, or the task whose wait for the join
-// of its needs refuses it.
 func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
 	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
 	if err != nil {

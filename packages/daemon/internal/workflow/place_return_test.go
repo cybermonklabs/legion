@@ -30,14 +30,6 @@ func TestAFailedStepReturnsToThePlaceItNames(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-// A failed step with no step of the type implementation before it runs again at its own place, as
-// one return (as the workflow core's returnPlace runs a fail with no such step again): in
-// `critic linter implementer` the linter at step 2 fails, and the critic at step 1, of the type
-// review, cannot take the work back, so the linter runs again at step 2. The critic itself, at step
-// 1, has no step before it at all, so the table holds no row of its fail, and its fail runs it
-// again the same way. No task stops, the issue is not held, and the owner is sent no task-stopped
-// notice. The issue's plan defines the critic and the linter (seedStepsAt), so the step starts
-// again.
 func TestAStepWithNoImplementationBeforeItRunsAgainAtItsPlace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

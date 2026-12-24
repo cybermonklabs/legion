@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,21 +19,12 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// IssueAskRepairInterval is how often RunIssueAskRepair repairs the asks of closed and reopened
-// issues after its first pass. An older process can still close or reopen an issue without
-// withdrawing or restoring its asks during a roll; each interval converges them.
 const IssueAskRepairInterval = 10 * time.Minute
 
 const issueAskRepairTimeout = 5 * time.Minute
 
-// IssueAskRepairLease names the lease shared by the startup and interval passes. Concurrent
-// passes would serialise on each issue's owner lock and read the same documents for no gain.
 const IssueAskRepairLease = "issue-ask-repair"
 
-// IssueAskRepair counts what one repair pass changed: the asks it withdrew on closed
-// issues, the asks it restored on reopened ones, the approval requests it left resolved there for
-// the form of The Spec, and the readable ask blocks with no ask row its sweeps of closed issues'
-// documents marked resolved, which only a sweep while another build serves marks.
 type IssueAskRepair struct {
 	Withdrawn int
 	Restored  int
@@ -42,7 +33,6 @@ type IssueAskRepair struct {
 	LeftResolved int
 }
 
-// Changed reports whether the pass changed anything.
 func (r IssueAskRepair) Changed() bool {
 	// kept for one release: roll-window-attributes
 	if r.Swept > 0 {
@@ -51,7 +41,6 @@ func (r IssueAskRepair) Changed() bool {
 	return r.Withdrawn > 0 || r.Restored > 0 || r.LeftResolved > 0
 }
 
-// LogArgs are the counts as slog key-value pairs.
 func (r IssueAskRepair) LogArgs() []any {
 	args := []any{"withdrawn", r.Withdrawn, "restored", r.Restored}
 	// kept for one release: roll-window-attributes
@@ -67,27 +56,6 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
-// RunIssueAskRepair tries a full leased pass at startup, without a period record: a process that
-// starts after a peer has already served this period still needs its first full sweep. A peer may
-// die holding the lease mid-pass, so a skipped startup attempt retries until it gets a turn or
-// ctx ends. Then duty.RunLeased runs one pass per IssueAskRepairInterval across the processes.
-// A failed or timed-out pass is logged, and the next pass repairs what it left. Dispatch repairs
-// these asks in this code, at startup and during a roll, rather than in a data migration.
-//
-// The sweeps are bounded the same way. A closed issue's document settles as an open one's does,
-// so it owes its settlement only until the resumption arms it
-// (docs.Service.RunSettlementResumption), but one whose settlement fails every time keeps owing
-// it, and a pass that swept every closed issue owing a settlement would read such documents each
-// interval, for good. After its first pass, which sweeps them all, each pass sweeps only the
-// documents marked owing since the last pass that listed its candidates began, less one interval,
-// so a write whose transaction began before that pass and committed after it is still swept, and
-// the issues that pass did not repair: each one whose repair failed and each one it did not reach
-// before its time ran out. The window moves with every pass that listed its candidates, so one
-// issue that fails every pass costs each pass that issue alone rather than a sweep of every closed
-// issue owing a settlement; a pass that could not list them moves nothing and carries what the
-// pass before it carried. The window and the carried issues live in this call, in the one process
-// that runs it. Every process starts without either and runs its own full sweep before it joins
-// duty.RunLeased, so a replacement rediscovers older work a stopped process left behind.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry time.Duration) {
 	s := &server{deps: deps}
 	var markedSince *time.Time
@@ -157,15 +125,6 @@ const issueAsksOwed = `
 	       (select count(*) from issues i where ` + openIssueHoldingWithdrawnAsk + `)
 `
 
-// IssueAsksOwed is the probe of whether the ask repair (RunIssueAskRepair) has an ask to withdraw
-// or restore: it counts, in one statement on database.Pool, the closed issues holding an open ask,
-// whose asks a repair withdraws, and the open issues holding a withdrawn ask whose document no
-// delete marked, whose asks it restores. It is built from the predicates the repair's candidates
-// are listed by (issueAskRepairCandidates), so it counts the issues the repair would withdraw or
-// restore the asks of, and no other; the closed issues whose documents owe a settlement, which the
-// repair sweeps, are not part of it. cmd/dispatch-seed's settle step asks it, so a seeded data set
-// holds no issue a server's repair would act on, or would log and leave where no issue.closed
-// event names its closer.
 func IssueAsksOwed(ctx context.Context, database *store.Store) (closedWithOpen, openWithWithdrawn int, err error) {
 	if err = database.Pool.QueryRow(ctx, issueAsksOwed).Scan(&closedWithOpen, &openWithWithdrawn); err != nil {
 		return 0, 0, fmt.Errorf("count the issues whose asks a repair would withdraw or restore: %w", err)

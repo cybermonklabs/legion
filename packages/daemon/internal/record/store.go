@@ -936,10 +936,8 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
 		and not (outbox.kind = $2 and exists (select 1 from outbox publish
 			where publish.project = outbox.project and publish.kind = ` + sqlText(string(OutboxKindCloseWaitPublish)) + ` and publish.issue = outbox.issue and publish.id < outbox.id))
-		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox branch
-			where branch.project = outbox.project and branch.kind = $4 and branch.issue = outbox.issue and branch.id < outbox.id))
 		and not (outbox.kind = $3 and outbox.payload->>'op' = 'start' and exists (select 1 from outbox teardown
-			where teardown.project = outbox.project and teardown.kind = $6 and teardown.issue = outbox.issue and (teardown.id < outbox.id
+			where teardown.project = outbox.project and teardown.kind = $5 and teardown.issue = outbox.issue and (teardown.id < outbox.id
 				or exists (select 1 from issue_releases mark
 					where mark.issue = teardown.issue and mark.last_row = teardown.id and mark.committed))))
 		and not (outbox.kind = $3 and ` + startWaitsForSlot + `)
@@ -950,8 +948,8 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				and coalesce((first_message.payload->>'firstMessage')::boolean, false)
 				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
 				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
-		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
-			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))
+		and not (outbox.kind = any($6::text[]) and exists (select 1 from outbox earlier
+			where earlier.project = outbox.project and earlier.kind = any($6::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))
 		and not (outbox.kind = ` + sqlText(string(OutboxKindWorkerEvent)) + ` and exists (select 1 from outbox earlier
 			where earlier.project = outbox.project and earlier.kind = ` + sqlText(string(OutboxKindWorkerEvent)) + ` and earlier.issue = outbox.issue and earlier.id < outbox.id))
 		and not (outbox.kind = ` + sqlText(string(OutboxKindAttestationRecord)) + ` and exists (select 1 from outbox attested
@@ -970,8 +968,8 @@ func supervisedClaimSQL(alias string) string {
 		alias + `.issue) || '-' || coalesce(` + alias + `.payload->>'role', ''))`
 }
 
-const outboxLaneFree = `not (outbox.kind = any($5::text[]) and exists (select 1 from outbox running
-			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($5::text[]) and running.lease_until > $1))`
+const outboxLaneFree = `not (outbox.kind = any($4::text[]) and exists (select 1 from outbox running
+			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind = any($4::text[]) and running.lease_until > $1))`
 
 var outboxPauseFree = builtSQL(pauseFreeClause(pauseHolds))
 
@@ -998,7 +996,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
-	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
+	OutboxKindTaskAttestationRead,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
 var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
@@ -1013,27 +1011,27 @@ var lifecycleKindInList = builtSQL(func() string {
 
 var stateKindNames = kindNames(laneKinds[LaneState])
 
-var dueRowsWhere builtSQL = ` where outbox.project = $8
-		and (cardinality($9::text[]) = 0 or outbox.kind = any($9::text[]))
+var dueRowsWhere builtSQL = ` where outbox.project = $7
+		and (cardinality($8::text[]) = 0 or outbox.kind = any($8::text[]))
 		and ` + outboxClaimable
 
 var dueRowsSQL = `select ` + outboxColumns + ` from outbox` + dueRowsWhere + ` order by next_at, id`
 
 var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
-		(select * from outbox where issue = $10::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
+		(select * from outbox where issue = $9::text offset 0) outbox` + dueRowsWhere + ` order by next_at, id`
 
 var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from outbox head
 		where head.issue = $3::text and head.kind = any($5::text[]) and head.state_seq is not null
 		order by head.state_seq limit 1) outbox
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
-		where outbox.id = $8 and ` + outboxClaimable + `
+var claimRowSQL builtSQL = `update outbox set lease_token = $8, lease_until = $9
+		where outbox.id = $7 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
 			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
-		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
+		from outbox where outbox.project = $7 and ($8::text = '' or outbox.issue = $8::text)
 		and outbox.kind in ` + lifecycleKindInList + `
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`

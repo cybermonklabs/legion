@@ -13,11 +13,21 @@ import (
 )
 
 func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+	return specifiedRefusals(p, d, false, roleFiles)
+}
+
+func specifiedRefusals(p Plan, d Deployment, recorded bool, roleFiles []Refusal) []Refusal {
 	var files reasons
 	for _, file := range roleFiles {
 		files.add(roleFile, file.Task, func() string { return file.Reason })
 	}
-	return slices.Concat(Supported(p, d), Validate(p, d), files.refusals())
+	return slices.Concat(supported(p, d, recorded), Validate(p, d), files.refusals())
+}
+
+// RefusalsBeforePlanComparison checks the requirements that do not depend on the plan in force.
+// The workflow judges preparation under the fact lock, where it knows which tasks still run.
+func RefusalsBeforePlanComparison(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+	return specifiedRefusals(p, d, true, roleFiles)
 }
 
 const MostReasons = 20
@@ -660,25 +670,30 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 }
 
 func Supported(p Plan, d Deployment) []Refusal {
+	return supported(p, d, false)
+}
+
+func supported(p Plan, d Deployment, recorded bool) []Refusal {
 	var found reasons
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
 		})
 	}
-	if merging := Merging(p.Tasks); len(merging) > 1 {
+	merging := Merging(p.Tasks)
+	if len(merging) > 1 {
 		found.yet(manyMerges, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
+		taskReasons(task, roles, len(merging) == 1 && merging[0] == task.ID, recorded, &found)
 	}
 	return found.refusals()
 }
 
-func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
+func taskReasons(t Task, roles map[string]RoleDef, merges, recorded bool, found *reasons) {
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
@@ -689,6 +704,6 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
 	if t.NamesSteps() {
-		stepReasons(t, roles, found)
+		stepReasons(t, roles, merges, recorded, found)
 	}
 }

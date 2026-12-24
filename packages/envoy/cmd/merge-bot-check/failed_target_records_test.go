@@ -116,6 +116,15 @@ func getRecordedLeg(t *testing.T, w legWorkspace, options ...string) recordedLeg
 	if code != 0 {
 		t.Fatalf("failed-targets exit %d, want 0: %s%s", code, &stdout, &stderr)
 	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decodeRecordedLeg(t, b)
+}
+
+func decodeRecordedLeg(t *testing.T, data []byte) recordedLeg {
+	t.Helper()
 	var got struct {
 		recordedLeg
 		Targets []struct {
@@ -123,11 +132,7 @@ func getRecordedLeg(t *testing.T, w legWorkspace, options ...string) recordedLeg
 			recordedTarget
 		} `json:"targets"`
 	}
-	b, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(b, &got); err != nil {
+	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
 	got.recordedLeg.Targets = make(map[string]recordedTarget)
@@ -135,7 +140,7 @@ func getRecordedLeg(t *testing.T, w legWorkspace, options ...string) recordedLeg
 		got.recordedLeg.Targets[target.Label] = target.recordedTarget
 	}
 	if len(got.Targets) != len(got.recordedLeg.Targets) {
-		t.Fatalf("repeated failed target: %s", b)
+		t.Fatalf("repeated failed target: %s", data)
 	}
 	return got.recordedLeg
 }
@@ -145,15 +150,16 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 	gazelle := recordFixture(t, "gazelle")
 	biome := recordFixture(t, "biome")
 	textcheck := recordFixture(t, "textcheck")
+	gazellePaths := []string{"packages/daemon/internal/launcher/BUILD.bazel", "packages/design/BUILD.bazel", "packages/dispatch/BUILD.bazel", "packages/envoy/internal/dispatch/api/BUILD.bazel", "packages/pi-legion/BUILD.bazel"}
+
 	for _, tc := range []struct {
 		name  string
 		input recordedLegInput
 		check func(*testing.T, recordedLeg, recordedTarget)
 	}{
 		{"gazelle_records", recordedLegInput{label: gazelleLabel, class: "sh_test", log: gazelle, marked: true}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
-			want := []string{"packages/daemon/internal/launcher/BUILD.bazel", "packages/design/BUILD.bazel", "packages/dispatch/BUILD.bazel", "packages/envoy/internal/dispatch/api/BUILD.bazel", "packages/pi-legion/BUILD.bazel"}
-			if !slices.Equal(target.NamedPaths, want) || len(target.Records) != 17 {
-				t.Fatalf("got %d records and paths %q, want 17 records identifying their files and %q", len(target.Records), target.NamedPaths, want)
+			if !slices.Equal(target.NamedPaths, gazellePaths) || len(target.Records) != 17 {
+				t.Fatalf("got %d records and paths %q, want 17 records identifying their files and %q", len(target.Records), target.NamedPaths, gazellePaths)
 			}
 			var headers []string
 			var name string
@@ -282,6 +288,45 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 			tc.check(t, leg, target)
 		})
 	}
+	t.Run("leg_handoff", func(t *testing.T) {
+		w := newLegWorkspace(t)
+		checkout, err := filepath.EvalSymlinks(w.in.workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scriptGit(t, checkout, "commit", "-q", "-m", "recorded leg")
+		base := scriptGit(t, checkout, "rev-parse", "HEAD")
+		temp := t.TempDir()
+		const otherLog = "the b_test assertion failed\nexpected 4, got 3\n"
+		for name, text := range map[string]string{
+			"leg/ordinary/verdict.json": `{"outcome":"FAIL","complete":true,"reasons":[],"deleted_packages":[],"targets":[
+{"label":"` + scriptOtherTarget + `","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"},
+{"label":"` + gazelleLabel + `","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}]}`,
+			"leg/ordinary/oom-kills.json":          `{"vmstat":{"before":0,"after":0},"cgroup":{"before":0,"after":0},"control":"not_run (exit 127)"}`,
+			"ci-targets/ci-executed.json":          `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}`,
+			"bazel-testlogs/b/b_test/test.log":     otherLog,
+			"bazel-testlogs/gazelle_test/test.log": gazelle,
+			"leg/ordinary/job.log":                 "Current runner version: '2.338.2'\n" + gazelle + otherLog + "Cleaning up orphan processes\n",
+		} {
+			scriptWrite(t, filepath.Join(temp, name), text)
+		}
+		file, _ := runLegFailedTargets(t, checkout, temp, base)
+		leg := decodeRecordedLeg(t, file)
+		if !leg.Complete || leg.Reason != "" || leg.LegDefects == nil || len(*leg.LegDefects) != 0 || len(leg.Targets) != 2 {
+			t.Fatalf("want a complete recorded leg with two failed targets, got %+v", leg)
+		}
+		target, ok := leg.Targets[gazelleLabel]
+		if !ok {
+			t.Fatalf("the handoff lost %s: %+v", gazelleLabel, leg.Targets)
+		}
+		if !target.WholeTree || !slices.Equal(target.NamedPaths, gazellePaths) || len(target.Records) != 17 {
+			t.Errorf("Gazelle handoff: whole_tree=%t, %d records, named_paths=%q; want true, 17 records, %q", target.WholeTree, len(target.Records), target.NamedPaths, gazellePaths)
+		}
+		other, ok := leg.Targets[scriptOtherTarget]
+		if !ok || other.WholeTree || len(other.NamedPaths) != 0 || !slices.Equal(other.Records, []string{strings.TrimSuffix(otherLog, "\n")}) {
+			t.Errorf("the unmarked target lost its own output or received another target's: %+v", other)
+		}
+	})
 }
 
 func TestFailedTargetRecordsRejectIncompleteFraming(t *testing.T) {

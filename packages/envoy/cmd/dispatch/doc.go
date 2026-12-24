@@ -648,7 +648,9 @@
 //     approval check ask holds to its commit (lockWindowFacts), and a repository's merge-window
 //     base, which a base move's mark holds to its commit (lockWindowBase). In mergebotstore: a
 //     repository's staging starts (lockStagingStarts) and a staging half's pull requests
-//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation.
+//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation. In
+//     pushstore: the push waits' lock, which the sender's comparison and an enrollment take
+//     (LockWaits), and a subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take

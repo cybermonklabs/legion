@@ -94,11 +94,9 @@ var driftDeclarations = []DriftDeclaration{
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
-	{Kind: DriftGhNarrowedOwner, Reason: "A pod made from the narrowed-github-credentials entry up to the " +
-		"installation-wide-github-credentials entry projects a gh directory only for each owner of its task's " +
-		"repositories, and the projection is fixed for the pod's life: a role whose App now reaches another " +
-		"owner holds no token for it, so its reads and pushes of that owner's repositories fail until the " +
-		"pod is replaced."},
+	{Kind: DriftGhNarrowedOwner, Reason: "A role's GitHub App reaches an owner its slot cannot mount: " +
+		"the slot was built under narrowed credentials or with a different App. The slot's mounted files " +
+		"are fixed for the life of the pod, so the role cannot use that owner's credentials until the pod is replaced."},
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +

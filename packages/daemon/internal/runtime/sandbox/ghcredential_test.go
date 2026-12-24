@@ -1728,8 +1728,8 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 					return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 				}
 			}))
-			g.spawn(rootSpec(t))
-			pod := SandboxName(rootToken)
+			loc := g.spawn(rootSpec(t))
+			pod := loc.Sandbox.Name
 			roles := podKindFor(claim.RoleArchitect).roles(g.r.issueRoles)
 			recorded := tc.launched.routed
 			pairs := tc.launched.pairs
@@ -1775,9 +1775,8 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 				if failed := linesHolding(logs.String(), "github credential refresh failed"); len(failed) > 0 {
 					t.Errorf("%s: the runtime logged %q, want no refresh refused", when, failed)
 				}
-				if moved, drifted := g.r.movedGhDirs(g.pod(pod), claim.RoleArchitect); drifted {
-					t.Errorf("%s: the pod's gh directories read as moved (%s), want no drift: the pod holds every directory the daemon serves and projects the pairs file, so the refresh is all that keeps its tokens alive",
-						when, moved.String())
+				if drift := ghVolumeReasons(driftReasonsOf(t, g, g.r, loc), claim.RoleArchitect); len(drift) != 0 {
+					t.Errorf("%s: the pod has GitHub owner drift %v, want none after refreshing its credentials", when, drift)
 				}
 				pairs = next.pairs
 			}

@@ -1,0 +1,15 @@
+["TestADocumentAtAnOrphanedNodesAddressIsNamedGoneWhateverItsTime"]	300
+["TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt"]	300
+["TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue"]	300
+["TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage"]	300
+["TestPriorityMembersEqualsTheWalkAfterEveryWriteKind"]	300
+["TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind"]	300
+["TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows"]	300
+["TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage"]	300
+["TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound"]	300
+["TestTheBackfillsEventReadsProbeTheirIndexes"]	300
+["TestTheBlockCensusReadsNoFindingAndNoTupleTheBlockIndexDoesNotProject"]	300
+["TestTheCensusHoldsEachReasoningNodesAuthorToANode"]	300
+["TestTheCensusLeavesOutAMovedToIntoADocumentThatOwesItsBlockIndex"]	300
+["TestTheObjectPassStopsAtItsBatchBound"]	300
+["TestTheSizingReadsADatabaseBeforeTheVersionForm"]	300

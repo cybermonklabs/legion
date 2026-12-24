@@ -60,4 +60,5 @@ go_test(
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@org_golang_x_sys//unix",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fault/fault_test.tsv",
 )

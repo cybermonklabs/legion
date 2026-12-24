@@ -1,0 +1,15 @@
+["TestAChildsOwnerStepWaitsForItsOwnArchitect"]	120
+["TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive"]	120
+["TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject"]	120
+["TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch"]	120
+["TestAStopSupersededByANewerStartNeverActs"]	120
+["TestASweptReadFailingBeforeTheSweepCommitsRetriesSoon"]	120
+["TestAnUnsureAnswerNeverReplacesTheControllersLastGoodFile"]	120
+["TestBlockerMergeMissedWindowKeepsUnstartedDependentWaitingLive"]	120
+["TestOnlyAnOwnersPromptHoldsThePlanGuidance"]	120
+["TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped"]	120
+["TestPodUpdateWalkWaitsWhileAnAnsweredRolesMachineDecides"]	120
+["TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime"]	120
+["TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown"]	120
+["TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds"]	120
+["TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing"]	120

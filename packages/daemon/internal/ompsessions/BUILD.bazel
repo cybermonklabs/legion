@@ -76,6 +76,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_test.tsv",
 )
 
 # keep
@@ -97,4 +98,5 @@ go_test_part(
     ],
     services = [],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_left_settings_test.tsv",
 )

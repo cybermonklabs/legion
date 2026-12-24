@@ -262,10 +262,6 @@ func TestACommandOutsideTheListsIsRefusedBeforeItRuns(t *testing.T) {
 	}
 }
 
-// `dispatch message` and `dispatch send-to-agent`, which the CLI offers, are refused before
-// dispatch starts, as every command outside the tool's lists is, whatever they name and wherever
-// their values come from: the refusal names the writes the tool runs, a comment among them, and is
-// recorded and logged as no write.
 func TestMessageAndSendToAgentAreRefusedBeforeTheyRun(t *testing.T) {
 	f := newFixture(t, "")
 	for i, c := range []struct {

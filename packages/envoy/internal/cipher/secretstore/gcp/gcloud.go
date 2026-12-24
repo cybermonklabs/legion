@@ -15,8 +15,8 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const gcloudTokenLife = 5 * time.Minute

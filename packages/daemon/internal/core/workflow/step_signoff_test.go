@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,6 +95,16 @@ func signOffSequences() []sequence {
 		s.LastEffect = 7
 	})
 
+	waitingOnInput := with(signed, func(s *State) {
+		s.Tasks = []Task{
+			{ID: "a", At: 1, State: TaskRunning, Wait: WaitJoin, Needs: []string{"b"},
+				Line: signOffLine()[2:3]},
+			{ID: "b", At: 1, State: TaskRunning, Line: signOffLine()[:1]},
+		}
+		s.Runs = []Run{{Task: "a", Place: 1, Role: Architect, Claim: owner}}
+		s.Rows = []Row{{Task: "a", Place: 1, Role: Architect, Completed: 200}}
+	})
+
 	unchangedCase := func(name, control string, s State) sequence {
 		return sequence{name: name, control: control, start: s, steps: []step{unchanged(300, s)}}
 	}
@@ -132,8 +143,8 @@ func signOffSequences() []sequence {
 			"the sign-off pass reads no linger", with(signed, func(s *State) { s.Lingers = true })),
 		unchangedCase("a task stopped at its acceptance does not move on its sign-off",
 			"the sign-off pass reads no task state", with(signed, func(s *State) { s.Tasks[0].State = TaskStopped })),
-		unchangedCase("a task whose step at its acceptance waits does not move on its sign-off",
-			"the sign-off pass reads no wait", with(signed, func(s *State) { s.Tasks[0].Wait = WaitJoin })),
+		unchangedCase("a saved acceptance with an unfinished input does not move on an earlier sign-off",
+			"the sign-off pass reads no wait", waitingOnInput),
 		{
 			name: "on an attesting plan the attestation settle moves a task signed off at its acceptance on, ending the acceptance's " +
 				"run passed, and tells no phase-finished notice of the sign-off",
@@ -149,14 +160,6 @@ func signOffSequences() []sequence {
 	}
 }
 
-// On a plan that attests the owner's sign-off moves the task as every move on moves it (the review
-// of cybermonklabs/legion#11047, M1): on
-// the default steps' line the acceptance is the task's last step and the line merges, so the move
-// reads the merge's gate, which nothing opens, and the task waits for its attestation at its
-// acceptance, its acceptance's run ended passed; on a line with no merge the task moves on to its
-// retro. Neither tells a notice. Its fault: the pass leaves an attesting plan's sign-off alone (the
-// engine's own move, which S4 deletes), so the task stays at its acceptance with no wait and its run
-// open.
 func TestStepSignOffOnAnAttestingPlan(t *testing.T) {
 	t.Parallel()
 	signed := with(atSignOff(), func(s *State) { s.Attests = true })
@@ -189,10 +192,6 @@ func TestStepSignOffOnAnAttestingPlan(t *testing.T) {
 	}
 }
 
-// An acceptance that is the task's first step accepts no step's report (signoff-joined-head's rule,
-// which the core's acceptedReport carries): the sign-off moves the task on to its retro and
-// hands on an empty report, telling no notice. Its fault: the sign-off pass leaves an
-// acceptance-first task where it stands, as S4's first head did.
 func TestASignOffOfAnAcceptanceFirstTaskMovesItOnWithNoReport(t *testing.T) {
 	t.Parallel()
 	first := with(atSignOff(), func(s *State) {
@@ -218,9 +217,6 @@ func TestASignOffOfAnAcceptanceFirstTaskMovesItOnWithNoReport(t *testing.T) {
 	}
 }
 
-// A sign-off of a task whose step at its acceptance waits for the join of its needs is refused
-// SIGNOFF_JOIN_WAITING before the holds, changing nothing (signoff-joined-head's signOffRefusal,
-// carried into the core's judgement). Its control: the same task with no wait is signed off.
 func TestASignOffWhileTheJoinWaitsIsRefused(t *testing.T) {
 	t.Parallel()
 	waiting := with(atSignOff(), func(s *State) {
@@ -240,16 +236,6 @@ func TestASignOffWhileTheJoinWaitsIsRefused(t *testing.T) {
 	}
 }
 
-// The route to a sign-off that leaves a join no longer current (CHECK's S4OnMain, 2026-12-20 07:20Z;
-// Main's ruling): t implements nothing (a review, then the owner's acceptance), needs u, and joined u
-// at h0, its join's head j0 and its joined inputs {u: h0}, as the engine's taskJoined writes them. u
-// was returned and runs its implementation again. Event by event: u's implementer reports at j0, so
-// u passes at j0 (passAttested), and t's join stays current through its joined head (j0 is u's
-// passed head). Then the owner signs t off: the sign-off pass passes t and records h2, the accepted
-// review's head, as its passed and joined head, so its join is no longer current. The same event
-// joins t again (the sign-off pass re-settles the attestations of the tasks it moved), and t is not
-// left passed with a stale join. Its control: the same sign-off where t's joined inputs hold u at j0
-// is taken and t stays passed, its join current.
 func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 	t.Parallel()
 	start := func(uInput string) State {
@@ -294,25 +280,22 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			t.Fatalf("%s: the sign-off was refused %q", c.name, signOffRefusal(effects))
 		}
 		after := s.Tasks[1]
-		stale := after.State == TaskPassed && !joinedCurrent(s.Tasks, after)
-		rejoined := after.Wait == WaitJoin && after.JoinAttempt == 2
-		if stale || rejoined != c.rejoins {
-			t.Fatalf("%s: after the sign-off t is %s at %d, waiting %q, join attempt %d, joined head %q, join current %v; want rejoined %v and never passed with a stale join\n%s",
-				c.name, after.State, after.At, after.Wait, after.JoinAttempt, after.JoinedHead, joinedCurrent(s.Tasks, after), c.rejoins, encoded(effects))
+		current := joinedCurrent(s.Tasks, after)
+		started := slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectStartCarriedTask && e.CarriedTask == "t"
+		})
+		wantState, wantAttempt := TaskPassed, int64(1)
+		if c.rejoins {
+			wantState, wantAttempt = TaskRunning, 2
+		}
+		if after.State != wantState || after.Wait != "" || after.JoinAttempt != wantAttempt || !current || started != c.rejoins ||
+			headOf(after.JoinedInputs, "u") != "j0" {
+			t.Fatalf("%s: after sign-off got %+v, join current %v; want %s at attempt %d, u pinned at j0 and recheck start %v\n%s",
+				c.name, after, current, wantState, wantAttempt, c.rejoins, encoded(effects))
 		}
 	}
 }
 
-// A task that needs the task the sign-off pass moved is joined again in the same settle (CHECK's
-// S4OnMain witness of 2026-12-20 11:55Z; Main's ruling: the settle
-// runs the attestation settle and the sign-off pass until the pass moves nothing). On a plan that
-// attests, a implements nothing and needs nothing, its line a review then the owner's acceptance; it
-// runs at its acceptance, its review approved at h2, and the owner signed it off. b implements
-// nothing, needs a, its line one review; it passed, its join holding a at h1. The settle's first
-// attestation pass leaves b, since a still runs; the sign-off pass then passes a at h2, the accepted
-// review's head, so b's join no longer holds a's head, and b is joined again in the same settle. The
-// targeted re-settle of the moved tasks alone left b passed with a stale join until the next settle.
-// Its control: b's join already holds a at h2, so b stays passed, its join current.
 func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 	t.Parallel()
 	start := func(aHead string) State {
@@ -345,22 +328,22 @@ func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 		if !stepsPassed(a) || a.PassedHead != "h2" {
 			t.Fatalf("%s: the settle left a %s at %d, passed at %q; want the sign-off pass to pass it at h2\n%s", c.name, a.State, a.At, a.PassedHead, encoded(effects))
 		}
-		stale := b.State == TaskPassed && !joinedCurrent(s.Tasks, b)
-		rejoined := b.Wait == WaitJoin && b.JoinAttempt == 2
-		if stale || rejoined != c.rejoins {
-			t.Fatalf("%s: after the settle b is %s at %d, waiting %q, join attempt %d, join current %v; want rejoined %v and never passed with a stale join\n%s",
-				c.name, b.State, b.At, b.Wait, b.JoinAttempt, joinedCurrent(s.Tasks, b), c.rejoins, encoded(effects))
+		current := joinedCurrent(s.Tasks, b)
+		started := slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectStartCarriedTask && e.CarriedTask == "b"
+		})
+		wantState, wantAttempt := TaskPassed, int64(1)
+		if c.rejoins {
+			wantState, wantAttempt = TaskRunning, 2
+		}
+		if b.State != wantState || b.Wait != "" || b.JoinAttempt != wantAttempt || !current || started != c.rejoins ||
+			headOf(b.JoinedInputs, "a") != "h2" {
+			t.Fatalf("%s: after settle got %+v, join current %v; want %s at attempt %d, a pinned at h2 and recheck start %v\n%s",
+				c.name, b, current, wantState, wantAttempt, c.rejoins, encoded(effects))
 		}
 	}
 }
 
-// The rest of the fact settles b no more (CHECK's question (1) of 2026-12-20 11:55Z). The engine's
-// SettleFact settles each issue once per fact (run_end.go: the key goes into settled before its
-// Settle and is never handed to Settle again in that fact) and then hands on the freed agents
-// (CoreEvents.AgentAvailable). The core's agent_available event runs the agent's held starts only,
-// not the attestation settle. So a b left passed with a stale join, as the targeted re-settle left
-// it, stays so through the rest of the fact and waits for the next event that writes the issue.
-// This is why the settle itself must run until nothing moves.
 func TestAnAgentAvailableJoinsNoStaleTaskAgain(t *testing.T) {
 	t.Parallel()
 	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100, RunningAgentsKnown: true,

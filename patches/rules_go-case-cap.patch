@@ -1,0 +1,633 @@
+diff --git a/go/tools/builders/generate_test_main.go b/go/tools/builders/generate_test_main.go
+index 0326b3b..a5ead1c 100644
+--- a/go/tools/builders/generate_test_main.go
++++ b/go/tools/builders/generate_test_main.go
+@@ -166,7 +166,7 @@ func main() {
+ 	_ = os.Unsetenv("GO_TEST_RUN_FROM_BAZEL")
+ 
+ 	if bzltestutil.ShouldWrap() {
+-		err := bzltestutil.Wrap("{{.Pkgname}}")
++		err := bzltestutil.WrapCases("{{.Pkgname}}", len(allTests), len(fuzzTargets)+len(examples))
+ 		exitCode := 0
+ 		if xerr, ok := err.(*exec.ExitError); ok {
+ 			exitCode = xerr.ExitCode()
+@@ -193,6 +193,7 @@ func main() {
+ 	{{end}}
+ 
+ 	m := testing.MainStart(testdeps.TestDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)
++	bzltestutil.ForceCaseFraming()
+ 
+ 	if filter := os.Getenv("TESTBRIDGE_TEST_ONLY"); filter != "" {
+ 		filters := strings.Split(filter, ",")
+diff --git a/go/tools/bzltestutil/BUILD.bazel b/go/tools/bzltestutil/BUILD.bazel
+index ae93800..4e71ac1 100644
+--- a/go/tools/bzltestutil/BUILD.bazel
++++ b/go/tools/bzltestutil/BUILD.bazel
+@@ -3,6 +3,7 @@ load("//go:def.bzl", "go_test", "go_tool_library")
+ go_tool_library(
+     name = "bzltestutil",
+     srcs = [
++        "casecap.go",
+         "lcov.go",
+         "test2json.go",
+         "timeout.go",
+@@ -20,6 +21,7 @@ go_tool_library(
+ go_test(
+     name = "bzltestutil_test",
+     srcs = [
++        "casecap_test.go",
+         "lcov_test.go",
+         "test2json_test.go",
+         "wrap_test.go",
+diff --git a/go/tools/bzltestutil/caprunner/BUILD.bazel b/go/tools/bzltestutil/caprunner/BUILD.bazel
+new file mode 100644
+index 0000000..287d0b2
+--- /dev/null
++++ b/go/tools/bzltestutil/caprunner/BUILD.bazel
+@@ -0,0 +1,9 @@
++load("//go:def.bzl", "go_binary")
++
++go_binary(
++    name = "caprunner",
++    srcs = ["main.go"],
++    importpath = "github.com/bazelbuild/rules_go/go/tools/bzltestutil/caprunner",
++    visibility = ["//visibility:public"],
++    deps = ["//go/tools/bzltestutil"],
++)
+diff --git a/go/tools/bzltestutil/caprunner/main.go b/go/tools/bzltestutil/caprunner/main.go
+new file mode 100644
+index 0000000..49f9872
+--- /dev/null
++++ b/go/tools/bzltestutil/caprunner/main.go
+@@ -0,0 +1,24 @@
++package main
++
++import (
++	"log"
++	"os"
++	"os/exec"
++
++	"github.com/bazelbuild/rules_go/go/tools/bzltestutil"
++)
++
++func main() {
++	if len(os.Args) < 2 || os.Getenv("LEGION_GO_CASE_RECORD") == "" {
++		log.Print("run caprunner through the Legion Go test wrapper")
++		os.Exit(2)
++	}
++	switch err := bzltestutil.WrapNativeCases(os.Args[1], os.Args[2:]); err := err.(type) {
++	case nil:
++	case *exec.ExitError:
++		os.Exit(err.ExitCode())
++	default:
++		log.Print(err)
++		os.Exit(2)
++	}
++}
+diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
+new file mode 100644
+index 0000000..402e3ca
+--- /dev/null
++++ b/go/tools/bzltestutil/casecap.go
+@@ -0,0 +1,169 @@
++package bzltestutil
++
++import (
++	"encoding/json"
++	"flag"
++	"fmt"
++	"io"
++	"os"
++	"sort"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++)
++
++type caseClock struct {
++	since   time.Time
++	elapsed time.Duration
++	paused  bool
++}
++
++type caseCap struct {
++	out        *json.Encoder
++	now        func() time.Time
++	active     map[string]caseClock
++	terminal   string
++	completed  int
++	allowEmpty bool
++	err        error
++}
++
++func newCaseCap(out io.Writer, allowEmpty bool) *caseCap {
++	return &caseCap{
++		out:        json.NewEncoder(out),
++		now:        time.Now,
++		active:     make(map[string]caseClock),
++		allowEmpty: allowEmpty,
++	}
++}
++
++func (c *caseCap) observe(action, name string) {
++	if name == "" || strings.ContainsRune(name, '/') || strings.HasPrefix(name, "Benchmark") {
++		return
++	}
++	switch action {
++	case "run", "pause", "cont", "pass", "skip", "fail":
++	default:
++		return
++	}
++	clock, active := c.active[name]
++	if c.terminal != "" || (action == "run") == active || (active && (action == "cont") != clock.paused) {
++		if c.err == nil {
++			c.err = fmt.Errorf("unexpected framed %s for %s", action, name)
++		}
++		return
++	}
++	now := c.now()
++	switch action {
++	case "run", "cont":
++		clock.since = now
++		clock.paused = false
++		c.active[name] = clock
++	case "pause":
++		clock.elapsed += now.Sub(clock.since)
++		clock.paused = true
++		c.active[name] = clock
++	default:
++		delete(c.active, name)
++		c.completed++
++		record := struct {
++			Case    string  `json:"case"`
++			Status  string  `json:"status"`
++			Seconds float64 `json:"seconds"`
++		}{name, action, (clock.elapsed + now.Sub(clock.since)).Seconds()}
++		if c.err == nil {
++			c.err = c.out.Encode(record)
++		}
++	}
++}
++
++func (c *caseCap) end(status string) {
++	if c.terminal != "" && c.err == nil {
++		c.err = fmt.Errorf("multiple framed package terminals")
++	}
++	c.terminal = status
++}
++
++func (c *caseCap) finish(passed bool) error {
++	if len(c.active) != 0 {
++		names := make([]string, 0, len(c.active))
++		for name := range c.active {
++			names = append(names, name)
++		}
++		sort.Strings(names)
++		return fmt.Errorf("unfinished Go cases: %s", strings.Join(names, ", "))
++	}
++	if c.err != nil {
++		return c.err
++	}
++	if !passed {
++		return nil
++	}
++	if c.terminal != "PASS" {
++		return fmt.Errorf("no framed package PASS from Go testing.M.Run")
++	}
++	if c.completed == 0 && !c.allowEmpty {
++		return fmt.Errorf("Go testing.M.Run passed without running any case")
++	}
++	return c.out.Encode(struct {
++		Complete bool `json:"complete"`
++	}{true})
++}
++
++// Read flag boundaries without calling user flag setters in the supervising process.
++func caseOptions(args []string, tests, unsharded int) (list, allowEmpty bool) {
++	testing.Init()
++	var listPattern, run, skip, fuzz string
++	for len(args) > 0 {
++		arg := args[0]
++		args = args[1:]
++		if arg == "--" || arg == "-" || !strings.HasPrefix(arg, "-") {
++			break
++		}
++		key, value, explicit := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
++		f := flag.Lookup(key)
++		if f == nil {
++			break
++		}
++		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !explicit && (!ok || !b.IsBoolFlag()) {
++			if len(args) == 0 {
++				break
++			}
++			value, args = args[0], args[1:]
++		}
++		switch key {
++		case "test.list":
++			listPattern = value
++		case "test.run":
++			run = value
++		case "test.skip":
++			skip = value
++		case "test.fuzz":
++			fuzz = value
++		}
++	}
++	total, _ := strconv.Atoi(os.Getenv("TEST_TOTAL_SHARDS"))
++	index, err := strconv.Atoi(os.Getenv("TEST_SHARD_INDEX"))
++	emptyShard := err == nil && total > 1 && index >= tests && index < total
++	return listPattern != "", (unsharded == 0 && (tests == 0 || emptyShard)) ||
++		run != "" || skip != "" || fuzz != "" || os.Getenv("TESTBRIDGE_TEST_ONLY") != ""
++}
++
++type framedVerbosity struct{ flag.Value }
++
++func (framedVerbosity) Set(string) error { return nil }
++func (framedVerbosity) IsBoolFlag() bool { return true }
++
++// Set the testing flag before user TestMain, and reserve it even when TestMain parses flags.
++func ForceCaseFraming() {
++	if os.Getenv("LEGION_GO_CASE_FRAME") != "1" {
++		return
++	}
++	os.Unsetenv("LEGION_GO_CASE_FRAME")
++	f := flag.Lookup("test.v")
++	if err := f.Value.Set("test2json"); err != nil {
++		panic(err)
++	}
++	f.Value = framedVerbosity{f.Value}
++}
+diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
+new file mode 100644
+index 0000000..5433336
+--- /dev/null
++++ b/go/tools/bzltestutil/casecap_test.go
+@@ -0,0 +1,75 @@
++package bzltestutil
++
++import (
++	"bytes"
++	"encoding/json"
++	"io"
++	"strings"
++	"testing"
++	"time"
++)
++
++// Uses a deterministic clock; no sleeps.
++func TestCaseClockAtParse(t *testing.T) {
++	var records bytes.Buffer
++	c := NewConverter(io.Discard, "test", Timestamp)
++	c.caseCap = newCaseCap(&records, false)
++	start := time.Now()
++	now := start
++	c.caseCap.now = func() time.Time { return now }
++	write := func(at int, s string) {
++		now = start.Add(time.Duration(at) * time.Millisecond)
++		io.WriteString(c, s)
++	}
++	write(0, "\x16=== RUN   TestOne\n")
++	write(10, "\x16=== PAUSE TestOne\n")
++	write(100, "\x16=== CONT  TestOne\n")
++	write(110, "--- SKIP: TestOne (0.00s)\n") // Unframed user output.
++	write(120, "\x16--- SKIP: TestOne (0.01s)\n")
++	write(300, "\x16PASS\n") // Flushes the converter's pending SKIP.
++	c.Close()
++	if err := c.caseCap.finish(true); err != nil {
++		t.Fatal(err)
++	}
++	var record struct {
++		Case, Status string
++		Seconds      float64
++	}
++	dec := json.NewDecoder(&records)
++	if err := dec.Decode(&record); err != nil {
++		t.Fatal(err)
++	}
++	if record.Case != "TestOne" || record.Status != "skip" || record.Seconds != .03 {
++		t.Fatalf("expected TestOne skip at .03s, got %+v", record)
++	}
++	var done struct{ Complete bool }
++	if err := dec.Decode(&done); err != nil || !done.Complete {
++		t.Fatalf("missing completion: %v", err)
++	}
++}
++
++// Stream-state controls; no sleeps.
++func TestCaseClockRequiresRunnerCompletion(t *testing.T) {
++	for _, tc := range []struct {
++		name, stream       string
++		allowEmpty, passes bool
++	}{
++		{"fake", "PASS\n", true, false},
++		{"unfinished", "\x16=== RUN   TestMissing\n\x16PASS\n", true, false},
++		{"truncated", "\x16PASS", true, false},
++		{"unexpected empty", "\x16PASS\n", false, false},
++		{"empty shard", "\x16PASS\n", true, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var records bytes.Buffer
++			c := NewConverter(io.Discard, "test", Timestamp)
++			c.caseCap = newCaseCap(&records, tc.allowEmpty)
++			io.WriteString(c, tc.stream)
++			c.Close()
++			err := c.caseCap.finish(true)
++			if (err == nil) != tc.passes || strings.Contains(records.String(), "complete") != tc.passes {
++				t.Fatalf("stream %q got %v and records %q", tc.stream, err, records.String())
++			}
++		})
++	}
++}
+diff --git a/go/tools/bzltestutil/test2json.go b/go/tools/bzltestutil/test2json.go
+index b1d8fc4..e274288 100644
+--- a/go/tools/bzltestutil/test2json.go
++++ b/go/tools/bzltestutil/test2json.go
+@@ -66,6 +66,7 @@ type Converter struct {
+ 	report     []*event   // pending test result reports (nested for subtests)
+ 	result     string     // overall test result if seen
+ 	input      lineBuffer // input buffer
++	caseCap    *caseCap
+ 	output     lineBuffer // output buffer
+ 	needMarker bool       // require ^V marker to introduce test framing line
+ }
+@@ -207,6 +208,7 @@ func (c *Converter) handleInputLine(line []byte) {
+ 		sawMarker = true
+ 		line = line[1:]
+ 	}
++	framed := c.caseCap != nil && sawMarker && len(line) != 0 && line[len(line)-1] == '\n'
+ 
+ 	// Trim is line without \n or \r\n.
+ 	trim := line
+@@ -225,6 +227,9 @@ func (c *Converter) handleInputLine(line []byte) {
+ 
+ 	// Final PASS or FAIL.
+ 	if bytes.Equal(trim, bigPass) || bytes.Equal(trim, bigFail) || bytes.HasPrefix(trim, bigFailErrorPrefix) {
++		if framed {
++			c.caseCap.end(string(trim))
++		}
+ 		c.flushReport(0)
+ 		c.testName = ""
+ 		c.needMarker = sawMarker
+@@ -329,6 +334,9 @@ func (c *Converter) handleInputLine(line []byte) {
+ 			c.output.write(origLine)
+ 			return
+ 		}
++		if framed && indent == 0 {
++			c.caseCap.observe(action, name)
++		}
+ 		// Flush reports at this indentation level or deeper.
+ 		c.needMarker = sawMarker
+ 		c.flushReport(indent)
+@@ -338,6 +346,9 @@ func (c *Converter) handleInputLine(line []byte) {
+ 		c.output.write(origLine)
+ 		return
+ 	}
++	if framed {
++		c.caseCap.observe(action, name)
++	}
+ 	// === update.
+ 	// Finish any pending PASS/FAIL reports.
+ 	c.needMarker = sawMarker
+@@ -402,6 +413,9 @@ func (c *Converter) writeOutputEvent(out []byte) {
+ // writeEvent writes a single event.
+ // It adds the package, time (if requested), and test name (if needed).
+ func (c *Converter) writeEvent(e *event) {
++	if c.w == io.Discard {
++		return
++	}
+ 	e.Package = c.pkg
+ 	if c.mode&Timestamp != 0 {
+ 		t := time.Now()
+diff --git a/go/tools/bzltestutil/wrap.go b/go/tools/bzltestutil/wrap.go
+index e2079fc..3de5032 100644
+--- a/go/tools/bzltestutil/wrap.go
++++ b/go/tools/bzltestutil/wrap.go
+@@ -72,6 +72,7 @@ type streamMerger struct {
+ 	OutW, ErrW *io.PipeWriter
+ 	mutex      sync.Mutex
+ 	inner      io.Writer
++	errInner   io.Writer
+ 	wg         sync.WaitGroup
+ 	outR, errR *bufio.Reader
+ }
+@@ -80,22 +81,23 @@ func NewStreamMerger(w io.Writer) *streamMerger {
+ 	outR, outW := io.Pipe()
+ 	errR, errW := io.Pipe()
+ 	return &streamMerger{
+-		inner: w,
+-		OutW:  outW,
+-		ErrW:  errW,
+-		outR:  bufio.NewReader(outR),
+-		errR:  bufio.NewReader(errR),
++		inner:    w,
++		errInner: w,
++		OutW:     outW,
++		ErrW:     errW,
++		outR:     bufio.NewReader(outR),
++		errR:     bufio.NewReader(errR),
+ 	}
+ }
+ 
+ func (m *streamMerger) Start() {
+ 	m.wg.Add(2)
+-	process := func(r *bufio.Reader) {
++	process := func(r *bufio.Reader, w io.Writer) {
+ 		for {
+ 			s, err := r.ReadString('\n')
+ 			if len(s) > 0 {
+ 				m.mutex.Lock()
+-				io.WriteString(m.inner, s)
++				io.WriteString(w, s)
+ 				m.mutex.Unlock()
+ 			}
+ 			if err == io.EOF {
+@@ -104,30 +106,96 @@ func (m *streamMerger) Start() {
+ 		}
+ 		m.wg.Done()
+ 	}
+-	go process(m.outR)
+-	go process(m.errR)
++	go process(m.outR, m.inner)
++	go process(m.errR, m.errInner)
+ }
+ 
+ func (m *streamMerger) Wait() {
+ 	m.wg.Wait()
+ }
+ 
+-func Wrap(pkg string) error {
+-	var jsonBuffer bytes.Buffer
+-	jsonConverter := NewConverter(&jsonBuffer, pkg, Timestamp)
+-	streamMerger := NewStreamMerger(jsonConverter)
++// Stock testing emits control frames on stdout. Keep stderr as report output,
++// not as another source of case or package events.
++type stderrStream struct{ converter *Converter }
+ 
+-	args := os.Args[1:]
+-	if shouldAddTestV() {
+-		// The -test.v=test2json flag is like -test.v=true but causes the test to add
+-		// extra ^V characters before testing output lines and other framing,
+-		// which helps test2json do a better job creating the JSON events.
+-		args = append([]string{"-test.v=test2json"}, args...)
+-	}
++func (s stderrStream) Write(p []byte) (int, error) {
++	s.converter.output.write(p)
++	return len(p), nil
++}
++
++func WrapCases(pkg string, tests, unsharded int) error {
+ 	exePath := os.Args[0]
+ 	if !filepath.IsAbs(exePath) && strings.ContainsRune(exePath, filepath.Separator) && chdir.TestExecDir != "" {
+ 		exePath = filepath.Join(chdir.TestExecDir, exePath)
+ 	}
++	return wrapCommand(pkg, exePath, os.Args[1:], tests, unsharded, false)
++}
++
++// WrapNativeCases observes a binary built by stock go test -c, including historical checkouts.
++func WrapNativeCases(exePath string, args []string) error {
++	return wrapCommand("", exePath, args, 1, 0, true)
++}
++
++func wrapCommand(pkg, exePath string, args []string, tests, unsharded int, native bool) error {
++	record := os.Getenv("LEGION_GO_CASE_RECORD")
++	list, allowEmpty := false, false
++	if record != "" {
++		list, allowEmpty = caseOptions(args, tests, unsharded)
++		if err := os.MkdirAll(filepath.Dir(record), 0700); err != nil {
++			log.Printf("case cap: %v", err)
++		}
++	}
++	if native && !list {
++		for _, arg := range args {
++			key, value, _ := strings.Cut(arg, "=")
++			if (key == "-test.v" || key == "--test.v") && value != "test2json" {
++				return fmt.Errorf("native Go case runner owns -test.v")
++			}
++		}
++		// go test -json already supplies test2json; stock go test -c callers do not.
++		args = append([]string{"-test.v=test2json"}, args...)
++	}
++
++	var jsonBuffer bytes.Buffer
++	var events io.Writer = io.Discard
++	xmlPath := os.Getenv("XML_OUTPUT_FILE")
++	if xmlPath != "" {
++		events = &jsonBuffer
++	}
++	var eventFile *os.File
++	if path := os.Getenv("LEGION_GO_CASE_EVENTS"); path != "" {
++		var err error
++		eventFile, err = os.Create(path)
++		if err != nil {
++			return err
++		}
++		events = eventFile
++		if xmlPath != "" {
++			events = io.MultiWriter(events, &jsonBuffer)
++		}
++		if label := os.Getenv("LEGION_GO_CASE_EVENT_PACKAGE"); label != "" {
++			pkg = label
++		}
++	}
++	jsonConverter := NewConverter(events, pkg, Timestamp)
++	var report *os.File
++	var buffered *bufio.Writer
++	if record != "" && !list {
++		var err error
++		report, err = os.OpenFile(record, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
++		if err != nil {
++			log.Printf("case cap: %v", err)
++		} else {
++			buffered = bufio.NewWriter(report)
++			jsonConverter.caseCap = newCaseCap(buffered, allowEmpty)
++		}
++	} else if record == "" && shouldAddTestV() {
++		args = append([]string{"-test.v=test2json"}, args...)
++	}
++	streamMerger := NewStreamMerger(jsonConverter)
++	if jsonConverter.caseCap != nil {
++		streamMerger.errInner = stderrStream{jsonConverter}
++	}
+ 
+ 	// If Bazel sends a SIGTERM because the test timed out, it sends it to all child processes. However,
+ 	// we want the wrapper to be around to capute and forward the test output when this happens. Thus,
+@@ -138,6 +206,15 @@ func Wrap(pkg string) error {
+ 
+ 	cmd := exec.Command(exePath, args...)
+ 	cmd.Env = append(os.Environ(), "GO_TEST_WRAP=0")
++	if record != "" {
++		// The generated child consumes the framing request before calling TestMain. No
++		// subprocess of a test may inherit the output path or arm another observation.
++		cmd.Env = append(cmd.Env, "LEGION_GO_CASE_RECORD=", "LEGION_GO_CASE_FRAME=",
++			"LEGION_GO_CASE_EVENTS=", "LEGION_GO_CASE_EVENT_PACKAGE=")
++		if !list && !native {
++			cmd.Env = append(cmd.Env, "LEGION_GO_CASE_FRAME=1")
++		}
++	}
+ 	// On Windows, any current directory value longer than MAX_PATH(260 chars)
+ 	// will cause CreateProcess to fail, regardless of LongPathsEnabled=1 or a
+ 	// longPathAware PE manifest. Inheriting the value from the parent process
+@@ -158,6 +235,37 @@ func Wrap(pkg string) error {
+ 	streamMerger.ErrW.Close()
+ 	streamMerger.OutW.Close()
+ 	streamMerger.Wait()
++	if jsonConverter.caseCap != nil {
++		// Finish before the converter synthesizes a FAIL for the XML report.
++		capErr := jsonConverter.caseCap.finish(err == nil)
++		if flushErr := buffered.Flush(); flushErr != nil {
++			capErr = flushErr
++			os.Remove(record)
++		}
++		if closeErr := report.Close(); closeErr != nil {
++			capErr = closeErr
++			os.Remove(record)
++		}
++		if capErr != nil {
++			log.Printf("case cap: %v", capErr)
++		}
++	} else if list && err == nil {
++		// A genuine -test.list succeeds without a package terminal and without
++		// running cases. This record is not produced for ordinary unframed runs.
++		f, openErr := os.OpenFile(record, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
++		if openErr == nil {
++			_, openErr = f.WriteString("{\"complete\":true}\n")
++			if closeErr := f.Close(); openErr == nil {
++				openErr = closeErr
++			}
++			if openErr != nil {
++				os.Remove(record)
++			}
++		}
++		if openErr != nil {
++			log.Printf("case cap: %v", openErr)
++		}
++	}
+ 	if err != nil {
+ 		// force jsonConverter to flush the buffer, so we get the "fail" event when a test case panics.
+ 		jsonConverter.Write([]byte{marker})
+@@ -165,11 +273,20 @@ func Wrap(pkg string) error {
+ 		jsonConverter.Write([]byte("\n"))
+ 	}
+ 	jsonConverter.Close()
+-	if out, ok := os.LookupEnv("XML_OUTPUT_FILE"); ok {
+-		werr := writeReport(jsonBuffer, pkg, out)
++	if eventFile != nil {
++		if closeErr := eventFile.Close(); closeErr != nil {
++			if err == nil {
++				return closeErr
++			}
++			log.Printf("error while closing test events: %v", closeErr)
++		}
++	}
++	if xmlPath != "" {
++		werr := writeReport(jsonBuffer, pkg, xmlPath)
+ 		if werr != nil {
+ 			if err != nil {
+-				return fmt.Errorf("error while generating testreport: %s, (error wrapping test execution: %s)", werr, err)
++				log.Printf("error while generating testreport: %v", werr)
++				return err
+ 			}
+ 			return fmt.Errorf("error while generating testreport: %s", werr)
+ 		}

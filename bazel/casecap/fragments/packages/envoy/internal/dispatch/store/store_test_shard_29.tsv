@@ -1,0 +1,17 @@
+["TestAReleasedConnectionKeepsNoLargeArguments"]	1800
+["TestARevisionNeverFalls"]	1800
+["TestARowWhoseOwnerIsGoneIsInsertedWithNoProject"]	1800
+["TestComponentFactsSeedEveryComponentUnrecorded"]	1800
+["TestEveryConnectionOfTheDisplayTreeFillsPoolBoundsItsStatements"]	1800
+["TestMeaningVectorRepairRemovesMissingSource"]	1800
+["TestMeaningVectorStalenessDoesNotRewriteGraphRow"]	1800
+["TestMigrateJudgesTheRecordedIdentityOfEveryVersion"]	1800
+["TestMigrationAppliesOverAChain32LinksDeep"]	1800
+["TestMigrationTurnsTheProductionJobIntoAList"]	1800
+["TestSearchTableFillCompleteFromTheMigration"]	1800
+["TestStatementTimeoutSettingWritesWholeMilliseconds"]	1800
+["TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor"]	1800
+["TestTheCarryBackFillMarksOnlyDispatchsCarries"]	1800
+["TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer"]	1800
+["TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues"]	1800
+["TestTheTablesThisChildsMigrationsTouch"]	1800

@@ -18,9 +18,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -1398,9 +1398,6 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 		if resolution.Kind != "declined" {
 			t.Fatalf("publication %d (%s) resolution kind = %q, want declined", index, item.Topic, resolution.Kind)
 		}
-		if resolution.DispatchWords != model.DeclineDispatchWords {
-			t.Fatalf("publication %d (%s) dispatch_words = %q, want %q", index, item.Topic, resolution.DispatchWords, model.DeclineDispatchWords)
-		}
 		if resolution.Reason != note {
 			t.Fatalf("publication %d (%s) reason = %q, want the person's note %q alone", index, item.Topic, resolution.Reason, note)
 		}
@@ -1986,27 +1983,6 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 	})
 	if items := publisher.all(); len(items) != 0 {
 		t.Fatalf("priority events published %d NATS envelopes, want 0: %#v", len(items), items)
-	}
-}
-
-func TestRunSettlesAReferencesPublishedEventWithoutASend(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	event := appendEvent(t, database, broker, model.Event{
-		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
-		Payload: model.ReferencesPublishedEventPayload{
-			ArtifactID: "00000000-0000-4000-8000-000000000001", Version: 1, VersionEventID: new(int64(1)),
-		},
-	})
-	publisher := &recordingPublisher{}
-	stop := run(t, database, publisher, broker)
-	defer stop()
-	waitFor(t, "ownerless reference publication settlement", func() bool {
-		return publishedAt(t, database, event.ID) != nil
-	})
-	if items := publisher.all(); len(items) != 0 {
-		t.Fatalf("references.published sent %d NATS envelopes, want none: %#v", len(items), items)
 	}
 }
 

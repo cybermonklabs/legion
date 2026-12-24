@@ -36,6 +36,7 @@ go_test(
         "slots_test.go",
         "waited_on_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/blockers/blockers_test.tsv",
     data = [
         "//packages/daemon/internal/intake:all_files",  # keep
     ],

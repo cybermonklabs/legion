@@ -1,0 +1,11 @@
+["TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired"]	120
+["TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads"]	120
+["TestAPlanRecordThatDispatchRefusesEndsWithAWarning"]	120
+["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]	120
+["TestAWaitForTheStoreLockEndsAtTheActsContext"]	120
+["TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns"]	120
+["TestBootReleasesParkedClaims"]	120
+["TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages"]	120
+["TestReviewerUsesTheBaseFromTheMatchingPullRequest"]	120
+["TestTheEngineAndTheOutboxReadTheDaemonsOneClock"]	120
+["TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest"]	120

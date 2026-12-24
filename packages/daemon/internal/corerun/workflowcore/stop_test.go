@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A task the record holds stopped loads as stopped in the core (workflow.TaskStopped), where no
-// role works and which the core stands in held: the loader reads the stored row, not a copy of the
-// issue's phase.
 func TestATaskTheRecordHoldsStoppedLoadsAsStopped(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing)

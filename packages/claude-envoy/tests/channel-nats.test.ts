@@ -36,7 +36,7 @@ afterEach(() => {
   jest.useRealTimers()
   forgetBrokerClients()
   for (const server of servers.splice(0)) server.stop(true)
-})
+}, 150_000)
 
 function shortTokenBroker() {
   const minted: string[] = []

@@ -53,7 +53,6 @@ const (
 	EffectTell        EffectKind = "tell"
 	EffectLateReview  EffectKind = "late_review"
 	EffectReadInputs  EffectKind = "read_attestations"
-	EffectJoin        EffectKind = "join"
 	EffectReadForward EffectKind = "read_forward"
 )
 
@@ -99,17 +98,6 @@ type ReadInputs struct {
 	Attempt  int64
 	Position int64
 	Entry    int64
-}
-
-type Join struct {
-	Task    string
-	Attempt int64
-	Role    string
-	Place   int64
-	Phase   Phase
-	From    Phase
-	Reason  string
-	Carried bool
 }
 
 type Forward struct {
@@ -281,8 +269,6 @@ func (st *stepping) recordDefect(t Task, place int64, failed, role, head, summar
 		Why: mergedDefectWords(st.s.Issue, t.ID, place, role, failed, summary, record, !ok)}})
 }
 
-// RestoreMergedFailure reads the findings committed with the phase row's failed
-// completion, by run entry. A late report did not write a current attestation.
 func RestoreMergedFailure(s *State, row *Row, findings map[int64][]string) {
 	t, ok := taskOf(s.Tasks, row.Task)
 	if !ok || t.At != row.Place || row.Completed == 0 ||
@@ -995,7 +981,7 @@ func (st *stepping) settlePass() {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
 		_, ready := joinInputs(settled.Tasks, t)
 		if !implements(t) && ready && t.At != 0 &&
-			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
+			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "") &&
 			!joinedCurrent(settled.Tasks, t) {
 			st.rejoinAttester(ti, false)
 			continue
@@ -1142,16 +1128,24 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 		st.waitVerifying(ti)
 		return
 	}
+	inputs, ready := joinInputs(st.s.Tasks, t)
+	if !ready || t.AgentHeldByChildren {
+		return
+	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
+	t.At, t.State, t.Pass, t.JoinAttempt = place, TaskRunning, t.Pass+1, t.JoinAttempt+1
+	t = withInputSnapshot(t, inputs)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
-	join := Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase, Carried: carried}
+	start := Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID}
 	if !carried {
-		join.From, join.Reason = from, rejoinReason
+		start.RestartFrom, start.RestartReason = from, rejoinReason
+		if step.Phase == StepPhase && t.PullState == "" && len(t.Needs) == 1 && !Merges(t) {
+			start.RestartReason = readOnlyRecheckReason
+		}
 	}
-	st.emit(Effect{Kind: EffectJoin, Join: join})
+	st.emit(start)
 }
 
 func (st *stepping) waitVerifying(ti int) {

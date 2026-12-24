@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const Stream = "ENVOY_NOTIFICATIONS"
+const Stream = consumernames.NotificationStream
 
 // StreamIDMetadataKey is the stream configuration's metadata key holding the stream's identity:
 // set once, when the stream is created or when a start first finds it without one, and never

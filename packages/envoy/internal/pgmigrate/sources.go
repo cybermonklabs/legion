@@ -11,17 +11,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// TableColumn names one column of a table of schema public; Table is the table's name without
-// its schema.
 type TableColumn struct {
 	Table, Column string
 }
 
-// ColumnSource is one place in a migration's file where a statement writes a value into a column.
-// File is the migration's file name, Line the 1-based line of the file on which the written
-// expression starts, and Text that line trimmed of surrounding space. Calls names each function the
-// expression calls, in lower case and once each, in the order the text holds them; a qualified name
-// by its last part, and a SQLValueFunction, such as current_timestamp, by its keyword.
 type ColumnSource struct {
 	File  string
 	Line  int
@@ -29,26 +22,6 @@ type ColumnSource struct {
 	Calls []string
 }
 
-// ColumnSources answers, for each listed column, each place in the ordinary files of migrations
-// whose statement can write a value into it, in the migrations' order and then the files' line
-// order. A column of no place has no entry.
-//
-// A table is listed when it is named without a schema or in schema public. The places are an
-// INSERT's expression at the column's position in its column list, in each row of its VALUES or
-// at that position of its SELECT's targets, of every branch where the SELECT is a UNION, INTERSECT
-// or EXCEPT; every expression of an INSERT with no column list, for each listed column of its
-// table; the expression of the column's SET in an UPDATE or in an INSERT's ON CONFLICT DO UPDATE,
-// the expression at the column's position where one SET assigns several columns; and the column's
-// default or generated expression in a CREATE TABLE or an ALTER TABLE … ADD COLUMN, its ALTER
-// COLUMN … SET DEFAULT, and its ALTER COLUMN … TYPE … USING. An INSERT or UPDATE inside a WITH
-// clause is a place as the statement's own is. A function's body and a DO block are strings to the
-// parser, so a statement inside one is no place.
-//
-// Each file is split into statements once, as Statements splits it, and only a statement whose
-// text without comments names a listed table as a word, in any case, is parsed (parseTree), so a
-// statement the parser cannot read stops the answer only where it names a listed table. Such a
-// statement is an error naming its file and line, and so is a SELECT whose targets no position can
-// match to the INSERT's column list, such as one that holds a *.
 func ColumnSources(migrations []Migration, columns []TableColumn) (map[TableColumn][]ColumnSource, error) {
 	listed := map[string][]string{}
 	for _, column := range columns {

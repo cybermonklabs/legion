@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A role run's claim holds its task with the run of the owner step that task carries
-// (supervise.Delivery.OwnerStep), the boot's start of an owner step for an architect on an older
-// plugin: the owner-step rule reads it there to pass over an owner holding that task
-// (workflow's ownerHoldsAcceptanceTask). The column is read under the task's own delivery id, so
-// a run left by a task this delivery replaced names nothing.
-//
-// Its red: the read before this test, which named no owner step on any held task, so the
-// catch-up at the relaunch's ready told the step a second time (the told-once test's no-split
-// case, prs2-green-r7-992b9d96).
 func TestARoleRunReadsTheOwnerStepItsHeldTaskCarries(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

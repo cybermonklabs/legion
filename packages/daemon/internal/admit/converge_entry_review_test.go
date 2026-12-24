@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun starts from the held
-// reviewer an earlier release wrote (its technical handoff taken on entry 7, its claim failed with
-// entry 7 given and served, no start queued) as the obsolete-holds migration leaves it: the task
-// back in reviewing, one bare open step debt on the same entry. The reviewer's own completion
-// stands on that run, so the debt has nothing to resend (workflowcore.StepEntryRepair's
-// NoLegacySend): the entry sweep's gate does not open for it, and the sweep sends the reviewer
-// nothing, judges no review round, moves no phase and finishes no debt, whatever the reviewer's
-// row decides and whatever the round waits on. The review round is settled by the facts that
-// change it, as on main.
 func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *testing.T) {
 	t.Parallel()
 	const head, earlier = "review-head", "earlier-head"

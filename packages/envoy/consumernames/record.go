@@ -20,6 +20,8 @@ const LogicalMetadataKey = "envoy.logical"
 
 const StreamIdentityMetadataKey = "envoy_stream_id"
 
+const NotificationStream = "ENVOY_NOTIFICATIONS"
+
 func StreamIdentity(info *jetstream.StreamInfo) string {
 	if info == nil {
 		return ""

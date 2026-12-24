@@ -12,9 +12,6 @@ import (
 	"strings"
 )
 
-// The seven kinds of block (R3), a closed list, and BlockNone, the kind a structured reply
-// that draws no block names. The card draws none: its call makes no read to fill one, and the
-// words that name a kind decide what the check holds the answer to (answerRun.check).
 const (
 	BlockChart       = "chart"
 	BlockProgress    = "progress"
@@ -26,7 +23,6 @@ const (
 	BlockNone        = "none"
 )
 
-// BlockKinds is every kind, in the order a call is told them.
 var BlockKinds = []string{BlockChart, BlockProgress, BlockTable, BlockIssueList, BlockAgentStatus, BlockMetric, BlockTimeline}
 
 var blockLexicon = []struct {
@@ -42,7 +38,6 @@ var blockLexicon = []struct {
 	{BlockTimeline, regexp.MustCompile(`\b(timelines?)\b`)},
 }
 
-// KindsNamed is every kind the typed words name, in BlockKinds' order.
 func KindsNamed(words string) []string {
 	text := strings.ToLower(strings.ReplaceAll(words, "\u2019", "'"))
 	var named []string
@@ -81,8 +76,6 @@ const (
 
 var priorityNow = []string{FieldResolvedPriority, FieldPriorityFrom}
 
-// BlockData is the block drawn from the run's saved reads. Spec includes the
-// defaults chosen by the server; Rows contains the selected columns.
 type BlockData struct {
 	Kind  string           `json:"kind"`
 	Title string           `json:"title"`
@@ -170,15 +163,8 @@ func fillMetric(spec RunBlock, rows []map[string]any) ([]map[string]any, error) 
 	return drawn, nil
 }
 
-// RunBlockKinds are the kinds a block of a run is drawn as: a chart, a table, or one number.
 var RunBlockKinds = []string{BlockChart, BlockTable, BlockMetric}
 
-// RunBlock is a block of a run (settlement 9 of the plan): its kind and title, the saved tool
-// results of the run it reads, each by its step and its call's number within the step, the chain
-// the server runs over their rows (transform.go), and the columns of the chain's answer it draws
-// - a chart's x, y and mark, a table's columns, a metric's field and label and the field it is
-// compared with. The model writes it as the arguments of draw_block, and the server draws it from
-// the run's saved results alone (Draw).
 type RunBlock struct {
 	Kind         string    `json:"kind"`
 	Title        string    `json:"title"`
@@ -194,9 +180,6 @@ type RunBlock struct {
 	CompareLabel string    `json:"compare_label,omitempty"`
 }
 
-// StepRef names one saved tool result of a run: its step, its call's number within the step, and
-// where its rows are in its answer, empty for the answer itself where it is a list, or its one
-// field that holds a list.
 type StepRef struct {
 	Step int    `json:"step"`
 	Call int    `json:"call"`
@@ -205,15 +188,6 @@ type StepRef struct {
 
 var standaloneNumber = regexp.MustCompile(`(^|[^\p{L}\p{N}_])[+-]?\p{Nd}[\p{Nd},.]*%?($|[^\p{L}\p{N}_])`)
 
-// ParseRunBlock holds the spec a run's model wrote to RunBlock's schema. A spec that holds a
-// number is refused - a JSON number anywhere but a step and a call naming a saved result and a
-// filter's value, which picks rows and is never drawn (numberIn), or a number written on its own
-// in the title, a step's as, or a label as the block draws it, which is the name of the field it
-// labels where the spec writes none (settle) - so every number the block shows is the server's.
-// So is a spec of a kind no block of a run is, one naming a field RunBlock has not, which is told
-// every argument draw_block takes (RunBlockArguments), one that names no step or the same step
-// twice, one whose chain refuses a step, and one that leaves a column to draw unnamed where its
-// chain does not name it (fillColumns).
 func ParseRunBlock(spec json.RawMessage) (RunBlock, error) {
 	decoder := json.NewDecoder(bytes.NewReader(spec))
 	decoder.UseNumber()
@@ -298,9 +272,6 @@ func (b *RunBlock) settle() error {
 	return nil
 }
 
-// RunBlockArguments is each of draw_block's arguments, which a spec that does not fit RunBlock's
-// shape is told, so the model can write the spec again in one call, and which the agent's system
-// prompt gives, so the model calls draw_block without looking it up first.
 const RunBlockArguments = "draw_block takes kind (chart, table or metric), title, steps - each {step, call, rows} naming a saved tool result of this run - " +
 	"and chain - each {op, ...} of filter (field and one of is, is_not, in, has, since, before or present), group (field, per, as), count (as), sum, mean, min and max (field, as) and sort (field, order) - " +
 	"then x, y and mark for a chart, columns for a table, or field, label, compare and compare_label for a metric"
@@ -416,7 +387,6 @@ func (b *RunBlock) unmadeColumn(column, held string) error {
 	return errors.New(refusal)
 }
 
-// StepNumbers is the number of each step the block reads.
 func (b RunBlock) StepNumbers() []int {
 	steps := make([]int, 0, len(b.Steps))
 	for _, ref := range b.Steps {
@@ -425,11 +395,6 @@ func (b RunBlock) StepNumbers() []int {
 	return steps
 }
 
-// Draw draws the block from results, the run's saved tool results, and from nothing else: the
-// rows of each step it names, refused unless they are the whole of what their reads list
-// (readPage, wholeRows), through its chain, cut to the columns it draws. Every number the block
-// holds is one a result held or a step of the chain made. An error is a refusal the model can act
-// on: it names what to read, or what to write instead; where the data was not whole it says so.
 func (b RunBlock) Draw(results []Result) (BlockData, error) {
 	pages := make([]resultPage, 0, len(b.Steps))
 	for _, ref := range b.Steps {
