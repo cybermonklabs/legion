@@ -79,6 +79,8 @@ run_side() (
 	export LEGION_HARNESS_E2E_TOOLWRAP=$bin/legion-toolwrap
 	export LEGION_HARNESS_E2E_MOCKMODEL=$bin/mockmodel
 	export LEGION_HARNESS_E2E_HISTORYFIXTURE=$bin/historyfixture
+	# Paired or head-only, the test runs the uninterrupted workloads (steps_long_test.go, stepLongFirst).
+	export LEGION_HARNESS_E2E_UNINTERRUPTED=1
 	if [[ -n $other ]]; then
 		trap ': >"$scratch/barrier/$side.done"' EXIT
 		export LEGION_HARNESS_E2E_PAIR_DIR=$scratch/barrier

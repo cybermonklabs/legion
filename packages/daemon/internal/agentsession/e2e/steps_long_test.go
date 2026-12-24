@@ -31,7 +31,7 @@ func TestStepOverheadLong999Split(t *testing.T) { stepLongWindow(t, apart, 800, 
 
 func stepLongFirst(t *testing.T, m mode) {
 	t.Helper()
-	if os.Getenv("LEGION_HARNESS_E2E_PAIR_DIR") != "" {
+	if os.Getenv("LEGION_HARNESS_E2E_UNINTERRUPTED") != "" {
 		stepOverheadPaired(t, m)
 		return
 	}
