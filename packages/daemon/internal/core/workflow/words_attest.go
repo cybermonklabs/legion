@@ -20,7 +20,11 @@ const (
 		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
 		"Then call `legion` with `op: handoff_complete`. " +
 		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
-	rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	rejoinReason = "Check that the recorded pull request's head contains every pinned input commit. " +
+		"If the pull request or any input commit is missing, ask the architect to have the built-in `implementer` prepare the pull request. " +
+		"Ask the architect to add that step if the plan lacks it. " +
+		"Do not change the branch."
+	readOnlyRecheckReason = "Read the newly pinned input again in the issue's working copy."
 )
 
 func failedTaskInvalidWords(id, task string) string {
@@ -76,19 +80,18 @@ func oldHeadWords(head, task, source string) string {
 	return fmt.Sprintf("read head %s has no proof that it contains task %s at %s; nothing was recorded", head, task, source)
 }
 
-func onMainWords(task string, failed []string) string {
-	return fmt.Sprintf("task %s fails only implementation inputs %v, and the own pull request of each is merged, so its work is already on main: "+
-		"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. Nothing was recorded.", task, failed)
-}
-
-func ownOnMainWords(task string) string {
-	return fmt.Sprintf("task %s's own pull request is merged to main, so its work is already on main: the failure is main's, and no return can take that work back. "+
-		"Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the step), and tell the architect what fails on main. Nothing was recorded.", task)
+func mergedDefectWords(issue, task string, place int64, role, failed, summary, record string, noRun bool) string {
+	source := "record " + record
+	if noRun {
+		source += ", no run of the step was open"
+	}
+	return fmt.Sprintf("Step %d (%s) of task %s of %s failed task %s, whose work is already on main, so no return can take it back. Its report (%s): %s",
+		place, role, task, issue, failed, source, summary)
 }
 
 func failureOnMainWords(pull, head, task string, failed []string) string {
 	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
-		"Approve the pull request, then pass this step, and tell the architect what failed.", pull, head, task, failed)
+		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.", pull, head, task, failed)
 }
 
 func linkedUndecidedWords(pull, head, task string) string {
@@ -119,56 +122,4 @@ func settledPullRequestWords(task, commit string, pr PullRequest) string {
 func inputHeadWords(input, issue, verdict, head, source, task string) string {
 	return fmt.Sprintf("Task %s of %s %s attestation at head %s (implementation head %s). Task %s needs its work. "+
 		"Your step and session are unchanged. Decide when to take this head. Preserve your own commits.", input, issue, verdict, head, source, task)
-}
-
-type mergedForward struct {
-	issue    string
-	role     string
-	reported Phase
-	number   int64
-	head     string
-	base     string
-	replaced string
-	landed   string
-	wait     bool
-	own      string
-	review   bool
-}
-
-func (f mergedForward) words() string {
-	var clause string
-	if f.replaced == "" {
-		clause = fmt.Sprintf("names no head, so it says nothing about which head its work judged, and a merge of %s forward landed at head %s",
-			f.base, f.landed)
-	} else {
-		clause = fmt.Sprintf("is at head %s, and a merge of %s forward replaced that head with head %s", f.replaced, f.base, f.landed)
-	}
-	again := "complete again at that head"
-	if word, _ := handoffOf(f.reported); word != "" {
-		again = fmt.Sprintf("complete again with this phase's %s report, its `head` set to that head", word)
-	}
-	var next string
-	switch {
-	case f.wait:
-		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked and has not landed. Wait for the daemon's message that this merge landed, then %s; this completion changed nothing",
-			f.number, f.head, f.base, f.head, again)
-	case f.own != "":
-		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, then %s; this completion changed nothing",
-			f.number, f.head, f.base, f.head, f.own, f.base, again)
-	case f.role == Reviewer || f.review:
-		next = fmt.Sprintf("Pull request #%d stands at head %s. Your verdict must name the recorded launch head in `LEGION_REVIEW_HEAD`."+
-			" If that is not head %s, save staged and unstaged tracked edits (`git diff --binary HEAD`), untracked files and evidence under `$TMPDIR` before a merge or relaunch."+
-			" Before the shared write, tell the implementer which paths you changed and where you saved them through its role topic."+
-			" If pod or disk replacement would delete `$TMPDIR`, attach the saved diff, files and evidence to Dispatch."+
-			" Then end this turn with no review: the daemon starts your process again at head %s."+
-			" A kept session does not preserve uncommitted files."+
-			" At recorded head %s, use ordinary tools to check the merge with `git show --remerge-diff %s`."+
-			" Name the recorded base, head and range, and distinguish recorded reads from edited builds, tests and debugging."+
-			" Record the source commit and local edits for each run. This completion changed nothing",
-			f.number, f.head, f.head, f.head, f.head, f.landed)
-	default:
-		next = fmt.Sprintf("Pull request #%d stands at head %s now. Read what the merge changed with `git show --remerge-diff %s`, then %s; this completion changed nothing",
-			f.number, f.head, f.landed, again)
-	}
-	return fmt.Sprintf("the %s's completion of phase %s of %s %s. %s", f.role, f.reported, f.issue, clause, next)
 }
