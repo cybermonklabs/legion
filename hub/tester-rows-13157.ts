@@ -294,3 +294,62 @@
         );
       })
     );
+
+    test.each([
+      ["refused (409), answered after A forked to B continuing its role and came back", "returned", "refuse"],
+      ["granted, answered after A forked to B continuing its role and came back", "returned", "grant"],
+      ["refused (409), answered within A's own visit (control)", "stay", "refuse"],
+      ["granted, answered within A's own visit (control)", "stay", "grant"],
+    ] as const)(
+      "tester 8r: a session holding a role whose claim of another role is %s keeps its role unless that visit's claim was granted",
+      (_case, kind, answer) =>
+        inRow(() => {
+          const query = `tester-claim-refused-${kind}-${answer}`;
+          const id = idOf(query);
+          const next = `${id}_b`;
+          return withRoleTopics({ [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }, () =>
+            withToolTopics(
+              query,
+              async (session) => {
+                await session.tool("envoy_role_set", { role: ROLE });
+                await session.reconnect();
+                session.answerClaims((sessionID, role) =>
+                  role === REVIEWER && answer === "refuse"
+                    ? Response.json({ error: `role ${role} is held by ses_tester_other`, role, holder: "ses_tester_other" }, { status: 409 })
+                    : claimGranted(sessionID, role)
+                );
+                const claim = session.holdClaim();
+                const claiming = ignored(session.tool("envoy_role_set", { role: REVIEWER }));
+                await until("the claim at the listener", rowProbe(() => claim.arrived()));
+                const from = session.received.length;
+                let forked: Promise<unknown> | undefined;
+                let returned: Promise<unknown> | undefined;
+                if (kind === "returned") {
+                  forked = ignored(session.host.switchTo(next));
+                  await until("the next session's first registration", rowProbe(() => registrationsOf(session, next, from).length > 0));
+                  returned = ignored(session.host.switchTo(id, "resume"));
+                  await settle();
+                }
+                const unsubscribedFrom = session.unsubscribes.length;
+                claim.release();
+                await claiming;
+                await forked;
+                await returned;
+                await session.reconnect();
+                const followed = await session.followed();
+                const aRegistrations = registrationsOf(session, id, from);
+                const got = {
+                  keepsR: followed.includes(ROLE_TOPIC),
+                  takesS: followed.includes(REVIEWS),
+                  carriesS: aRegistrations.some((topics) => topics.includes(REVIEWS)),
+                  rUnsubscribed: session.unsubscribes.slice(unsubscribedFrom).some(({ sessionID, topics }) => sessionID === id && topics.includes(ROLE_TOPIC)),
+                };
+                testerReport(query, got);
+                const moved = kind === "stay" && answer === "grant";
+                expect(got).toEqual({ keepsR: !moved, takesS: moved, carriesS: moved, rUnsubscribed: moved });
+              },
+              { transcripts: true }
+            )
+          );
+        })()
+    );

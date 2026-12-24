@@ -1,11 +1,12 @@
 #!/bin/bash
-# run-rows13157.sh <head>: the tester's e6cdd38d rows, spliced into a copy of the head's
+# run-rows13157.sh <head> [<prev>]: the tester's e6cdd38d rows, spliced into a copy of the head's
 # registration-retry.test.ts, run at <head> and with main d1915a4e's production files.
 set -u
 H=/legion/scratch/tmp/infra9352-tester/hub
 P=$H/head13157/packages
 REPO=/legion/workspaces/cybermonklabs/legion/infra-9352
 HEAD=$1
+PREV=${2:-}
 MAIN=d1915a4eb8458c1b1530c965b74af921f317b907
 R=$H/rows-${HEAD:0:8}${SUFFIX:-}; rm -rf "$R"; mkdir -p "$R"
 PROD="pi-envoy/extensions/envoy.ts pi-envoy/src/registration-state.ts pi-envoy/src/role-topics.ts pi-envoy/src/subject-fates.ts envoy-client/src/relay-registration.ts envoy-client/src/consumer-delivery.ts"
@@ -29,8 +30,10 @@ run() {
   echo "$1 exit=$? $(date -u +%T)" >> "$R/results.txt"
 }
 run head
+if [ -n "$PREV" ]; then set_code "$PREV"; run prev; fi
 set_code "$MAIN"; run main
 set_code "$HEAD"; at_head && echo "production files back at the head" >> "$R/results.txt"
 rm -f "$P/pi-envoy/extensions/tester-registration-retry.test.ts"
 grep -h 'TESTER-ROW' "$R/head.log" | sed 's/^/head /' >> "$R/results.txt"
+[ -n "$PREV" ] && grep -h 'TESTER-ROW' "$R/prev.log" | sed 's/^/prev /' >> "$R/results.txt"
 grep -h 'TESTER-ROW' "$R/main.log" | sed 's/^/main /' >> "$R/results.txt"
