@@ -235,7 +235,7 @@ The complete result also includes the writer-comparison report, the progress-upg
 records, and the separate browser-parser and Go-parser control Jobs; the attachments alone do
 not claim those checks ran.
 
-For a spec you add or change, the [browser test legs](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)
+For a spec you add or change, the browser test legs
 of CI that run its Bazel target must pass at the head to prove the change.
 
 Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
@@ -1025,6 +1025,12 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
+The push specs select full Chromium in the `chromium` project because Chromium's headless shell cannot display persistent notifications.
+`push.e2e.ts` checks that a signed-in page has no service worker before opt-in, then checks opt-in, delivery and taps.
+`push-device.e2e.ts` checks device ownership and renewal; `push-replay.e2e.ts` checks delivery order; and `push-failover.e2e.ts` checks takeover after a sender crashes.
+The rows start keyed Dispatch servers on a private database and use a loopback push service.
+The other stacks stay keyless.
+
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
@@ -1161,8 +1167,7 @@ step fails without running and opens no context.
 A context close that throws or passes its deadline fails the row softly too.
 In CI, Playwright goes on to a row's next step after a missed deadline, but the 8-minute bound of
 the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
-deadlines than that bound's margin ends the leg at that step, which fails by name
-([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
+deadlines than that bound's margin ends the leg at that step, which fails by name.
 `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
 whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
 run; any other text is refused as the file loads.
@@ -1995,7 +2000,7 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `nestingLayoutProject`:
 `chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
-Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)).
+Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project.
 It stays in the default selection, unlike the `-alone` and bus projects.
 `retries: 0`, so a layout check that fails once fails the target rather than passing on a retry,
 and the target's deadline, read from one attempt per row, holds each run.
