@@ -55,7 +55,7 @@ type specs struct {
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	log                     *slog.Logger
 	repository              func(ctx context.Context, issue string) (launchRepository, error)
-	appOwners               func(app appauth.AppRole, role claim.Role) []string
+	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
@@ -75,11 +75,11 @@ func rolePromptPath(stateDir string, token claim.Token) string {
 	return filepath.Join(stateDir, "prompts", string(token)+".md")
 }
 
-func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
+func (s specs) ownersOf(app appauth.AppRole) []string {
 	if s.appOwners == nil {
 		return nil
 	}
-	return s.appOwners(app, role)
+	return s.appOwners(app)
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
@@ -211,7 +211,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	reach := ""
 	if s.runtimeName != "kubernetes" {
-		reach = RepositoriesClause(s.ownersOf(resolved.app, c.Role))
+		reach = RepositoriesClause(s.ownersOf(resolved.app))
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if OwnsPlan(c) {
@@ -555,7 +555,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
+	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}

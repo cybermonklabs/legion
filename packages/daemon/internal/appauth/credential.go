@@ -283,8 +283,8 @@ func GitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, ins
 	return gitHubDirs(served, renames, installed, left, roles, repo, false)
 }
 
-func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, roles []AppRole, repo ghrepo.Repository) []string {
-	return gitHubDirs(served, renames, installed, left, roles, repo, true)
+func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, app AppRole, repo ghrepo.Repository) []string {
+	return gitHubDirs(served, renames, installed, left, []AppRole{app}, repo, true)
 }
 
 func gitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, roles []AppRole, repo ghrepo.Repository, proofs bool) []string {

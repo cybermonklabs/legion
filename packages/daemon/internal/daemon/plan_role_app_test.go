@@ -63,7 +63,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve coder on %s: %v", issue, err)
 		}
-		if got, want := p.appOwners()(resolved.app, "coder"), owners[issue]; !slices.Equal(got, want) {
+		if got, want := p.appOwners(resolved.app), owners[issue]; !slices.Equal(got, want) {
 			t.Errorf("appOwners of coder on %s (App %q) = %q, want %q", issue, resolved.app, got, want)
 		}
 	}
@@ -73,7 +73,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, planRole: planRole,
-		appOwners: p.appOwners(),
+		appOwners: p.appOwners,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}
@@ -93,7 +93,7 @@ func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the coder's Kubernetes spawn spec: %v", err)
 	}
-	if addressing := kube.Prompt.Addressing; strings.Contains(addressing, "globex") || !strings.Contains(addressing, "acme/widgets") {
+	if addressing := kube.Prompt.Addressing; strings.Contains(addressing, "GitHub App is installed") || !strings.Contains(addressing, "acme/widgets") {
 		t.Errorf("Kubernetes addressing = %q, want the issue's repository without an App-wide reach claim", addressing)
 	}
 }

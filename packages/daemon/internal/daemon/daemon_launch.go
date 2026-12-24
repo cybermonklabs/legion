@@ -24,19 +24,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (p plan) appOwners() func(app appauth.AppRole, role claim.Role) []string {
-	return func(app appauth.AppRole, _ claim.Role) []string {
-		if app == "" {
-			return nil
-		}
-		roles := []appauth.AppRole{app}
-		owners, read := p.installed.Owners(app)
-		if !read {
-			return nil
-		}
-		held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, roles, ghrepo.Repository{})
-		return slices.DeleteFunc(owners, func(owner string) bool { return !slices.Contains(held, owner) })
+func (p plan) appOwners(app appauth.AppRole) []string {
+	if app == "" {
+		return nil
 	}
+	owners, read := p.installed.Owners(app)
+	if !read {
+		return nil
+	}
+	held := appauth.AddressingDirs(p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, app, ghrepo.Repository{})
+	return slices.DeleteFunc(owners, func(owner string) bool { return !slices.Contains(held, owner) })
 }
 
 type runtimeFactory func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
@@ -94,7 +91,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
 		models: cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
-		appOwners:   p.appOwners(),
+		appOwners:   p.appOwners,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,

@@ -408,18 +408,13 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 	if store, ok := r.movedSessionStore(pod); ok {
 		facets = append(facets, driftedFacet{runtime.DriftSessionStore, store})
 	}
-	if dirs, kind, ok := r.movedGhDirsOfKind(pod, role, role == claim.RoleController); ok {
+	if dirs, kind, ok := r.movedGhDirsOfKind(pod, role); ok {
 		facets = append(facets, driftedFacet{kind, dirs})
 	}
 	return facets
 }
 
-func (r *Runtime) movedGhDirs(pod *corev1.Pod, role claim.Role) (movedAddress, bool) {
-	moved, _, ok := r.movedGhDirsOfKind(pod, role, true)
-	return moved, ok
-}
-
-func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role, checkOwners bool) (movedAddress, runtime.DriftKind, bool) {
+func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
 	name := roleVolume(claim.SlotVolumeGH, role)
 	projected, found := ghProjectionOf(pod, role)
 	if !found {
@@ -436,15 +431,11 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role, checkOwner
 		return movedAddress{where: name + " holds no " + ghconfig.PairsFile, held: ghDirsName(owned),
 			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
-	if !checkOwners {
+	if role != claim.RoleController {
 		return movedAddress{}, "", false
 	}
 	repo, _ := fetchRepository(pod)
-	apps, err := podAppRoles(podKindFor(role).roles(r.issueRoles))
-	if err != nil {
-		return movedAddress{}, "", false
-	}
-	served := ghOwnerDirs(r.gitHubDirs(repo, apps))
+	served := ghOwnerDirs(r.gitHubDirs(repo, []appauth.AppRole{appauth.Review}))
 	lacking := slices.ContainsFunc(served, func(dir string) bool {
 		_, found := slices.BinarySearch(owned, dir)
 		return !found
@@ -537,20 +528,6 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 		}
 	}
 	return projected, true
-}
-
-func podAppRoles(roles []claim.Role) ([]appauth.AppRole, error) {
-	apps := make([]appauth.AppRole, 0, len(appauth.Roles))
-	for _, role := range roles {
-		app, err := appauth.AppRoleFor(role, appauth.Planned{})
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(apps, app) {
-			apps = append(apps, app)
-		}
-	}
-	return apps, nil
 }
 
 func ghOwnerDirs(dirs []string) []string {

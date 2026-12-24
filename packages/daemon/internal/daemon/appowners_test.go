@@ -130,7 +130,6 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 					t.Fatalf("build the %s's bundle for %s: %v", role, tc.repo, err)
 				}
 			}
-			owners := p.appOwners()
 			for role, want := range map[claim.Role][]string{
 				claim.RoleImplementer: tc.tmux.implementer, claim.RoleReviewer: tc.tmux.reviewer, claim.RoleController: tc.tmux.controller,
 			} {
@@ -138,7 +137,7 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := owners(app, role); !slices.Equal(got, want) {
+				if got := p.appOwners(app); !slices.Equal(got, want) {
 					t.Errorf("appOwners(%s) = %q, want %q", role, got, want)
 				}
 			}
@@ -155,7 +154,6 @@ func TestAppOwnersOfAPlanRoleAreItsAppsOwners(t *testing.T) {
 	for _, app := range appauth.Roles {
 		p.installed.RecordProof(app, source.installed[app])
 	}
-	owners := p.appOwners()
 	for role, tc := range map[claim.Role]struct {
 		planned appauth.Planned
 		want    []string
@@ -168,7 +166,7 @@ func TestAppOwnersOfAPlanRoleAreItsAppsOwners(t *testing.T) {
 		if (err != nil) != (role == "ghost") {
 			t.Fatalf("appauth.AppRoleFor(%s) = %q, %v; want an error for ghost alone", role, app, err)
 		}
-		if got := owners(app, role); !slices.Equal(got, tc.want) {
+		if got := p.appOwners(app); !slices.Equal(got, tc.want) {
 			t.Errorf("appOwners(%s) = %q, want %q", role, got, tc.want)
 		}
 	}
@@ -236,13 +234,12 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 			if !maps.Equal(source.reads, tc.reads) {
 				t.Errorf("the key proof read the Apps' installations %v times, want %v", source.reads, tc.reads)
 			}
-			owners := p.appOwners()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 				app, err := appauth.AppRoleFor(role, appauth.Planned{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := owners(app, role); !slices.Equal(got, source.owners) {
+				if got := p.appOwners(app); !slices.Equal(got, source.owners) {
 					t.Errorf("appOwners(%s) = %q, want %q, the owners the boot's proof read", role, got, source.owners)
 				}
 			}
