@@ -145,6 +145,7 @@ interface Stubs {
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
+  readonly getProjectLabels: Mock<typeof api.getProjectLabels>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
@@ -176,6 +177,7 @@ beforeEach(() => {
     getDocumentRead: spyOn(api, "getDocumentRead"),
     getIssueDecisions: spyOn(api, "getIssueDecisions"),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers"),
+    getProjectLabels: spyOn(api, "getProjectLabels"),
     getReferences: spyOn(api, "getReferences"),
     githubRest: spyOn(api, "githubRest"),
     listAgents: spyOn(api, "listAgents"),
@@ -234,6 +236,7 @@ function answerDefaults(stalledSeen?: number): void {
     open_questions: [],
   });
   stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
@@ -255,7 +258,11 @@ function answerDefaults(stalledSeen?: number): void {
       });
     }
     if (path.startsWith("repos/owner/repository/actions/runs")) {
-      return githubAnswer({ workflow_runs: [{ check_suite_id: 1, event: "pull_request", id: 1 }] });
+      return githubAnswer({
+        workflow_runs: [
+          { check_suite_id: 1, event: "pull_request", id: 1, path: ".github/workflows/ci.yml" },
+        ],
+      });
     }
     throw new Error(`no GitHub answer for ${path}`);
   });

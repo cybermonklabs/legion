@@ -84,6 +84,7 @@ go_library(
         "rebuild.go",
         "reference_excerpts.go",
         "refs_forms.go",
+        "refs_one_source_seed.go",
         "reject.go",
         "removed_by.go",
         "render_stamp.go",
@@ -119,7 +120,6 @@ go_library(
         "testhooks.go",
         "testhooks_crafted.go",
         "testhooks_hold_verdicts.go",
-        "testhooks_late_publication.go",
         "testhooks_rooms.go",
         "testhooks_schema_admission.go",
         "testhooks_seams.go",
@@ -136,7 +136,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
@@ -335,6 +335,7 @@ go_test(
         "edit_notices_test.go",
         "edit_rebuild_plain_test.go",
         "edit_rebuild_refusal_test.go",
+        "edit_source_rule_test.go",
         "edit_stored_text_test.go",
         "editor_frames_replay_test.go",
         "edits_test.go",
@@ -385,6 +386,7 @@ go_test(
         "livewrite_test.go",
         "load_fold_test.go",
         "lock_order_test.go",
+        "lock_waits_test.go",
         "log_base_test.go",
         "lone_cr_versions_test.go",
         "lostedit_test.go",
@@ -442,6 +444,9 @@ go_test(
         "refs_decisions_forms_drain_test.go",
         "refs_forms_drain_test.go",
         "refs_grammar_drain_test.go",
+        "refs_one_source_bound_test.go",
+        "refs_one_source_converge_test.go",
+        "refs_one_source_drain_test.go",
         "refs_result_forms_drain_test.go",
         "refs_store_forms_drain_test.go",
         "refusal_order_test.go",
@@ -505,6 +510,7 @@ go_test(
         "settlement_credit_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
+        "settlement_render_once_hooks_test.go",
         "settlement_render_once_test.go",
         "settlement_repair_test.go",
         "settlement_tree_read_bench_test.go",
@@ -519,12 +525,15 @@ go_test(
         "socket_end_awareness_test.go",
         "socket_end_test.go",
         "socket_record_test.go",
+        "statement_bounds_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_test.go",
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
+        "stored_update_credit_hooks_test.go",
+        "stored_update_credit_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
@@ -575,6 +584,7 @@ go_test(
         "-test.skip",
         anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
@@ -595,8 +605,8 @@ go_test(
         "resources:memory:3900",
     ],  # keep
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
@@ -628,6 +638,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/xidwindowtest",
@@ -637,6 +648,7 @@ go_test(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
@@ -686,6 +698,7 @@ go_test_part(
         anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_rebuild_test.tsv",
     shared = True,
 )
 
@@ -710,6 +723,7 @@ go_test_part(
         anchored(_PLACEMENT_REBUILD),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_placement_test.tsv",
     shared = True,
 )
 
@@ -734,6 +748,7 @@ go_test_part(
         anchored(_RENDER_STORMS),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
     shared = True,
 )
 
@@ -746,6 +761,7 @@ go_test_part(
         anchored(_EDIT_REBUILD),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_edit_rebuild_test.tsv",
     deadline = 120,
     tags = [],
 )

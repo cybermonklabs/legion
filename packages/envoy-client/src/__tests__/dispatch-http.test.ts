@@ -498,6 +498,33 @@ describe("DispatchClient", () => {
       actor,
     });
   });
+
+  test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
+    const { fetchImpl, requests } = fakeFetch(
+      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+    );
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.getReferences({
+      from: "dispatch://ACME/component/web",
+      kind: ["depends_on"],
+      dependencyKind: "runtime",
+    });
+    await client.getReferences({ to: "dispatch://ACME/component/server", dependencyKind: "build" });
+    await client.getReferences({ from: "dispatch://ACME/component/web", kind: ["depends_on"] });
+
+    expect(
+      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
+    ).toEqual([
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
+      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+    ]);
+  });
   // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
     const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';

@@ -20,6 +20,7 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//patches:rules_go-action-memory.patch",
+        "//patches:rules_go-case-cap.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
         "//patches:rules_go-nogo-facts-decoder.patch",
         "//patches:rules_go-nogo-no-nolint.patch",
@@ -259,11 +260,21 @@ bun_toolchain(
     version_file = "//:.bun-version",
 )
 
+carry_typescript = use_repo_rule("//tools/moves/internal/tsbridge:dependencies.bzl", "carry_typescript")
+
+carry_typescript(
+    name = "carry_typescript",
+    bun = "@bun//:bun",
+    lock = "//tools/moves/internal/tsbridge:bun.lock",
+    manifest = "//tools/moves/internal/tsbridge:package.json",
+)
+
 bun_install = use_repo_rule("//bazel/bun:repositories.bzl", "bun_install")
 
 bun_install(
     name = "bun_deps",
     bun = "@bun//:bun",
+    export_files = ["node_modules/typescript/lib/typescript.js"],
     package_json = "//:package.json",
 )
 
@@ -414,17 +425,17 @@ change_base(
     archive = True,
     paths = [
         "packages/envoy/checknames/",
-        "packages/envoy/commitid/",
+        "packages/envoy/cievidence/",
+        "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
         "packages/envoy/httpoutage/",
         "packages/envoy/internal/alonetest/",
-        "packages/envoy/internal/cipher/oauthwire/",
         "packages/envoy/internal/contracts/",
         "packages/envoy/internal/cputest/",
+        "packages/envoy/internal/dispatch/blockwire/",
         "packages/envoy/internal/dispatch/bytelru/",
         "packages/envoy/internal/dispatch/memorybudget/",
-        "packages/envoy/internal/dispatch/model/",
         "packages/envoy/internal/dispatch/pmdoc/",
         "packages/envoy/internal/dispatch/text/",
         "packages/envoy/internal/fold/",
@@ -531,7 +542,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
-    commit = "4bb561fdbb395fface52f7d130aee2ffe2c73d7d",
+    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
 )
 use_repo(
