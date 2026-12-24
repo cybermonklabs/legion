@@ -37,7 +37,8 @@ const (
 	// of its enrollment, is bound to (sessionBinds).
 	codePlainHTTP = "PLAIN_HTTP_TO_BOUND_HOST"
 	// serveConnect and servePlain on a port ServeBoundOnly serves: a tunnel to a host no grant
-	// of the enrollment binds, or any plain forward.
+	// of the enrollment binds, or any plain forward. A minted capability's request to another
+	// host is refused before this, as codeMintedHostOnly.
 	codeHostNotBound = "HOST_NOT_BOUND"
 	// serveConnect's 500: a connection the outer server cannot hand over.
 	codeNotHijackable = "CONNECTION_NOT_HIJACKABLE"

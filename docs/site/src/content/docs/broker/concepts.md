@@ -2690,14 +2690,24 @@ on.
 An Agent Substrate actor reaches the proxy on a second port that takes proxy requests inside TLS
 (`BROKER_AIRLOCK_TLS_LISTEN_ADDR`), because its egress gateway passes our services only as TLS with
 a matching server name. That port serves the same grants, with one difference: it carries only
-bound hosts. A `CONNECT` to a host no grant of the enrollment binds, and every plain-HTTP request,
-is refused `403 HOST_NOT_BOUND` before anything is dialled, so the actor's egress policy stays its
-only allowlist. A client that cannot use a TLS proxy, such as Python's `urllib`, uses a loopback
-relay (`packages/envoy/airlockrelay`) that the actor's first process starts: a plain HTTP proxy on
-`127.0.0.1` that opens every connection to the airlock's TLS port alone, verifying its
-certificate, whatever host the request names. With `CIPHER_AIRLOCK_RELAY_URL` set to the relay's
-origin, the client points `HTTP_PROXY` and `HTTPS_PROXY` of a released command at the relay
-instead of the proxy URL the release carries.
+bound hosts, and only as tunnels. A `CONNECT` to a host no grant of the enrollment binds is refused
+`403 HOST_NOT_BOUND`, and every plain-HTTP request is refused 403, all before anything is dialled,
+so the actor's egress policy stays its only allowlist. A plain-HTTP request gets `HOST_NOT_BOUND`
+too, except that a minted capability's request, tunnel or plain, to a host other than its grant's
+is refused `403 MINTED_HOST_ONLY` first, as on the ordinary port. A client that cannot use a TLS
+proxy, such as Python's `urllib`, uses a loopback relay (`packages/envoy/airlockrelay`) that the
+actor's first process starts: a plain HTTP proxy on `127.0.0.1` that opens every connection to the
+airlock's TLS port alone, verifying its certificate, whatever host the request names. With
+`CIPHER_AIRLOCK_RELAY_URL` set to the relay's origin, `agent-secrets` points `HTTP_PROXY` and
+`HTTPS_PROXY` of a command it runs with released secrets at the relay instead of the proxy URL the
+release carries. So, through its proxy variables, that command reaches only grant-bound hosts, and
+only over HTTPS: any other host gets `403 HOST_NOT_BOUND`, such as `pip install` from a package
+index, `git clone` from a host no grant binds, and every `http://` URL. Through the ordinary port
+the same command tunnels to any public host, so a command moved to an actor loses that reach. The
+command's `NO_PROXY` entries skip the relay and go straight to the actor's egress gateway, under
+its policy: the inherited `no_proxy` (or `NO_PROXY`) entries, the fixed loopback, cluster,
+metadata-server and private-range entries the client adds, the host of `AGENT_SECRETS_URL`, and the
+Kubernetes API server's address, each dropped when it would cover a bound host.
 
 The proxy reads the grant behind the password on every connection, and the name's kind and
 profile decide each request (`packages/envoy/internal/cipher/proxy`). A command can hold

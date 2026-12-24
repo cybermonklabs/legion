@@ -50,11 +50,21 @@ With `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, `BROKER_AIRLOCK_TLS_CERT_FILE`, and
 `BROKER_AIRLOCK_TLS_KEY_FILE` set, the airlock also accepts HTTP proxy requests
 inside TLS. Give this port its own address and a certificate for the name
 clients dial. It uses the same grant checks as the cleartext port, but carries
-only hosts a grant binds (`HOST_NOT_BOUND` otherwise); the existing proxy URL
-stays unchanged. For a client that cannot use a TLS proxy, the actor's first
-process starts the loopback relay of the `airlockrelay` package and sets
-`CIPHER_AIRLOCK_RELAY_URL` for Cipher's command wrapper. Only a subprocess
-receiving an airlock release gets the credential-bearing proxy environment.
+only hosts a grant binds, and only as tunnels: a `CONNECT` to any other host
+gets `403 HOST_NOT_BOUND`, and every plain-HTTP request is refused 403
+(`HOST_NOT_BOUND`, or `MINTED_HOST_ONLY` for a minted capability's request to
+another host). The existing proxy URL stays unchanged. For a client that cannot
+use a TLS proxy, the actor's first process starts the loopback relay of the
+`airlockrelay` package and sets `CIPHER_AIRLOCK_RELAY_URL` for Cipher's command
+wrapper. Only a subprocess receiving an airlock release gets the
+credential-bearing proxy environment. In this relay mode, a command that
+`agent-secrets` runs with released secrets reaches, through its proxy
+variables, only grant-bound hosts and only over HTTPS; any other host, such as
+`pip install` from a package index, `git clone` from an unbound host, or any
+`http://` URL, gets `403 HOST_NOT_BOUND`. Its `NO_PROXY` entries (the inherited
+list, the wrapper's fixed loopback, cluster, metadata-server and private-range
+entries, the `AGENT_SECRETS_URL` host and the Kubernetes API server address)
+skip the relay and go straight to the actor's egress gateway.
 
 The NATS auth service also admits a standalone webhook receiver through
 `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
