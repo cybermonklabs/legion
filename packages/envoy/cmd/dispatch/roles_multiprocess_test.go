@@ -1256,7 +1256,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	a.waitHealthy(t)
 	roleProcessID(t, a)
 	rig.seed(a)
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "A healthy")
 	gate := rig.holdFillCursors()
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "seeded, gate held")
 
 	options.Env = github
 	maps.Copy(options.Env, listener.processEnv())
@@ -1276,6 +1278,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	c.waitHealthy(t)
 	roleProcessID(t, c)
 	rig.outboxC = roleLogFields(t, c, "dispatch outbox: took the publisher hold")["instance"]
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "C healthy")
 
 	firstRevision := rig.requestVerify()
 	for _, row := range workerTakeovers {
@@ -1326,10 +1329,12 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	})
 
 	seed := rig.stageOwedWork()
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "C rows done, staged")
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
 	rig.cancelStagedWaiters(seed)
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "C frozen")
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
 	}
@@ -1380,12 +1385,15 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 
 	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "before-kill checks done, D started")
 	killed := c.signal(t, syscall.SIGKILL)
 	c.WaitExit(t, "SIGKILL")
 	rig.requireHoldsAfterKill(d, killed)
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "holds after kill")
 	d.waitHealthy(t)
 	roleProcessID(t, d)
 	dInstance := roleRegistryInstance(t, database, d)
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "D healthy")
 	rig.appendClose()
 	for _, row := range workerTakeovers {
 		if row.fill != "" {
@@ -1395,6 +1403,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if err := gate.Rollback(testwait.Context(t)); err != nil {
 		t.Fatalf("release the fills' progress rows: %v", err)
 	}
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "D fill locks, gate released")
 	for _, row := range workerTakeovers {
 		if row.wake != "" {
 			rig.wakeAfterPass(d, row)
@@ -3746,6 +3755,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		roleProcessID(t, p)
 	}
 	pair.a, pair.b = c, d
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "DR: C and D healthy")
 
 	isQuestion := func(key string) bool { return strings.HasPrefix(key, "definition:") }
 	var heldMu sync.Mutex
@@ -3785,6 +3795,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		return holder.logged(sendsLog)
 	})
 	dispatching := workerLogTime(holder.logLines(sendsLog)[0])
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "DR: sends held, holder known")
 	waitUntil(t, interval, tag+" to settle mention attempts while its side-question sends are held", func() bool {
 		return settledBacklog() > 0
 	})
@@ -3808,6 +3819,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	arrivalsMu.Unlock()
 
 	var frozen *dispatchProcess
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "DR: first pass checked")
 	testwait.WithinPolling(t, 4*interval, 20*time.Millisecond, "a worker to hold delivery-resume without suggestion-outcomes, the backlog not yet settled", func() bool {
 		resumer, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
 		for _, p := range []struct {
@@ -3838,6 +3850,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	defer func() { _ = frozen.Cmd.Process.Signal(syscall.SIGCONT) }()
 	planted := time.Now()
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "DR: resumer frozen")
 	prove := time.NewTimer(interval)
 	defer prove.Stop()
 	firstProbe := plantRoleSweepProbe(t, ctx, pair.database, 1)
@@ -3855,6 +3868,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	frozen.signal(t, syscall.SIGCONT)
 	held.Release()
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "DR: probes done, released")
 
 	waitUntil(t, time.Minute, "the relays of C and D to send all 300 owed attempts", func() bool {
 		var sent int
@@ -3889,6 +3903,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatalf("read %d owed attempts, want %d: %v", len(reads), attempts, err)
 	}
 	repeats := 0
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "DR: 300 sent")
 	for _, read := range reads {
 		delivery := messageDelivery("owed message "+read.ID, read.ID+":steer")
 		if !slices.Equal(read.States, []string{"1:sent"}) {
@@ -3913,8 +3928,10 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 	}
 	t.Logf("the listener answered %d repeats among the sends of the %d owed attempts", repeats, attempts)
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "DR: per-attempt checks done")
 	waitUntil(t, time.Minute, "C and D to settle the whole backlog", func() bool { return settledBacklog() == backlog })
 	var doubled int
+	t.Logf("MARK %s %s", time.Now().Format("15:04:05.000"), "DR: backlog settled")
 	if err := pair.database.Pool.QueryRow(ctx, `
 		select count(*) from comments c
 		where c.issue_key = $1 and c.body like 'A mention no longer held %'
