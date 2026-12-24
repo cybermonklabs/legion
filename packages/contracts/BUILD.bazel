@@ -808,6 +808,7 @@ filegroup(
     ],
 )
 
+# keep
 filegroup(
     name = "files_fixtures_role_notices_any",
     srcs = glob(["fixtures/role-notices/*"]),
@@ -820,6 +821,7 @@ filegroup(
     ],
 )
 
+# keep
 exports_files(
     ["fixtures/role-claim.json"],
     visibility = ["//packages/envoy/listenerwire:__pkg__"],

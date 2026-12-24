@@ -67,10 +67,9 @@ architecture check starts no NATS, reads no database and reaches no deployed ser
 the head's and the base's trees whole, about 1.1 GB under ${TMPDIR:-/tmp}, and about 1.6 GB at
 its peak, while the base's archive unpacks beside them.
 
-At this head the script has no other command and no other check: first-lease-gate and prepare
-are no commands of it, notice-meaning is the one kind of capture, and roles-v-retention and
-every id but roles-v-architecture and roles-v-notice-meaning are unknown
-check ids. Each of them, a missing or unreadable input and an unknown argument is refused with
+The script has no other command and no other check: notice-meaning is the one kind of capture,
+and every check id but roles-v-architecture and roles-v-notice-meaning is unknown. Any other
+command, kind or check id, a missing or unreadable input and an unknown argument is refused with
 one line naming it, and exit 2.
 
 Exit 0: every row passed, or the capture is complete (a capture is never a pass of a check).

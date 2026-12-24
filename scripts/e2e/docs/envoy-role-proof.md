@@ -17,7 +17,9 @@ The other two are the notice-meaning proof, which "The notice-meaning capture" a
 `--out` names a new or empty directory.
 `--base-cache <dir>`, which is optional, keeps the base's evidence of each test a run reads (see "Against the base") in that directory, in one file for each base tree, inventory program and `forced-order-prepare.sh` the base's `odatrace` build runs.
 A later run on a base with the same tree reads at the base only the tests that no earlier run read there, so the planted ranges and controls of one base read it once.
-A tester runs the real range as `bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture --base "$(git merge-base origin/main <PR head>)" --head <PR head> --out <dir>`, in a Job of the builds namespace.
+A tester runs the real range as `bash scripts/e2e/envoy-role-proof.sh run --check roles-v-architecture --base <base> --head <PR head> --out <dir>`, in a Job of the builds namespace.
+`<base>` is `git merge-base origin/main <PR head>`.
+Where the head carries the commits of another pull request that this merge base does not hold, `<base>` is a commit built from the merge base for the run by merging in, one at a time and in the order the head merged them, the last head of each such pull request that the head merged, each conflict taking the side being merged in, so that the range holds the head's own commits and merge resolutions alone.
 
 ## What it reads
 
@@ -584,6 +586,6 @@ A tester runs the capture and the check in a Job of the builds namespace, and co
 
 ## What it is not
 
-At this head `roles-v-retention` is an unknown check id, `first-lease-gate` and `prepare` are no commands of this script, and `notice-meaning` is the one kind of capture.
+`run` and `capture` are the script's commands, `notice-meaning` is its one kind of capture, and `roles-v-architecture` and `roles-v-notice-meaning` are its check ids.
 Each of them, any other command, kind or check id, an unknown argument and a missing or unreadable input is refused with one line naming it, and exit 2.
 The sandbox ranges, hand-made reports and planted controls that show the rows fail are one-off runs recorded with the check's result; the repository holds no self-test of the runner.
