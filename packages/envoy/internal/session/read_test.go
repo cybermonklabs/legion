@@ -839,7 +839,15 @@ func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time
 // that age is the server's own behaviour, which this row never measured.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
-	const firstTTL, maxAge = time.Minute, 24 * time.Hour
+	const firstTTL = time.Minute
+	maxAge := 24 * time.Hour
+	if deadline, ok := t.Deadline(); ok {
+		// Rounded up to whole seconds, so the age is no shorter than what is left.
+		maxAge = time.Until(deadline).Truncate(time.Second) + time.Second
+	}
+	if maxAge <= firstTTL {
+		t.Fatalf("the test binary's deadline leaves %s, no more than the first bucket's %s, so a maximum age taken from it cannot move the expiry past the first bucket's", maxAge, firstTTL)
+	}
 	client := givenUpClient(t)
 	clock := &heldClock{now: time.Now()}
 	r := givenUpRegistry(t, client, WithSessionTTL(firstTTL), WithSessionClock(clock.Now))
