@@ -461,9 +461,10 @@ private theorem captureKeepsBlank {s : NativeState} {f t : TimedFleet.State} {e 
   · rfl
 
 private theorem recordEndKeepsDrain (s : NativeState) (f : TimedFleet.State) (episode : Nat)
-    (outcome : TimedFleet.ReleaseOutcome) : (s.recordReleaseEnd f episode outcome).drain = s.drain := by
+    (outcome : TimedFleet.ReleaseOutcome) (source : TimedFleet.ReleaseActor) :
+    (s.recordReleaseEnd f episode outcome source).drain = s.drain := by
   unfold NativeState.recordReleaseEnd
-  split <;> (try split) <;> rfl
+  split <;> rfl
 
 private def releaseStart : TimedFleet.State := { fleet := { engine := { world := {} } } }
 private def releaseBegun : TimedFleet.State := { releaseStart with
@@ -477,7 +478,7 @@ private def begunRun (merge : OpaqueMerge.State) : State := { wrap merge release
   fleet := releaseBegun
   native := (wrap merge releaseStart).native.captureFleet releaseStart (.beginRelease 1) releaseBegun }
 private def endedRun (merge : OpaqueMerge.State) (outcome : TimedFleet.ReleaseOutcome) : State :=
-  { begunRun merge with native := (begunRun merge).native.recordReleaseEnd releaseBegun 1 outcome }
+  { begunRun merge with native := (begunRun merge).native.recordReleaseEnd releaseBegun 1 outcome (.operator 4) }
 private def rebootedRun (merge : OpaqueMerge.State) (outcome : TimedFleet.ReleaseOutcome) : State :=
   { endedRun merge outcome with
     fleet := releaseRebooted
@@ -488,15 +489,16 @@ private def reopenedRun (merge : OpaqueMerge.State) (outcome : TimedFleet.Releas
     fleet := releaseReopened
     native := (rebootedRun merge outcome).native.captureFleet releaseRebooted (.finishRelease 1) releaseReopened }
 
-/-- R64, on the configured runner: the owner of release episode 1 reports its
-end (any nonactive outcome), the daemon commits it, and the daemon restarts
-before any completion event has reopened the start gate. After the restart
-the gate reopens from the committed end in the daemon's record. Before that
-end was committed, the gate could not reopen. -/
+/-- R64, on the configured runner: the owner of release episode 1, the
+operator whose begin opened it, reports its end (any nonactive outcome), the
+daemon commits it, and the daemon restarts before any completion event has
+reopened the start gate. After the restart the gate reopens from the
+committed end in the daemon's record. Before that end was committed, the gate
+could not reopen. -/
 theorem releaseEndReadAfterRestart (merge : OpaqueMerge.State) (outcome : TimedFleet.ReleaseOutcome) :
     Step {} (wrap merge releaseStart) .daemon (.fleet (.beginRelease 1)) (begunRun merge) ∧
     (∀ t, ¬ Step {} (begunRun merge) .daemon (.fleet (.finishRelease 1)) t) ∧
-    Step {} (begunRun merge) .daemon (.releaseEndInput 1 outcome) (endedRun merge outcome) ∧
+    Step {} (begunRun merge) .daemon (.releaseEndInput 1 outcome (.operator 4)) (endedRun merge outcome) ∧
     Step {} (endedRun merge outcome) .daemon (.fleet (.base (.engine (.engine .reboot))))
       (rebootedRun merge outcome) ∧
     (rebootedRun merge outcome).fleet.fleet.release = .active 1 ∧
@@ -508,7 +510,7 @@ theorem releaseEndReadAfterRestart (merge : OpaqueMerge.State) (outcome : TimedF
     captureKeepsBlank (s := (wrap merge releaseStart).native) (f := releaseStart) (e := .beginRelease 1)
       (t := releaseBegun) rfl (.beginRelease 1)
   have blank2 : (endedRun merge outcome).native.drain = {} :=
-    (recordEndKeepsDrain (begunRun merge).native releaseBegun 1 outcome).trans blank1
+    (recordEndKeepsDrain (begunRun merge).native releaseBegun 1 outcome (.operator 4)).trans blank1
   have blank3 : (rebootedRun merge outcome).native.drain = {} :=
     captureKeepsBlank (s := (endedRun merge outcome).native) (f := releaseBegun)
       (e := .base (.engine (.engine .reboot))) (t := releaseRebooted) blank2 .reboot
@@ -524,7 +526,7 @@ theorem releaseEndReadAfterRestart (merge : OpaqueMerge.State) (outcome : TimedF
   have finish : TimedFleet.Step releaseRebooted .daemon (.finishRelease 1) releaseReopened :=
     .finishRelease _ _ (.operator 4) _ rfl (.releaseFinished _ _ rfl)
   refine ⟨unqueuedStep begin rfl rfl ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩ rfl (.beginRelease 1)
-      (fun _ x found => ⟨x, found, rfl, rfl⟩), ?_, .releaseEndInput _ _ _,
+      (fun _ x found => ⟨x, found, rfl, rfl⟩), ?_, .releaseEndInput _ _ _ _,
     unqueuedStep reboot rfl rfl ⟨trivial, trivial⟩ blank2 .reboot (fun _ x found => ⟨x, found, rfl, rfl⟩),
     rfl, committed,
     unqueuedStep finish rfl rfl ⟨trivial, _, committed⟩ blank3 (.finishRelease 1)
@@ -534,5 +536,44 @@ theorem releaseEndReadAfterRestart (merge : OpaqueMerge.State) (outcome : TimedF
   cases found
 
 #print axioms releaseEndReadAfterRestart
+
+/-- R64: the end input is bound to its source. During episode 1, opened by
+operator 4, an end from another operator for the same active episode, or
+from operator 4 for an older episode, writes no end, and the start gate
+cannot reopen from it. The same end from operator 4 for episode 1 is
+committed (`releaseEndReadAfterRestart`). -/
+theorem foreignReleaseEndWritesNothing (merge : OpaqueMerge.State) (outcome : TimedFleet.ReleaseOutcome) :
+    (∀ t, Step {} (begunRun merge) .daemon (.releaseEndInput 1 outcome (.operator 5)) t →
+      t.native.releaseEnds 1 = none ∧ ∀ u, ¬ Step {} t .daemon (.fleet (.finishRelease 1)) u) ∧
+    (∀ t, Step {} (begunRun merge) .daemon (.releaseEndInput 0 outcome (.operator 4)) t →
+      t.native.releaseEnds 0 = none ∧ t.native.releaseEnds 1 = none ∧
+        ∀ u, ¬ Step {} t .daemon (.fleet (.finishRelease 1)) u) := by
+  have unchanged (episode : Nat) (source : TimedFleet.ReleaseActor)
+      (refused : ¬ ((begunRun merge).fleet.releaseActor = some source ∧
+        (begunRun merge).fleet.fleet.release = .active episode ∧
+        (begunRun merge).native.releaseEnds episode = none)) (t : State)
+      (step : Step {} (begunRun merge) .daemon (.releaseEndInput episode outcome source) t) :
+      t = begunRun merge := by
+    cases step
+    simp only [NativeState.recordReleaseEnd, if_neg refused]
+  have noEnd : ∀ n, (begunRun merge).native.releaseEnds n = none := fun _ => rfl
+  have gateShut : ∀ u, ¬ Step {} (begunRun merge) .daemon (.fleet (.finishRelease 1)) u := by
+    intro u step
+    obtain ⟨ended, found⟩ := Step.finishReleaseReadsCommittedEnd rfl step
+    rw [noEnd] at found
+    cases found
+  refine ⟨fun t step => ?_, fun t step => ?_⟩
+  · have same := unchanged 1 (.operator 5) (by
+      rintro ⟨wrong, _, _⟩
+      cases wrong) t step
+    subst same
+    exact ⟨noEnd 1, gateShut⟩
+  · have same := unchanged 0 (.operator 4) (by
+      rintro ⟨_, older, _⟩
+      cases older) t step
+    subst same
+    exact ⟨noEnd 0, noEnd 1, gateShut⟩
+
+#print axioms foreignReleaseEndWritesNothing
 
 end Engine.V7.RuleRunner.TimingControls

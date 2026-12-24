@@ -79,17 +79,17 @@ def NativeState.captureDutyInput (s : NativeState) (next : NativeDuties.State)
     (finalization : NativeFinalization.State) : NativeState :=
   { s with duties := next, finalization }
 
-/-- R64: the daemon commits the owner's end of the active episode, once, with
-the episode's owner. The start gate changes only when `finishRelease` later
-applies this committed end. -/
+/-- R64: an end input names its episode, its nonactive outcome and its
+authenticated source. The daemon commits it, once, only when the episode is
+the active one and the source is that episode's owner, the actor whose begin
+opened it; any other end writes nothing. The start gate changes only when
+`finishRelease` later applies this committed end. -/
 def NativeState.recordReleaseEnd (s : NativeState) (fleet : TimedFleet.State) (episode : Nat)
-    (outcome : ReleaseOutcome) : NativeState :=
-  match fleet.releaseActor with
-  | some owner =>
-    if fleet.fleet.release = .active episode ∧ s.releaseEnds episode = none then
-      { s with releaseEnds := put s.releaseEnds episode (some ⟨owner, outcome⟩) }
-    else s
-  | none => s
+    (outcome : ReleaseOutcome) (source : ReleaseActor) : NativeState :=
+  if fleet.releaseActor = some source ∧ fleet.fleet.release = .active episode ∧
+      s.releaseEnds episode = none then
+    { s with releaseEnds := put s.releaseEnds episode (some ⟨source, outcome⟩) }
+  else s
 
 def NativeState.ingest (s : NativeState) (now : Nat) (event : Ingress) : NativeState :=
   let buffered := { s with pendingInput := some event }
@@ -836,7 +836,7 @@ inductive Event where
   | trainInput (input : NativeFinalization.Event)
   | duties (event : NativeDuties.Event)
   | finalization (event : NativeFinalization.Event)
-  | releaseEndInput (episode : Nat) (outcome : ReleaseOutcome)
+  | releaseEndInput (episode : Nat) (outcome : ReleaseOutcome) (source : ReleaseActor)
   | eligibility (verdict : EligibilityVerdict)
   | queueRelease (episode : Nat) (actor : ReleaseActor)
   | retireOlder (attempt : SessionId)
@@ -1169,10 +1169,11 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         s.native.finalization s.fleet p event next fleet)
       (keepsMode : s.keepsMode fleet) :
       Step rules s p (.finalization event) { s with fleet, native := { s.native with finalization := next } }
-  -- R64: the owner's end of a release episode arrives; the daemon commits it.
-  | releaseEndInput (s : State) (episode : Nat) (outcome : ReleaseOutcome) :
-      Step rules s .daemon (.releaseEndInput episode outcome) { s with
-        native := s.native.recordReleaseEnd s.fleet episode outcome }
+  -- R64: an end of a release episode arrives with its source; the daemon
+  -- commits it only from that episode's owner.
+  | releaseEndInput (s : State) (episode : Nat) (outcome : ReleaseOutcome) (source : ReleaseActor) :
+      Step rules s .daemon (.releaseEndInput episode outcome source) { s with
+        native := s.native.recordReleaseEnd s.fleet episode outcome source }
   | eligibility (s : State) (verdict : EligibilityVerdict) {intended next : TimedFleet.State}
       (authorized : verdict.authorized s)
       (publish : Audit.MoveWith rules.fleet s.fleet .dispatch verdict.event intended)
@@ -1287,26 +1288,53 @@ theorem Step.keepsReleaseEnd {rules : Rules} {s t : State} {p e} {episode : Nat}
     (move : Step rules s p e t) (committed : s.native.releaseEnds episode = some ended) :
     t.native.releaseEnds episode = some ended := by
   cases move
-  case releaseEndInput other outcome =>
+  case releaseEndInput other outcome source =>
     unfold NativeState.recordReleaseEnd
     split
-    · split
-      · rename_i fresh
-        have different : episode ≠ other := by
-          rintro rfl
-          obtain ⟨_, unset⟩ := fresh
-          rw [unset] at committed
-          cases committed
-        simp [put, different, committed]
-      · exact committed
+    · rename_i fresh
+      have different : episode ≠ other := by
+        rintro rfl
+        obtain ⟨_, _, unset⟩ := fresh
+        rw [unset] at committed
+        cases committed
+      simp [put, different, committed]
     · exact committed
   case ingress => cases ‹Ingress› <;> exact committed
   all_goals first
   | exact committed
   | (unfold NativeState.captureGap; split <;> (try split) <;> exact committed)
 
+/-- R64: a release end is written only by an end input from that episode's
+owner, the actor whose begin opened it, for the active episode. A foreign
+source or an older episode's end writes nothing. -/
+theorem Step.releaseEndFromOwner {rules : Rules} {s t : State} {p e} {episode : Nat} {ended : ReleaseEnd}
+    (move : Step rules s p e t) (before : s.native.releaseEnds episode = none)
+    (after : t.native.releaseEnds episode = some ended) :
+    e = .releaseEndInput episode ended.outcome ended.owner ∧ s.fleet.releaseActor = some ended.owner ∧
+      s.fleet.fleet.release = .active episode := by
+  have untouched : ¬ s.native.releaseEnds episode = some ended := by simp [before]
+  cases move
+  case releaseEndInput other outcome source =>
+    unfold NativeState.recordReleaseEnd at after
+    split at after
+    · rename_i fresh
+      obtain ⟨owner, active, _⟩ := fresh
+      by_cases same : episode = other
+      · subst same
+        have written : some (⟨source, outcome⟩ : ReleaseEnd) = some ended := by simpa [put] using after
+        cases written
+        exact ⟨rfl, owner, active⟩
+      · exact (untouched (by simpa [put, same] using after)).elim
+    · exact (untouched after).elim
+  case ingress => cases ‹Ingress› <;> exact (untouched after).elim
+  all_goals first
+  | exact (untouched after).elim
+  | (unfold NativeState.captureGap at after; split at after <;> (try split at after) <;>
+      exact (untouched after).elim)
+
 #print axioms Step.finishReleaseReadsCommittedEnd
 #print axioms Step.keepsReleaseEnd
+#print axioms Step.releaseEndFromOwner
 
 /-- An ordinary daemon enqueue does not publish or acknowledge a snapshot.
 Thus the tracked fault retains the exact cursor the lawful move would. -/

@@ -1799,6 +1799,16 @@ def ReleaseRecovery {rules : Rules} (r : Runner rules) : Prop :=
     (r.state n).native.releaseEnds episode = some ended →
     ∃ m ≥ n, Seen r m (.finishRelease episode) ∧ (fleet (r.state (m + 1))).release = .ready episode
 
+/-- R64: a committed end comes from the episode's owner. The end is written
+only by an end input that names the active episode and, as its source, the
+actor whose begin opened it. This observes who sent the end, at the intake,
+and does not depend on `ReleaseOperatorService`. -/
+def ReleaseEndFromOwner {rules : Rules} (r : Runner rules) : Prop :=
+  ∀ n episode ended, (r.state n).native.releaseEnds episode = none →
+    (r.state (n + 1)).native.releaseEnds episode = some ended →
+    r.event n = .releaseEndInput episode ended.outcome ended.owner ∧
+      (timed (r.state n)).releaseActor = some ended.owner ∧ (fleet (r.state n)).release = .active episode
+
 /-- Every worker attempt is the first attempt of a committed request or a
 lawful retry of that request (R49), whose ticket records it. -/
 def WorkerRequested {rules : Rules} (r : Runner rules) : Prop :=
@@ -2398,7 +2408,8 @@ def ReleaseOperatorService {rules : Rules} (r : Runner rules) : Prop :=
   ∀ n episode, (fleet (r.state n)).release = .active episode →
     (r.state n).native.releaseEnds episode = none →
     ∃ m ≥ n, (fleet (r.state m)).release = .active episode ∧
-      ∃ outcome, r.event m = .releaseEndInput episode outcome
+      ∃ outcome owner, (timed (r.state m)).releaseActor = some owner ∧
+        r.event m = .releaseEndInput episode outcome owner
 
 def Temporal {rules : Rules} (r : Runner rules) : Prop :=
   DaemonService r ∧ DispatchService r ∧ EnvoyService r ∧ ClockRuns r
@@ -2426,7 +2437,8 @@ inductive Input where
   | selectedDelivery (issue : IssueId) (pr revision : Nat)
   | observedOpenDelivery (issue : IssueId) (pr revision : Nat)
   | implementation (issue : IssueId) (pr revision task author : Nat)
-  | releaseBegin (episode : Nat) | releaseEnd (episode : Nat) (outcome : TimedFleet.ReleaseOutcome)
+  | releaseBegin (episode : Nat)
+  | releaseEnd (episode : Nat) (outcome : TimedFleet.ReleaseOutcome) (source : ReleaseActor)
   | releaseQueued (episode : Nat) (actor : ReleaseActor)
   | wireLoss (request : Nat)
   | workReplyReplay (request : Nat) (reply : WorkReply)
@@ -2501,7 +2513,7 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
     ∃ m < n, ∃ actor, input.at m = some (.releaseQueued e actor) ∧
       (r.state n).native.pendingRelease = some (e, actor) ∧
       (timed (r.state (n + 1))).releaseActor = some actor) ∧
-  (∀ n e o, input.at n = some (.releaseEnd e o) ↔ r.event n = .releaseEndInput e o) ∧
+  (∀ n e o a, input.at n = some (.releaseEnd e o a) ↔ r.event n = .releaseEndInput e o a) ∧
   (∀ n id, r.event n = .request (.lose id) → input.at n = some (.wireLoss id)) ∧
   (∀ n, r.event n = .gap .disconnect → input.at n = some .disconnect) ∧
   (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e → input.at n = some (.agent e)) ∧
@@ -3161,7 +3173,7 @@ def CertifiedOriginal (premise : Runner Original → Prop) (property : Scenario 
 
 
 def R9A : Prop := CertifiedOriginal Temporal (fun r b =>
-  r9A r b ∧ ReleaseSafe r ∧ ReleaseRecovery r ∧ RecoveryRecords r b)
+  r9A r b ∧ ReleaseSafe r ∧ ReleaseRecovery r ∧ ReleaseEndFromOwner r ∧ RecoveryRecords r b)
 def R9B : Prop := CertifiedOriginal Temporal (fun r b => r9B r b ∧ ParentTimerSafe r b)
 def R9C : Prop := CertifiedOriginal (fun r => DispatchService r ∧ EnvoyService r) (fun r _ => r9C r)
 def R9Ownership : Prop := CertifiedOriginal (fun _ => True) (fun r _ => singleOwnership r)
@@ -3569,7 +3581,7 @@ def r12_12_olderSubject : Prop :=
       TerminalEffect w.1.payload (world (r.state (n + 1))))
 
 def ReleaseProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  r9B r b ∧ ReleaseSafe r ∧ ReleaseRecovery r ∧ ReleaseGap r b ∧ StartProgress r b
+  r9B r b ∧ ReleaseSafe r ∧ ReleaseRecovery r ∧ ReleaseEndFromOwner r ∧ ReleaseGap r b ∧ StartProgress r b
 def r12_13_staleCompletion : Prop := StaleReleaseControl ReleaseProgress
 def r12_13_undrainedPause (mutant : Rules) : Prop :=
   ExactControl mutant ReleaseProgress true
