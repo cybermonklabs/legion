@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,17 +28,17 @@ import (
 
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
-	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
+	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *acknowledgementBounds) {
 		t.Helper()
 		relay := startListenerRelay(t, url)
-		fake := clocktest.New(time.Unix(0, 0))
+		fake := &acknowledgementBounds{Fake: clocktest.New(time.Unix(0, 0))}
 		client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
 		if err != nil {
 			t.Fatalf("connect the listener through the relay: %v", err)
 		}
 		t.Cleanup(client.Close)
 		bustest.Fixture(client.Conn)
-		return budgetRouteDeps(t, client, fake), relay, fake
+		return budgetRouteDeps(t, client, fake.Fake), relay, fake
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
@@ -94,9 +95,14 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			return status, status == natsgo.RECONNECTING
 		})
 		started := fake.Now()
+		made := fake.made.Load()
 		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
+			testwait.Until(t, "the send's publish to make its acknowledgement bound", func() (int32, bool) {
+				bounds := fake.made.Load()
+				return bounds, bounds > made
+			})
 			// The publish acknowledgement bound shares the route budget's Done and is due after it, and
 			// the fake arms no timer for such a deadline, so the route budget is the one deadline armed.
 			if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
@@ -112,6 +118,19 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			t.Fatalf("Dispatch's client read it as %v; want ErrUnavailable and not ErrStoreUnconfirmed", err)
 		}
 	})
+}
+
+type acknowledgementBounds struct {
+	*clocktest.Fake
+	made atomic.Int32
+}
+
+// WithTimeout counts a bound only once the fake has placed any timer it arms for it, so a read of
+// the armed deadlines after the count rises sees that timer.
+func (c *acknowledgementBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	bounded, cancel := c.Fake.WithTimeout(ctx, d)
+	c.made.Add(1)
+	return bounded, cancel
 }
 
 func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (int, string, error) {
