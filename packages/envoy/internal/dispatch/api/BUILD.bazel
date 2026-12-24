@@ -597,6 +597,8 @@ go_test_part(
     ],
 )
 
+_NO_DATABASE_WITHOUT_OPENAPI = [name for name in NO_DATABASE if name not in _OPENAPI_FILE_READS_NO_DB]
+
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -604,10 +606,28 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored([name for name in NO_DATABASE if name not in _OPENAPI_FILE_READS_NO_DB]),
+        anchored(_NO_DATABASE_WITHOUT_OPENAPI[::2]),
     ],
     check = "//packages/envoy/scripts:api_no_database_skips_check",
     deadline = 300,
+    env = _API_NO_DATABASE_ENV,
+    services = [],
+    shared = True,
+    tags = ["resources:memory:4000"],
+)
+
+# keep
+go_test_part(
+    name = "api_no_database_second_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_NO_DATABASE_WITHOUT_OPENAPI[1::2]),
+    ],
+    check = "//packages/envoy/scripts:api_no_database_skips_check",
+    deadline = 60,
     env = _API_NO_DATABASE_ENV,
     services = [],
     shared = True,
