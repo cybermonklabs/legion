@@ -155,6 +155,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	}
 	config.AfterConnect = scanTimestampsInUTC
 	advisorystore.TracePool(config)
+	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
@@ -166,6 +167,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil

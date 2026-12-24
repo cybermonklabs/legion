@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // DefaultStatementTimeout is a setting of the session's own, a placeholder no server parameter
@@ -93,16 +94,25 @@ func prepareUnderLift(ctx context.Context, conn *pgx.Conn, statements []*pgx.Que
 	if !preparesApart(conn) {
 		return nil
 	}
-	cold := unprepared(conn, statements)
-	if len(cold) == 0 {
-		return nil
-	}
 	open, end := liftInSavepoint, endSavepoint
 	switch conn.PgConn().TxStatus() {
 	case 'I':
 		open, end = liftInTransaction, endTransaction
 	case 'T':
 	default:
+		return nil
+	}
+	lifted := liftedOf(conn.PgConn())
+	for _, q := range statements {
+		if i := slices.Index(lifted.stale, q.SQL); i >= 0 {
+			if err := conn.Deallocate(ctx, q.SQL); err != nil {
+				return fmt.Errorf("deallocate a lock wait's stale statement: %w", err)
+			}
+			lifted.stale = slices.Delete(lifted.stale, i, i+1)
+		}
+	}
+	cold := unprepared(conn, statements)
+	if len(cold) == 0 {
 		return nil
 	}
 	failed := func(err error) error {
@@ -118,6 +128,7 @@ func prepareUnderLift(ctx context.Context, conn *pgx.Conn, statements []*pgx.Que
 		if _, err := conn.Prepare(ctx, sql, sql); err != nil {
 			return failed(err)
 		}
+		lifted.prepared = append(lifted.prepared, sql)
 	}
 	if err := execSimple(ctx, conn, end); err != nil {
 		return failed(err)
@@ -160,4 +171,48 @@ func preparesApart(conn *pgx.Conn) bool {
 		data[preparesApartKey] = apart
 	}
 	return apart
+}
+
+const liftedPreparesKey = "dispatch.advisory.lifted-prepares"
+
+// liftedPrepares holds the statements a connection prepared under a lift (prepareUnderLift): stale
+// holds those it prepared before an SQLSTATE 0A000 (RefreshLiftedPrepares) and has not prepared
+// again since, which a lock wait deallocates before it prepares its cold statements, and prepared
+// holds the rest.
+type liftedPrepares struct {
+	prepared []string
+	stale    []string
+}
+
+func liftedOf(conn *pgconn.PgConn) *liftedPrepares {
+	data := conn.CustomData()
+	lifted, _ := data[liftedPreparesKey].(*liftedPrepares)
+	if lifted == nil {
+		lifted = &liftedPrepares{}
+		data[liftedPreparesKey] = lifted
+	}
+	return lifted
+}
+
+// RefreshLiftedPrepares installs on config an OnPgError that, on SQLSTATE 0A000, marks stale every
+// statement the connection has prepared under a lock wait's lift, then calls the config's own
+// handler (pgx's closes the connection on a FATAL). A statement whose result type a migration
+// changed answers 0A000 (cached plan must not change result type) each time it runs. pgx drops such
+// a statement from its statement cache on a failure, but never from its map of explicitly prepared
+// statements, which prepareUnderLift fills and pgx reads first; the next wait of a stale statement
+// deallocates it and prepares it again, so it fails one wait on each connection rather than every
+// wait until the connection closes. The error names no statement, so the mark takes them all, and
+// each is prepared again only at its next wait. Install it on every Dispatch connection
+// configuration, beside TraceConn: store.PoolConfig, store.ConnConfig and store.Connect call it.
+func RefreshLiftedPrepares(config *pgx.ConnConfig) {
+	next := config.OnPgError
+	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
+		if pgErr.Code == "0A000" {
+			if lifted, _ := conn.CustomData()[liftedPreparesKey].(*liftedPrepares); lifted != nil {
+				lifted.stale = append(lifted.stale, lifted.prepared...)
+				lifted.prepared = lifted.prepared[:0]
+			}
+		}
+		return next == nil || next(conn, pgErr)
+	}
 }

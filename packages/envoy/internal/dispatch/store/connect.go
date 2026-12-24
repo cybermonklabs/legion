@@ -16,6 +16,7 @@ func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Con
 	}
 	config.RuntimeParams["application_name"] = applicationName
 	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
