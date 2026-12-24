@@ -7,6 +7,8 @@ import { workSumsMigrationSql } from "./work-sums";
 export interface Migration {
   id: string;
   sql: string;
+  /** A query that returns a row when the database already has this change under another id. */
+  presentWhen?: string;
 }
 
 const tablesAtCore001 = {
@@ -186,10 +188,13 @@ const membershipClaims: Migration = {
 };
 // A writer from before the claims table publishes without refreshing it, so the stamp tells a
 // reader and the next incremental refresh whether its rows describe the current generation. A
-// migration already applied never changes, so the stamp is a migration of its own.
+// migration already applied never changes, so the stamp is a migration of its own; a file that
+// 08f95e7d migrated has the column inside core.015 already.
 const membershipClaimsStamp: Migration = {
   id: "core.016",
   sql: "ALTER TABLE generation ADD COLUMN membership_claims_generation_id TEXT;",
+  presentWhen:
+    "SELECT 1 FROM pragma_table_info('generation') WHERE name = 'membership_claims_generation_id'",
 };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
@@ -220,9 +225,9 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     const applied = db.query<{ id: string }, []>("SELECT id FROM schema_migrations").all();
     const seen = new Set(applied.map(({ id }) => id));
     const record = db.query("INSERT INTO schema_migrations (id) VALUES (?)");
-    for (const { id, sql } of registered) {
+    for (const { id, sql, presentWhen } of registered) {
       if (seen.has(id)) continue;
-      db.exec(sql);
+      if (presentWhen === undefined || !db.query(presentWhen).get()) db.exec(sql);
       record.run(id);
     }
   }).immediate();

@@ -409,6 +409,22 @@ test("a read model that an earlier build migrated through core.015 gets the clai
   }
 });
 
+test("a read model that 08f95e7d migrated, with the claims stamp inside core.015, opens", async () => {
+  const path = join(await walDirectory(), "core015-stamped.sqlite");
+  // The schema 08f95e7d left: the stamp column already there, and no core.016.
+  const earlier = openModel(path);
+  earlier.db.run("DELETE FROM schema_migrations WHERE id = 'core.016'");
+  earlier.close();
+  const model = openModel(path);
+  try {
+    expect(model.db.query("SELECT id FROM schema_migrations WHERE id = 'core.016'").get()).toEqual({
+      id: "core.016",
+    });
+  } finally {
+    model.close();
+  }
+});
+
 test("claim periods count only for the generation whose writer wrote them, and a rolled-back writer's generation forces a full refresh", async () => {
   const path = join(await walDirectory(), "claims.sqlite");
   const model = openModel(path);
