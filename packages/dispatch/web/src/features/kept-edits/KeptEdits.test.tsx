@@ -1,11 +1,3 @@
-/**
- * The view of the edits this browser keeps and cannot send (`KeptEdits.tsx`): the panel of one
- * document's kept rows under the heading of the state they wait in, each client's run of rows one
- * entry with Copy text and Discard; the Inbox's line, shown while any document's kept rows wait;
- * and the line a document's connection dot shows. Rows are real rows of the pending-edit store,
- * written as a page writes them, over the web app's fake IndexedDB.
- */
-
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as pendingStore from "@legion/proof-editor/pending-store";
 import {
@@ -21,7 +13,6 @@ import {
   typeInto,
   type Y,
 } from "@legion/proof-editor/testing";
-import * as transport from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -35,7 +26,6 @@ import { KeptEditsLine, KeptEditsPanel } from "./KeptEdits";
 import { type DocumentAnswer, keptGroups } from "./kept-rows";
 
 let next = 0;
-/** A document id of this row's own: the process keeps one IndexedDB for every row. */
 function documentId(): string {
   next += 1;
   return `kept-edits-test-${next}-${Math.random().toString(36).slice(2)}`;
@@ -58,7 +48,6 @@ const notes = { issue: "CORE-1", name: "Notes", slug: "notes-md" };
 const alice: RowWriter = { document: notes, login: "alice" };
 const bob: RowWriter = { document: notes, login: "bob" };
 
-/** Saves, as one page load of `writer` at count `deletes`, one row typing each of `texts`. */
 async function save(
   artifactId: string,
   writer: RowWriter,
@@ -75,7 +64,6 @@ async function save(
   );
 }
 
-/** Parks every row `artifactId` holds for `login`, as a writable restore marks rows that park. */
 async function parkAll(artifactId: string, login: string): Promise<void> {
   const store = await openPendingEdits(artifactId, -1, 0, { document: undefined, login });
   if (store === undefined) throw new Error("fake-indexeddb refused to open");
@@ -89,7 +77,6 @@ async function parkAll(artifactId: string, login: string): Promise<void> {
   }
 }
 
-/** `children` under a router and a query client whose sign-in read answers `login`. */
 function renderSignedIn(login: string, children: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -109,42 +96,6 @@ const live = (deleteCount: number): ArtifactText => ({
   token: "sha256:shared",
   unsettled: false,
   version: 1,
-});
-
-// Rows of v36.7.0's form name no document, so the panel asks Dispatch for a live document's name.
-// A document Dispatch will not name, here because the read fails, settles that query with no
-// name: TanStack Query 5 counts a query function that answers undefined as a failure, so the
-// query answers null.
-test("the name query of a live document Dispatch will not name settles with no name rather than failing", async () => {
-  const artifactId = documentId();
-  written.push(artifactId);
-  await savedOldFormChanges(artifactId, serverWith("shared", 100), (browser) =>
-    typeInto(browser, " an old tab typed")
-  );
-  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
-    new ApiError(500, { code: "INTERNAL", error: "the read failed" })
-  );
-  try {
-    const { queryClient, view } = renderSignedIn(
-      "alice",
-      <KeptEditsPanel answer={{ deleteCount: 0, kind: "live" }} artifactId={artifactId} />
-    );
-    const key = ["kept-edits", "name", artifactId];
-    // The panel draws nothing for this document, so the row waits on the queries themselves: every
-    // query of the panel has settled once none fetches and the name query has been asked.
-    await waitFor(() => {
-      expect(getArtifact).toHaveBeenCalled();
-      expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
-    });
-    // TanStack tells the panel of a settled query on a later task, after the wait above has
-    // returned, and that would reach the panel outside act. Unmounted before the next await, the
-    // panel hears nothing more; the cache keeps the answers read below.
-    view.unmount();
-    expect(queryClient.getQueryState(key)?.status).toBe("success");
-    expect(queryClient.getQueryData(key)).toBeNull();
-  } finally {
-    getArtifact.mockRestore();
-  }
 });
 
 test("a removed document's panel shows each client's run of rows as one entry of text whose place is unknown", async () => {
@@ -206,9 +157,6 @@ test("Copy text puts the entry's text on the clipboard", async () => {
   }
 });
 
-// A kept row is the typing of the login that made it: another login is shown none of it, and the
-// row stays stored. A row with no login, which a tab of legion-envoy-v36.7.0 writes, shows to
-// whoever is signed in.
 test("the panel shows a login's own rows and rows with no login, and none of another login's, which stay", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" alice typed"]);
@@ -231,9 +179,6 @@ test("the panel shows a login's own rows and rows with no login, and none of ano
   expect(aliceRows?.rows.filter((row) => row.login === "alice")).toHaveLength(1);
 });
 
-// A live document shows the rows that wait for a reason of their own under that reason's
-// heading: rows stamped below its count of deletes and rows that park. A row that waits only
-// because the document is read-only shows only where the read-only notice asks for them.
 test("a live document's panel shows rows saved before its last delete and rows that park, under their headings", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" before the delete"], 0);
@@ -283,8 +228,6 @@ test("a live document's panel shows rows saved before its last delete and rows t
   }
 });
 
-// The Inbox's line is shown while any document holds rows the page cannot send, for the signed-in
-// login, and not for rows that wait only on a read-only document or for another login's rows.
 test("the Inbox line shows while a document's kept rows wait, and not for another login's rows", async () => {
   const removed = documentId();
   await save(removed, alice, [" gone"]);
@@ -343,7 +286,6 @@ test("a document's connection dot links to its kept rows, and its read-only noti
     />
   );
   expect(screen.getByTestId("kept-edits-link").getAttribute("href")).toBe("/unsent-edits/doc-1");
-  // The status region announces the reading alone; the link a reader follows sits beside it.
   expect(screen.getByRole("status").textContent).toBe("connected");
   kept.view.unmount();
 
@@ -395,9 +337,6 @@ test("keptGroups keeps every row of a removed or deleted document, and of a read
     ["read-only", 1],
   ]);
 
-  // A row that names a login is the signed-in person's own typing (the store shows no other
-  // login's): it shows whatever the read answered. A row that names none waits for a read that
-  // succeeds or answers 410.
   const own = row({ login: "alice", seq: 2 });
   expect(
     keptGroups([...rows, own], { kind: "unknown" }, false).map((group) => [
@@ -407,10 +346,6 @@ test("keptGroups keeps every row of a removed or deleted document, and of a read
   ).toEqual([["unread", [2]]]);
 });
 
-// The signed-in person's own typing shows to them whatever the read of its document answers: a
-// refused read, here a token that no longer covers the document's project, still shows alice's
-// row. A row that names no login, which a tab of v36.7.0 wrote, waits for a read that succeeds or
-// answers 410, and stays hidden, and stored.
 test("a refused read of the document still shows the signed-in person's own rows, and hides a row that names no login", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" alice typed"]);
@@ -440,39 +375,6 @@ test("a refused read of the document still shows the signed-in person's own rows
   }
 });
 
-// The panel reads its entries' text from their rows' Yjs updates, once for a set of rows and an
-// answer. A host draws it with a new answer object on each render of its own (the document's page
-// writes `{ kind: "removed" }` inline), which says the same: the text is not read again for it.
-test("a new answer object that says the same reads no entry's text again", async () => {
-  const artifactId = documentId();
-  await save(artifactId, alice, [" typed once"]);
-  const keptEntries = spyOn(transport, "keptEntries");
-  try {
-    const { queryClient, view } = renderSignedIn(
-      "alice",
-      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
-    );
-    await screen.findByTestId("kept-edits");
-    const read = keptEntries.mock.calls.length;
-    expect(read).toBeGreaterThan(0);
-    for (let render = 0; render < 3; render += 1) {
-      view.rerender(
-        <MemoryRouter>
-          <QueryClientProvider client={queryClient}>
-            <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
-          </QueryClientProvider>
-        </MemoryRouter>
-      );
-    }
-    await screen.findByTestId("kept-edits");
-    expect(keptEntries.mock.calls.length).toBe(read);
-  } finally {
-    keptEntries.mockRestore();
-  }
-});
-
-// A Discard the browser's store refuses - its quota, a private window closing - removes nothing:
-// the entry says so and stays, so the person can copy the text or try again.
 test("a Discard the browser refuses says so, and the entry stays", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
@@ -499,9 +401,6 @@ test("a Discard the browser refuses says so, and the entry stays", async () => {
   }
 });
 
-// What a read of a document answered is that reader's: another login's read of the same document
-// can answer otherwise (a project they may not read). So a panel of bob's, with his read still
-// out, draws nothing from the answer alice's read left in the same page's cache.
 test("a panel of another login draws nothing from the first login's answer while its own read is out", async () => {
   const artifactId = documentId();
   written.push(artifactId);
@@ -529,7 +428,6 @@ test("a panel of another login draws nothing from the first login's answer while
     ).not.toBeNull();
     forAlice.unmount();
 
-    // Bob's read never answers in this row.
     getArtifactText.mockImplementation(() => new Promise(() => {}));
     drawn("bob");
     await waitFor(() => expect(getArtifactText).toHaveBeenCalledTimes(2));

@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// corpusRoom is one room at one commit position, as driveCorpusRooms hands it to a comparison:
-// the service that holds it, the room's rendering state, the corpus document's name,
-// which is the room's, its live document, and stage, what the room and the position are, for a
-// failure to name.
 type corpusRoom struct {
 	service   *Service
 	rendering *roomRendering
@@ -23,12 +19,6 @@ type corpusRoom struct {
 	stage     string
 }
 
-// driveCorpusRooms drives one room per corpus document - every in-repo document, loaded as a room
-// with its rendering state (keepRendering) - and calls compare on each: before the room's first
-// transaction and after each of a series of browser edits, half of them drained by the update
-// observer and half by the read that follows them, the two drainers of the room's log. It returns
-// how many comparisons it made and how many documents the corpus holds. The subtests run one after
-// another, one per document.
 func driveCorpusRooms(t *testing.T, compare func(t *testing.T, at corpusRoom)) (comparisons, documents int) {
 	t.Helper()
 	paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")

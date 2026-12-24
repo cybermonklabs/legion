@@ -14,25 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// An issue can hold two stored claims of one role: `…-implementer` works the tester's step in the
-// claim it started as implementer, and the tester's own claim, `…-tester`, which ran and was
-// stopped, still holds its own. A walk over every claim of the issue queues one row for each
-// stored claim with its stored role, where rows by role queued one for the tester and none that
-// stands for `…-implementer` as the tester's step's worker. A row names its claim only where it
-// is not its role's own token: the row of `…-implementer` names it, and the row of `…-tester`
-// carries no `claim` key and reads back as the tester's own token (record.SuperviseRequest.ClaimOf).
-// Each role whose step's claim is none of those gets one row for that claim, named only where it
-// is not the role's own token, which reaches a claim that comes up after the walk. A walk that
-// leaves out the claim the production check's own close reaches, which names that check's role,
-// leaves it out by name and by role: the leave hands it the claim of the worker on the role's step
-// (RoleWorker, the claim of its open run), here `…-implementer`. The test proves which rows are
-// queued and what each reads back as, the claim the executor acts on.
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	store := record.NewStore()
-	engine := New(store, Config{Project: "LEGION"}, nil)
+	engine := New(store, Config{Project: "LEGION"}, nil, testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U", LastDispatchSeq: 1}
 	const keyed, fresh claim.Token = "legion-legion-legion-208-implementer", "legion-legion-legion-208-tester"
@@ -55,7 +42,6 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 		t.Fatalf("write the tester's phases row: %v", err)
 	}
 	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
-	// The tester's run of its step raised entry 1 (record.RunEntry).
 	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: 1}, stepClock)
 	walk := func(op record.SuperviseOp, except ...claim.Token) []everyClaimRow {
 		t.Helper()
@@ -79,7 +65,6 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	if got := walk("issue_close"); !slices.Equal(got, want) {
 		t.Fatalf("the issue's close wrote %+v, want %+v: one row for each stored claim, naming it where it is not its role's own, and one for each other role", got, want)
 	}
-	// Each row as encoded: whether it carries the `claim` key, and the claim it reads back as.
 	type encodedRow struct {
 		role    claim.Role
 		carried bool
@@ -117,17 +102,12 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	}
 }
 
-// A role whose step's worker is no stored claim gets one row for that worker, a claim that comes
-// up after the walk: here the open run of the tester's step is under the claim of key a's agent,
-// `…-a`, which holds no stored claim yet. The row names it, since it is not the tester's own token,
-// and reads back as it (record.SuperviseRequest.ClaimOf). A row naming none would reach the
-// tester's own token, which works no step, and leave the agent's claim running once it comes up.
 func TestEveryClaimNamesTheWorkerOfARoleThatNoStoredClaimIs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	store := record.NewStore()
-	engine := New(store, Config{Project: "LEGION"}, nil)
+	engine := New(store, Config{Project: "LEGION"}, nil, testCore)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}
 	const agent claim.Token = "legion-legion-legion-208-a"
@@ -135,7 +115,6 @@ func TestEveryClaimNamesTheWorkerOfARoleThatNoStoredClaimIs(t *testing.T) {
 		t.Fatalf("write %s: %v", issue.Key, err)
 	}
 	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
-	// The tester's run of its step raised entry 1 (record.RunEntry), under the run's claim.
 	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: 1}, stepClock)
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return engine.everyClaim(ctx, tx, issue, "issue_close", "the issue is done")

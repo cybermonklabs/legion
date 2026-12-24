@@ -1,0 +1,104 @@
+package workflowstore
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func pullRequestOf(identity StepWrite, repo string, number int) StepWrite {
+	identity.PullRequest = &StepPullRequest{Repo: repo, Number: number}
+	return identity
+}
+
+func TestAStepRecordTakesItsPullRequestOnce(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	first, second, none := uuid.NewString(), uuid.NewString(), uuid.NewString()
+
+	started := put(t, pool, pullRequestOf(startOf(implementer(first), minute(0)), "acme/widgets", 12), minute(0))
+	if started.PullRequest == nil || *started.PullRequest != (StepPullRequest{Repo: "acme/widgets", Number: 12}) || started.StartedAt == nil {
+		t.Fatalf("the start answers pull request %+v started %v, want acme/widgets#12 beside the run's start", started.PullRequest, started.StartedAt)
+	}
+	ended := put(t, pool, endOf(implementer(first), ResultPassed, minute(20)), minute(20))
+	if ended.PullRequest == nil || *ended.PullRequest != (StepPullRequest{Repo: "acme/widgets", Number: 12}) {
+		t.Fatalf("the end, which names none, answers pull request %+v, want acme/widgets#12 kept", ended.PullRequest)
+	}
+	for _, field := range []string{AttributeRepo, AttributePullRequest} {
+		if tuples := valueTuples(t, pool, first, field); tuples != 1 {
+			t.Fatalf("the log holds %d %s tuples of the run, want one", tuples, field)
+		}
+	}
+
+	before := wholeLog(t, pool)
+	for _, other := range []StepWrite{
+		pullRequestOf(implementer(first), "acme/widgets", 13),
+		pullRequestOf(implementer(first), "other/widgets", 12),
+	} {
+		again := put(t, pool, other, minute(30))
+		if again.PullRequest == nil || *again.PullRequest != (StepPullRequest{Repo: "acme/widgets", Number: 12}) {
+			t.Fatalf("a write of %+v answers %+v, want the first, acme/widgets#12", *other.PullRequest, again.PullRequest)
+		}
+	}
+	if after := wholeLog(t, pool); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a second pull request appended %d tuples, want none", len(after)-len(before))
+	}
+
+	put(t, pool, pullRequestOf(startOf(implementer(second), minute(40)), "acme/widgets", 13), minute(40))
+	put(t, pool, startOf(implementer(none), minute(50)), minute(50))
+	want := map[string]*StepPullRequest{
+		first:  {Repo: "acme/widgets", Number: 12},
+		second: {Repo: "acme/widgets", Number: 13},
+		none:   nil,
+	}
+	steps := issueSteps(t, pool, "LEG-1")
+	if len(steps) != len(want) {
+		t.Fatalf("the read lists %d runs, want %d", len(steps), len(want))
+	}
+	for _, step := range steps {
+		if !reflect.DeepEqual(step.PullRequest, want[step.ID]) {
+			t.Errorf("the read lists run %s (attempt %d) with pull request %+v, want %+v", step.ID, step.Attempt, step.PullRequest, want[step.ID])
+		}
+	}
+	if tuples := valueTuples(t, pool, none, AttributeRepo) + valueTuples(t, pool, none, AttributePullRequest); tuples != 0 {
+		t.Fatalf("the run written without a pull request holds %d of its tuples, want none", tuples)
+	}
+}
+
+func TestAPullRequestWriteRefusesAValueOutsideItsForm(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	put(t, pool, startOf(implementer(uuid.NewString()), minute(0)), minute(0))
+	before := wholeLog(t, pool)
+	for name, write := range map[string]StepWrite{
+		"repo without its pull_request": pullRequestOf(implementer(uuid.NewString()), "acme/widgets", 0),
+		"pull_request without its repo": pullRequestOf(implementer(uuid.NewString()), "", 12),
+		"pull_request below 1":          pullRequestOf(implementer(uuid.NewString()), "acme/widgets", -3),
+		"repo that names no owner":      pullRequestOf(implementer(uuid.NewString()), "widgets", 12),
+		"repo of three parts":           pullRequestOf(implementer(uuid.NewString()), "acme/widgets/extra", 12),
+		"repo holding a space":          pullRequestOf(implementer(uuid.NewString()), "acme/wid gets", 12),
+		"repo whose name is a dot-dot":  pullRequestOf(implementer(uuid.NewString()), "acme/..", 12),
+		"repo with an empty name":       pullRequestOf(implementer(uuid.NewString()), "acme/", 12),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := tryPut(pool, write, minute(1))
+			if !errors.Is(err, ErrStepInput) {
+				t.Fatalf("the write answered %v, want %v", err, ErrStepInput)
+			}
+			if field := strings.Fields(name)[0]; !strings.Contains(err.Error(), field) {
+				t.Errorf("the refusal %q does not name %s", err, field)
+			}
+		})
+	}
+	if after := wholeLog(t, pool); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused writes moved the log from %d tuples to %d", len(before), len(after))
+	}
+
+	landed := put(t, pool, pullRequestOf(implementer(uuid.NewString()), "Acme-Org/widgets.js", 1), minute(2))
+	if landed.PullRequest == nil || *landed.PullRequest != (StepPullRequest{Repo: "Acme-Org/widgets.js", Number: 1}) {
+		t.Fatalf("the write in its forms answers pull request %+v, want Acme-Org/widgets.js#1 as written", landed.PullRequest)
+	}
+}

@@ -1,0 +1,16 @@
+kind: Fixed
+body: >-
+  A reviewer's late report tells each returned input's worker the whole report again where the
+  same report joins the reviewed task again. A reviewer's first report after a person's request for
+  changes already returned inputs of its task is a late review, and the daemon sends that report to
+  the worker of each returned input. Where those inputs passed again before the report came, the
+  task's join is ready, so the same report also joins the task again, which clears the reviewer's
+  row to its completion. The daemon read the message back from that cleared row: it answered 500
+  FACT_APPLY_FAILED with nothing recorded on every retry, and since the fix for a step that runs
+  again itself, it sent the message without the review's request for changes. The report a step
+  carries now holds its handoff record, and the daemon tells the late review from what it carries,
+  reading no row. A retry of such a late report now says that the earlier completion stands and
+  this call recorded nothing, where it said that nothing was recorded.
+time: 2026-12-20T11:42:24Z
+custom:
+    Issue: pr11265

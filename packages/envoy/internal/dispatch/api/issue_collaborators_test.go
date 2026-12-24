@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// collaboratorsAnswer is GET /api/v1/issues/{key}/collaborators as a reader decodes it.
 type collaboratorsAnswer struct {
 	IssueKey string `json:"issue_key"`
 	People   []struct {
@@ -44,7 +43,6 @@ type collaboratorsAnswer struct {
 	LegionRegistry string `json:"legion_registry"`
 }
 
-// person is the row for login, failing the test when there is not exactly one.
 func (a collaboratorsAnswer) person(t *testing.T, login string) (reasons []string, lastAt *string) {
 	t.Helper()
 	found := 0
@@ -76,32 +74,20 @@ func (a collaboratorsAnswer) sessionIDs() []string {
 	return ids
 }
 
-// collaboratorsListenerKind is how a collaboratorsListener answers what is not a session lookup.
 type collaboratorsListenerKind int
 
 const (
-	// listenerRefusing fails the test on any request but a session lookup: nothing a test that runs
-	// beside it does asks the listener anything else.
-	listenerRefusing collaboratorsListenerKind = iota
-	// listenerFailing answers 503, as a listener with no NATS responder does.
+	_ collaboratorsListenerKind = iota
 	listenerFailing
-	// listenerHolding answers no request at all, a session lookup included, until the test ends,
-	// and the server's client gives each request 100 ms.
 	listenerHolding
 )
 
-// collaboratorsListener is the Envoy listener a collaborators test runs beside. It counts every
-// request it is sent, and answers a session lookup "no live session", as a listener does for a
-// session that is not running (a claim asks about the holder it would replace), unless it holds
-// every request (listenerHolding). It serves no Legion agent registry: the view reads an issue's
-// Legion agents from Dispatch's own records and asks the listener nothing.
 type collaboratorsListener struct {
 	kind     collaboratorsListenerKind
 	mu       sync.Mutex
 	requests int
 }
 
-// serve starts l for the length of t and answers the options of a server that calls it.
 func (l *collaboratorsListener) serve(t *testing.T) testServerOptions {
 	t.Helper()
 	release := make(chan struct{})
@@ -136,8 +122,6 @@ func (l *collaboratorsListener) serve(t *testing.T) testServerOptions {
 	return options
 }
 
-// requestCount is how many requests l was sent, none for a nil l, a deployment that configured no
-// listener.
 func (l *collaboratorsListener) requestCount() int {
 	if l == nil {
 		return 0
@@ -147,8 +131,6 @@ func (l *collaboratorsListener) requestCount() int {
 	return l.requests
 }
 
-// roleRecordedAt is the time the stored set records for role, failing the test when it holds no
-// such role.
 func roleRecordedAt(t *testing.T, stored issueRoleHolders, role string) time.Time {
 	t.Helper()
 	for _, holder := range stored.Holders {
@@ -183,17 +165,11 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 	return answer
 }
 
-// insertIssueEvent appends one event row to key's log as an older server stored it, with an empty
-// payload (insertEventRow).
 func insertIssueEvent(t *testing.T, database *store.Store, key, eventType, actor string, at time.Time) {
 	t.Helper()
 	insertEventRow(t, database, key, eventType, actor, "{}", at)
 }
 
-// insertEventRow appends one event of eventType to key's log by SQL, as the actor actorJSON spells
-// and with the payload payloadJSON spells, at the time at. It takes the issue's next sequence, so a
-// later write through the broker still takes the one after, and notifies nobody, as an event the
-// broker appends quietly.
 func insertEventRow(t *testing.T, database *store.Store, key, eventType, actorJSON, payloadJSON string, at time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -205,7 +181,6 @@ func insertEventRow(t *testing.T, database *store.Store, key, eventType, actorJS
 	}
 }
 
-// wantStatus fails unless response answered status, and answers it.
 func wantStatus(t *testing.T, what string, response *httptest.ResponseRecorder, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	if response.Code != status {
@@ -226,8 +201,6 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	seedPeople(t, database, "carol")
 	issue := createInteractionIssue(t, handler, "TEST", "Collaborators", "The quick brown fox")
 	key := issue.Key
-	// Each publication waits for the database's clock to pass the last one's, so each pair it adds
-	// starts after every pair before it.
 	testerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "tester", Session: "ses-tester"}}), "tester")
 	awaitDatabasePast(t, database, testerAt)
 	oldReviewerAt := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{
@@ -335,7 +308,6 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 		t.Fatalf("claimer title = %v, want the newest stamped title", claimer.Title)
 	}
 
-	// An agent token reads it as a person does.
 	read := sessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/collaborators", nil)
 	if read.Code != http.StatusOK || decodeBody[collaboratorsAnswer](t, read).LegionRegistry != "ok" {
 		t.Fatalf("agent read: status=%d body=%s", read.Code, read.Body.String())
@@ -454,8 +426,6 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 				b, token, timestampValue(atB), timestampValue(takeBackA))
 		}
 
-		// A third session takes the role from the stored A. The sessions that no longer hold it
-		// stand in the order each last took it, so A, who last took it after B, stands after B.
 		awaitDatabasePast(t, database, takeBackA)
 		atC := roleRecordedAt(t, publishRoleHolders(t, handler, key, []issueRoleHolder{{Role: "architect", Session: "ses-c"}}), "architect")
 		later := readCollaborators(t, handler, key)
@@ -503,7 +473,6 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 				worker, testerToken, timestampValue(testerAt))
 		}
 
-		// Once the session holds no role in the stored set, its one row carries the role it took last.
 		awaitDatabasePast(t, database, testerAt)
 		publishRoleHolders(t, handler, key, []issueRoleHolder{})
 		after := readCollaborators(t, handler, key)
@@ -517,11 +486,6 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		}
 	})
 
-	// The stored set by session names two implementers: ses-implementer, whose claim is the role's
-	// own and works the step, and ses-implementer-2, whose claim does not work it, so the fold
-	// (issue_role_holders and the issue.role_holders_changed event) names ses-implementer alone.
-	// Both are agents of the view, each the implementer under the role's token, and neither
-	// replaced the other.
 	t.Run("two sessions of one role, one working its step and one not, are both current", func(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "ACME", "Two sessions of one role", "spec").Key
@@ -549,10 +513,6 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		}
 	})
 
-	// A, then B; B's claim ends (its session leaves the set) and is retried in the same session.
-	// B took architect from A when it first took it, so A's replaced_at is that time, B's
-	// started_at, and not the time B's retried claim came back: replaced_by and replaced_at name
-	// the session that took the role after A's last hold and the time it did.
 	t.Run("a successor whose claim ends and comes back replaced its predecessor when it first took the role", func(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "BACK", "Successor retried", "spec").Key
@@ -581,10 +541,6 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		}
 	})
 
-	// Rows whose recorded_at is each write's transaction start (the column's default) rather than
-	// the clock under the issue's lock: two such writes that overlap can store B, recorded at t1,
-	// through a change that names A, recorded at the later t2, as the set it replaced. The session
-	// the stored set names is the role's current one, whatever the times.
 	t.Run("the stored holder is current when an overlapping write recorded it earlier", func(t *testing.T) {
 		t.Parallel()
 		key := createInteractionIssue(t, handler, "LAPS", "Overlapping writes", "spec").Key
@@ -615,13 +571,6 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		}
 	})
 
-	// A write records its pairs at the clock it reads under the issue's lock, not at its
-	// transaction's start: B's write begins while another transaction holds that lock and waits
-	// for it, so B's pair is recorded at or after the lock's release. Then the times follow the
-	// order the writes stored their sets in, and the chain the view answers is the one the writes
-	// made: B replaced A, C replaced B, each replaced_at at or after the started_at it ends. B's
-	// write runs on a store of one connection (oneConnectionHandler), so the wait watches its
-	// backend and not the issue's document settlement, which takes the same lock.
 	t.Run("a write that waits for the issue's lock records its pairs after it takes the lock", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
@@ -681,7 +630,6 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 			a.ReplacedAt == nil || *a.ReplacedAt != timestampValue(atB) {
 			t.Fatalf("ses-a legion = %+v, want started at %s, replaced by ses-b at %s", a, timestampValue(atA), timestampValue(atB))
 		}
-		// ses-a ends at atB and ses-b at atC, the started_at of the session after each.
 		if atB.Before(atA) || atC.Before(atB) {
 			t.Fatalf("the pairs are recorded at %s (ses-a), %s (ses-b) and %s (ses-c): a replaced_at falls before the started_at it ends",
 				timestampValue(atA), timestampValue(atB), timestampValue(atC))

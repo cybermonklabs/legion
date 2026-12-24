@@ -5,21 +5,12 @@ import (
 	"testing"
 )
 
-// A line of Check's (Difference) or Apply's (Change) shows a metadata key's name, which the hub
-// may hold with any byte, quoted and escaped as strconv.QuoteToASCII gives it where the name holds
-// a space, a quote, a backslash or a byte outside printable ASCII, and a plain name as it is. It
-// shows a value the hub holds, such as a stream's description, which any grant that may update the
-// stream sets, as compact JSON with each rune strconv.IsPrint refuses escaped, one above U+FFFF as
-// its UTF-16 surrogate pair, so that no DEL, C1 control or bidi control reaches the line raw and
-// the value shown is still the hub's; a value of printable text shows as encoding/json gives it.
 func TestALineQuotesAndEscapesTheHubsNamesAndValues(t *testing.T) {
 	t.Parallel()
 	const stream = "ENVOY_MEASURE"
 	set := json.RawMessage(`"set"`)
 	for _, row := range []struct {
-		name string
-		// field is the difference's field and value the hub's JSON value of it; shownField and
-		// shownValue are how a line shows them.
+		name              string
 		field, shownField string
 		value             json.RawMessage
 		shownValue        string
