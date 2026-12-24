@@ -1473,6 +1473,13 @@ export function coldReadRouteProblems(
       `${unread.length} of the ${want.reread.length} pull requests credited by title were not read again, ${unread.join(", ")}`
     );
   }
+  const lists = objectOf(objectOf(routes).pull_commits);
+  const listed = want.reread.filter((key) => lists[key] !== undefined);
+  if (listed.length > 0) {
+    problems.push(
+      `${listed.length} of the ${want.reread.length} pull requests credited by title had their commit list read, though their title decides, ${listed.join(", ")}`
+    );
+  }
   return problems;
 }
 

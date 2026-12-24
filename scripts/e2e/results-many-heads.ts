@@ -3947,7 +3947,7 @@ function negativeControls(
     { checks: [{ repo: "acme/many-heads-other", when: "before_merge" }] },
     (value) =>
       answerDiff(value, { checks: [{ repo: "acme/many-heads-own", when: "before_merge" }] }),
-    (problem) => problem.startsWith("$.checks[0].repo:")
+    (problem) => problem.startsWith("$.checks[0].repo:") && problem.includes("many-heads-other")
   );
   plant(
     "a result's repository that the oracle's answer lacks",
