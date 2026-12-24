@@ -1264,29 +1264,33 @@ func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 }
 
 func (mp *copyMultiplier) finishSeededKind(ctx context.Context) error {
-	if mp.rec.Multiple < 2 {
-		return nil
-	}
 	_, err := mp.runStep(ctx, copyStepSeed, "", 0, func(tx pgx.Tx) error {
-		var inside bool
-		if err := tx.QueryRow(ctx, `select coalesce((select after_id is not null from refs_one_source_seed_cursor
-			where done_at is null order by position limit 1), false)`).Scan(&inside); err != nil {
-			return fmt.Errorf("read whether the one source seed stopped inside a kind: %w", err)
+		seed := copyOneSourceSeed{Multiple: mp.rec.Multiple}
+		var after *string
+		err := tx.QueryRow(ctx, `select kind, after_id::text from refs_one_source_seed_cursor
+			where done_at is null order by position limit 1`).Scan(&seed.Kind, &after)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("read where the one source seed stopped: %w", err)
 		}
-		for inside {
-			batch, err := refs.SeedOneSourceBatch(ctx, mp.db.Pool, copyOneSourceSeedBatch, text.Origins{}, clock.Real())
+		seed.Inside = after != nil
+		for reading := seed.Inside && mp.rec.Multiple > 1; reading; {
+			batch, err := refs.SeedOneSourceBatch(ctx, tx, copyOneSourceSeedBatch, text.Origins{}, clock.Real())
 			if err != nil {
 				return fmt.Errorf("seed the clone's sources to the end of the kind the one source seed stopped inside: %w", err)
 			}
-			inside = !batch.NewKind
+			seed.TailRead += int64(batch.Read)
+			reading = !batch.NewKind
 		}
-		if _, err := tx.Exec(ctx, `insert into `+copyOwedSchema+`.refs_one_source_seed_owed (kind, id, enqueued_at)
-			select o.kind, o.id, $1 from refs_one_source_seed_owed o
-			where not exists (select 1 from `+copyOwedSchema+`.refs_one_source_seed_owed s where s.kind = o.kind and s.id = o.id)`,
-			mp.rec.Clone.RecoveryPoint); err != nil {
-			return fmt.Errorf("save what the copy's one source seed owed with the snapshot's owed queues: %w", err)
+		if seed.TailRead > 0 {
+			if _, err := tx.Exec(ctx, `insert into `+copyOwedSchema+`.refs_one_source_seed_owed (kind, id, enqueued_at)
+				select o.kind, o.id, $1 from refs_one_source_seed_owed o
+				where not exists (select 1 from `+copyOwedSchema+`.refs_one_source_seed_owed s where s.kind = o.kind and s.id = o.id)`,
+				mp.rec.Clone.RecoveryPoint); err != nil {
+				return fmt.Errorf("save what the copy's one source seed owed with the snapshot's owed queues: %w", err)
+			}
 		}
-		return nil
+		mp.rec.OneSourceSeed = &seed
+		return mp.progress.mark(ctx, tx, copyStepCensus, "", 0, mp.rec)
 	})
 	return err
 }

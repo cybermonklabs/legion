@@ -39,14 +39,15 @@ type deployLockReading struct {
 }
 
 type copyFacts struct {
-	Multiple         int        `json:"multiple"`
-	MultipleRule     string     `json:"multiple_rule,omitempty"`
-	SourceKind       string     `json:"source_kind,omitempty"`
-	SnapshotTime     *time.Time `json:"snapshot_time,omitempty"`
-	BuildStartedAt   *time.Time `json:"build_started_at,omitempty"`
-	ReadyAt          *time.Time `json:"ready_at,omitempty"`
-	SourceOpenChecks *int64     `json:"source_open_checks,omitempty"`
-	CopyOpenChecks   *int64     `json:"copy_open_checks,omitempty"`
+	Multiple         int                `json:"multiple"`
+	MultipleRule     string             `json:"multiple_rule,omitempty"`
+	SourceKind       string             `json:"source_kind,omitempty"`
+	SnapshotTime     *time.Time         `json:"snapshot_time,omitempty"`
+	BuildStartedAt   *time.Time         `json:"build_started_at,omitempty"`
+	ReadyAt          *time.Time         `json:"ready_at,omitempty"`
+	SourceOpenChecks *int64             `json:"source_open_checks,omitempty"`
+	CopyOpenChecks   *int64             `json:"copy_open_checks,omitempty"`
+	OneSourceSeed    *copyOneSourceSeed `json:"one_source_seed,omitempty"`
 }
 
 func deployMeasures(in judgeInput) []measure {

@@ -590,7 +590,9 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 // to its end on the copy, the seed owes what the clone's whole seed owed but the settled comment,
 // with replicas: the replica of a comment past the cursor that sorts behind it is owed, and the
 // settled comment's replica, which sorts past the cursor, is not; and that is what a seed of the
-// whole copy owes but the settled comment's rows.
+// whole copy owes but the settled comment's rows. The copy.json the copy writes records where the
+// seed stood and how many sources of the comments' tail the copy read itself: none where the seed
+// had finished, and none at multiple 1, whose run reads the tail.
 func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -691,11 +693,29 @@ func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
 			exec(`insert into refs_one_source_owed (kind, id) select 'comment', min(id::text)::uuid from comments where issue_key = 'OSRC-1' and id <> $1`, late)
 			live := owed("refs_one_source_owed")
 			source := owed("refs_one_source_seed_owed")
+			want := copyOneSourceSeed{Multiple: tc.multiple}
+			if !tc.finished {
+				want.Inside, want.Kind = true, "comment"
+				if tc.multiple > 1 {
+					if err := database.Pool.QueryRow(ctx, `select count(*) from comments where id > $1::uuid`, cursor).Scan(&want.TailRead); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			outDir := t.TempDir()
 
 			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-				Multiple: tc.multiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+				Multiple: tc.multiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), OutDir: outDir,
 			}); err != nil {
 				t.Fatalf("copyDatabase: %v", err)
+			}
+			facts, err := readStepCopyFacts(outDir)
+			var recorded *copyOneSourceSeed
+			if facts != nil {
+				recorded = facts.OneSourceSeed
+			}
+			if err != nil || recorded == nil || *recorded != want {
+				t.Errorf("the copy's %s reads the one-source seed %+v (%v), want %+v", copyRecordFile, recorded, err, want)
 			}
 			for _, table := range []string{"refs_one_source_owed", "refs_one_source_seed_owed"} {
 				var gone int
