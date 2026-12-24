@@ -8,6 +8,32 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 # gazelle:exclude engine-tap_test.go
 
 bun_test(
+    name = "bun_test_architect_a2",
+    size = "small",
+    srcs = ["architect-a2.test.ts"],
+    bun_args = ["scripts/e2e/lib/architect-a2.test.ts"],
+    data = [
+        "architect-a2-close.jq",
+        "architect-a2.jq",
+    ],
+    directory = "",
+    script = None,
+    tools = ["jq"],
+)
+
+tool_harness_test(
+    name = "architect_a2_audit_test",
+    size = "small",
+    src = "architect-a2-audit.test.sh",
+    data = [
+        "architect-a2-audit.sql",
+        "architect-a2.audit-test.sql",
+    ],
+    services = ["postgres"],
+    tools = ["postgresql"],
+)
+
+bun_test(
     name = "bun_test_daemon_go_job_patch",
     size = "small",
     srcs = ["daemon-go-job-patch.test.ts"],

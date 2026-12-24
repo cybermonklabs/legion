@@ -18,10 +18,16 @@ $record[0] as $work
 | ([$work.session_requests[] | select(.role == "retro")]) as $retro
 | (for_request($reports; $implementer[0])) as $implementation
 | (for_request($reports; $merger[0])) as $merge_report
-| ($work.finalized | map(select(.repo == $repo and .base_ref == "main" and .outcome == "merged" and .protected_base and .in_delivery_set))) as $delivery
-| ($architect_events[0] | map(select(.type == "work.task_terminal"))) as $terminal
+| protected_merges($work; $repo) as $delivery
+| issue_events($architect_events[0]; "work.task_terminal") as $terminal
+| $implementer[0].task_id as $task_id
 | require($work.mode == "a2" and ($implementer | length) == 1 and ($merger | length) == 1 and ($retro | length) == 1;
     "expected one A2 implementer, retro and merger")
+| require(($starts | map(.payload.request_id) | sort) == ($work.session_requests | map(.request_id) | sort);
+    "session request events do not match the work record")
+| require(($task_id | type == "string" and length > 0) and
+    all($work.session_requests[]; .task_id == $task_id);
+    "the worker requests do not name the same task")
 | require($a1_audit[0].attempts == ["architect", "implementer", "merger", "retro"];
     "A1 audit did not observe the four A2 session intents")
 | require($a1_audit[0].legacy | type == "array"; "A1 audit did not report legacy effects")
@@ -51,9 +57,15 @@ $record[0] as $work
     ([$work.session_facts[] | select(.request_id == $request.request_id and .state == "running") |
       .session_attempt] == [$request.current_attempt]));
     "report identity or running handshake does not match the request")
-| require([$live_state[0].engineAttempts[] | select(.requestId == $implementer[0].request_id and .state == "running") |
+| require([$live_state[0].engineAttempts[] | select(.issue == $issue and .requestId == $implementer[0].request_id and .state == "running") |
     .attemptId] == [$implementer[0].current_attempt];
     "legion state did not show exactly one running implementer attempt")
+| [$final_state[0].engineAttempts[] | select(.issue == $issue and (.requestId // "") != "")] as $state_attempts
+| require(($state_attempts | length) == ($work.session_requests | length) and
+    all($work.session_requests[]; . as $request |
+      ([$state_attempts[] | select(.requestId == $request.request_id) | [.attemptId, .role]] ==
+        [[$request.current_attempt, $request.role]]));
+    "legion state did not show exactly one matching attempt for every worker request")
 | require(any($work.reports[]; .request_id == $implementer[0].request_id and (.summary | contains("e1-implementer-base-overlay")));
     "the implementer did not receive the checkout base's role overlay")
 | require(any($waits[0][]; . as $w | .declared_event_seq < $implementation[0].event_seq and
@@ -68,15 +80,20 @@ $record[0] as $work
     .declared_event_seq < $merge_report[0].event_seq);
     "the merger did not wake at its short check deadline before reporting")
 | require(($delivery | length) == 1 and ($finalized | length) == 1 and
-    any($work.delivery_set.pull_requests[]; .repo == $repo and .number == $delivery[0].number and .task_id == "build") and
+    any($work.delivery_set.pull_requests[]; .repo == $repo and .number == $delivery[0].number and .task_id == $task_id) and
     ($delivery[0].merged_commit | type == "string" and length == 40) and
     any($work.reports[]; .request_id == $merger[0].request_id and .evidence.end_commit == $delivery[0].merged_commit) and
     $finalized[0].event_seq < $merge_report[0].event_seq;
     "the bound pull request did not finalize as a protected merge followed by the merger report")
 | $architect_events[0] as $issue_page
-| (issue_events($issue_page; "pull_request.finalized") | last) as $issue_merge
+| delivery_finalizations($issue_page; $delivery[0]) as $issue_merges
+| $issue_merges[0] as $issue_merge
 | (issue_events($issue_page; "work.report_recorded") | for_request(.; $merger[0]) | first) as $issue_merge_report
 | (issue_events($issue_page; "work.session_requested")) as $issue_starts
+| require(($issue_merges | length) == 1 and
+    for_request($starts; $merger[0])[0].event_seq < $finalized[0].event_seq and
+    for_request($issue_starts; $merger[0])[0].seq < $issue_merge.seq;
+    "the bound pull request did not finalize after its merger request")
 | (issue_events($issue_page; "request.answered") | map(select(
     .payload.request_kind == "delivery_set" and .payload.answer == "committed" and
     .payload.result.record_revision == $work.delivery_set.record_revision)) | last) as $binding
@@ -89,9 +106,9 @@ $record[0] as $work
       any(.payload.result.unmet[]; .condition == "delivery")) and
     any(post_merge_close_refusals($issue_page; $issue_merge)[]; .seq < $issue_merge_report.seq);
     "verified close was not refused before and after merge while its check was pending")
-| require(($terminal | length) == 1 and $terminal[0].payload.task_id == "build" and $terminal[0].payload.outcome == "done" and
-    ($work.tasks | length) == 1 and $work.tasks[0].task_id == "build" and $work.tasks[0].state == "done";
-    "build did not record exactly one done transition")
+| require(($terminal | length) == 1 and $terminal[0].payload.task_id == $task_id and $terminal[0].payload.outcome == "done" and
+    ($work.tasks | length) == 1 and $work.tasks[0].task_id == $task_id and $work.tasks[0].state == "done";
+    "the fixture task did not record exactly one done transition")
 | require(($closed | length) == 1 and any($passing_basis[]; .event_seq < $closed[0].event_seq) and
     $merge_report[0].event_seq < $closed[0].event_seq;
     "issue closed before the basis held or before the merger reported")

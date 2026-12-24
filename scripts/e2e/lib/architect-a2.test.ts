@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 const repo = "example/widgets";
 const commit = "1".repeat(40);
+const issue = "RIG-1";
 const requests = ["implementer", "retro", "merger"].map((role) => ({
   role,
   request_id: role,
@@ -58,21 +59,47 @@ const workerEvents = [
   event("work.report_recorded", 10, report("retro")),
   event("work.report_recorded", 11, report("merger")),
 ];
+const engineWorkerEvents = workerEvents.map((row) =>
+  row.type === "pull_request.finalized" ? { ...row, payload: {} } : row
+);
+
+const stateAttempts = requests.map(({ role, request_id, current_attempt }) => ({
+  issue,
+  role,
+  requestId: request_id,
+  attemptId: current_attempt,
+  sessionId: `${role}-session`,
+  state: "ended",
+}));
 
 function judge(
   legacy: readonly string[],
   attempts = ["architect", "implementer", "merger", "retro"],
-  mergerAtDeadline = true
+  mergerAtDeadline = true,
+  {
+    finalAttempts = stateAttempts,
+    engineEvents = engineWorkerEvents,
+    issueEvents = workerEvents,
+    taskId = "build",
+    terminal = event("work.task_terminal", 14, { task_id: taskId, outcome: "done" }),
+  }: {
+    finalAttempts?: typeof stateAttempts;
+    engineEvents?: typeof workerEvents;
+    issueEvents?: typeof workerEvents;
+    taskId?: string;
+    terminal?: (typeof workerEvents)[number];
+  } = {}
 ) {
   const fixtures = {
     record: [
       {
         mode: "a2",
-        session_requests: requests,
+        session_requests: requests.map((request) => ({ ...request, task_id: taskId })),
         session_facts: requests.map(({ request_id, current_attempt }) => ({
           request_id,
           state: "running",
           session_attempt: current_attempt,
+          session_id: `${request_id}-session`,
         })),
         decisions: [{ actions: [{ action_id: "one" }] }],
         reports: [
@@ -82,14 +109,14 @@ function judge(
         finalized: [merged],
         delivery_set: {
           record_revision: 7,
-          pull_requests: [{ repo, number: 42, task_id: "build" }],
+          pull_requests: [{ repo, number: 42, task_id: taskId }],
         },
-        tasks: [{ task_id: "build", state: "done" }],
+        tasks: [{ task_id: taskId, state: "done" }],
       },
     ],
     events: [
       [
-        ...workerEvents,
+        ...engineEvents,
         event("work.obligation_opened", 12, { obligation_id: "owed" }),
         event("work.obligation_decided", 13, { obligation_id: "owed" }),
         event("issue.close_basis", 14, { holds: true }),
@@ -109,8 +136,8 @@ function judge(
           }),
           actor: { kind: "session", id: "architect" },
         },
-        ...workerEvents,
-        event("work.task_terminal", 14, { task_id: "build", outcome: "done" }),
+        ...issueEvents,
+        terminal,
       ],
     ],
     before: [
@@ -137,11 +164,10 @@ function judge(
     ],
     live_state: [
       {
-        engineAttempts: [
-          { requestId: "implementer", attemptId: "implementer-attempt", state: "running" },
-        ],
+        engineAttempts: [{ ...stateAttempts[0], state: "running" }],
       },
     ],
+    final_state: [{ engineAttempts: finalAttempts }],
     a1_audit: [{ attempts, legacy }],
   };
   return Bun.spawnSync([
@@ -149,6 +175,9 @@ function judge(
     "-ner",
     "-L",
     import.meta.dir,
+    "--arg",
+    "issue",
+    issue,
     "--arg",
     "repo",
     repo,
@@ -197,4 +226,71 @@ test("the held after-merge check succeeds only after the merger wakes at its dea
     "the merger did not wake at its short check deadline"
   );
   expect(eventWake.exitCode).not.toBe(0);
+});
+
+test("the A2 judge requires exactly one state attempt for every worker request", () => {
+  expect(judge([]).exitCode).toBe(0);
+  for (const finalAttempts of [
+    stateAttempts.filter(({ role }) => role !== "retro"),
+    [...stateAttempts, { ...stateAttempts[2], attemptId: "extra-merger-attempt" }],
+    stateAttempts.map((attempt) =>
+      attempt.role === "merger" ? { ...attempt, issue: "OTHER-1" } : attempt
+    ),
+  ]) {
+    const result = judge([], undefined, true, { finalAttempts });
+    expect(result.stderr.toString()).toContain(
+      "legion state did not show exactly one matching attempt for every worker request"
+    );
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
+test("the A2 judge refuses an unrequested or duplicate worker start", () => {
+  expect(judge([]).exitCode).toBe(0);
+  for (const request_id of ["not-requested", "implementer"]) {
+    const result = judge([], undefined, true, {
+      engineEvents: [...engineWorkerEvents, event("work.session_requested", 12, { request_id })],
+    });
+    expect(result.stderr.toString()).toContain(
+      "session request events do not match the work record"
+    );
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
+test("the A2 judge requires the protected merge of the bound pull request after the merger request", () => {
+  expect(judge([]).exitCode).toBe(0);
+  const early = judge([], undefined, true, {
+    engineEvents: engineWorkerEvents.map((row) =>
+      row.type === "pull_request.finalized" ? { ...row, event_seq: 2 } : row
+    ),
+  });
+  const foreign = judge([], undefined, true, {
+    issueEvents: workerEvents.map((row) =>
+      row.type === "pull_request.finalized" ? { ...row, payload: { ...merged, number: 47 } } : row
+    ),
+  });
+  for (const result of [early, foreign]) {
+    expect(result.stderr.toString()).toContain(
+      "the bound pull request did not finalize after its merger request"
+    );
+    expect(result.exitCode).not.toBe(0);
+  }
+});
+
+test("the A2 judge accepts a task terminal receipt in Dispatch's issue event envelope", () => {
+  const result = judge([], undefined, true, {
+    terminal: event("work.task_terminal", 14, {
+      type: "work.task_terminal",
+      payload: { task_id: "build", outcome: "done" },
+    }),
+  });
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+});
+
+test("the A2 judge follows a recorded task ID that differs from the fixture plan label", () => {
+  const result = judge([], undefined, true, { taskId: "00000000-0000-4000-8000-000000000006" });
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
 });
