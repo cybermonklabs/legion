@@ -59,23 +59,31 @@ keeps none, and a go_test_part with shared runs the same inner, compiled and lin
 of its own (each wrapper names the inner in its args).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
-  deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
-  -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
-  deadline.sh sets to its budget. wrapper.sh gives the inner the whole seconds left of that
-  budget less one, so t.Deadline() and each wait a test budgets from it count the time left.
-  Go's alarm starts inside (*M).Run, so later by
-  what a TestMain does before it; every TestMain runs its tests through testwait.Run
-  (packages/envoy/testwait/run.go), which first shortens the alarm to the budget's end
-  (LEGION_DEADLINE_END), and a check holds every TestMain of the repository to that. So the alarm,
-  which prints every goroutine's stack, comes about 5 s before deadline.sh's TERM, and a wait of
-  testwait gives up 30 s before the alarm. The TERM reaches every process of the run: the inner
-  ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
-  and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
+  deadline:<seconds>, and takes the shortest timeout category that covers it. deadline.sh sets
+  TEST_TIMEOUT to its budget, which ends 5 s before its TERM, or at LEGION_ACTION_DEADLINE_MS
+  (below) where that comes first, and exports the budget's end as LEGION_DEADLINE_END. Its TERM
+  reaches every process of the run: the inner ignores it (rules_go does when TEST_TIMEOUT is set)
+  while the processes the test started stop, and a service runner kills its inner on it. KILL
+  ends the run 30 s after the TERM.
 - tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
   public test runs only the tag's tests: //tools/bazelci/cmd/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
 wrapper.sh runs every public Go test's cases and checks its target-local caps.
+
+The inner gets no -test.timeout from the wrapper: rules_go sets the inner's Go timeout from
+TEST_TIMEOUT. //bazel/sh:test-path.sh, which runs every test, exports LEGION_ACTION_DEADLINE_MS,
+1 s before Bazel's TERM in epoch milliseconds, counted from the start of the runner that started
+test-setup.sh (docs/testing/bazel-test-deadlines.md). wrapper.sh gives the inner the whole seconds
+left until the earlier of LEGION_ACTION_DEADLINE_MS and LEGION_DEADLINE_END less one, so
+t.Deadline() and each wait a test budgets from it count the time left. Go's alarm starts inside
+(*M).Run, so later by what a TestMain does before it; every TestMain runs its tests through
+testwait.Run (packages/envoy/testwait/run.go), which first shortens the alarm to that earlier
+end, to the millisecond, and a check holds every TestMain of the repository to that. So the
+alarm, which prints every goroutine's stack, comes no later than 1 s before Bazel's TERM and,
+under a deadline, 5 s before deadline.sh's TERM. A wait of the daemon module's testwait gives up
+30 s before the alarm, and one of Envoy's testwait.Margin() before it: 30 s, or a quarter of the
+timeout where that is less.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")

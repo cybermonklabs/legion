@@ -89,3 +89,47 @@ func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
 		t.Fatal("ByOuterDeadline with no flag deadline and no outer deadline is bounded; want none")
 	}
 }
+
+func setOrUnset(t *testing.T, name, value string) {
+	t.Helper()
+	t.Setenv(name, value)
+	if value == "" {
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRunTimeoutEndsAtTheEarlierOfTheActionDeadlineAndTheOuterDeadline(t *testing.T) {
+	now := time.UnixMilli(1766246400000)
+	for _, tc := range []struct {
+		name          string
+		outer, action string
+		current       time.Duration
+		want          time.Duration
+		wantShorter   bool
+	}{
+		{name: "an earlier action deadline", outer: "1766246460", action: "1766246445123", current: 300 * time.Second, want: 45123 * time.Millisecond, wantShorter: true},
+		{name: "an earlier outer deadline", outer: "1766246460", action: "1766246470000", current: 300 * time.Second, want: 60 * time.Second, wantShorter: true},
+		{name: "the action deadline alone", action: "1766246445123", current: 300 * time.Second, want: 45123 * time.Millisecond, wantShorter: true},
+		{name: "the action deadline with no alarm", action: "1766246445123", want: 45123 * time.Millisecond, wantShorter: true},
+		{name: "a passed action deadline", action: "1766246399000", current: 300 * time.Second, want: time.Millisecond, wantShorter: true},
+		{name: "a shorter flag than the action deadline", action: "1766246445123", current: 10 * time.Second, want: 10 * time.Second},
+		{name: "an unset action deadline", outer: "1766246460", current: 300 * time.Second, want: 60 * time.Second, wantShorter: true},
+		{name: "a malformed action deadline", outer: "1766246460", action: "soon", current: 300 * time.Second, want: 60 * time.Second, wantShorter: true},
+		{name: "an action deadline in seconds with a fraction", outer: "1766246460", action: "1766246445.123", current: 300 * time.Second, want: 60 * time.Second, wantShorter: true},
+		{name: "a zero action deadline", outer: "1766246460", action: "0", current: 300 * time.Second, want: 60 * time.Second, wantShorter: true},
+		{name: "a negative action deadline", outer: "1766246460", action: "-1", current: 300 * time.Second, want: 60 * time.Second, wantShorter: true},
+		{name: "a malformed action deadline alone", action: "soon", current: 300 * time.Second, want: 300 * time.Second},
+		{name: "no deadline", current: 300 * time.Second, want: 300 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setOrUnset(t, deadlineEndVariable, tc.outer)
+			setOrUnset(t, actionDeadlineVariable, tc.action)
+			span, shorter := runTimeout(tc.current, now)
+			if span != tc.want || shorter != tc.wantShorter {
+				t.Fatalf("runTimeout(%s, %s) with %s=%q and %s=%q = %s, %t; want %s, %t", tc.current, now.UTC(), deadlineEndVariable, tc.outer, actionDeadlineVariable, tc.action, span, shorter, tc.want, tc.wantShorter)
+			}
+		})
+	}
+}

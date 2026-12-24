@@ -115,8 +115,15 @@ if [ -n "$shards" ]; then
   echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
 fi
 
-if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
-  left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
+end=${LEGION_DEADLINE_END:-}
+case ${LEGION_ACTION_DEADLINE_MS:-} in
+  ''|0*|*[!0-9]*) ;;
+  *)
+    action_end=$((LEGION_ACTION_DEADLINE_MS / 1000))
+    if [ -z "$end" ] || [ "$action_end" -lt "$end" ]; then end=$action_end; fi ;;
+esac
+if [ -z "$native" ] && [ -n "$end" ]; then
+  left=$((end - $(date +%s) - 1))
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 

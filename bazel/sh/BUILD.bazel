@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 exports_files(
@@ -31,6 +32,16 @@ cc_binary(
     name = "test_path_refuse",
     srcs = ["test-path-refuse.c"],
     visibility = ["//bazel/tools:__pkg__"],
+)
+
+sh_test(
+    name = "action_deadline_test",
+    size = "small",
+    srcs = ["action-deadline.test.sh"],
+    data = [
+        "deadline.sh",
+        "test-path.sh",
+    ],
 )
 
 all_files()

@@ -10,6 +10,7 @@ mkdir "$work/clock" "$work/outputs"
 mkfifo "$work/ready" "$work/hold"
 exec 3<>"$work/ready" 4<>"$work/hold"
 export WRAPPER_TEST_WORK=$work
+unset LEGION_ACTION_DEADLINE_MS
 cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$TEST_TIMEOUT"
@@ -59,6 +60,14 @@ assert_timeout() {
 assert_timeout 21 LEGION_DEADLINE_END=1025
 assert_timeout 1 LEGION_DEADLINE_END=995
 assert_timeout 300 LEGION_DEADLINE_END=
+assert_timeout 14 LEGION_ACTION_DEADLINE_MS=1018999
+assert_timeout 14 LEGION_DEADLINE_END=1025 LEGION_ACTION_DEADLINE_MS=1018999
+assert_timeout 21 LEGION_DEADLINE_END=1025 LEGION_ACTION_DEADLINE_MS=1030000
+assert_timeout 1 LEGION_ACTION_DEADLINE_MS=990000
+assert_timeout 300 LEGION_ACTION_DEADLINE_MS=
+assert_timeout 300 LEGION_ACTION_DEADLINE_MS=soon
+assert_timeout 300 LEGION_ACTION_DEADLINE_MS=01018999
+assert_timeout 21 LEGION_DEADLINE_END=1025 LEGION_ACTION_DEADLINE_MS=1018.999
 
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
