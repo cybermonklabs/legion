@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "listenerservertest_test",
+    size = "small",
     srcs = ["listenerservertest_test.go"],
     data = ["//packages/envoy/cmd/listener"],  # keep
     env = {
