@@ -43,7 +43,7 @@ theorem parentOpenAfterModeReflection {f : TimedFleet.State} {issue : IssueId} {
       (some { row with stepless := decide (mode = .a2), modeEpoch := epoch }) i = some new at visible
     by_cases same : i = issue
     · subst i
-      simp only [put, ite_eq_left rfl] at visible
+      simp only [put] at visible
       have same := Option.some.inj visible
       subst new
       exact ⟨row, found, rfl, id⟩
