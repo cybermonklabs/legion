@@ -820,6 +820,30 @@ func TestUnchangedRequestDoesNotCopyItsBodyForARetry(t *testing.T) {
 	}
 }
 
+// A request the transport rewrites is read once, into a buffer of the length the SDK states.
+func TestARewrittenRequestIsReadIntoOneBuffer(t *testing.T) {
+	payload := []byte(`{"text":"` + strings.Repeat("a", 800_000) + `"}`)
+	base := &bodyReadingBase{want: int64(len(payload))}
+	transport := &modelTransport{base: base, kind: AnthropicMessages, final: json.RawMessage(`{"type":"object"}`),
+		log: slog.New(slog.DiscardHandler), token: func(context.Context) (string, error) { return "test", nil }}
+	measure := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", bytes.NewReader(payload))
+			if err != nil {
+				panic(err)
+			}
+			resp, err := transport.RoundTrip(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				panic(fmt.Sprintf("send and retry: %v, %v", resp, err))
+			}
+			_ = resp.Body.Close()
+		}
+	})
+	if got, limit := measure.AllocedBytesPerOp(), int64(len(payload))*5/4; got > limit {
+		t.Fatalf("rewriting an 800 KB request allocated %d bytes; want at most %d", got, limit)
+	}
+}
+
 type bodyReadingBase struct {
 	want  int64
 	calls int
