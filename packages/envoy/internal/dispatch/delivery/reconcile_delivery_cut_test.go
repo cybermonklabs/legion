@@ -697,9 +697,6 @@ func deployMergePayload(number int) map[string]string {
 	}
 }
 
-// answerUnlabeledMergedPull answers a merged pull request of the deploy repository by a population
-// author that carries neither the task nor the non-task label until labeled is set, and counts
-// the reads of the pull request itself, one for each handling of its merge.
 func answerUnlabeledMergedPull(t *testing.T, fake *fakeGitHub, number int, labeled *atomic.Bool, reads *atomic.Int32) {
 	t.Helper()
 	fake.handle(fmt.Sprintf("GET /repos/acme/widgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
@@ -722,10 +719,9 @@ func answerUnlabeledMergedPull(t *testing.T, fake *fakeGitHub, number int, label
 }
 
 // An unlabeled merge of the deploy repository by a population author waits for a label added at
-// GitHub, which no retry within the intake's redelivery allowance brings. A hand-back keeps one of
-// the intake's in-flight slots through each redelivery delay, so as many unlabeled merges as the
-// intake has slots, such as old merges the redelivery sweep sends again together, held every
-// GitHub delivery behind them for the deliveries allowed (INFRA-4192). The intake runs with its
+// GitHub, so the intake saves it for the reconcile and keeps none of its in-flight slots for it. As
+// many unlabeled merges as the intake has slots, such as old merges the redelivery sweep sends
+// again together, leave the next delivery to be handled at once. The intake runs with its
 // production tuning here: four slots, a 10-second redelivery delay and 30 deliveries.
 func TestUnlabeledMergesLeaveTheIntakeFreeForTheNextDelivery(t *testing.T) {
 	t.Parallel()
@@ -775,8 +771,8 @@ func TestUnlabeledMergesLeaveTheIntakeFreeForTheNextDelivery(t *testing.T) {
 	}
 }
 
-// A saved unlabeled merge is read again by the reconcile's replay, so a label added after the
-// merge still records it, as the redelivery sweep's recovery of a missed merge does.
+// A saved unlabeled merge is read again by the reconcile's replay, so a non-task label added after
+// the merge still stores it.
 func TestASavedUnlabeledMergeIsStoredOnceItIsLabeled(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
