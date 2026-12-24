@@ -55,7 +55,6 @@ func TestDispatchEventStore(t *testing.T) {
 
 func openEventStorePostgres(t *testing.T) *store.Store {
 	t.Helper()
-	// The boot proof starts with a fresh ClickHouse store, not a fresh PostgreSQL schema.
 	if os.Getenv(storetest.DatabaseURLEnv) != "" {
 		return storetest.Open(t)
 	}

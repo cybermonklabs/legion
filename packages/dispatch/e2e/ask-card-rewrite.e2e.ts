@@ -647,7 +647,6 @@ async function observePartialRewrite(page: Page, hand: Hand, askId: string, befo
   }
 }
 
-// The stand-in sends the heading and holds the body until the card has drawn the preview.
 test("rewrite shows the model's words as it writes them, and the record keeps the agent's until it applies", async ({
   browser,
 }) => {

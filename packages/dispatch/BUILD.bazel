@@ -782,7 +782,6 @@ _BROWSER_ALONE_SHARDS = [
     1082,
 ]
 
-# Reserve two CPUs by default; list shards whose measured use earned a different reservation.
 _BROWSER_SHARD_CPUS = {
     shard: cpu
     for cpu, shards in {

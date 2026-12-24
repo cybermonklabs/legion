@@ -657,7 +657,6 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	r := m.rig
 	m.leaveWork(t, "late")
 	rd := m.beginRelease(t, "late")
-	// This case can start without a previous release when run in its own target.
 	previous, _ := r.releaseNow()
 	done := m.runRelease(10 * time.Minute)
 	moveEventually(t, "the unfinished release recorded", func() bool {

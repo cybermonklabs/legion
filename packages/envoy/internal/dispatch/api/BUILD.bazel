@@ -181,10 +181,6 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
-# CONTRACTS read fixtures or sources of //packages/contracts, or run Bun. They run in
-# api_contracts_test, which has that data and those tools, so the 48 api_test shards rerun only
-# when code they use changes. The OpenAPI documents stay with the shards: every change to them
-# changes this package too.
 CONTRACTS = [
     "TestAVersionReadListsRequirementsAndChecksThatHoldAList",
     "TestAVersionsBlocksCarryTheIssueOfATaskBlock",
@@ -232,8 +228,6 @@ _API_CONTRACTS_DATA = [
     "//packages/contracts:srcs",
 ]
 
-# LISTING_BLOCKS counts the shared buffer blocks a listing reads against main's text, so it runs
-# alone on its PostgreSQL server: beside the other cases of a shard it reads more.
 LISTING_BLOCKS = ["TestNoListingTextAtACutReadsMoreThanMains"]
 
 _API_ENV = {

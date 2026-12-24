@@ -199,7 +199,6 @@ func serverTemplate(c *templateConn, s scheme, digest string, migrate func(datab
 		c.held[name] = true
 	}
 	if migrate == nil {
-		// A service with a declared snapshot must never migrate a replacement.
 		var present bool
 		err := c.conn.QueryRow(ctx, `select exists (
 			select from pg_database

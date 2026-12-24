@@ -1341,8 +1341,6 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
 	t.Logf("the person labelled %s at Dispatch's sequence %d before the daemon's first boot", booted.Key, labelled.LastSeq)
 	labelEvent := r.newestEvent(booted.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq })
-	// The first consumer starts after the events already published to JetStream, not
-	// after the events Dispatch has only committed to its outbox.
 	board, err := pgx.Connect(t.Context(), r.scratch.database)
 	if err != nil {
 		t.Fatalf("connect to the scratch Dispatch database: %v", err)

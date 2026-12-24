@@ -116,8 +116,6 @@ func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
 	var env []string
 	if os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE") != "" && os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
 		t.Parallel()
-		// The child owns its detached processes; this parent owns both database
-		// clones and can reuse the templates that the other chain case uses.
 		binary, dsn := scratchDispatchClone(t, proofCheckoutRoot(t))
 		env = []string{
 			lateCompletionDaemonClone + "=" + testDSN(t),

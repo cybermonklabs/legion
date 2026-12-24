@@ -106,7 +106,6 @@ settings=(
   -c backtrace_functions=ResourceOwnerEnlarge -c log_error_verbosity=verbose
 )
 if [ -n "${PG_BUILD_SOCKET_DIR:-}" ]; then
-  # The action gives pg_ctl a private /tmp directory with no spaces or shell metacharacters.
   exec "$bin/pg_ctl" -D "$data" -l "$log" -w start \
     -o "${settings[*]} -c listen_addresses= -c unix_socket_directories=$PG_BUILD_SOCKET_DIR"
 fi

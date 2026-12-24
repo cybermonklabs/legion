@@ -25,5 +25,4 @@ RUNFILES_DIR=$PWD POSTGRES=$postgres LOCALE_CTYPE=$locale PORT=5432 \
 "$builder" "$scratch"
 "$pg_ctl" -D "$data" -w -m fast stop
 
-# The postmaster writes a new options file on startup; this one contains build paths.
 "$tar" -czf "$output" --exclude './postmaster.opts' -C "$data" .
