@@ -30,7 +30,7 @@ var allowedCommands = map[string]map[string]bool{
 
 var deniedSubcommands = map[string]map[string]bool{
 	"pr":  {"checkout": true, "co": true},
-	"run": {"download": true},
+	"run": {"download": true, "watch": true},
 }
 
 const allowedList = "api, pr (not pr checkout, and no pr checks --watch), run (not run download or run watch), workflow, repo view, release view|list, search, issue view|list|comment, label list, cache list"
@@ -106,6 +106,9 @@ func allowed(words []string, usage string) string {
 	case !ok:
 		refused = words[0]
 	case len(words) > 1 && deniedSubcommands[words[0]][words[1]]:
+		if words[0] == "run" && words[1] == "watch" {
+			return watchRefusal(words)
+		}
 		refused = words[1]
 	case subcommands != nil && (len(words) < 2 || !subcommands[words[1]]):
 		refused = strings.Join(words, " ")
@@ -328,7 +331,6 @@ var optionSpecs = map[string]commandSpec{
 		"log": {}, "log-failed": {}, "template": {'t', true}, "verbose": {short: 'v'}, "web": {short: 'w'},
 		"repo": repoFlag, "help": helpFlag,
 	},
-	"run watch":        {"compact": {}, "exit-status": {}, "interval": {'i', true}, "repo": repoFlag, "help": helpFlag},
 	"workflow disable": {"repo": repoFlag, "help": helpFlag},
 	"workflow enable":  {"repo": repoFlag, "help": helpFlag},
 	"workflow list": {
@@ -463,7 +465,7 @@ func writeOf(words []string) string {
 
 var reads = map[string]bool{
 	"pr checks": true, "pr diff": true, "pr list": true, "pr status": true, "pr view": true,
-	"run list": true, "run view": true, "run watch": true, "workflow list": true, "workflow view": true,
+	"run list": true, "run view": true, "workflow list": true, "workflow view": true,
 	"repo view": true, "release list": true, "release view": true, "issue list": true, "issue view": true,
 	"label list": true, "cache list": true,
 }

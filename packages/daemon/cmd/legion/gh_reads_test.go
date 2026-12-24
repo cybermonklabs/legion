@@ -159,21 +159,21 @@ func ghCheckWithProgram(t *testing.T, script, program string) string {
 	return check
 }
 
-var ghWatchCalls = [][]string{
-	{"run", "watch", "5", "-R", "acme/widgets"},
-	{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "-i", "5", "--fail-fast"},
-	{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true"},
-}
-
-func ghWatchRefused(t *testing.T, got ghGuardRecord, args []string) bool {
-	t.Helper()
-	if !slices.ContainsFunc(ghWatchCalls, func(watch []string) bool { return slices.Equal(watch, args) }) {
-		return false
+func TestLegionGhRefusesAWatchBeforeTheGuardOrGhRuns(t *testing.T) {
+	t.Parallel()
+	run := ghGuardRig(t, "")
+	for _, args := range [][]string{
+		{"run", "watch", "5", "-R", "acme/widgets"},
+		{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "-i", "5", "--fail-fast"},
+		{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			got := run(t, ghCheckAt(t, ghCheckPasses), "", args...)
+			if got.code != 2 || got.gh != "" || got.checked != "" || !strings.Contains(got.stderr, "notifications.github.") {
+				t.Errorf("legion gh %q = exit %d, gh %q, check %q, stderr %q; want a watch refused, exit 2, before gh or the check runs", args, got.code, got.gh, got.checked, got.stderr)
+			}
+		})
 	}
-	if got.code != 2 || got.gh != "" || got.checked != "" || !strings.Contains(got.stderr, "notifications.github.") {
-		t.Errorf("legion gh %q = exit %d, gh %q, check %q, stderr %q; want a watch refused, exit 2, before gh or the check runs", args, got.code, got.gh, got.checked, got.stderr)
-	}
-	return true
 }
 
 func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
@@ -187,9 +187,6 @@ func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 				t.Fatalf("ghroute.TargetOf(%q) = %v", args, err)
 			}
 			got := run(t, ghCheckAt(t, ghCheckRefusesACredential), stdin, args...)
-			if ghWatchRefused(t, got, args) {
-				return
-			}
 			if got.code != 7 {
 				t.Errorf("legion gh %q = exit %d, stderr %q; want gh's own 7", args, got.code, got.stderr)
 			}
@@ -406,10 +403,7 @@ func TestLegionGhGuardsEveryWrite(t *testing.T) {
 	run := ghGuardRig(t, leakguardtest.WriteRules(t, t.TempDir()))
 	for _, args := range slices.Concat(ghroutetest.GuardedCalls, ghroutetest.GuardedLeafSpellings, ghroutetest.GuardedAPICalls()) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			got := run(t, ghCheckAt(t, ghCheckPasses), "", args...)
-			if !ghWatchRefused(t, got, args) {
-				guardedWhole(t, got, args)
-			}
+			guardedWhole(t, run(t, ghCheckAt(t, ghCheckPasses), "", args...), args)
 		})
 	}
 
