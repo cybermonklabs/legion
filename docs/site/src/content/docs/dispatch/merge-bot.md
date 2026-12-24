@@ -126,7 +126,10 @@ each check main's ruleset requires, the whole-CI check (`ci-ok` or `ci`) first, 
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
-`merge-window` or `Legion merge order`, and the bot's `merge-bot` check. For each required check,
+`merge-window` or `Legion merge order`, and the bot's own `merge-bot` check: a run of App 5341240,
+which posts it only right before it merges, and a `merge-bot` that no rule pins to an App, which
+that run satisfies. A `merge-bot` that the rules take from another App is a check the bot does
+not post, and it counts as any other required check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
 run. A same-name commit status or a run from any other App does not count. The CI record and the
 window keep the newest run of each name per App, so a newer run from another App cannot hide it.
