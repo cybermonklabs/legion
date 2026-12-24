@@ -22,20 +22,6 @@ private theorem reverseFinishExcludesLegacyOwner (r : Runner Original) (b : Boun
   · have continues := tenure (settled + 1) (by have := Nat.min_le_right entry n; omega) (by omega)
     exact continues.2.2.1 finish.2.2.2.2.2.1
 
-private theorem noReverseDrainDepartureSuccessor (r : Runner Original) (b : Boundary)
-    {n leave : Nat} {key : EscalationKey} {duty : DutyId} {incumbent : SessionId}
-    (stillDraining : IssueDrainPhase (r.state (leave + 1)) key.issue .a1 .a2)
-    (vacant : ∀ id, ¬ (world (r.state (leave + 1))).currentArchitect key id)
-    (noUnanswered : ∀ ask, RegisteredWait (r.state (leave + 1)) key ask →
-      (world (r.state (leave + 1))).dispatch.personAnswers ask ≠ none) :
-    ¬ DepartedDutyAt r b n leave key duty incumbent := by
-  intro gone
-  rcases gone.2.2.2.2 with owes | ⟨fresh, _, running⟩ | ⟨ask, registered, unanswered, _, _⟩
-  · obtain ⟨_, _, _, _, active, _⟩ := owes.2.2
-    exact OpaqueModeDrain.Phase.noConfusion (active.symm.trans stillDraining)
-  · exact vacant fresh running
-  · exact noUnanswered ask registered unanswered
-
 noncomputable section
 
 -- The literal states reduce the actual composed prefix, including its table writes.
@@ -1391,122 +1377,76 @@ private theorem noReaderAfterDeparture (merge : OpaqueMerge.State) (n : Nat) (af
     rw [sameAttempts] at stored
     cases congrArg Attempt.phase (onlyEndedAttempt merge 0 id stored).2
 
-private theorem notDepartedAtReverse (merge : OpaqueMerge.State) :
-    ¬ DepartedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) 3 := by
-  rintro ⟨leave, after, outcome⟩
-  by_cases was : leave = 28
-  · subst leave
-    refine noReverseDrainDepartureSuccessor (reverseRun merge) _ (by rfl)
-      (noReaderAfterDeparture merge 29 (by decide)) ?_ outcome
-    rintro id ⟨_, _, _, _, accepted, _⟩
-    have same : id = 5 := (Option.some.inj accepted).symm
+private theorem waitSixDebt (merge : OpaqueMerge.State) :
+    WaitDeliveryDebt (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 32 root (.work 9) := by
+  have fixed (n : Nat) (later : 32 ≤ n) :
+      DutyClock ((reverseRun merge).state n) (.work 9) = DutyClock ((reverseRun merge).state 32) (.work 9) ∧
+      (world ((reverseRun merge).state n)).daemon.personWaits 0 = some 6 ∧
+      (world ((reverseRun merge).state n)).dispatch.personAnswers 6 = none := by
+    by_cases tail : 35 ≤ n
+    · rw [(joinedTail merge n tail).1]
+      exact ⟨rfl, rfl, rfl⟩
+    · rw [runStateBefore merge n (by omega)]
+      have cases : n = 32 ∨ n = 33 ∨ n = 34 := by omega
+      rcases cases with rfl | rfl | rfl <;> exact ⟨rfl, rfl, rfl⟩
+  refine ⟨fun n later _ => (fixed n later).1, ?_, ?_⟩
+  · intro n later id _ registered answered
+    have store := registered.2.2.2.1
+    change (world ((reverseRun merge).state n)).daemon.personWaits 0 = some id at store
+    have eq := Option.some.inj (store.symm.trans (fixed n later).2.1)
     subst id
-    intro unanswered
-    cases unanswered
-  · exact noReaderAfterDeparture merge leave (by omega) 3 outcome.1.1
+    cases (fixed n later).2.2.symm.trans answered
+  · intro n later id recurring
+    obtain ⟨j, after, opportunity⟩ := recurring n (Nat.le_refl _)
+    exact (noReaderAfterDeparture merge j (by omega) id opportunity.2.1).elim
 
-private theorem notLateAtReverse (merge : OpaqueMerge.State) :
-    ¬ LateDutyCutover (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) := by
-  rintro ⟨old, fence, source, settled, _, _, _, owner, target, ordered, earlier, endAt, exactFence, _, _,
-    _, _, absentBefore, _, window, _⟩
-  rcases (onlyFence merge exactFence.2.2).2 with rfl | rfl
-  · have active := exactFence.1
-    rw [runStateBefore merge 17 (by decide)] at active
-    have same : owner = .a2 := by cases active; rfl
-    subst owner
-    have draining := (window 28 (by decide) endAt).2.1
-    unfold IssueDrainPhase at draining
-    rw [runStateBefore merge 28 (by decide)] at draining
-    cases draining
-  · have actual : source = 27 := by omega
-    subst source
-    rw [runStateBefore merge 27 (by decide)] at absentBefore
-    cases absentBefore
+private theorem deferredAtReverse (merge : OpaqueMerge.State) :
+    DepartedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) 3 := by
+  refine ⟨28, Nat.le_refl _, ⟨⟨rfl, rfl⟩, noReaderAfterDeparture merge 29 (by decide) 3⟩,
+    ?_, (rootAndOpenWorkPersist merge 29 (by decide)).1, rfl, Or.inr ?_⟩
+  · intro h lower upper read
+    have eq : h = 28 := by omega
+    subst h
+    exact (noWorkNineEvents merge 28).1 3
+      ((projectedDutyIntake (reverseRun merge) (reverseInputs merge) 28 (.work 9) 3).mp read.2.2).1
+  · have regFive (k : Nat) (lo : 29 ≤ k) (hi : k ≤ 30) :
+        RegisteredWait ((reverseRun merge).state k) root 5 := by
+      have cases : k = 29 ∨ k = 30 := by omega
+      rcases cases with rfl | rfl <;> exact ⟨ask, rfl, rfl, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩⟩
+    refine ⟨31, by decide, 6, heldSlot, rfl, rfl,
+      ⟨ask, rfl, rfl, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩⟩, rfl, rfl, ?_, ?_, ?_, waitSixDebt merge⟩
+    · intro k lo hi
+      have cases : k = 28 ∨ k = 29 ∨ k = 30 ∨ k = 31 ∨ k = 32 := by omega
+      rcases cases with rfl | rfl | rfl | rfl | rfl <;> exact List.mem_cons_self ..
+    · intro k lo hi
+      have openDuty := (rootAndOpenWorkPersist merge k (by omega)).1
+      have cases : k = 29 ∨ k = 30 ∨ k = 31 ∨ k = 32 := by omega
+      rcases cases with rfl | rfl | rfl | rfl <;> exact ⟨⟨_, rfl, rfl, Or.inl rfl⟩, openDuty, rfl⟩
+    · intro k prior lo hi registered
+      by_cases last : k = 31
+      · subst k
+        cases registered.2.2.2.1
+      · have same := Option.some.inj (registered.2.2.2.1.symm.trans
+          (regFive k (by omega) (by omega)).2.2.2.1)
+        subst prior
+        have answered : (world ((reverseRun merge).state k)).dispatch.personAnswers 5 = some () := by
+          have cases : k = 29 ∨ k = 30 := by omega
+          rcases cases with rfl | rfl <;> rfl
+        exact ⟨answered, 30, by omega, by decide, regFive 30 (by decide) (by decide), rfl, rfl, rfl⟩
 
-private theorem notCarriedAtReverse (merge : OpaqueMerge.State) :
-    ¬ LegacyCarriedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) := by
-  rintro ⟨fence, _, old, _, _, _, _, _, exactFence, _, snapshot, _⟩
-  rcases (onlyFence merge exactFence.2.2).2 with rfl | rfl
-  · have epoch := exactFence.2.1
-    rw [runStateBefore merge 17 (by decide)] at epoch
-    have zero : old = 0 := epoch.symm
-    subst old
-    rw [runStateBefore merge 18 (by decide)] at snapshot
-    cases snapshot
-  · have active := exactFence.1
-    rw [runStateBefore merge 26 (by decide)] at active
-    cases active
-
-private theorem staysOpenWithoutOutcome (merge : OpaqueMerge.State) :
-    let r := reverseRun merge
-    let b := project r (reverseInputs merge)
-    ¬ (DeliveryOutcome r b 28 root (.work 9) ∨ DepartedDuty r b 28 root (.work 9) 3 ∨
-      DutyModeDisposition r 28 root (.work 9) ∨ LateDutyCutover r b 28 root (.work 9) ∨
-      LegacyCarriedDuty r b 28 root (.work 9)) := by
-  dsimp only
-  have noRead (n id : Nat) :
-      ¬ AccountableReadDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge))
-        n (.work 9) root id := by
-    intro read
-    exact (noWorkNineEvents merge n).1 id
-      ((projectedDutyIntake (reverseRun merge) (reverseInputs merge) n (.work 9) id).mp read.1.2.2).1
-  rintro (delivery | departure | typed | late | carry)
-  · rcases delivery with ⟨cut, _, id, read, _⟩ | ⟨cut, after, outcome⟩
-    · exact noRead cut id read
-    · rcases outcome with ⟨id, _, read⟩ | replaced | closed
-      · exact noRead cut id read
-      · exact (rootAndOpenWorkPersist merge cut after).2 replaced
-      · exact closed (rootAndOpenWorkPersist merge cut after).1
-  · exact notDepartedAtReverse merge departure
-  · obtain ⟨old, _, _, cut, _, _, record, label, _⟩ := typed
-    exact (noWorkNineEvents merge cut).2 old record label
-  · exact notLateAtReverse merge late
-  · exact notCarriedAtReverse merge carry
-
-/-- The exact reverse finishes in A2, but the only reader left before that
-installation. The accepted unanswered registration arrives only afterwards. -/
-theorem reverseFinishRefutesLiveDelivery (merge : OpaqueMerge.State) :
+/-- The same fair tape meets the amended departure outcome via the actual
+acceptance of wait 6 after the wake of wait 5. -/
+theorem reverseFinishWitnessesDeferredDeparture (merge : OpaqueMerge.State) :
     let r := reverseRun merge
     let input := reverseInputs merge
-    Boots r ∧ CausalInputs r input ∧ Temporal r ∧ R9ARecovery.AdmittedFenceCoverage r ∧
-      FirstExecutable r 28 root (.work 9) ∧ (world (r.state 28)).currentArchitect root 3 ∧
-      ¬ LegacyOwnsDeliveryDuty r (project r input) 28 root (.work 9) ∧
-      IssueDrainPhase (r.state 28) root.issue .a1 .a2 ∧
-      (∃ fence settled old res, fence < 28 ∧ 28 ≤ settled ∧ IssueFenceAt r root.issue old fence .a1 .a2 ∧
-        CutoverRunAt (r.state fence) root old res ∧
-        (∀ k, fence < k → k ≤ settled → CutoverRunAt (r.state k) root (old+1) res ∧
-          IssueDrainPhase (r.state k) root.issue .a1 .a2 ∧
-          ((r.state k).native.drain.ledger (timed (r.state k)) root.issue).epoch = old+1 ∧
-          (timed (r.state k)).current root) ∧
-        CutoverConclusion r settled root.issue (old+1) .a1 .a2 false ∧
-        CutoverRunAt (r.state (settled+1)) root (old+1) res ∧
-        (timed (r.state (settled+1))).current root ∧
-        (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state (settled+1))).grantReplies res.id = some (.committed grant)) ∧
-        (∀ k ≥ 28, DutyOpen (r.state k) root (.work 9) ∧ ¬ IssueReplaced r k root)) ∧
-      ¬ LiveDelivery r (project r input) := by
-  let r := reverseRun merge
-  let input := reverseInputs merge
-  have first := workNineFirst merge
-  have reader : (world (r.state 28)).currentArchitect root 3 := ⟨rfl, rfl⟩
-  have notLegacy : ¬ LegacyOwnsDeliveryDuty r (project r input) 28 root (.work 9) := by
-    apply reverseFinishExcludesLegacyOwner r (project r input) (by decide : 28 ≤ 29) _ (finishAt29 merge)
-    intro k lower upper
-    have cases : k = 28 ∨ k = 29 := by omega
-    rcases cases with rfl | rfl <;> rfl
-  refine ⟨reverseBoots merge, reverseCausal merge, reverseTemporal merge, reverseCoverage merge, first,
-    reader, notLegacy, rfl, ?_, ?_⟩
-  · refine ⟨26, 29, 1, heldSlot, by decide, by decide, ⟨rfl, rfl, Or.inl rfl⟩,
-      ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, finishAt29 merge,
-      ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩, Or.inr ⟨⟨0, 2⟩, rfl⟩,
-      rootAndOpenWorkPersist merge⟩
-    intro k lower upper
-    have cases : k = 27 ∨ k = 28 ∨ k = 29 := by omega
-    rcases cases with rfl | rfl | rfl <;>
-      exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩⟩
-  · intro live
-    exact staysOpenWithoutOutcome merge (live 28 root (.work 9) 3 first reader notLegacy)
+    Boots r ∧ CausalInputs r input ∧ Temporal r ∧
+      FirstExecutable r 28 root (.work 9) ∧
+      CutoverConclusion r 29 0 2 .a1 .a2 false ∧
+      DepartedDuty r (project r input) 28 root (.work 9) 3 :=
+  ⟨reverseBoots merge, reverseCausal merge, reverseTemporal merge, workNineFirst merge,
+    finishAt29 merge, deferredAtReverse merge⟩
 
-#print axioms reverseFinishRefutesLiveDelivery
+#print axioms reverseFinishWitnessesDeferredDeparture
 
 end
 
