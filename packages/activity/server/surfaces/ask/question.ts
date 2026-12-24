@@ -100,7 +100,14 @@ const sessionWithHost =
 const allProjects =
   /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?)|(?:all|every)\s+(?:of\s+the\s+)?projects|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole)\s+(?:fleet|store|database|org|organi[sz]ation|company)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store)|outside\s+(?:of\s+)?(?:the|this|these)\s+(?:trees?|selection|scope)|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
 // Lower case and plural only: "the OTHER project" names a project called OTHER.
-const otherProjects = /\b(?:in|across|from|among)\s+(?:the\s+)?other\s+projects\b/g;
+const otherProjects =
+  /\b(?:in|across|from|among|including)\s+(?:the\s+)?other\s+(?:projects|trees|teams)\b/g;
+// A project name in lower case counts after a preposition or before a word such as "team"
+// ("in linux", "the infra team"); elsewhere a common word that is also a project name is prose.
+const projectContext = [
+  /\b(?:in|for|from|across|within|of|does|do|at)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)\b(?!-\d)/gi,
+  /\b([A-Za-z][A-Za-z0-9-]*)\s+(?:team|tree|board|space|repo|area)s?\b/gi,
+];
 // The word "project" marks a project name in any case; a bare name counts only in capitals.
 const projectPhrases = [
   /\b(?:in|for|across|within|of|from|on)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)(?:'s)?\s+project\b/gi,
@@ -115,7 +122,7 @@ const vague =
 // Named periods that the rules above and chrono-node miss. Each names a span outside the URL's
 // window, so Ask refuses it rather than answer over the selected window.
 const namedPeriod =
-  /\b(?:q[1-4]|h[12]|(?:last|this|previous|current|next)\s+(?:sprint|quarter|half)|christmas|xmas|new\s+year'?s?(?:\s+(?:eve|day))?|boxing\s+day|thanksgiving|easter|(?:the|over|during)\s+(?:the\s+)?holidays?|eod|eow|eom|eoy|end\s+of\s+(?:the\s+)?(?:day|week|month|year|quarter)|week\s+\d{1,2}|(?:after|before|since|until|at)\s+(?:lunch|midnight|dinner|breakfast)|overnight|since\s+then|(?:on|since|from|until|till|before|after|by)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th))\b/i;
+  /\b(?:q[1-4]|h[12]|(?:last|this|previous|current|next)\s+(?:sprint|quarter|half)|christmas|xmas|new\s+year'?s?(?:\s+(?:eve|day))?|boxing\s+day|thanksgiving|easter|(?:the|over|during)\s+(?:the\s+)?holidays?|eod|eow|eom|eoy|end\s+of\s+(?:the\s+)?(?:day|week|month|year|quarter)|week\s+\d{1,2}|(?:after|before|since|until|at)\s+(?:lunch|midnight|dinner|breakfast)|overnight|since\s+then|(?:on|since|from|until|till|before|after|by)\s+(?:the\s+)?\d{1,2}(?:st|nd|rd|th)|(?:previous|prior|last|next|following|other)\s+windows?|window\s+(?:before|after)|(?:before|after|outside)\s+(?:the|this)\s+window)\b/i;
 const yearOnly = /\b(in|during|since|for|throughout)\s+((?:19|20)\d{2})\b/i;
 const weekdayOnly = /\b(on|last)\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i;
 // "the last hour of the window" narrows inside the selected window; it does not name another one.
@@ -312,10 +319,11 @@ export function parseQuestion(
   const mentioned = new Set<string>();
   for (const match of text.matchAll(projectToken))
     if (match[1] && projects.has(match[1])) mentioned.add(match[1]);
-  for (const match of text.matchAll(projectWork)) {
-    const project = match[1]?.toUpperCase();
-    if (project && projects.has(project)) mentioned.add(project);
-  }
+  for (const pattern of [projectWork, ...projectContext])
+    for (const match of text.matchAll(pattern)) {
+      const project = match[1]?.toUpperCase();
+      if (project && projects.has(project)) mentioned.add(project);
+    }
 
   const session = sessionWithHost.exec(text);
   return {

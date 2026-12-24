@@ -155,6 +155,9 @@ test("refuses the wider-scope wordings acceptance round 5 found", () => {
     "Count issues across all of Legion.",
     "How many issues are there in every tree?",
     "How many Lab issues are there?",
+    "How many issues are there in lab?",
+    "How many issues does the lab team have?",
+    "How many issues are there altogether, including other trees?",
   ])
     expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
 });
@@ -177,6 +180,8 @@ test("refuses the named periods acceptance round 5 found", () => {
     "What happened after lunch?",
     "What happened in may?",
     "List issues updated since then.",
+    "What happened in the previous window?",
+    "What happened before the window?",
   ])
     expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
   for (const question of [
