@@ -26,6 +26,17 @@ So a note set that the action accepts is a note set that the server accepts, exc
 - **Every rule of `notes.Parse`.**
   These rules include the file name, the front matter and its keys, UTF-8 text, duplicate component ids, repository-relative `paths`, `parent` and `depends_on` edges that name no note, and containment cycles.
 
+- **The kind of each `depends_on` edge.**
+  `depends_on` maps the component id of each target to the kind of the edge,
+  as a flow mapping on one line: `depends_on: {contracts: build, envoy-listener: runtime}`.
+  The kind is `build` or `runtime`, in lower case.
+  `notes.DependencyKind` in this repository's `packages/envoy/internal/dispatch/architecture/notes/parse.go` says what each kind means.
+  Neither the command nor the server checks the kind against the code.
+  `depends_on: {}`, a null `depends_on` (`depends_on:` or `~`), and a note without `depends_on` have no edge.
+  The command refuses the set when an edge has no kind, has another kind or is written twice, naming the note and the edge.
+  It refuses a `depends_on` that lists ids, the form without kinds, naming the note and each id as an edge with no kind.
+  It also refuses every other form, such as an empty list, a block mapping, and a flow mapping that does not start and end on the `depends_on` line, naming the note.
+
 ## What it does not check
 
 - A component id that another source of the same Dispatch project already holds.
