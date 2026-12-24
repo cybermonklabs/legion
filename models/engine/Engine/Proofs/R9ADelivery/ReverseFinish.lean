@@ -2244,6 +2244,9 @@ private theorem retryNoEngine (merge : OpaqueMerge.State) (n : Nat) {part action
   all_goals
     first
     | exact noParent _ (by assumption)
+    | expose_names
+      have saved : (fleet s).engine.pending key = some duty := by assumption
+      exact absent ((congrArg (fun f : Fleet.State => f.engine.pending key) keep).trans rfl) saved
     | have noneOwed : ∀ k, ((fleet s).engine.owed k).isSome = false := fun k =>
         (congrArg (fun f : Fleet.State => (f.engine.owed k).isSome) keep).trans rfl
       cases (noneOwed _).symm.trans ‹((fleet s).engine.owed _).isSome = true›
@@ -2292,8 +2295,9 @@ private theorem retryTimedSelects (merge : OpaqueMerge.State) (n : Nat) {part ac
     case terminal =>
       cases ‹TerminalStep _ _ _ _› <;> try solve | simp [TimedNeed, DaemonHandler, DispatchHandler] at need
       all_goals
-        have saved : (fleet s).finalRequests _ = some _ := by assumption
-        exact (absent ((congrArg (fun f : Fleet.State => f.finalRequests _) keep).trans rfl) saved).elim
+        expose_names
+        have blank := congrArg (fun f : Fleet.State => f.finalRequests id) keep
+        exact (absent (blank.trans rfl) sent).elim
   case start =>
     cases ‹Fleet.Step _ _ _ _›
     cases ‹V7.Step _ _ _ _›
