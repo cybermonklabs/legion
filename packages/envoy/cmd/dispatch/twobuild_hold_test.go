@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -16,6 +17,10 @@ import (
 )
 
 const twoBuildsErin = "erin@example.com"
+
+const twoBuildsRefreshMargin = 2 * time.Second
+
+const twoBuildsCacheBound = identity.IdentityCacheTTL + twoBuildsRefreshMargin
 
 func TestTwoBuildsHoldAcrossARoll(t *testing.T) {
 	t.Parallel()
@@ -40,6 +45,7 @@ func TestTwoBuildsHoldAcrossARoll(t *testing.T) {
 			answer := processBearerGet(t, current, token, "/api/v1/whoami")
 			return answer.status == http.StatusUnauthorized && answer.code == "MEMBERSHIP_HELD"
 		})
+		held := time.Now()
 		if row := readTwoBuildsPerson(t, pool, rigAda); !row.Held {
 			t.Fatalf("ada's row after the %s held her: %+v, want a recorded hold, held_since after signed_in_at", builds.currentName(), row)
 		}
@@ -50,18 +56,31 @@ func TestTwoBuildsHoldAcrossARoll(t *testing.T) {
 		if row.Held {
 			t.Fatalf("ada's row after the %s signed her in: %+v, want held_since no later than signed_in_at", builds.previousName(), row)
 		}
-		if answer := processBearerGet(t, current, token, "/api/v1/whoami"); answer.status != http.StatusOK {
-			t.Fatalf("ada's personal token at the %s after the %s signed her in: %s, want 200: her sign-in ends the hold", builds.currentName(), builds.previousName(), answer)
+		released, after := untilPastIdentityCache(t, "ada's personal token at the current build to stop answering 401 once the identity cache's entry from her hold lapses", held, func() (credentialAnswer, bool) {
+			answer := processBearerGet(t, current, token, "/api/v1/whoami")
+			return answer, answer.status != http.StatusUnauthorized
+		})
+		if released.status != http.StatusOK {
+			t.Fatalf("ada's personal token at the %s, in a request begun %s after her hold, once the %s signed her in: %s, want 200 by %s (the identity cache's %s and %s): her sign-in ends the hold", builds.currentName(), after, builds.previousName(), released, twoBuildsCacheBound, identity.IdentityCacheTTL, twoBuildsRefreshMargin)
 		}
+		kept := time.Now()
 		keepPassOff(t, pool, rigAda)
 		setConfirmationAge(t, pool, rigAda, 2*time.Hour)
-		if answer := processBearerGet(t, current, token, "/api/v1/whoami"); answer.status != http.StatusOK {
-			t.Errorf("ada's personal token at the %s once the confirmation of that sign-in is two hours old: %s, want 200: Standing refreshes with Google, which confirms her, and her row records no hold", builds.currentName(), answer)
+		refreshes := google.Refreshes()
+		type refreshed struct {
+			answer credentialAnswer
+			row    twoBuildsPerson
 		}
-		testwait.Eventually(t, "ada's row to record the confirmation of the current build's refresh, and no hold", func() bool {
-			row := readTwoBuildsPerson(t, pool, rigAda)
-			return row.Confirmed && !row.Held
+		confirmed, after := untilPastIdentityCache(t, "ada's row to record the confirmation of the refresh that her personal token runs at the current build once the identity cache's entry from before her confirmation was two hours old lapses, and no hold", kept, func() (refreshed, bool) {
+			seen := refreshed{answer: processBearerGet(t, current, token, "/api/v1/whoami"), row: readTwoBuildsPerson(t, pool, rigAda)}
+			return seen, seen.answer.status != http.StatusOK || google.Refreshes() > refreshes && seen.row.Confirmed && !seen.row.Held
 		})
+		switch {
+		case confirmed.answer.status != http.StatusOK:
+			t.Errorf("ada's personal token at the %s, in a request begun %s after the last read before her confirmation was two hours old: %s, want 200: Standing refreshes with Google, which confirms her, and her row records no hold", builds.currentName(), after, confirmed.answer)
+		case google.Refreshes() == refreshes || !confirmed.row.Confirmed || confirmed.row.Held:
+			t.Errorf("ada's row after a request begun %s after the last read before her confirmation was two hours old: %+v after %d refreshes, want the confirmation of the %s's refresh by %s (the identity cache's %s and %s for the refresh), and no hold", after, confirmed.row, google.Refreshes()-refreshes, builds.currentName(), twoBuildsCacheBound, identity.IdentityCacheTTL, twoBuildsRefreshMargin)
+		}
 	})
 
 	t.Run("the previous build's sign-out forgets the token and holds nobody", func(t *testing.T) {
@@ -81,11 +100,20 @@ func TestTwoBuildsHoldAcrossARoll(t *testing.T) {
 	t.Run("the previous build's hourly end of a pool sign-in records no hold", func(t *testing.T) {
 		cookie := previousBuildSignIn(t, previous, google, twoBuildsErin)
 		token := processMintPersonalToken(t, previous, cookie)
+		kept := time.Now()
 		google.RefuseRefreshOf(twoBuildsErin)
 		keepPassOff(t, pool, twoBuildsErin)
 		setConfirmationAge(t, pool, twoBuildsErin, 2*time.Hour)
-		if body, status := whoami(t, previous, cookie); status != http.StatusUnauthorized {
-			t.Fatalf("erin's cookie at the %s once Google refused her refresh: %d %s, want 401: the hourly check ends her sign-in", builds.previousName(), status, body)
+		type cookieAnswer struct {
+			status int
+			body   string
+		}
+		ended, after := untilPastIdentityCache(t, "erin's cookie at the previous build to stop answering 200 once the identity cache's entry of her session lapses", kept, func() (cookieAnswer, bool) {
+			body, status := whoami(t, previous, cookie)
+			return cookieAnswer{status: status, body: body}, status != http.StatusOK
+		})
+		if ended.status != http.StatusUnauthorized {
+			t.Fatalf("erin's cookie at the %s, in a request begun %s after her token's mint, once Google refused her refresh: %d %s, want 401 by %s (the identity cache's %s and %s for the refresh): the hourly check ends her sign-in", builds.previousName(), after, ended.status, ended.body, twoBuildsCacheBound, identity.IdentityCacheTTL, twoBuildsRefreshMargin)
 		}
 		if row := readTwoBuildsPerson(t, pool, twoBuildsErin); row.Subject != "" || row.TokenStored || row.HeldSince != nil {
 			t.Fatalf("erin's row after the %s ended her sign-in: %+v, want no Google account, her refresh token forgotten and no hold", builds.previousName(), row)
@@ -94,6 +122,17 @@ func TestTwoBuildsHoldAcrossARoll(t *testing.T) {
 			t.Errorf("erin's personal token at the %s after the %s ended her sign-in: %s, want 200: that end records no hold", builds.currentName(), builds.previousName(), answer)
 		}
 	})
+}
+
+func untilPastIdentityCache[T any](t *testing.T, what string, kept time.Time, read func() (T, bool)) (T, time.Duration) {
+	t.Helper()
+	var began time.Duration
+	value := testwait.Until(t, what, func() (T, bool) {
+		began = time.Since(kept).Round(time.Millisecond)
+		value, done := read()
+		return value, done || began > twoBuildsCacheBound
+	})
+	return value, began
 }
 
 func previousBuildSignInEnv(issuer *oidctest.Issuer) map[string]string {
