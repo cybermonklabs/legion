@@ -4,8 +4,8 @@
 #   MEASURE_REF=<pushed commit that holds this directory> HEAD_REF=<the search head> launch.sh [--dry-run]
 #
 # The Job runs run.sh at MEASURE_REF with the head checked out by --second-ref; run.sh builds and
-# tests the head with Bazel there, then again with cap-10000.patch applied. Its logs and summary.md
-# are stored as the run's artifacts.tar.gz.
+# tests the head with Bazel there, then again under each patch of controls.tsv. Its logs and
+# summary.md are stored as the run's artifacts.tar.gz.
 set -uo pipefail
 dry=()
 case "${1:-}" in
@@ -25,8 +25,9 @@ exec bash "$runner" "${dry[@]}" \
   --class build-nosandbox --one-shot \
   --cpus 16 --mem 48Gi --work-disk 128Gi \
   --postgres-cpus 1 --postgres-mem 2Gi --postgres-data-disk 2Gi \
-  --deadline 14400 --expect-secs 7200 \
+  --deadline 3600 --expect-secs 1200 \
   --artifacts /work/out/cb-totals \
   --title "cb-totals at ${HEAD_REF:0:12}" \
   --out "${TMPDIR:-/tmp}/cb-totals-${HEAD_REF:0:12}${dry:+-dry-run}.log" \
-  --script scripts/search-measure/infra7302/cb-totals/run.sh "$HEAD_REF" 36864
+  --script scripts/search-measure/infra7302/cb-totals/run.sh "$HEAD_REF" 36864 \
+  scripts/search-measure/infra7302/cb-totals/names.txt scripts/search-measure/infra7302/cb-totals/controls.tsv

@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -599,6 +599,13 @@
+ 		return 0, nil, err
+ 	}
+ 	defer end()
++	var listed bool
++	if err := tx.QueryRow(ctx, `select `+store.SearchWordCountsListedSQL, project).Scan(&listed); err != nil {
++		return 0, nil, err
++	}
++	if listed {
++		return 0, nil, context.DeadlineExceeded
++	}
+ 	keys, kept, err := readRelatedTermQueuedKeys(ctx, tx, project)
+ 	if err != nil {
+ 		return 0, nil, err

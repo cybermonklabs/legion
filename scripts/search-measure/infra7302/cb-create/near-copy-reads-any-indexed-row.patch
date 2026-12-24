@@ -1,0 +1,36 @@
+--- a/packages/envoy/internal/dispatch/api/duplicates.go
++++ b/packages/envoy/internal/dispatch/api/duplicates.go
+@@ -87,7 +87,7 @@
+ const duplicateFilledSQL = `coalesce((select f.done from search_items_fill f), false)`
+ 
+ func duplicateQueuedSQL(kind, idExpr string) string {
+-	return `exists (select 1 from search_items_queue q where q.kind = '` + kind + `' and q.item_id = ` + idExpr + `)`
++	return `false`
+ }
+ 
+ func duplicateUntakenIssuesSQL(candidate string) string {
+@@ -95,6 +95,7 @@
+   select i.key, issue_search_vector(i.key, i.title, issue_embedding_spec(i.key)) as search
+     from (select q.item_id as key from search_items_queue q
+            where q.kind = 'issue' and (select done from filled)
++             and not exists (select 1 from search_items s where s.kind = 'issue' and s.id = q.item_id)
+           union
+           select i.key from issues i
+            where not (select done from filled) and i.project_key = $1) u
+@@ -136,6 +137,7 @@
+   select i.key, ` + duplicateLatestDocumentVectorSQL("a.id") + ` as search
+     from (select q.item_id as id from search_items_queue q
+            where q.kind = 'document' and (select done from filled)
++             and not exists (select 1 from search_items s where s.kind = 'document' and s.id = q.item_id)
+           union
+           select a.id::text from artifacts a join issues i on i.key = a.issue_key
+            where not (select done from filled) and i.project_key = $1 and a.kind = 'doc' and a.is_primary) u
+@@ -226,7 +228,7 @@
+          and (select done from filled) and not `+duplicateQueuedSQL("document", "s.id")+`
+       union all
+       select `+duplicateLatestDocumentVectorSQL("a.id")+`
+-       where not (select done from filled) or `+duplicateQueuedSQL("document", "a.id::text")+`
++       where not (select done from filled) or not exists (select 1 from search_items s where s.kind = 'document' and s.id = a.id::text)
+     ) spec on true
+    where coalesce(tsvector_to_array(spec.search), '{}') = n.spec_lex
+    order by h.updated_at desc`) + `

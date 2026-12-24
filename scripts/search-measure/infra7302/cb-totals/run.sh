@@ -1,66 +1,85 @@
 #!/usr/bin/env bash
-# cb-totals of INFRA-7302's Verification v63. legion-remote-test runs it with --script at a commit
-# that holds this directory and --second-ref <head>, the search pull request's head:
+# Runs named tests of //packages/envoy/internal/dispatch/api's race binary at a head, as
+# INFRA-7302's Verification v63 runs them, and optional head-mutation controls. legion-remote-test
+# runs it with --script at a commit that holds this directory and --second-ref <head>:
 #
-#   run.sh <head> <bazel memory MiB>
+#   run.sh <head> <bazel memory MiB> <names file> [<controls file>]
+#
+# The names file holds "<test>\t<label>" lines; the controls file "<patch>\t<heading>\t<what>\t<test>\t<regex>"
+# lines, the patch relative to the controls file: each patch is one control, and each of its lines
+# names a test that must fail under it with own output lines that match regex. Both paths are
+# relative to the repository root. The run's name is the names file's directory's name.
 #
 # In the head's checkout (RT_SECOND_ROOT) it installs the Bazel that the head's
 # .github/ci-tools.yaml pins, as legion-remote-test --bazel does, lets api_test_shards_test deal the
-# race binary's tests to its shards, and runs bazel test with --config=ci and
-# --test_arg=-test.run=^(NAMES)$ on every shard target of //packages/envoy/internal/dispatch/api's
-# race binary (api_test, api_test_shard_2 to _N), NAMES being the tests of names.txt; then it
-# applies cap-10000.patch to the checkout and runs the same targets again. summarize.sh reads the
-# logs into summary.md. Every log is under /work/out/cb-totals, which the launch stores with
-# --artifacts. The exit is summarize.sh's.
+# binary's tests to its shards, and runs bazel test with --config=ci and
+# --test_arg=-test.run=^(NAMES)$ on every shard target (api_test, api_test_shard_2 to _N), NAMES
+# being the names file's tests; then, for each control, it applies the patch, runs the same targets
+# again and takes the patch off. summarize.sh reads the logs into summary.md. Every log is under
+# /work/out/<run name>, which the launch stores with --artifacts. The exit is summarize.sh's.
 set -uo pipefail
 export LC_ALL=C
 
-head=${1:?usage: run.sh <head> <bazel memory MiB>}
-memory=${2:?usage: run.sh <head> <bazel memory MiB>}
+usage='usage: run.sh <head> <bazel memory MiB> <names file> [<controls file>]'
+head=${1:?$usage}
+memory=${2:?$usage}
+names_file=$(realpath -e -- "${3:?$usage}") || { printf 'run.sh: no names file %s\n' "$3" >&2; exit 64; }
+controls_file=""
+if [[ -n ${4:-} ]]; then
+  controls_file=$(realpath -e -- "$4") || { printf 'run.sh: no controls file %s\n' "$4" >&2; exit 64; }
+fi
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tree=${RT_SECOND_ROOT:?legion-remote-test --second-ref <head> names the head checkout}
-out=/work/out/cb-totals
-work=/work/tmp/cb-totals
+name=$(basename "$(dirname "$names_file")")
+out=/work/out/$name
+work=/work/tmp/$name
 pkg=packages/envoy/internal/dispatch/api
-patch=$here/cap-10000.patch
 cpus=${GOMAXPROCS:-}
 [[ $head =~ ^[0-9a-f]{40}$ && $memory =~ ^[1-9][0-9]*$ && $cpus =~ ^[1-9][0-9]*$ ]] ||
   { printf 'run.sh: give a 40-hex head and the MiB Bazel may plan for; GOMAXPROCS names the CPUs\n' >&2; exit 64; }
 mkdir -p "$out" "$work/bin" || exit 2
 : >"$out/steps.tsv"
-mapfile -t names < <(awk -F'\t' 'NF { print $1 }' "$here/names.txt")
+mapfile -t names < <(awk -F'\t' 'NF { print $1 }' "$names_file")
 pattern="^($(IFS='|'; echo "${names[*]}"))\$"
+patches=()
+if [[ -n $controls_file ]]; then
+  while IFS= read -r patch; do
+    patches+=("$(cd "$(dirname "$controls_file")" && realpath -e -- "$patch")") || { printf 'run.sh: no patch %s\n' "$patch" >&2; exit 64; }
+  done < <(awk -F'\t' 'NF && !seen[$1]++ { print $1 }' "$controls_file")
+fi
 
 step() {
-  local name=$1 rc
+  local step_name=$1 rc
   shift
-  printf '%s\tstart\t%s\n' "$name" "$(date -u +%FT%TZ)" >>"$out/steps.tsv"
-  "$@" >"$out/$name.log" 2>&1
+  printf '%s\tstart\t%s\n' "$step_name" "$(date -u +%FT%TZ)" >>"$out/steps.tsv"
+  "$@" >"$out/$step_name.log" 2>&1
   rc=$?
-  printf '%s\texit %d\t%s\n' "$name" "$rc" "$(date -u +%FT%TZ)" >>"$out/steps.tsv"
-  printf '== %s: exit %d\n' "$name" "$rc"
-  tail -n 40 "$out/$name.log"
+  printf '%s\texit %d\t%s\n' "$step_name" "$rc" "$(date -u +%FT%TZ)" >>"$out/steps.tsv"
+  printf '== %s: exit %d\n' "$step_name" "$rc"
+  tail -n 40 "$out/$step_name.log"
   return "$rc"
 }
 
 # Each name is a test of the package at the head, and no part target of api/BUILD.bazel lists it
 # (a part runs its own tests, and the shards skip them).
 identity() {
-  local name where status=0
+  local test where patch status=0
   [[ $(git -C "$tree" rev-parse HEAD) == "$head" ]] || { echo "the second checkout is $(git -C "$tree" rev-parse HEAD), not $head"; return 1; }
   git -C "$tree" log -1 --format='head %H %s'
-  for name in "${names[@]}"; do
-    if ! where=$(git -C "$tree" grep -n "^func $name(t \*testing.T)" -- "$pkg/*_test.go"); then
-      echo "$name: no such test in $pkg at $head"
+  for test in "${names[@]}"; do
+    if ! where=$(git -C "$tree" grep -n "^func $test(t \*testing.T)" -- "$pkg/*_test.go"); then
+      echo "$test: no such test in $pkg at $head"
       status=1
-    elif grep -q "\"$name\"" "$tree/$pkg/BUILD.bazel" || [[ -e $tree/$pkg/no_database_tests/$name ]]; then
-      echo "$name: $pkg/BUILD.bazel lists it for a part target, which this script does not run"
+    elif grep -q "\"$test\"" "$tree/$pkg/BUILD.bazel" || [[ -e $tree/$pkg/no_database_tests/$test ]]; then
+      echo "$test: $pkg/BUILD.bazel lists it for a part target, which this script does not run"
       status=1
     else
-      echo "$name: $where"
+      echo "$test: $where"
     fi
   done
-  git -C "$tree" apply --check "$patch" && echo "cap-10000.patch applies" || status=1
+  for patch in "${patches[@]}"; do
+    git -C "$tree" apply --check "$patch" && echo "${patch##*/} applies" || status=1
+  done
   return "$status"
 }
 step identity identity || exit 1
@@ -110,29 +129,35 @@ step targets targets || exit 1
 mapfile -t labels <"$out/targets.txt"
 printf "bazel test %s --test_arg='-test.run=%s' %s\n" "${flags[*]}" "$pattern" "${labels[*]}" >"$out/command.txt"
 
-# run <name> <bazel test arguments...>: one bazel test, each test log and undeclared output of its
-# targets copied to <name>/<target>/.
+# run <name> <bazel test arguments...>: one bazel test; each test.log and shard-tests.txt that its
+# build event file names under the package's test logs is copied to <name>/<target>/. The head's
+# .bazelrc sets --symlink_prefix=/, so the workspace holds no bazel-testlogs link to read them by.
 run() {
-  local name=$1 rc label target logs=$tree/bazel-testlogs/$pkg
+  local run_name=$1 rc log dir target
   shift
-  mkdir -p "$out/$name"
-  bz test "${flags[@]}" --build_event_json_file="$out/$name/bep.json" --nobuild_event_json_file_path_conversion "$@"
+  mkdir -p "$out/$run_name"
+  bz test "${flags[@]}" --build_event_json_file="$out/$run_name/bep.json" --nobuild_event_json_file_path_conversion "$@"
   rc=$?
-  for label in "$@"; do
-    [[ $label == //* ]] || continue
-    target=${label##*:}
-    [[ -d $logs/$target ]] || continue
-    mkdir -p "$out/$name/$target"
-    cp -p "$logs/$target/test.log" "$out/$name/$target/" 2>/dev/null
-    cp -pr "$logs/$target/test.outputs" "$out/$name/$target/" 2>/dev/null
-  done
+  while IFS= read -r log; do
+    dir=${log%/test.log}
+    target=${dir##*/}
+    mkdir -p "$out/$run_name/$target/test.outputs"
+    cp -p "$log" "$out/$run_name/$target/" || echo "run.sh: could not copy $log"
+    [[ ! -f $dir/test.outputs/shard-tests.txt ]] || cp -p "$dir/test.outputs/shard-tests.txt" "$out/$run_name/$target/test.outputs/"
+  done < <(grep -o "\"uri\":\"file://[^\"]*/testlogs/$pkg/[^/\"]*/test\\.log\"" "$out/$run_name/bep.json" 2>/dev/null |
+    sed 's#^"uri":"file://##; s#"$##' | sort -u)
+  echo "run.sh: copied the test logs of $(compgen -G "$out/$run_name/*/test.log" | wc -l) targets to $run_name/"
   return "$rc"
 }
 
 step deal run deal "//$pkg:api_test_shards_test"
 step positive run positive "--test_arg=-test.run=$pattern" "${labels[@]}"
-git -C "$tree" apply "$patch" || { echo "cap-10000.patch does not apply"; exit 1; }
-step control run control "--test_arg=-test.run=$pattern" "${labels[@]}"
-git -C "$tree" apply -R "$patch" || echo "cap-10000.patch did not come off; the checkout keeps it"
+for patch in "${patches[@]}"; do
+  stem=${patch##*/}
+  stem=control-${stem%.patch}
+  git -C "$tree" apply "$patch" || { echo "${patch##*/} does not apply"; exit 1; }
+  step "$stem" run "$stem" "--test_arg=-test.run=$pattern" "${labels[@]}"
+  git -C "$tree" apply -R "$patch" || { echo "${patch##*/} did not come off; no later control runs"; break; }
+done
 
-bash "$here/summarize.sh" "$out" "$head"
+bash "$here/summarize.sh" "$out" "$head" "$names_file" ${controls_file:+"$controls_file"}

@@ -1,0 +1,38 @@
+--- a/packages/envoy/internal/dispatch/api/duplicates.go
++++ b/packages/envoy/internal/dispatch/api/duplicates.go
+@@ -87,7 +87,7 @@
+ const duplicateFilledSQL = `coalesce((select f.done from search_items_fill f), false)`
+ 
+ func duplicateQueuedSQL(kind, idExpr string) string {
+-	return `exists (select 1 from search_items_queue q where q.kind = '` + kind + `' and q.item_id = ` + idExpr + `)`
++	return `false`
+ }
+ 
+ func duplicateUntakenIssuesSQL(candidate string) string {
+@@ -99,7 +99,7 @@
+           select i.key from issues i
+            where not (select done from filled) and i.project_key = $1) u
+     join issues i on i.key = u.key
+-   where ` + candidate + `
++   where false and ` + candidate + `
+ )`
+ }
+ 
+@@ -141,7 +141,7 @@
+            where not (select done from filled) and i.project_key = $1 and a.kind = 'doc' and a.is_primary) u
+     join artifacts a on a.id = ` + store.CastableUUID("u.id") + ` and a.kind = 'doc' and a.is_primary
+     join issues i on i.key = a.issue_key
+-   where ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
++   where false and ` + duplicateScoreCandidate + ` and ` + duplicateScoreDocument + `
+ ),
+ probed as materialized (
+   select s.kind, s.id, w.lexeme, w.idf
+@@ -226,7 +226,7 @@
+          and (select done from filled) and not `+duplicateQueuedSQL("document", "s.id")+`
+       union all
+       select `+duplicateLatestDocumentVectorSQL("a.id")+`
+-       where not (select done from filled) or `+duplicateQueuedSQL("document", "a.id::text")+`
++       where false
+     ) spec on true
+    where coalesce(tsvector_to_array(spec.search), '{}') = n.spec_lex
+    order by h.updated_at desc`) + `
