@@ -405,6 +405,18 @@
 // The probes, /metrics and the web app's pages and files write no request line, so they and a
 // scrape are not timed.
 //
+// envoy_unreadable_subject_total{stream, writer} counts each read of the expected-empty guard
+// (bus.CreateIfAbsent, bus.ReadSubject) that found a subject the stream's leader lists but whose
+// last message it cannot read; the write it guarded, or the act an absent read would have
+// started, was not made. The process registers it once, when it connects to NATS, and its writers
+// count on it, each under its own writer: the bus client's (handover_record, takeover_record,
+// kept_role_cursor and direct_send_receipt on ENVOY_NOTIFICATIONS, and consumer_name on
+// KV_envoy_session_consumers) from the client's start, the webhook redelivery sweep's
+// (webhook_redelivery) and the merge-state reader's (merge_state) from their bucket's first open,
+// and the CI reconcile's record writer's (ci_record and ci_pending_jobs on KV_envoy_ci_state) from
+// each bind of the writer. Each series is written at 0 from then on. A process with
+// DISPATCH_NATS_DISABLED=1 has none.
+//
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //

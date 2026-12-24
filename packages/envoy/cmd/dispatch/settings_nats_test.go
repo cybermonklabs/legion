@@ -66,7 +66,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 		database := storetest.Open(t)
-		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil)
+		sweeper, err := webhookSweeper(client, database, app, "", resolveWith(t, three).NATSReplicas, "", 0, nil, nil)
 		if err != nil {
 			t.Fatalf("build the webhook sweeper: %v", err)
 		}

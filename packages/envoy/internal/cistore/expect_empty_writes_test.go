@@ -125,7 +125,7 @@ func guardedStore(t *testing.T, fixture *guardFixture) (*Store, *metrics.Registr
 	registry := metrics.New()
 	s := openStore(t, bustest.Connect(t, testnats.URL(t)), WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
 	s.guardRequests = fixture
-	for _, writer := range []string{recordWriter, readRequestWriter} {
+	for _, writer := range []string{recordWriter, readRequestWriter, pendingJobsWriter} {
 		if count, exported := guardSeries(t, registry, ciStream, writer); !exported || count != 0 {
 			t.Fatalf("before any write the series of writer %s reads %d, exported %t; want it exported at 0", writer, count, exported)
 		}
@@ -166,6 +166,35 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		}
 		if count, _ := guardSeries(t, registry, ciStream, readRequestWriter); count != 1 {
 			t.Fatalf("the series of the read request writer reads %d, want 1", count)
+		}
+	})
+	t.Run("A18", func(t *testing.T) {
+		job := contracts.JobAttempt{Owner: "example-org", Repo: "example-repo", SHA: "5e1d000000000000000000000000000000000075", JobID: 75, Attempt: 2}
+		key := pendingJobsKey(job.Owner, job.Repo, job.SHA)
+		s, registry := guardedStore(t, unreadableOn(t, ciStream, "$KV."+bus.CIStateBucket+"."+key))
+
+		err := s.NoteJobAttempt(testwait.Context(t), job)
+		if !errors.Is(err, bus.ErrUnreadableSubject) || bus.IsCASConflict(err) {
+			t.Fatalf("a commit's first pending-jobs entry over a subject the leader lists and cannot read answered %v, want bus.ErrUnreadableSubject and no conflict", err)
+		}
+		if _, err := s.kv().GetWithin(testwait.Context(t), key); !errors.Is(err, natsgo.ErrKeyNotFound) {
+			t.Fatalf("reading %s after the refused write answered %v, want no entry: the write was sent over an unreadable subject", key, err)
+		}
+		if count, _ := guardSeries(t, registry, ciStream, pendingJobsWriter); count != 1 {
+			t.Fatalf("the series of the pending-jobs writer reads %d, want 1", count)
+		}
+	})
+	t.Run("A18_reader", func(t *testing.T) {
+		owner, repo, sha := "example-org", "example-repo", "5e1d000000000000000000000000000000000076"
+		key := pendingJobsKey(owner, repo, sha)
+		s, registry := guardedStore(t, unreadableOn(t, ciStream, "$KV."+bus.CIStateBucket+"."+key))
+
+		pending, err := s.readPending(testwait.Context(t), owner, repo, sha)
+		if !errors.Is(err, bus.ErrUnreadableSubject) || len(pending.Jobs) != 0 {
+			t.Fatalf("reading the pending jobs of a subject the leader lists and cannot read answered %v, %v; want bus.ErrUnreadableSubject, not an absent entry, which has a head's first record made without its pending jobs", pending.Jobs, err)
+		}
+		if count, _ := guardSeries(t, registry, ciStream, pendingJobsWriter); count != 1 {
+			t.Fatalf("the series of the pending-jobs writer reads %d, want 1", count)
 		}
 	})
 }

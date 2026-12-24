@@ -51,6 +51,7 @@ go_test(
         "claim_takeover_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
+        "expect_empty_writes_test.go",
         "expiry_test.go",
         "failed_checks_running_test.go",
         "grant_test.go",
@@ -142,6 +143,7 @@ go_test(
     name = "cistore_memory_test",
     size = "medium",  # keep
     srcs = ["heap_bound_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
     deadline = 300,  # keep
     embed = [":cistore"],
     tagged = "memory",
@@ -159,5 +161,4 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
 )

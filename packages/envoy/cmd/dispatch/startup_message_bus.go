@@ -31,7 +31,8 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))
+		state.unreadableSubjects = bus.RegisterUnreadableSubjects(state.met)
+		options := serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"), bus.WithUnreadableSubjects(state.unreadableSubjects))
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}

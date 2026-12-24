@@ -1006,7 +1006,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	absence := census.New(met, logger.Slog(), censusConfig, absenceCensusTestOptions()...)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
+	absence := census.New(met, logger.Slog(), censusConfig, append(absenceCensusTestOptions(), census.WithUnreadableSubjects(unreadableSubjects))...)
 	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	var edge *edgeGrant
 	if len(cfg.EdgeProjects) > 0 {
@@ -1026,7 +1027,6 @@ func main() {
 	deliverySeries := newListenerDeliverySeries(met)
 	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
-	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	checkCounters := newProductionCheckCounters(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
@@ -1154,7 +1154,7 @@ func main() {
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
 			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 				cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
-				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
+				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID), cistore.WithUnreadableSubjects(unreadableSubjects))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
@@ -1187,7 +1187,7 @@ func main() {
 	var mergeStateReady *mergeStateReadiness
 	if ciStore != nil {
 		mergeState = &mergestate.Listener{
-			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
+			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog(), Unreadable: unreadableSubjects},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
 			Log:         logger.Slog(),
@@ -1257,6 +1257,7 @@ func main() {
 			session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
 			session.WithSessionRereadDelay(listenerSessionRereadDelay),
 			session.WithSessionStaleBound(listenerListStaleBound),
+			session.WithSessionUnreadableSubjects(unreadableSubjects),
 		)
 	})
 	if err != nil {
@@ -1284,7 +1285,7 @@ func main() {
 	sessionCacheReadyCancel()
 
 	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
-		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
+		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()), legionagents.WithUnreadableSubjects(unreadableSubjects))
 
 	known, knownErr := session.OpenKnownSessions(
 		starting,
@@ -1296,6 +1297,7 @@ func main() {
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
 		session.WithKnownSessionCensusView(censusConfig.Enabled),
+		session.WithKnownSessionUnreadableSubjects(unreadableSubjects),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",

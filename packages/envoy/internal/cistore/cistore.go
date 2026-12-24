@@ -563,9 +563,11 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 
 // WithUnreadableSubjects names the process's envoy_unreadable_subject_total counter
 // (bus.RegisterUnreadableSubjects), which the store's writes that expect their key empty count on
-// through their guard (bus.CreateIfAbsent): a head's first record, under the writer ci_record, and
-// a read request, under ci_read_request. Open exports both series at 0. A store opened without it
-// counts nothing.
+// through their guard (bus.CreateIfAbsent): a head's first record, under the writer ci_record, a
+// read request, under ci_read_request, and a commit's first pending-jobs entry, under
+// ci_pending_jobs, which also counts a read of the pending jobs that finds none and confirms it
+// through the stream's leader (bus.ReadSubject). Open exports the three series at 0. A store
+// opened without it counts nothing.
 func WithUnreadableSubjects(counter *metrics.Counter) Option {
 	return func(o *openOpts) { o.unreadable = counter }
 }
@@ -608,7 +610,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		verdictApp:      o.verdictApp,
 		unreadable:      o.unreadable,
 	}
-	s.registerSeries(recordWriter, readRequestWriter)
+	s.registerSeries(recordWriter, readRequestWriter, pendingJobsWriter)
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
 	s.kv = func() bus.KeyValue { return s.watcher.KV() }
@@ -654,8 +656,10 @@ func WithWriterClock(c clock.Clock) WriterOption {
 
 // WithWriterUnreadableSubjects names the process's envoy_unreadable_subject_total counter
 // (bus.RegisterUnreadableSubjects), which a writer's first record of a head counts on through its
-// guard (bus.CreateIfAbsent), under the writer ci_record. OpenWriter exports that series at 0. A
-// writer opened without it counts nothing.
+// guard (bus.CreateIfAbsent), under the writer ci_record, and the read of the head's pending jobs
+// that follows it, where it finds none and confirms that through the stream's leader
+// (bus.ReadSubject), under ci_pending_jobs. OpenWriter exports both series at 0. A writer opened
+// without it counts nothing.
 func WithWriterUnreadableSubjects(counter *metrics.Counter) WriterOption {
 	return func(o *writerOpts) { o.unreadable = counter }
 }
@@ -706,7 +710,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 		unreadable: o.unreadable,
 	}
 	s.kv = func() bus.KeyValue { return kv }
-	s.registerSeries(recordWriter)
+	s.registerSeries(recordWriter, pendingJobsWriter)
 	return &Writer{store: s, requests: requests}, nil
 }
 

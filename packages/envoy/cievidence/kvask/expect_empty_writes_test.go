@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cievidence/kvask"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -84,6 +87,22 @@ func guardLeaderInfo(t *testing.T, stream, subject string) string {
 	return string(answer)
 }
 
+func guardSeries(t *testing.T, registry *metrics.Registry, stream, writer string) (int64, bool) {
+	t.Helper()
+	const name = "envoy_unreadable_subject_total"
+	series := fmt.Sprintf("%s{stream=%q,writer=%q} ", name, stream, writer)
+	for line := range strings.SplitSeq(string(registry.Text(name)), "\n") {
+		if value, ok := strings.CutPrefix(line, series); ok {
+			count, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("read %q: %v", line, err)
+			}
+			return count, true
+		}
+	}
+	return 0, false
+}
+
 func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 	t.Run("A11", func(t *testing.T) {
 		head := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "5e1d000000000000000000000000000000000073"}
@@ -100,8 +119,14 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		registry := metrics.New()
+		counter := bus.RegisterUnreadableSubjects(registry)
+		if count, _ := guardSeries(t, registry, stream, "ci_read_request"); count != 0 {
+			t.Fatalf("before the ask the series of writer ci_read_request reads %d, want 0", count)
+		}
+
 		request := cievidence.ReadRequest{Head: head, Reason: "backfill", AskedAt: time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)}
-		put, err := kvask.Ask(ctx, conn, kv, request)
+		put, err := kvask.Ask(ctx, conn, kv, request, kvask.WithUnreadableSubjects(counter))
 		if put || !errors.Is(err, bus.ErrUnreadableSubject) {
 			t.Fatalf("an ask over a subject the leader lists and cannot read answered put %t, %v; want the store unavailable (bus.ErrUnreadableSubject), not an ask already waiting", put, err)
 		}
@@ -110,6 +135,9 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		}
 		if infos, gets := answers.askedFor("guard.info"), answers.askedFor("guard.get"); infos != 2 || gets != 2 {
 			t.Fatalf("the guard asked the leader's filtered info %d times and its last message %d times, want 2 and 2", infos, gets)
+		}
+		if count, exported := guardSeries(t, registry, stream, "ci_read_request"); !exported || count != 1 {
+			t.Fatalf("the series of writer ci_read_request reads %d, exported %t; want 1", count, exported)
 		}
 	})
 }

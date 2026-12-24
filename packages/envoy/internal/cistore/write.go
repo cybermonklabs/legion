@@ -131,6 +131,7 @@ const (
 	ciStream          = "KV_" + bus.CIStateBucket
 	recordWriter      = "ci_record"
 	readRequestWriter = "ci_read_request"
+	pendingJobsWriter = "ci_pending_jobs"
 )
 
 type guardRequests interface {

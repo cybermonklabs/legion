@@ -87,11 +87,11 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		}
 		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
 			if rev == 0 {
-				return kv.CreateWithin(ctx, key, buf)
+				return s.create(ctx, kv, key, buf, pendingJobsWriter)
 			}
 			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
-		if err == nil || !bus.IsCASConflict(err) {
+		if err == nil || !bus.IsCASConflict(err) && !errors.Is(err, bus.ErrSubjectExists) {
 			return err
 		}
 	}
@@ -142,7 +142,20 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 		var entry nats.KeyValueEntry
 		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
-			return pendingJobs{}, nil
+			var read bus.SubjectRead
+			read, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (bus.SubjectRead, error) {
+				return bus.ReadSubject(ctx, s.subjectGuard(kv), ciStream, "$KV."+bus.CIStateBucket+"."+key, pendingJobsWriter)
+			})
+			switch {
+			case errors.Is(err, bus.ErrUnreadableSubject):
+				return pendingJobs{}, err
+			case err != nil:
+				continue
+			case !read.Listed || read.Marker:
+				return pendingJobs{}, nil
+			}
+			err = fmt.Errorf("cistore: the stream's leader holds the pending jobs of %s at sequence %d, which the read found absent", key, read.Seq)
+			continue
 		}
 		if err != nil {
 			continue
