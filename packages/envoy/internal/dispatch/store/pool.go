@@ -585,10 +585,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the search items fill (api.RunSearchItemsFill).
+//   - search-items-fill: the search items fill (api.RunSearchItemsFill), then the BM25 counts fill
+//     (api.RunBM25CountsFill), which its caller runs once that fill's loop has returned.
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), which
-//     the search items fill's caller runs once that fill's loop has returned, so the one caller is
-//     inside one of the two names at a time.
+//     the same caller runs once the BM25 counts fill has returned, so the one caller is inside one
+//     of the two names at a time.
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.

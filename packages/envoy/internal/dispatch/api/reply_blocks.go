@@ -195,8 +195,12 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 		}
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
+	var seesStatusProject func(string) bool
+	if viewerHidesRows(ctx) {
+		seesStatusProject = projectSeen(ctx)
+	}
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned)
+		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
 		if err != nil {
 			return err
 		}
@@ -217,7 +221,7 @@ func hydrateMessageReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 			ids = append(ids, message.ID)
 		}
 	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids)
+	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
 	if err != nil {
 		return err
 	}
