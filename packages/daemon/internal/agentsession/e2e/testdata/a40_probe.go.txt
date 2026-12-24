@@ -53,6 +53,12 @@ func init() {
 			{Name: "/memory/classes/heap/objects:bytes"},
 			{Name: "/memory/classes/heap/unused:bytes"},
 			{Name: "/memory/classes/heap/released:bytes"},
+			{Name: "/gc/heap/live:bytes"},
+			{Name: "/memory/classes/heap/free:bytes"},
+			{Name: "/memory/classes/heap/stacks:bytes"},
+			{Name: "/memory/classes/os-stacks:bytes"},
+			{Name: "/memory/classes/total:bytes"},
+			{Name: "/gc/cycles/total:gc-cycles"},
 		}
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
@@ -68,8 +74,12 @@ func init() {
 			anon := a40ProcBytes(status, "RssAnon:")
 			peak := a40ProcBytes(status, "VmHWM:")
 			metrics.Read(samples)
-			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
-				samples[0].Value.Uint64()+samples[1].Value.Uint64(), samples[2].Value.Uint64()); err != nil {
+			objects, inUse, released := samples[0].Value.Uint64(), samples[0].Value.Uint64()+samples[1].Value.Uint64(), samples[2].Value.Uint64()
+			free, stacks := samples[4].Value.Uint64(), samples[5].Value.Uint64()+samples[6].Value.Uint64()
+			total := samples[7].Value.Uint64()
+			other := total - inUse - released - free - stacks
+			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d %d %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
+				inUse, released, objects, samples[3].Value.Uint64(), free, stacks, other, samples[8].Value.Uint64()); err != nil {
 				panic(err)
 			}
 		}

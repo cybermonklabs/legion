@@ -1,7 +1,7 @@
 kind: Changed
 body: >-
-  Reduce memory during active harness turns by reusing decoded inputs and checkpoint tails,
-  and by sending unchanged model requests without copying their encoded bodies.
+  The harness reuses decoded inputs and checkpoint tails, sends unchanged model requests
+  without copying their bodies, and streams cached request prefixes without rebuilding them.
 time: 2026-12-23T23:28:31Z
 custom:
     Issue: INFRA-9156

@@ -162,6 +162,14 @@ func (w *Window) Rebase(checkpoint event.Event) error {
 	return nil
 }
 
+// ForCompaction releases encoded request prefixes before building the summary's
+// separate request. The original events still rebuild the same prompt if the
+// compaction fails.
+func (w *Window) ForCompaction() Window {
+	w.projections = nil
+	return *w
+}
+
 // Resume is the window a driver resumes a session in, from what a load of its log read: the newest
 // checkpoint (nil for none) and the events after the seq it covers. With no checkpoint, it is the
 // first window.

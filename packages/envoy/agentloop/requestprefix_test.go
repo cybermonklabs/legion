@@ -3,6 +3,8 @@ package agentloop
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -142,5 +144,31 @@ func TestRequestPrefixKeepsOnlyTheEncodedGroup(t *testing.T) {
 	clear(body)
 	if got := string(cache.groups[0].json); got != held {
 		t.Fatal("cached group still aliases the full SDK request body")
+	}
+}
+
+func TestWarmWirePrefixDoesNotCopyItsEncodedBytesOnResend(t *testing.T) {
+	prefix := []byte(`{"role":"user","content":"` + strings.Repeat("a", 800_000) + `"}`)
+	suffix := []byte(`{"messages":[{"role":"assistant","content":"answer"}]}`)
+	base := &bodyReadingBase{want: int64(len(prefix) + 1 + len(suffix))}
+	transport := &modelTransport{
+		base: base, kind: AnthropicMessages, token: func(context.Context) (string, error) { return "test", nil },
+		prompt: &wirePrompt{cache: &RequestPrefix{}, field: "messages", groups: []wireGroup{{end: 1, items: 1, json: prefix}}, shared: 1},
+	}
+	measure := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", bytes.NewReader(suffix))
+			if err != nil {
+				panic(err)
+			}
+			resp, err := transport.RoundTrip(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				panic(fmt.Sprintf("send and retry a warm prefix: %v, %v", resp, err))
+			}
+			_ = resp.Body.Close()
+		}
+	})
+	if got := measure.AllocedBytesPerOp(); got > 64<<10 {
+		t.Fatalf("sending a cached 800 KB prefix allocated %d bytes; want at most 64 KiB", got)
 	}
 }

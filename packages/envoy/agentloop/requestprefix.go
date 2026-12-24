@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/grafana/ai-sdk/provider"
@@ -240,7 +241,7 @@ func independentItems(m provider.Message, anthropic bool) (int, bool) {
 // bytes before the SDK's fresh suffix. It runs before the existing HTTP retry loop. No JSON
 // object is decoded and re-encoded; document order and every encoded group stay as the SDK wrote
 // them. Responses can place its system/developer message inside the same array, before history.
-func (w *wirePrompt) apply(body []byte) ([]byte, error) {
+func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 	at, tail, ok := promptArray(body, w.field)
 	if ok {
 		for i := w.shared; i < len(w.groups); i++ {
@@ -261,30 +262,75 @@ func (w *wirePrompt) apply(body []byte) ([]byte, error) {
 	}
 	if !ok {
 		if w.shared > 0 {
-			return nil, errors.New("agentloop: SDK request has no prompt array for its cached prefix")
+			return wireBody{}, errors.New("agentloop: SDK request has no prompt array for its cached prefix")
 		}
-		return body, nil
+		return wireBody{body: body}, nil
 	}
 	w.cache.messages, w.cache.groups = w.messages, w.groups
 	w.cache.reused += w.shared
 	if w.shared == 0 {
-		return body, nil
+		return wireBody{body: body}, nil
 	}
-	n := 0
-	for _, g := range w.groups[:w.shared] {
-		n += len(g.json) + 1
-	}
-	out := make([]byte, 0, len(body)+n)
-	out = append(out, body[:at]...)
 	if body[at] == ',' { // Responses' system/developer item precedes the history.
-		out = append(out, ',')
 		at++
 	}
-	for _, g := range w.groups[:w.shared] {
-		out = append(out, g.json...)
-		out = append(out, ',')
+	return wireBody{body: body, insertAt: at, groups: w.groups[:w.shared]}, nil
+}
+
+// wireBody lends already encoded bytes to each reader, including a transport
+// retry. The SDK's envelope and the cached groups are never written through it.
+type wireBody struct {
+	body     []byte
+	insertAt int
+	groups   []wireGroup
+}
+
+func (b wireBody) size() int64 {
+	size := int64(len(b.body))
+	for _, group := range b.groups {
+		size += int64(len(group.json)) + 1
 	}
-	return append(out, body[at:]...), nil
+	return size
+}
+
+func (b wireBody) reopen() (io.ReadCloser, error) {
+	if len(b.groups) == 0 {
+		return io.NopCloser(bytes.NewReader(b.body)), nil
+	}
+	return io.NopCloser(&wireReader{next: b.body[:b.insertAt], suffix: b.body[b.insertAt:], groups: b.groups}), nil
+}
+
+type wireReader struct {
+	next, suffix []byte
+	groups       []wireGroup
+	comma        bool
+}
+
+func (r *wireReader) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) {
+		switch {
+		case len(r.next) != 0:
+			size := copy(p[n:], r.next)
+			r.next = r.next[size:]
+			n += size
+		case r.comma:
+			p[n] = ','
+			n++
+			r.comma = false
+		case len(r.groups) != 0:
+			r.next, r.groups = r.groups[0].json, r.groups[1:]
+			r.comma = true
+		default:
+			size := copy(p[n:], r.suffix)
+			r.suffix = r.suffix[size:]
+			n += size
+			if len(r.suffix) == 0 {
+				return n, io.EOF
+			}
+		}
+	}
+	return n, nil
 }
 
 type arrayTail struct{ d *jsontext.Decoder }

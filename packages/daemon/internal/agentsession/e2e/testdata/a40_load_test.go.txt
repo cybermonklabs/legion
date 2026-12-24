@@ -354,6 +354,11 @@ func a40Profile(t *testing.T, r *rig, dir, phase string) {
 type a40Memory struct {
 	count                                                      int
 	anon, rss, inUse, released, anonPeakHeap, anonPeakReleased uint64
+	peakSample                                                 a40Heap
+}
+
+type a40Heap struct {
+	objects, lastLive, free, stacks, other, gcCycles uint64
 }
 
 func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
@@ -374,7 +379,9 @@ func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
 		var phase string
 		var stamp int64
 		var anon, rss, inUse, released uint64
-		if _, err := fmt.Sscan(line, &phase, &stamp, &anon, &rss, &inUse, &released); err != nil || rss == 0 || inUse == 0 {
+		var heap a40Heap
+		if _, err := fmt.Sscan(line, &phase, &stamp, &anon, &rss, &inUse, &released, &heap.objects,
+			&heap.lastLive, &heap.free, &heap.stacks, &heap.other, &heap.gcCycles); err != nil || rss == 0 || inUse == 0 {
 			t.Fatalf("%s: invalid sampler line %q: %v", role, line, err)
 		}
 		if phase == "idle" {
@@ -384,6 +391,7 @@ func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
 		p.count++
 		if anon > p.anon {
 			p.anon, p.anonPeakHeap, p.anonPeakReleased = anon, inUse, released
+			p.peakSample = heap
 		}
 		p.rss, p.inUse, p.released = max(p.rss, rss), max(p.inUse, inUse), max(p.released, released)
 		stages[phase] = p
@@ -399,5 +407,10 @@ func a40Read(t *testing.T, r *rig, dir, role string, n, tokens, toolBytes int) {
 		t.Logf("A40 mode=%s role=%s turns=%d tokens=%d toolBytes=%d phase=%s samples=%d idleAnonMiB=%.2f anonPeakMiB=%.2f rssHwmMiB=%.2f heapInUsePeakMiB=%.2f heapReleasedPeakMiB=%.2f heapInUseAtAnonPeakMiB=%.2f heapReleasedAtAnonPeakMiB=%.2f anonGrowthMiBPerTurn=%.3f",
 			r.mode, role, n, tokens, toolBytes, phase, p.count, float64(baseline)/a40MiB, float64(p.anon)/a40MiB, float64(p.rss)/a40MiB,
 			float64(p.inUse)/a40MiB, float64(p.released)/a40MiB, float64(p.anonPeakHeap)/a40MiB, float64(p.anonPeakReleased)/a40MiB, (float64(p.anon)-float64(baseline))/a40MiB/float64(n))
+		h := p.peakSample
+		t.Logf("A40 heap_at_peak mode=%s role=%s turns=%d tokens=%d phase=%s objectsMiB=%.2f lastMarkedLiveMiB=%.2f spanSlackMiB=%.2f idleUnreleasedHeapMiB=%.2f stacksMiB=%.2f otherRuntimeMiB=%.2f gcCycles=%d",
+			r.mode, role, n, tokens, phase, float64(h.objects)/a40MiB, float64(h.lastLive)/a40MiB,
+			float64(p.anonPeakHeap-h.objects)/a40MiB, float64(h.free)/a40MiB, float64(h.stacks)/a40MiB,
+			float64(h.other)/a40MiB, h.gcCycles)
 	}
 }

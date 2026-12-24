@@ -155,13 +155,12 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// The SDK already has the serialized bytes and a reader for a resend. Only
 	// read them again when we must change those bytes or supply a missing reader.
 	if original == nil || reopen == nil || t.prompt != nil || t.final != nil || t.tools.choice != nil {
-		body, err := t.requestBytes(req)
+		body, err := t.prepareBody(req)
 		original = nil
 		if err != nil {
 			return nil, err
 		}
-		reopen = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
-		size = int64(len(body))
+		reopen, size = body.reopen, body.size()
 	}
 	defer func() {
 		if original != nil {
@@ -269,28 +268,30 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-func (t *modelTransport) requestBytes(req *http.Request) ([]byte, error) {
+func (t *modelTransport) prepareBody(req *http.Request) (wireBody, error) {
 	var body []byte
 	if req.Body != nil {
 		var err error
 		body, err = io.ReadAll(req.Body)
 		_ = req.Body.Close()
 		if err != nil {
-			return nil, err
+			return wireBody{}, err
 		}
 	}
 	if t.prompt != nil {
-		var err error
-		body, err = t.prompt.apply(body)
+		// The caller selects prefix reuse only for requests without schema or
+		// tool-choice edits. Send the small SDK suffix and retained prefix as is.
+		assembled, err := t.prompt.apply(body)
 		if err != nil {
-			return nil, &ownFailure{err}
+			return wireBody{}, &ownFailure{err}
 		}
+		return assembled, nil
 	}
 	body, err := t.tools.apply(t.inFinalOrder(body))
 	if err != nil {
-		return nil, &ownFailure{err}
+		return wireBody{}, &ownFailure{err}
 	}
-	return body, nil
+	return wireBody{body: body}, nil
 }
 
 func (t *modelTransport) pause(ctx context.Context, wait time.Duration, limited bool) bool {
