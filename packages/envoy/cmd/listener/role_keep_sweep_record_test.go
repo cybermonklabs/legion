@@ -117,11 +117,11 @@ func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
 }
 
 // TestALaneWhoseStuckCopyLiesBelowTheFloorGetsOneGivenUpNotice keeps one copy no drain ended on a
-// lane, then, two seconds later, a copy on another lane, and runs two passes with a read floor one
-// second back from the stream's newest message. The lane's copy lies below the
-// floor, which no read by subject starts before, so the passes must give the lane up in exactly
-// one notice naming a stretch that holds the copy, and count one on the floor's counter. The
-// control row's floor lies four hours back: the copy is above it, and no notice is written.
+// lane, then, two seconds later, a message on no kept lane, and runs two passes with a read floor
+// one second back from the stream's newest message. The lane's copy lies below the floor, which no
+// read by subject starts before, so the passes must give the lane up in exactly one notice naming
+// a stretch that holds the copy, and count one on the floor's counter. The control row's floor
+// lies four hours back: the copy is above it, and no notice is written.
 func TestALaneWhoseStuckCopyLiesBelowTheFloorGetsOneGivenUpNotice(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -142,7 +142,9 @@ func TestALaneWhoseStuckCopyLiesBelowTheFloorGetsOneGivenUpNotice(t *testing.T) 
 				time.Sleep(2 * time.Second)
 				cfg.keptFloorAge = time.Second
 			}
-			keepUnended(t, harness.client, role+"-later")
+			if _, err := harness.client.JS().Publish(sweepBlockFiller, []byte("{}"), natsgo.Context(ctx)); err != nil {
+				t.Fatalf("store a message past the copy: %v", err)
+			}
 			gaveUp := func() int64 {
 				t.Helper()
 				return max(counterValue(t, metricsBody(t, harness), "test_role_kept_sweep_floor_gave_up"), 0)
