@@ -18,10 +18,6 @@ const (
 	hourLimit     = 15000
 )
 
-// The most attempts one event of each mode sent over the shared table's cases, and the most of
-// them charged to the installation's core budget: TestEverySharedCaseCountsCancelRequests counts
-// them and holds them here, and TestCancelCallBudgetBoundaries projects them. A change that adds a
-// call to a mode's costliest case fails it.
 const (
 	sharedMostStarted               = 8
 	sharedMostRemoved               = 12
@@ -29,14 +25,6 @@ const (
 	sharedMostRemovedOnInstallation = 9
 )
 
-// sharedMostKinds is the most attempts of each kind one event of each mode sent over the shared
-// table's cases, so a change that adds a kind of call, or one more of a kind to the case that
-// sends the most of it, fails TestEverySharedCaseCountsCancelRequests whichever case is costliest.
-// It holds no grant read: the installation lookup's answer carries the installation's grant, which
-// the client keeps beside the installation (githubapp's installationsCacheTTL), so a mint reads no
-// grant of its own. Every run of a case has its delivery recorded (rig.deliverWebhooks), so no
-// case lists the runs its decision judges; a started case whose asking run is not among its runs
-// lists the asking run twice, at its first look at or after 30 s and at its last look.
 var sharedMostKinds = map[string]map[string]int{
 	"started": {
 		"installation_lookup": 1, "token_mint": 2,
@@ -48,15 +36,11 @@ var sharedMostKinds = map[string]map[string]int{
 	},
 }
 
-// attempt is one HTTP attempt a worker sent: the fake's record of it, and the request line the
-// worker's request observer (githubapp.RequestAnswer, written by pass.requestLine) gave it.
 type attempt struct {
 	sent request
 	line map[string]any
 }
 
-// fakeEndpoints is the method and path template the request observer names for each kind of
-// request the fake records.
 var fakeEndpoints = map[string]string{
 	"installation": "GET /repos/{owner}/{repo}/installation",
 	"grant":        "GET /app/installations/{installation}",
@@ -68,15 +52,8 @@ var fakeEndpoints = map[string]string{
 	"cancel":       "POST /repos/{owner}/{repo}/actions/runs/{id}/force-cancel",
 }
 
-// observedAuth is the authentication a request line names for each identity the fake records.
 var observedAuth = map[string]string{"jwt": "app_jwt", "read": "installation_token", "write": "installation_token"}
 
-// attempts pairs each request the fake recorded with the request line of the same attempt. The
-// workers of these rows send one request at a time, so the fake's record and the observer's lines
-// hold one sequence; the row fails unless they hold as many attempts and agree on each one's
-// endpoint, worker, authentication and answer, and unless each line names the cancel App, the
-// installation of an attempt made with a token, and, for an attempt GitHub answered, the rate
-// resource, limit and remaining count the answer carried.
 func (r *rig) attempts() []attempt {
 	r.t.Helper()
 	sent, lines := r.gh.sent(), r.lines(requestLine, "")
@@ -108,11 +85,6 @@ func (r *rig) attempts() []attempt {
 	return attempts
 }
 
-// kind is what an attempt asked for, by the names the counts carry: the installation lookup, the
-// grant read and a token's mint, each under the cancel App's JWT; the asking run's listing and the
-// listings of the runs the decision judges, each later page apart from the first; the read by its
-// ID of a run the intake recorded, apart from any other read of a run by its ID; the removed
-// branch's and the base's ref reads; a compare; and a force-cancel.
 func (a attempt) kind() string {
 	switch a.sent.Kind {
 	case "installation":
@@ -143,16 +115,10 @@ func (a attempt) kind() string {
 	return a.sent.Kind
 }
 
-// identity is the App, installation and authentication an attempt went under, as its request line
-// names them ("unknown" for the installation of a lookup that finds it).
 func (a attempt) identity() string {
 	return fmt.Sprintf("app %v, installation %v, %v", a.line["app_id"], a.line["installation"], a.line["auth"])
 }
 
-// budget is the rate budget an attempt is charged to, by the resource GitHub's answer named: the
-// cancel App's own for a call under its JWT, which the client holds and records under the App's
-// scope (githubapp.AppIDScope), and the installation's for one with a token
-// (githubapp.InstallationScope).
 func (a attempt) budget() string {
 	if a.line["auth"] == "app_jwt" {
 		return fmt.Sprintf("app %v %v", a.line["app_id"], a.line["rate_resource"])
@@ -160,14 +126,8 @@ func (a attempt) budget() string {
 	return fmt.Sprintf("installation %v %v", a.line["installation"], a.line["rate_resource"])
 }
 
-// installationCore is the budget of the installation's core resource, whose hourly limit the
-// projections compare with.
 var installationCore = fmt.Sprintf("installation %d core", testInstallation)
 
-// eventCalls is what one event's attempts came to: each attempt by kind and by identity, the ones
-// GitHub charges by the budget it charges, and how many it charged, how many it answered 304 Not
-// Modified, which it charges nothing for, and how many were sent in all. An attempt with any other
-// answer, or with none, counts as charged.
 type eventCalls struct {
 	Kinds       map[string]int `json:"kinds"`
 	Identities  map[string]int `json:"identities"`
@@ -189,8 +149,6 @@ func (c *eventCalls) add(a attempt) {
 	c.Budgets[a.budget()]++
 }
 
-// callsOf is the attempts the rig's workers sent for the event of delivery guid, by the delivery
-// GUID each request line names.
 func (r *rig) callsOf(guid string) eventCalls {
 	r.t.Helper()
 	calls := eventCalls{Kinds: map[string]int{}, Identities: map[string]int{}, Budgets: map[string]int{}}
@@ -202,8 +160,6 @@ func (r *rig) callsOf(guid string) eventCalls {
 	return calls
 }
 
-// countedLine is the machine-readable record of one counted event: a shared case's
-// (cancel_case_calls) or a boundary's (cancel_boundary_calls).
 type countedLine struct {
 	Case     string `json:"case,omitempty"`
 	Boundary string `json:"boundary,omitempty"`
@@ -221,16 +177,6 @@ func jsonText(t *testing.T, v any) string {
 	return string(data)
 }
 
-// TestEverySharedCaseCountsCancelRequests runs the claiming worker through every case of the shared
-// table (.github/merge-group-cancels.cases.json) as TestMergeGroupCancelCases does
-// (runSharedCase), on a database of its own, the fake GitHub and the fake clock, with a fresh
-// worker each, so each case pays for its tokens cold. It counts every attempt the case's event
-// sent by kind, by identity and by rate budget, 304 answers apart from charged ones, from the
-// request observer's lines and the fake's own record, which must agree (attempts), and prints one
-// cancel_case_calls line a case. It holds the most attempts one event of each mode sent, and the
-// most of each kind, to the constants above: the table's maxima, which are no bound on an event
-// the table holds no case of (TestCancelCallBudgetBoundaries). With no test database it skips, as
-// each case's storetest.Open would.
 func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 	t.Parallel()
 	cases := readSharedCases(t)
@@ -275,14 +221,6 @@ func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 	}
 }
 
-// budgetBoundaries are the boundaries of an event's calls past the shared table: the asking run's
-// delivery reaching Dispatch at its last look and never, the listing that the first look at or
-// after 30 s makes with no delivery recorded answered 304, paged listings, the 1,000-result split
-// and the size refusal of the listings an event makes with no delivery recorded, every read tried
-// as often as the worker permits, the removal's wait to 60 s, a cold, a warm and an expired token,
-// a missing grant and an unknown attempt's recovery. Each holds the attempts of its one event, by
-// delivery GUID, and those answered 304, to the constants it names. A row that names a
-// TestMergeGroupCancelCases row runs that row, whose own checks hold the path it counts.
 var budgetBoundaries = []struct {
 	name, mode, event string
 	attempts          int
@@ -300,16 +238,13 @@ var budgetBoundaries = []struct {
 	}},
 	{"asking-absent-three-minutes", "started", "guid-b", 4, 0, func(t *testing.T, r *rig) {
 		a, b := groupRun(901, 7, 1, 901, ago(10)), groupRun(902, 7, 2, 902, ago(5))
-		r.gh.add(a) // b is never listed, and its delivery never reaches Dispatch
+		r.gh.add(a)
 		id := r.record(startedOf("guid-b", b))
 		r.drainUntilDecided(r.worker("a", r.db.Pool))
 		r.requirePosts()
 		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
 	}},
 	{"asking-list-answered-304", "started", "guid-b", 3, 1, func(t *testing.T, r *rig) {
-		// The worker sends no If-None-Match, so GitHub answers it no 304; one that came would cost
-		// nothing, and the worker, whose listing reads no run from it, hands the event off. No
-		// run's delivery reached Dispatch, so the first look at or after 30 s lists the asking run.
 		r.loseWebhooks()
 		_, b := r.olderAndAsking(1001, 1002)
 		r.gh.change(func(f *fakeGitHub) {
@@ -326,8 +261,6 @@ var budgetBoundaries = []struct {
 		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
 	}},
 	{"paged-lists", "started", "guid-b", 17, 0, func(t *testing.T, r *rig) {
-		// No run's delivery reached Dispatch, so the first look at or after 30 s lists the runs: 24
-		// queued runs, three pages of the queued listing.
 		r.loseWebhooks()
 		for i := range 23 {
 			run := groupRun(int64(2000+i), 100+i, 1, 2000+i, ago(30-i))
@@ -345,7 +278,6 @@ var budgetBoundaries = []struct {
 	{"thousand-result-split", "started", "guid-b", 132, 0, traceRow("thousand-results-split")},
 	{"size-refusal", "started", "guid-b", 8, 0, traceRow("oversized-page-fails")},
 	{"every-read-retried-started", "started", "guid-b", 13, 0, func(t *testing.T, r *rig) {
-		// The group run a replacement names has completed, so the decision reads it by its ID.
 		a := groupRun(501, 7, 1, 501, ago(10))
 		a.Status = "completed"
 		live := replacement(502, a, ago(8))
@@ -368,8 +300,6 @@ var budgetBoundaries = []struct {
 		r.requireOutcome(id, "guid-a", cancel.OutcomeCancelled)
 	}},
 	{"removal-wait-to-60s", "removal", "guid-a", 22, 0, func(t *testing.T, r *rig) {
-		// The branch names the destroyed head at every read through 55 s and is gone at 60 s, the
-		// last read the 60 s bound allows: the first snapshot, then the second at 70 s.
 		a := r.removal(2101)
 		r.gh.change(func(f *fakeGitHub) { f.refs[a.HeadBranch] = until(t0.Add(time.Minute), a.HeadSHA, "") })
 		id := r.record(destroyedOf("guid-a", a, "dequeued"))
@@ -391,9 +321,6 @@ var budgetBoundaries = []struct {
 	{"unknown-attempt-recovered", "started", "guid-b", 13, 0, traceRow("unknown-attempt-still-unfinished")},
 }
 
-// everyReadAnsweredThirdTime is a fault that answers 502 to the first two attempts of every read
-// made with a token, and lets the third through: the most attempts the worker gives a read
-// (readAttempts).
 func everyReadAnsweredThirdTime(req request, attempt int) int {
 	if (req.Kind == "list" || req.Kind == "run" || req.Kind == "ref" || req.Kind == "compare") && attempt%3 != 0 {
 		return http.StatusBadGateway
@@ -401,12 +328,6 @@ func everyReadAnsweredThirdTime(req request, attempt int) int {
 	return 0
 }
 
-// tokenRow is a boundary of the tokens the worker holds from an earlier event: one worker works a
-// warm-up event of pull request 8's groups, which mints its read token and its write token, then
-// the counted event of pull request 7's a minute later. With a life, the warm-up's tokens live
-// that long, inside the cancel client's five-minute expiry slack (githubapp's tokenExpirySlack), so
-// the counted event finds both expired and mints each again; with none, the counted event uses
-// both as they are.
 func tokenRow(life time.Duration) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		c, d := groupRun(3101, 8, 1, 3101, ago(10)), groupRun(3102, 8, 2, 3102, ago(6))
@@ -426,7 +347,6 @@ func tokenRow(life time.Duration) func(t *testing.T, r *rig) {
 	}
 }
 
-// traceRow is the run of TestMergeGroupCancelCases's row name.
 func traceRow(name string) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		for _, rows := range traceRows {
@@ -441,10 +361,6 @@ func traceRow(name string) func(t *testing.T, r *rig) {
 	}
 }
 
-// drainUntilDecided runs w's passes as rig.drain does, moving the clock to each due time a pass
-// answers, until one answers none, with no cap on their number short of the event's five minutes
-// at one pass a second: a change that reads more often than the worker's bounds fails its
-// boundary on the attempts it counts, not on rig.drain's cap of 40 passes.
 func (r *rig) drainUntilDecided(w *cancel.Worker) {
 	r.t.Helper()
 	for range 600 {
@@ -460,10 +376,6 @@ func (r *rig) drainUntilDecided(w *cancel.Worker) {
 	r.t.Fatalf("600 passes never decided the events:\n%s", r.sentText())
 }
 
-// projection is the hourly cost of the cancel alone at groupsAnHour created groups an hour, each
-// costing the costliest started event and the costliest destroyed one: arithmetic on counted
-// maxima, compared with the deployment's threshold and the installation's limit, and never an
-// observed total.
 type projection struct {
 	Started        int    `json:"started"`
 	Removed        int    `json:"removed"`
@@ -481,9 +393,6 @@ func project(started, removed int) projection {
 	}
 }
 
-// projectionLine is the cancel_call_projection line of one basis: every attempt, the token calls
-// under the App's JWT and any 304 among them, and the attempts charged to the installation's core
-// budget alone.
 func projectionLine(t *testing.T, basis string, started, removed, startedOnInstallation, removedOnInstallation int) string {
 	t.Helper()
 	return jsonText(t, map[string]any{
@@ -494,12 +403,6 @@ func projectionLine(t *testing.T, basis string, started, removed, startedOnInsta
 	})
 }
 
-// TestCancelCallBudgetBoundaries counts, as TestEverySharedCaseCountsCancelRequests does, the
-// attempts of one event at each boundary of budgetBoundaries, prints one cancel_boundary_calls line
-// a boundary, and holds each boundary's attempts, every attempt whatever its answer, and those
-// answered 304, to the boundary's constants: a change that reads more often fails it even where
-// GitHub answered every added read 304 and charged nothing. It then prints the hourly projections
-// of the shared table's maxima and of the boundaries' maxima (cancel_call_projection).
 func TestCancelCallBudgetBoundaries(t *testing.T) {
 	t.Parallel()
 	counted := make([]eventCalls, len(budgetBoundaries))
