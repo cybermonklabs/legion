@@ -422,6 +422,20 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 		return rankAcrossHasOwner(t, ctx, database, pid, store.IssueOwner(b.x), false)
 	})
 	if !rankAcrossHasRankKey(t, ctx, database, olderPID, b.q, true) || !rankAcrossHasOwner(t, ctx, database, olderPID, store.IssueOwner(b.y), true) {
+		rows, err := database.Pool.Query(ctx, `select format('DIAG backend %s%s (%s, %s, state %s, wait %s/%s, transaction %s old): %s; advisory: %s',
+			a.pid, case when a.pid = $1 then ' [the waiter found]' else '' end, a.application_name, a.backend_type, a.state, a.wait_event_type, a.wait_event,
+			now() - a.xact_start, left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 400),
+			(select string_agg(format('%s/%s/%s %s granted=%s', l.classid, l.objid, l.objsubid, l.mode, l.granted), '; ' order by l.granted, l.objid)
+				from pg_locks l where l.pid = a.pid and l.locktype = 'advisory'))
+			from pg_stat_activity a where a.datname = current_database() and a.pid <> pg_backend_pid() order by a.pid`, olderPID)
+		if err == nil {
+			lines, _ := pgx.CollectRows(rows, pgx.RowTo[string])
+			t.Logf("DIAG at the failing check, rank key %q, owners %s=%v %s=%v:\n%s", "issue-rank:"+b.q,
+				b.x, store.IssueOwner(b.x).LockKey(), b.y, store.IssueOwner(b.y).LockKey(), strings.Join(lines, "\n"))
+		} else {
+			t.Logf("DIAG read the backends: %v", err)
+		}
+		t.Logf("DIAG holders of %s and %s: %v", b.x, b.y, rankAcrossOwnerHolders(t, ctx, database, store.IssueOwner(b.x), store.IssueOwner(b.y)))
 		t.Fatalf("the rank-first release's move waits for %s's owner lock without holding %s's rank key and %s's owner lock: it is no release that takes the rank lock first",
 			b.x, b.q, b.y)
 	}
