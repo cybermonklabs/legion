@@ -176,6 +176,70 @@ func TestAnthropicSpliceCarriesASummaryInput(t *testing.T) {
 	}
 }
 
+// On the Anthropic protocols toolOutput sends a successful tool result with no text, or only
+// blank text, as an empty content array, which the Messages API takes where it refuses an empty
+// text block, and an error result with no text as a sentence saying so. The encoder writes no
+// content array, so it leaves the role run holding the empty result to the SDK and encodes only
+// the runs before it; the error's sentence is a text like any other. Each request is the SDK's
+// byte for byte, and the newest run's long text is spliced in either way.
+func TestAnthropicEmptyToolResultsStayTheSDKs(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("excerpt <a> & \"b\" \u2028\n", 300)
+	cases := []struct {
+		name, success string
+		encoded       int
+	}{
+		{name: "empty success", success: "", encoded: 2},
+		{name: "blank success", success: " \n\t", encoded: 2},
+		{name: "success with output", success: "contents", encoded: 4},
+	}
+	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
+		for _, c := range cases {
+			t.Run(string(kind)+"/"+c.name, func(t *testing.T) {
+				t.Parallel()
+				s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
+				req := callRequest(t, s, kind)
+				req.History = []Message{
+					{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "question " + long}}},
+					{Role: Assistant, Blocks: []Block{
+						{Kind: TextBlock, Text: "reading"},
+						{Kind: ToolCallBlock, ToolCallID: "call_a", Name: "read", Input: json.RawMessage(`{}`)},
+						{Kind: ToolCallBlock, ToolCallID: "call_b", Name: "read", Input: json.RawMessage(`{}`)},
+					}},
+					{Role: ToolRole, Blocks: []Block{
+						{Kind: ToolResultBlock, ToolCallID: "call_a", Name: "read", Text: c.success},
+						{Kind: ToolResultBlock, ToolCallID: "call_b", Name: "read", Text: " \n", IsError: true},
+					}},
+					{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "next"}}},
+					{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: "answer"}}},
+				}
+				req.Input = []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "newest " + long}}}}
+				var cache RequestPrefix
+				for _, prefix := range []*RequestPrefix{nil, &cache} {
+					req.Prefix = prefix
+					if r, err := Call(context.Background(), req); err != nil || r.Fault != "" {
+						t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
+					}
+				}
+				got := s.requests()
+				if len(got) != 2 {
+					t.Fatalf("recorded %d requests, want 2", len(got))
+				}
+				sameRequest(t, got[1].body, got[0].body)
+				if !bytes.Contains(got[0].body, []byte(`The tool reported an error without output.`)) {
+					t.Fatalf("the SDK's request lacks the empty error's sentence")
+				}
+				if empty := bytes.Contains(got[0].body, []byte(`"content":[]`)); empty != (c.encoded == 2) {
+					t.Fatalf("the SDK's request holds an empty content array: %t, want %t", empty, c.encoded == 2)
+				}
+				if cache.encoded != c.encoded || cache.spliced != 1 {
+					t.Fatalf("%d role runs were encoded and %d texts spliced here, want %d and 1", cache.encoded, cache.spliced, c.encoded)
+				}
+			})
+		}
+	}
+}
+
 // sameRequest fails t where the request sent through the cache differs from the SDK's, showing
 // both around the first byte that differs.
 func sameRequest(t *testing.T, got, want []byte) {
