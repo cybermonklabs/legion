@@ -411,16 +411,14 @@ test("a settle is answered by the next layout's report, which a resize alone is 
 
 test("a queued timer does not answer a settle before the next layout", async () => {
   const { places, reports, root } = editor();
-  const requestFrame = window.requestAnimationFrame;
-  window.requestAnimationFrame = () => 0;
   try {
     resized([root, 600, 400]);
     expect(places.read().get("last")).toBe(120);
     places.settle();
 
-    const nextTask = Promise.withResolvers<void>();
-    window.setTimeout(nextTask.resolve, 0);
-    await nextTask.promise;
+    const afterTheNextFrame = Promise.withResolvers<void>();
+    window.requestAnimationFrame(() => window.setTimeout(afterTheNextFrame.resolve, 0));
+    await afterTheNextFrame.promise;
     expect(reports.laidOut, "no layout has reported").toBe(0);
 
     resized([root, 600, 400]);
@@ -429,7 +427,6 @@ test("a queued timer does not answer a settle before the next layout", async () 
     expect(places.reads).toBe(1);
   } finally {
     places.dispose();
-    window.requestAnimationFrame = requestFrame;
   }
 });
 

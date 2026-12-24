@@ -109,6 +109,7 @@ export function watchBlockPlaces(root: HTMLElement, reports: BlockPlaceReports):
       settling = true;
       sizes.unobserve(root);
       sizes.observe(root, BORDER_BOX);
+      if (rootWidth > 0 || rootHeight > 0) return;
       fallbackFrame = window.requestAnimationFrame(() => {
         fallback = window.setTimeout(() => {
           forget();
