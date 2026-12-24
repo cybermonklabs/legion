@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -137,7 +138,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue.Key, nil)
 		refusal := func() (refused any) {
 			defer func() { refused = recover() }()
-			serveAtCut(recorder, request, route, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+			serveAtCut(recorder, request, route, apiV1, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
 				WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})
@@ -172,7 +173,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 				t.Fatalf("server mode panicked: %v", panicked)
 			}
 		}()
-		serveAtCut(response, request, route, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+		serveAtCut(response, request, route, apiV1, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 			leaveOut(r.Context(), "/route_status", "/title")
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("ETag", `"the present answer"`)
@@ -202,7 +203,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
-		answer := &pastAnswer{ResponseWriter: response, route: route, absent: declaredAbsent(route), cut: cut, misnamed: func(_, problem string) {
+		answer := &pastAnswer{ResponseWriter: response, route: route, version: apiV1, absent: declaredAbsent(route), cut: cut, misnamed: func(_, problem string) {
 			problems = append(problems, problem)
 		}}
 		defer func() { aborted = recover() }()
@@ -323,4 +324,38 @@ func progressTasks(read map[string]any) string {
 
 func declaredAbsent(name string) []asof.AbsentField {
 	return declared(name).AbsentFields
+}
+
+// TestAPastTimeAnswerTakesItsRoutesVersion: the as_of gate hands the past-time answer of each route
+// that answers at a cut the version of the route it is mounted on, the version a refused answer's
+// error is written in (pastAnswer.refuse).
+func TestAPastTimeAnswerTakesItsRoutesVersion(t *testing.T) {
+	t.Parallel()
+	s := &server{}
+	credential := &model.Credential{ReadOnly: true, Cut: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)}
+	walked := map[apiVersion]int{}
+	for _, route := range s.routes() {
+		if route.Read.AsOf != asOfAnswers {
+			continue
+		}
+		var version apiVersion
+		answered := false
+		gate := s.asOfGate(route, func(_ http.ResponseWriter, r *http.Request) {
+			if answer, held := r.Context().Value(pastAnswerKey{}).(*pastAnswer); held {
+				version, answered = answer.version, true
+			}
+		})
+		request := httptest.NewRequest(route.Method, "/", nil)
+		caller := resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice", Credential: credential}, human: true}
+		gate(httptest.NewRecorder(), request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, caller)))
+		if !answered || version != route.Version {
+			t.Errorf("%s %s: the as_of gate served a past-time answer (%t) of version %d, want one of its route's version %d",
+				route.Method, route.Pattern, answered, version, route.Version)
+		}
+		walked[route.Version]++
+	}
+	if walked[apiV1] == 0 || walked[apiV2] == 0 {
+		t.Fatalf("walked %d /api/v1 and %d /api/v2 routes that answer at a cut, want some of each", walked[apiV1], walked[apiV2])
+	}
+	t.Logf("walked %d /api/v1 and %d /api/v2 routes that answer at a cut", walked[apiV1], walked[apiV2])
 }

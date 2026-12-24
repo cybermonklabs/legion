@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathIssue,
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"regexp"
 	"slices"
@@ -14,44 +13,42 @@ import (
 // list names an entry, whichever list that is, and is a caller on every route only while no list
 // names any entry, and then only beside one bare issuer URL. The rows run on two lists: the readers
 // list at its route, and a second list at a route of its own, the shape of DISPATCH_ACCESS_ACCOUNTS's
-// row in serviceSubjectLists. The second list's subject, while the readers list is empty, is
-// admitted at its own route alone.
+// row in serviceSubjectLists, each route naming the list it admits (ServiceAccounts). The second
+// list's subject, while the readers list is empty, is admitted at its own route alone.
 // If this test fails because it is brittle, delete it.
 func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
 	t.Parallel()
 	const (
-		reader       = "system:serviceaccount:cipher:cipherd"
-		account      = "system:serviceaccount:dispatch:envoy-broker"
-		accountRoute = "GET /api/v2/access/person"
-		otherRoute   = "GET /api/v1/whoami"
+		reader  = "system:serviceaccount:cipher:cipherd"
+		account = "system:serviceaccount:dispatch:envoy-broker"
+		readers = ServiceListProjectRepositoryReaders
+		access  = ServiceListAccessAccounts
+		other   = ServiceListNone
 	)
-	at := func(route string) context.Context {
-		return context.WithValue(context.Background(), mountKey{}, &mount{name: route})
-	}
-	lists := func(readers, accounts []ServiceSubject) []serviceSubjectList {
-		return []serviceSubjectList{{entries: readers, routes: projectRepositoriesRoutes}, {entries: accounts, routes: []string{accountRoute}}}
+	lists := func(readerEntries, accountEntries []ServiceSubject) serviceSubjectLists {
+		return serviceSubjectLists{readers: {entries: readerEntries}, access: {entries: accountEntries}}
 	}
 	for _, c := range []struct {
 		name              string
 		readers, accounts []ServiceSubject
 		issuer, subject   string
-		route             string
+		route             ServiceList
 		served            bool
 	}{
-		{"no list, one bare issuer: every route", nil, nil, "", account, otherRoute, true},
-		{"no list, a named issuer: no route", nil, nil, "dispatch", account, otherRoute, false},
-		{"a listed reader at its route", []ServiceSubject{{Subject: reader}}, nil, "", reader, projectRepositoriesRoute, true},
-		{"a listed reader at another route", []ServiceSubject{{Subject: reader}}, nil, "", reader, otherRoute, false},
-		{"an access account with no reader listed, at its route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, accountRoute, true},
-		{"an access account with no reader listed, at another route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, otherRoute, false},
-		{"an access account with no reader listed, at the readers' route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, projectRepositoriesRoute, false},
-		{"an unlisted subject of the one bare issuer while only accounts are listed", nil, []ServiceSubject{{Subject: account}}, "", reader, otherRoute, false},
-		{"the access account from another issuer, at its route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "cipher", account, accountRoute, false},
+		{"no list, one bare issuer: every route", nil, nil, "", account, other, true},
+		{"no list, a named issuer: no route", nil, nil, "dispatch", account, other, false},
+		{"a listed reader at its route", []ServiceSubject{{Subject: reader}}, nil, "", reader, readers, true},
+		{"a listed reader at another route", []ServiceSubject{{Subject: reader}}, nil, "", reader, other, false},
+		{"an access account with no reader listed, at its route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, access, true},
+		{"an access account with no reader listed, at another route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, other, false},
+		{"an access account with no reader listed, at the readers' route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "dispatch", account, readers, false},
+		{"an unlisted subject of the one bare issuer while only accounts are listed", nil, []ServiceSubject{{Subject: account}}, "", reader, other, false},
+		{"the access account from another issuer, at its route", nil, []ServiceSubject{{Issuer: "dispatch", Subject: account}}, "cipher", account, access, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if got := servesServiceToken(at(c.route), lists(c.readers, c.accounts), c.issuer, c.subject); got != c.served {
-				t.Errorf("servesServiceToken(%s, %s/%s) = %t, want %t", c.route, c.issuer, c.subject, got, c.served)
+			if got := servesServiceToken(c.route, lists(c.readers, c.accounts), c.issuer, c.subject); got != c.served {
+				t.Errorf("servesServiceToken(%d, %s/%s) = %t, want %t", c.route, c.issuer, c.subject, got, c.served)
 			}
 		})
 	}
@@ -87,10 +84,11 @@ var walkAccessAnswerRoutes = []string{
 // know gets, before the route reads anything; the repositories route answers a key no project has
 // 404 PROJECT_NOT_FOUND. In a deployment the reader is cipherd and the access account the secrets
 // broker's, two subjects. Controls: drop the access accounts' row from serviceSubjectLists, and the
-// access account's and the overlapping subject's answer reads are 401; add a route to
-// accessAnswerRoutes, and the walk finds a route it does not list taking the access account's
-// token. With both settings unset, a verified service-account token keeps today's answers, GET
-// /api/v1/whoami naming its service and the live socket admitting it past its credential check.
+// access account's and the overlapping subject's answer reads are 401; declare ServiceAccounts:
+// ServiceListAccessAccounts on another route, and the walk finds a route it does not list taking
+// the access account's token. With both settings unset, a verified service-account token keeps
+// today's answers, GET /api/v1/whoami naming its service and the live socket admitting it past its
+// credential check.
 func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Parallel()
 	const (

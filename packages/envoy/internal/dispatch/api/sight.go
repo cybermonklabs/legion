@@ -607,8 +607,8 @@ func sightClassRefusals(routes []apiRoute) []string {
 		case route.AccessAccountsReach && !reachRow(route, accessAccountsReachRows):
 			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's membership answer (accessAccountsReachRows)")
-		case route.PrivacyStoresReach && !slices.Contains(privacyStoreRoutes, name):
-			refused = append(refused, name+": PrivacyStoresReach is permitted only for a project's privacy-state and acknowledgement routes")
+		case route.PrivacyStoresReach && route.ServiceAccounts != ServiceListPrivacyStores:
+			refused = append(refused, name+": PrivacyStoresReach is permitted only on a route whose ServiceAccounts names the privacy stores' setting")
 		}
 	}
 	return refused

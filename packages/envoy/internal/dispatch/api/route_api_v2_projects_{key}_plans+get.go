@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathProject,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/projects/{key}/plans"),
 		Description: "The finished issues of the project, those whose status is done and whose closed_at is set, " +

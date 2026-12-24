@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	projectPrivacyStatePattern = "/projects/{key}/privacy-state"
-	projectPrivacyAckPattern   = projectPrivacyStatePattern + "/acks/{store}"
-)
-
-var privacyStoreRoutes = []string{
-	http.MethodGet + " /api/v1" + projectPrivacyStatePattern,
-	http.MethodGet + " /api/v2" + projectPrivacyStatePattern,
-	http.MethodPut + " /api/v1" + projectPrivacyAckPattern,
-	http.MethodPut + " /api/v2" + projectPrivacyAckPattern,
-}
-
 // PrivacyStores assigns each verified issuer and subject pair to the store it represents.
 type PrivacyStores map[ServiceSubject]string
 

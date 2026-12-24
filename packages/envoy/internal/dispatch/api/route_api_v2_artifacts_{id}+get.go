@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID, ProjectOf: projectPathArtifact,
 		Sight:        sightPath,
 		Read:         artifactIncludeRead,
 		VariesOnAsks: true,

@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID, ProjectOf: projectPathArtifact,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/comments"),
 		Description: "List a project document's comments, every comment and reply, oldest first, each as the issue " +

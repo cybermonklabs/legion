@@ -130,6 +130,7 @@ var Unmodelled = map[string]map[string]string{
 		"DelegationRead":          "that a delegated token may call this computation, which stores nothing, at each version that mounts the row",
 		"Judge":                   "that the Dispatch judge's credential may call it",
 		"PublisherReads":          "that the Legion publisher's credential may call it",
+		"ServiceAccounts":         "the service-account setting whose subjects may call it",
 		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",

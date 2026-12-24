@@ -371,15 +371,16 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	t.Parallel()
 	row := func(method, pattern string, auth routeAuth, scope writeScope, sight sightClass) apiRoute {
-		return mountRow(routeRow{Method: method, Pattern: pattern, Auth: auth, Scope: scope, Sight: sight, Versions: onlyV2})[0]
+		return mountRow(routeRow{Method: method, Pattern: pattern, Auth: auth, Scope: scope, Sight: sight, Versions: onlyV2,
+			ProjectOf: projectPathOf(pattern)})[0]
 	}
 	reach := func(pattern string, admins bool) apiRoute {
 		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
-			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
+			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2, ProjectOf: projectPathOf(pattern)})[0]
 	}
-	privacyReach := func(pattern string) apiRoute {
+	privacyReach := func(pattern string, served ServiceList) apiRoute {
 		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
-			PrivacyStoresReach: true, Versions: onlyV2})[0]
+			PrivacyStoresReach: true, ServiceAccounts: served, Versions: onlyV2, ProjectOf: projectPathOf(pattern)})[0]
 	}
 	for _, rule := range []struct {
 		name          string
@@ -406,8 +407,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
 			reach("/projects/{key}/membership", false), "this route is not a project's membership answer"},
-		{"a privacy store reaches only privacy-state routes", privacyReach("/projects/{key}/issues"),
-			privacyReach(projectPrivacyStatePattern), "PrivacyStoresReach is permitted only"},
+		{"a privacy store reaches only privacy-state routes", privacyReach("/projects/{key}/issues", ServiceListNone),
+			privacyReach("/projects/{key}/privacy-state", ServiceListPrivacyStores), "PrivacyStoresReach is permitted only"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)

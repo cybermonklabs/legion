@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2, SeenTarget: SeenAsk,
+		Method: http.MethodGet, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2, SeenTarget: SeenAsk, ProjectOf: projectPathAsk,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/asks/{id}"),
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + askRowText +

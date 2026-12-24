@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathIssue,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/issues/{key}/handoffs"),
 		Description: fmt.Sprintf("List an issue's handoffs, a "+

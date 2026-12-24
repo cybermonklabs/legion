@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/reviews", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/reviews", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID, ProjectOf: projectPathArtifact,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/reviews"),
 		Description: "List a document's reviews, newest first in the order their events committed: each {id, " +

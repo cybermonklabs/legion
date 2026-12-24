@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-const projectRepositoriesPattern = "/access/projects/{key}/repositories"
-
-const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
-
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
 // ServiceSubject identifies a verified service account by subject and issuer name. The issuer
@@ -30,43 +26,38 @@ type ServiceSubject struct {
 }
 
 type serviceSubjectList struct {
-	entries []ServiceSubject
-	stores  PrivacyStores
-	routes  []string
+	entries       []ServiceSubject
+	stores        PrivacyStores
+	heldWhenEmpty bool
 }
 
-var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
+type serviceSubjectLists [serviceListCount]serviceSubjectList
 
-func (s *server) serviceSubjectLists() [4]serviceSubjectList {
-	return [...]serviceSubjectList{
-		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
-		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
-		{stores: s.deps.PrivacyStores, routes: privacyStoreRoutes},
-		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
+func (s *server) serviceSubjectLists() serviceSubjectLists {
+	return serviceSubjectLists{
+		ServiceListProjectRepositoryReaders: {entries: s.deps.ProjectRepositoryReaders},
+		ServiceListAccessAccounts:           {entries: s.deps.AccessAccounts},
+		ServiceListPrivacyStores:            {stores: s.deps.PrivacyStores, heldWhenEmpty: true},
+		ServiceListSessionMoveConsumers:     {entries: s.deps.SessionMoveConsumers},
 	}
 }
 
-func listsAnySubject(lists []serviceSubjectList) bool {
-	return slices.ContainsFunc(lists, func(list serviceSubjectList) bool { return len(list.entries) > 0 || len(list.stores) > 0 })
+func (lists *serviceSubjectLists) anySubject() bool {
+	return slices.ContainsFunc(lists[:], func(list serviceSubjectList) bool { return len(list.entries) > 0 || len(list.stores) > 0 })
 }
 
-func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer, subject string) bool {
-	route := routeName(ctx)
-	if !listsAnySubject(lists) && !slices.Contains(privacyStoreRoutes, route) {
+func servesServiceToken(served ServiceList, lists serviceSubjectLists, issuer, subject string) bool {
+	list := lists[served]
+	if !lists.anySubject() && !list.heldWhenEmpty {
 		return issuer == ""
 	}
 	pair := ServiceSubject{Issuer: issuer, Subject: subject}
-	for _, list := range lists {
-		if slices.Contains(list.routes, route) && (slices.Contains(list.entries, pair) || list.stores[pair] != "") {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list.entries, pair) || list.stores[pair] != ""
 }
 
-func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) decideServiceToken(served ServiceList, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(privacyStoreRoutes, routeName(r.Context())) {
+		if lists := s.serviceSubjectLists(); !lists.anySubject() && !lists[served].heldWhenEmpty {
 			handler(w, r)
 			return
 		}

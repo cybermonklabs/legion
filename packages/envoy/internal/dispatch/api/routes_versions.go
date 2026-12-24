@@ -244,6 +244,7 @@ type routeRow struct {
 	DelegationRead      bool
 	Judge               *JudgeAdmission
 	PublisherReads      bool
+	ServiceAccounts     ServiceList
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -365,9 +366,6 @@ func (declaration routeDecl) bodyLimit() routeBodyLimit {
 }
 
 func mountRow(row routeRow) []apiRoute {
-	if row.ProjectOf == projectPathNone {
-		row.ProjectOf = projectPathOf(row.Pattern)
-	}
 	versions := []apiVersion{apiV1, apiV2}
 	if row.Versions == OnlyV2 {
 		versions = []apiVersion{apiV2}

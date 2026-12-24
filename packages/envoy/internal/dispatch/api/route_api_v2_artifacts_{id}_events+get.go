@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/events", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/events", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID, ProjectOf: projectPathArtifact,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/events"),
 		Description: "Page a project document's event log. " + ownerLogText + " 404 ARTIFACT_NOT_FOUND for a document that " +

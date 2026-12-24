@@ -20,6 +20,7 @@ type pastAnswerKey struct{}
 type pastAnswer struct {
 	http.ResponseWriter
 	route    string
+	version  apiVersion
 	absent   []asof.AbsentField
 	cut      asof.Cut
 	misnamed func(route, problem string)
@@ -33,9 +34,9 @@ type pastAnswer struct {
 	answeredInternal bool
 }
 
-func serveAtCut(w http.ResponseWriter, r *http.Request, route string, absent []asof.AbsentField, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
+func serveAtCut(w http.ResponseWriter, r *http.Request, route string, version apiVersion, absent []asof.AbsentField, cut asof.Cut, source accesslog.CutSource, next http.HandlerFunc) {
 	accesslog.NoteCut(r.Context(), source)
-	(&pastAnswer{ResponseWriter: w, route: route, absent: absent, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
+	(&pastAnswer{ResponseWriter: w, route: route, version: version, absent: absent, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
 }
 
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
@@ -97,11 +98,7 @@ func (a *pastAnswer) refuse() {
 	for _, name := range refusedAnswerHeaders {
 		header.Del(name)
 	}
-	version := apiV1
-	if strings.Contains(a.route, " /api/v2/") {
-		version = apiV2
-	}
-	writeVersionedError(a.ResponseWriter, version, apicode.InternalError, 0, "internal server error")
+	writeVersionedError(a.ResponseWriter, a.version, apicode.InternalError, 0, "internal server error")
 }
 
 func (a *pastAnswer) isRefused() bool {

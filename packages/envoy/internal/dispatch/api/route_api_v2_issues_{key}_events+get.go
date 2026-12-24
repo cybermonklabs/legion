@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/events", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}/events", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathIssue,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/issues/{key}/events"),
 		Description: "Page an issue's event log. " + ownerLogText + " For callers who are not limited members, the ETag covers the issue's event " +

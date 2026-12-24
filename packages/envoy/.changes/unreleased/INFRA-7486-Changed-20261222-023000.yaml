@@ -3,12 +3,16 @@ body: |-
   Dispatch's routes declare the facts their paths used to decide: what the hidden-target layer holds
   to what its caller sees (`SeenTarget`: an ask, a thread, a mark's ask or a comment create's issue),
   which document the hidden-document layer holds to the projects its caller reads (`DocumentPath`:
-  a stored document by its id, a test hook's live room or a mark's document), and on a `/api/v1`
-  route file the object whose project its write belongs to (`ProjectOf`), whose documents it looks a
-  slug up among (`DocumentOwner`) and the session its path names (`SessionPath`). Both mounts of a
-  test hook carry their declaration's mark, which the write-recipients layer and the OpenAPI
-  document read. Those layers, `v1Route` and the OpenAPI emitter no longer match a route's pattern
-  or name to choose what they do. No answer, OpenAPI document or route index changes.
+  a stored document by its id, a test hook's live room or a mark's document), the object whose
+  project its write belongs to (`ProjectOf`, on each row and `/api/v1` route file whose path names
+  one), on a `/api/v1` route file whose documents it looks a slug up among (`DocumentOwner`) and the
+  session its path names (`SessionPath`), and the service-account setting whose subjects may call
+  it (`ServiceAccounts`), which the service-token admission reads in place of four lists of route
+  names. Both mounts of a test hook carry their declaration's mark, which the write-recipients
+  layer and the OpenAPI document read, and a refused past-time answer takes its error's version
+  from its route. No layer of the request chain, `v1Route` or the OpenAPI emitter compares a
+  route's name or matches its pattern to choose what it does. No answer, OpenAPI document or route
+  index changes.
 time: 2026-12-22T02:30:00Z
 custom:
     Issue: INFRA-7486

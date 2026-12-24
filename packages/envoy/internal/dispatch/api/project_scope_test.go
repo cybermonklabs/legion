@@ -516,3 +516,35 @@ func TestAProjectScopedTokenCommentsOnAnotherProjectsIssue(t *testing.T) {
 		t.Fatalf("the comment read back is %q by %+v, want %q by session %s", read.Body, read.Author, body, brokerTestSession)
 	}
 }
+
+func projectPathOf(pattern string) projectPath {
+	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
+		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
+			pattern = after
+			break
+		}
+	}
+	switch {
+	case addresses(pattern, "/issues/{key}"):
+		return projectPathIssue
+	case addresses(pattern, "/projects/{key}"):
+		return projectPathProject
+	case addresses(pattern, "/artifacts/{id}"):
+		return projectPathArtifact
+	case addresses(pattern, "/asks/{id}"):
+		return projectPathAsk
+	case addresses(pattern, "/comments/{id}"):
+		return projectPathComment
+	case addresses(pattern, "/messages/{id}"):
+		return projectPathMessage
+	case addresses(pattern, "/results/{id}"):
+		return projectPathResult
+	case pattern == "/agents/{session_id}/artifacts":
+		return projectPathSession
+	}
+	return projectPathNone
+}
+
+func addresses(pattern, prefix string) bool {
+	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
+}

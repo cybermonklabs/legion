@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID, ProjectOf: projectPathArtifact,
 		Sight: sightPath,
 		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/changes"),
 		Description: "What changed between two stored versions of one document, version_from=<n>&version_to=<m>: " +

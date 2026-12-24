@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/access", Auth: authAny,
+		Method: http.MethodGet, Pattern: "/projects/{key}/access", Auth: authAny, ProjectOf: projectPathProject,
 		Sight: sightPath, AdminsReach: true,
 		Description: "Read who may see the project and who changes that: its owner, its visibility (public or private), " +
 			"the people and groups its list names, the people it names who have not signed in, and its Slack channels. " +

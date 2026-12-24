@@ -39,6 +39,7 @@ type Policy struct {
 	ResultsScope            bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
+	ServiceAccounts         ServiceList
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -115,6 +116,26 @@ const (
 	DocumentMark
 )
 
+// ServiceList names the service-account setting whose subjects a verified service-account token
+// may call a route as (servesServiceToken). Its zero value names none, so while any setting names
+// a subject, such a token is refused on the route.
+type ServiceList int
+
+const (
+	// ServiceListNone is a route no service-account setting admits.
+	ServiceListNone ServiceList = iota
+	// ServiceListProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS.
+	ServiceListProjectRepositoryReaders
+	// ServiceListAccessAccounts is DISPATCH_ACCESS_ACCOUNTS.
+	ServiceListAccessAccounts
+	// ServiceListPrivacyStores is DISPATCH_PRIVACY_STORES, whose routes admit only a listed
+	// store's token even while no setting names a subject.
+	ServiceListPrivacyStores
+	// ServiceListSessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS.
+	ServiceListSessionMoveConsumers
+	serviceListCount
+)
+
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one, and the limited-token gate
 // answers it 401 on every other route.
@@ -137,7 +158,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 
 var operationOnlyFields = []string{
 	"Auth", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "OAuthScopes", "OAuthAlternative", "Read", "Scope", "CallerIntrospection", "ResultsScope",
-	"Judge", "PublisherReads",
+	"Judge", "PublisherReads", "ServiceAccounts",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
 	"Delegation", "DelegationState", "DelegationRead", "SeenTarget", "DocumentPath",
 }
@@ -154,14 +175,10 @@ func defaultRefusals(module string, defaults Policy) []string {
 }
 
 func (row routeRow) policy() Policy {
-	projectOf := row.ProjectOf
-	if projectOf == projectPathNone {
-		projectOf = projectPathOf(row.Pattern)
-	}
 	return Policy{
 		Auth: row.Auth, Sight: row.Sight, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
 		OAuthScopes: row.OAuthScopes, OAuthAlternative: row.OAuthAlternative, Authorities: row.Authorities, Read: row.Read,
-		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
+		Scope: row.Scope, ProjectOf: row.ProjectOf, SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
@@ -174,7 +191,7 @@ func (row routeRow) policy() Policy {
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		SeenTarget: row.SeenTarget, DocumentPath: row.DocumentPath,
-		Judge: row.Judge, PublisherReads: row.PublisherReads,
+		Judge: row.Judge, PublisherReads: row.PublisherReads, ServiceAccounts: row.ServiceAccounts,
 	}
 }
 
