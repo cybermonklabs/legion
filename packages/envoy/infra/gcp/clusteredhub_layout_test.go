@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,7 +77,8 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 // staticPublishDeny reaches every static user the render writes, with no step and at each layout
 // step, whatever account holds the user; the render accepts the added deny, and the pods' deny
 // digest is the digest of that auth.conf, so a change of the input rolls the pods and barrier-read
-// compares the annotation with the text the ConfigMap holds.
+// compares the annotation with the text the ConfigMap holds. At the containment cut the hub leaves
+// out the hand-written user that publishes `>`, whose stream creates the cut's verifier refuses.
 func TestStaticPublishDenyReachesEveryStaticUserAtEachStep(t *testing.T) {
 	t.Parallel()
 	const deny = "notifications.envoy.deliver.registered.*"
@@ -85,6 +87,9 @@ func TestStaticPublishDenyReachesEveryStaticUserAtEachStep(t *testing.T) {
 			t.Parallel()
 			args := accountLayoutArgs()
 			args.AccountLayout = string(step)
+			if step == natslayout.StepContainment {
+				args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
+			}
 			without, err := gcp.ResolveClusteredNatsHub(args)
 			require.NoError(t, err)
 			args.StaticPublishDeny = []string{deny}
