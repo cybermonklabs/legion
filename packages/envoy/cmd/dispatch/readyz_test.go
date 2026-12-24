@@ -176,8 +176,9 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
 	missing := []string{removeMiddleMigration(t, db)}
-	for _, row := range missingReleasePrerequisites(t) {
-		migrateSQL(t, db, row.sql)
+	for _, pass := range releasePasses {
+		row := undoneReleasePass[pass.Name]
+		migrateSQL(t, db, row.change)
 		missing = append(missing, row.missing)
 	}
 	p := stepProcess(t, db, env)

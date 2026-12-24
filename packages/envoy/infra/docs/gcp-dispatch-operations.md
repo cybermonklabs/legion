@@ -213,8 +213,8 @@ ready.
 
 Unlike the parent-status rule, the [blocker policy](gcp-dispatch-inputs.md#issue-policies-and-cleanup)
 is shared in Postgres.
-Roll the same `blockerMergeEndsWaitProjects` list to the migrate Job and all app pods.
-A process applies its list at startup, so an old pod that restarts with a different list can
+Roll the same `blockerMergeEndsWaitProjects` list to all app pods; the migrate Job does not apply it.
+An app pod applies its list at startup, so an old pod that restarts with a different list can
 replace the shared policy until a process with the new list starts.
 
 Each process closes a client connection after its next response once the connection is 60
