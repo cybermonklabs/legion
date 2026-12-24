@@ -94,6 +94,21 @@ private theorem retainParent {s t p e}
     exact .native (retainTimedRecovery (by assumption) (recoveryFleetOrdinary label) snapshot) (by assumption)
   case observed observed => cases observed <;> exact label.elim
 
+/-- The native guard of each recovery event does not read the recovery
+    snapshot, so retaining the snapshot keeps the guard. -/
+private theorem retainNative {rules : RuleRunner.Rules} {s : RuleRunner.State} {e : TimedFleet.Event}
+    {t : TimedFleet.State} (label : GrantRecoveryEvent (.fleet e)) (snapshot : Fleet.State)
+    (native : rules.permitsNativeFleet s e t) :
+    rules.permitsNativeFleet (retainRecovery s snapshot) e { t with recoverySnapshot := some snapshot } := by
+  cases e with
+  | base action =>
+    cases action with
+    | terminal event => cases event <;> first | exact label.elim | exact native
+    | admission event => cases event <;> first | exact label.elim | exact native
+    | _ => exact label.elim
+  | start | send | tick => exact native
+  | _ => exact label.elim
+
 theorem retainRecoveryStep {rules : RuleRunner.Rules} {s t p e}
     (selection : rules.fleet = .original ∨ rules.fleet = .skipsArchitectRecovery)
     (admission : rules.admission = .original) (parent : rules.parent = .original)
@@ -102,12 +117,14 @@ theorem retainRecoveryStep {rules : RuleRunner.Rules} {s t p e}
     RuleRunner.Step rules (retainRecovery s snapshot) p e (retainRecovery t snapshot) := by
   cases step <;> try exact label.elim
   case fleet =>
+    have nativeKept := retainNative label snapshot ‹rules.permitsNativeFleet s _ _›
     exact .fleet _ (retainAudit selection (by assumption) (recoveryFleetOrdinary label) snapshot)
       (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
   case admission =>
     have actual := ‹AdmissionControls.MoveWith rules.admission _ _ _ _›
     rw [admission] at actual
     have transported := retainAdmission actual label snapshot
+    have nativeKept := retainNative label snapshot ‹rules.permitsNativeFleet s _ _›
     rw [← admission] at transported
     exact .admission _ transported (by assumption) (by assumption) (by assumption)
       (by assumption) (by assumption) (by assumption)
@@ -115,6 +132,7 @@ theorem retainRecoveryStep {rules : RuleRunner.Rules} {s t p e}
     have actual := ‹ParentCapacityControls.MoveWith rules.parent _ _ _ _›
     rw [parent] at actual
     have transported := retainParent actual label snapshot
+    have nativeKept := retainNative label snapshot ‹rules.permitsNativeFleet s _ _›
     rw [← parent] at transported
     exact .parent _ transported (by assumption) (by assumption) (by assumption)
       (by assumption) (by assumption)
