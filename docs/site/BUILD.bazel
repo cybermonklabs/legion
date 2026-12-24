@@ -72,8 +72,8 @@ bun_script_test(
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon/internal/config:keytable.go",
-        "//packages/dispatch:docs_screenshot_inputs",
-        "//packages/dispatch:e2e/package.json",
+        # The screenshot runner boots the same harness whose sources the typecheck reads.
+        "//packages/dispatch:e2e_files",
         "//packages/dispatch:web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:docs_reference_inputs",
