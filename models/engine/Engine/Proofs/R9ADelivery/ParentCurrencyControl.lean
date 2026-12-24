@@ -720,5 +720,209 @@ theorem bootedParentReentryHasBothCoveredConclusions (merge : OpaqueMerge.State)
 
 #print axioms bootedParentReentryHasBothCoveredConclusions
 
+private def oldParentAttempt : Attempt := ⟨parentKey, .architect, .running⟩
+private def newParentAttempt : Attempt := ⟨parentKey, .architect, .pending⟩
+private def newParentTicket : StartClock := ⟨parentKey, .architect, 2⟩
+private def nativeParentRow : Issue := {bootedParentRow with modeEpoch := 2}
+
+private def retiredParentArchitect (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := concludeBootedParent merge true
+  {s with fleet := NativeTiming.retireOlder s.fleet 3 oldParentAttempt}
+
+private theorem retireParentArchitect (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (concludeBootedParent merge true) .daemon (.retireOlder 3) (retiredParentArchitect merge) :=
+  .retireOlder _ 3 oldParentAttempt nativeParentRow rfl rfl
+    (Or.inr ⟨rfl, rfl, ⟨nativeParentRow, rfl, rfl, rfl, rfl, rfl⟩, _, 0, rfl, rfl, rfl, rfl, by decide⟩)
+    (by intro h; cases h)
+
+private def parentReaderPending (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := retiredParentArchitect merge
+  let w := world s
+  followFleet s (.start parentKey 4) {s.fleet with
+    starts := put s.fleet.starts 4 (some newParentTicket)
+    fleet := {s.fleet.fleet with engine := {s.fleet.fleet.engine with world := {w with daemon := {w.daemon with
+      attempts := put w.daemon.attempts 4 (some newParentAttempt)}}}}}
+
+private theorem parentReaderStarts (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (retiredParentArchitect merge) .daemon (.fleet (.start parentKey 4)) (parentReaderPending merge) := by
+  let s := retiredParentArchitect merge
+  let f := (parentReaderPending merge).fleet
+  have admitted : s.fleet.fleet.hasAdmittedSlot parentKey :=
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  have vacant : ¬ LiveOrReplacing (world s) parentKey := by
+    rintro ⟨id, attempt, found, _, _, running | pending⟩
+    all_goals
+      by_cases eq : id = 3
+      · subst id
+        change some (⟨parentKey, .architect, .ended⟩ : Attempt) = some attempt at found
+        have same := Option.some.inj found
+        subst attempt
+        first | cases running | cases pending
+      · change put (put (put (fun _ => none) 3 (some (⟨parentKey, .architect, .pending⟩ : Attempt)))
+          3 (some oldParentAttempt)) 3 (some ⟨parentKey, .architect, .ended⟩) id = some attempt at found
+        simp [put, eq] at found
+  have noWait : ¬ (world s).openPersonWait parentKey := by
+    rintro ⟨askId, _, registered, _, _, unans⟩
+    have same : 5 = askId := Option.some.inj registered
+    subst askId
+    cases unans
+  have actual : TimedFleet.Step s.fleet .daemon (.start parentKey 4) f :=
+    .start _ _ _ _ (.engine _ _ _ _
+      (.retryArchitect _ parentKey 4 nativeParentRow 1 rfl rfl (Or.inl rfl) (List.mem_cons_self ..)
+        rfl noWait (by decide)) trivial ⟨⟨0, rfl⟩, admitted⟩) (by decide) vacant rfl rfl
+  refine parentFleetMove actual rfl rfl ?_ ?_
+  · exact ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero _ _ _ rfl,
+      Or.inl ⟨nativeParentRow, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ worker => by cases worker⟩
+  · refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro issue ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      change (if decide (4 = id ∧ parentKey.issue = issue ∧ s.fleet.starts id = none) &&
+        (f.starts id).any (fun ticket => decide (ticket.key = parentKey)) then
+        (NativeDrain.world s.fleet |>.dispatch.issues issue).map
+          (fun row => ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩) else none) = some effect at queued
+      by_cases exactId : id = 4
+      · subst id
+        by_cases exactIssue : issue = 0
+        · subst issue
+          have same : (⟨4, .start, .a2, 2⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj queued
+          subst effect
+          exact ⟨rfl, rfl, nativeParentRow, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+        · simp [parentKey, Ne.symm exactIssue] at queued
+      · simp [Ne.symm exactId] at queued
+    · rintro _ ⟨kind, _⟩ consumed
+      cases kind <;> cases consumed
+
+private def parentReaderSent (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := parentReaderPending merge
+  let w := world s
+  followFleet s (.send 4) {s.fleet with sent := put s.fleet.sent 4 (some ())
+    fleet := {s.fleet.fleet with engine := {s.fleet.fleet.engine with world := {w with daemon := {w.daemon with
+      runtimeOutbox := put w.daemon.runtimeOutbox 4 (some parentKey)}}}}}
+
+private theorem parentReaderSends (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (parentReaderPending merge) .daemon (.fleet (.send 4)) (parentReaderSent merge) := by
+  let s := parentReaderPending merge
+  let f := (parentReaderSent merge).fleet
+  have raw : TimedFleet.Step s.fleet .daemon (.send 4) f :=
+    .send _ _ newParentTicket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 4 newParentAttempt nativeParentRow rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  refine parentFleetMove raw rfl rfl ?_ ?_
+  · refine ⟨trivial, trivial, fun attempt found => ?_⟩
+    have same : newParentAttempt = attempt := Option.some.inj found
+    subst attempt
+    exact ⟨Or.inl ⟨nativeParentRow, rfl, rfl, Or.inl rfl⟩, RuleRunner.Rules.permitsEpochZero _ _ _ rfl⟩
+  · refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro issue ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      by_cases exactId : id = 4
+      · subst id
+        by_cases exactIssue : issue = 0
+        · subst issue
+          have same : (⟨4, .executionGrant, .a2, 2⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj queued
+          subst effect
+          exact ⟨rfl, rfl, nativeParentRow, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
+        · change (if 4 = 4 then
+            match (world s).daemon.attempts 4, (s.native.drain.rows issue).effects (.start, 4) with
+            | some row, some intent =>
+              if row.key.issue = issue ∧ f.sent 4 = some () then some {intent with kind := .executionGrant} else none
+            | _, _ => none
+            else none) = some effect at queued
+          cases slot : (s.native.drain.rows issue).effects (.start, 4) <;>
+            simp [slot, show (world s).daemon.attempts 4 = some newParentAttempt from rfl,
+              newParentAttempt, parentKey, Ne.symm exactIssue] at queued
+      · simp [NativeDrain.captureQueue, exactId] at queued
+    · rintro issue ⟨kind, id⟩ receipt
+      cases kind <;> try cases receipt
+      by_cases exactId : id = 4
+      · subst id
+        have exactIssue : issue = 0 := by
+          change decide (0 = issue ∧ some parentKey = some parentKey) = true at receipt
+          exact (of_decide_eq_true receipt).1.symm
+        subst issue
+        refine ⟨?_, fun impossible => by cases impossible⟩
+        intro effect found
+        have same : (⟨4, .start, .a2, 2⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+        subst effect
+        exact ⟨nativeParentRow, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at receipt
+
+private def parentReaderBuffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := parentReaderSent merge
+  {s with native := s.native.ingest s.fleet.now (.ready 4)}
+
+private def parentReaderLive (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := parentReaderBuffered merge
+  let w := world s
+  let next := { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 4 (some { newParentAttempt with phase := .running })
+    architectAuthority := put w.daemon.architectAuthority parentKey (some 4) } }
+  let f := NativeTiming.acceptReady s.fleet 4 newParentTicket next
+  {s with fleet := f, native := {s.native.captureFleet s.fleet (.connected 4) f with pendingInput := none}}
+
+private theorem parentReaderAccepts (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (parentReaderBuffered merge) .daemon (.acceptReady 4) (parentReaderLive merge) := by
+  let s := parentReaderBuffered merge
+  let f := (parentReaderLive merge).fleet
+  have native : Original.permitsDrainFleet s (.connected 4) f := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued
+      cases kind <;> cases queued
+    · rintro issue ⟨kind, id⟩ written
+      cases kind <;> try cases written
+      by_cases exactId : id = 4
+      · subst id
+        have exactIssue : issue = 0 := by
+          have flag := (Bool.and_eq_true_iff.mp written).1
+          change decide (0 = issue) = true at flag
+          exact (of_decide_eq_true flag).symm
+        subst issue
+        refine ⟨?_, fun impossible => by cases impossible⟩
+        intro effect found
+        have same : (⟨4, .executionGrant, .a2, 2⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+        subst effect
+        exact ⟨nativeParentRow, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      · simp [NativeDrain.captureCommit, Ne.symm exactId] at written
+  exact .acceptReady s 4 newParentTicket _ rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨nativeParentRow, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩
+    (by change 1 < 2; decide)
+    (.receiveRunning _ 4 newParentAttempt nativeParentRow rfl rfl rfl rfl rfl) (by intro i h; cases h) native
+
+/-- After the real abort to A2, a fresh stamped architect can receive the
+reopened parent duty, directly from its unchanged original source. -/
+theorem bootedParentA2ContinuationDeliversReopenedDuty (merge : OpaqueMerge.State) :
+    ∃ installed live read,
+      RuleRunner.Path Original (lateReverseTapeState merge 0) installed ∧
+      (installed.native.drain.ledger installed.fleet 0).phase = .active .a2 ∧
+      RuleRunner.Path Original installed live ∧ live.nativeActiveReader parentKey 4 ∧
+      RuleRunner.Step Original live .daemon (.dutyInput (.parent overdue) 4) read ∧
+      (timed live).deliveries (overdue, 4) = none ∧ (timed read).deliveries (overdue, 4) = some () ∧
+      NativeDutyDrain.source (timed read) (.parent overdue) = some ⟨parentKey, 1, 2, none⟩ := by
+  let live := parentReaderLive merge
+  have active : live.nativeActiveReader parentKey 4 :=
+    ⟨⟨nativeParentRow, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
+  have read := RuleRunner.Step.dutyInput (rules := Original) live
+    (.deliver (.delivery _ _ _ (.parent overdue) 4 parentKey
+      ⟨rfl, ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h with | tail _ impossible => cases impossible)⟩,
+        ⟨parentNotice, rfl⟩, rfl, rfl⟩
+      ⟨nativeParentRow, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl⟩))
+    (by intro i h; cases h) (live.intakeOfReader (.parent overdue) 4 parentKey (Or.inl active))
+  have ingress : RuleRunner.Step Original (parentReaderSent merge) .daemon (.ingress (.ready 4)) (parentReaderBuffered merge) :=
+    .ingress _ _ rfl
+  have prefix := ((((parentRecordedPath merge).next (bootedAwayEdge merge)).next (bootedParentFenceEdge merge)).next
+    (bootedReopenEdge merge)).next (bootedParentAnswerEdge merge)
+  obtain ⟨ordinary, _⟩ := completeBootedParentOrdinaryEffects merge
+  obtain ⟨first, second⟩ := parentPrefixCarryEdges merge
+  have append {s u v : RuleRunner.State} (front : RuleRunner.Path Original s u)
+      (back : RuleRunner.Path Original u v) : RuleRunner.Path Original s v := by
+    induction back with
+    | initial => exact front
+    | next _ edge ih => exact ih.next edge
+  exact ⟨concludeBootedParent merge true, live, _, (((append prefix ordinary).next first).next second).next
+    (bootedAbortParent merge), rfl,
+    .next (.next (.next (.next (.next .initial (retireParentArchitect merge)) (parentReaderStarts merge))
+      (parentReaderSends merge)) ingress) (parentReaderAccepts merge), active, read, rfl, rfl, rfl⟩
+
+#print axioms bootedParentA2ContinuationDeliversReopenedDuty
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
