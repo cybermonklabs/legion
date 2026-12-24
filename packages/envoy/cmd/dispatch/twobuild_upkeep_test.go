@@ -477,6 +477,14 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	prepareUpkeepProjectWithoutGate(t, older)
 	x := createUpkeepIssue(t, older, "X, held by the release before's scanner, "+heldUpkeepWord)
 	olderModel.awaitHeld(t, "the release before's scanner to call the model for "+x.Key, x.Title)
+	var natural, claimed int
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select (select count(*) from embedding_queue where kind <> 'issue'),
+		(select count(*) from embeddings where kind <> 'issue' and embedded_hash is distinct from content_hash and next_attempt_at > now())`).Scan(&natural, &claimed))
+	upkeepExec(t, db, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+		select kind, id, text_snapshot, content_hash, covers, project_key from embeddings
+		where kind <> 'issue' and embedded_hash is distinct from content_hash and not dead
+		on conflict (kind, id) do nothing`)
+	t.Errorf("DIAG: %d window queue rows stood before the head's write; %d old-shape windows were claimed by the release before", natural, claimed)
 
 	var instance string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select instance::text from `+releaseBeforeProcesses).Scan(&instance))
