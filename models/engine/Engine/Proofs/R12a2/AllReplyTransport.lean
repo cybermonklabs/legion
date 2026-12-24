@@ -171,20 +171,77 @@ theorem causal : CausalInputs run input := by
 theorem boots : Boots run :=
   ⟨⟨1, 1, 1, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), rfl, rfl⟩
 
+private def FrozenAllReplyTransport {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  (∀ n req reply, b.senderReceipt n req = some reply → DurableReply (r.state n) req = some reply) ∧
+  (∀ n req, b.retrySent n req → ∃ expired < n, (b.lostReply expired req ∨ b.replySilence expired req) ∧
+    ∀ m ≤ n, b.senderReceipt m req = none) ∧
+  (∀ n req, b.lostReply n req ∨ b.replySilence n req → RequestRecorded (r.state n) req →
+    (∀ m < n, b.senderReceipt m req = none) →
+    ∃ k ≥ n, ∃ reply, b.senderReceipt k req = some reply ∧ DurableReply (r.state k) req = some reply)
+
+private theorem grantNotReceived (n : Nat) : (project run input).senderReceipt n req = none := by
+  have tagged : run.senderEvent n ≠ some (.receive req) := by samples n
+  change (if run.senderEvent n = some (.receive req) then (run.sender (n + 1)).reply req else none) = _
+  rw [ite_eq_right tagged]
+
 /-- An already-working reservation has a durable request row but owes no reply.
 An actual silence and retry cannot turn that reservation into a grant request. -/
 theorem counterexample : Boots run ∧ CausalInputs run input ∧ Temporal run ∧
-    ¬ Contracts.AllReplyTransport run (project run input) := by
+    ¬ FrozenAllReplyTransport run (project run input) := by
   refine ⟨boots, causal, fair, ?_⟩
   intro transport
-  have noneReceived (n : Nat) : (project run input).senderReceipt n req = none := by
-    have tagged : run.senderEvent n ≠ some (.receive req) := by samples n
-    change (if run.senderEvent n = some (.receive req) then (run.sender (n + 1)).reply req else none) = _
-    rw [ite_eq_right tagged]
   obtain ⟨k, _, reply, seen, _⟩ := transport.2.2 15 req (.inr (.inl rfl)) recorded
-    (fun m _ => noneReceived m)
-  rw [noneReceived] at seen
+    (fun m _ => grantNotReceived m)
+  rw [grantNotReceived] at seen
   cases seen
+
+private theorem observedRetry (n : Nat) (ref : RequestRef) :
+    (project run input).retrySent n ref → n = 16 ∧ ref = req := by
+  change ((∃ id, ref = .work id ∧ run.event n = .request (.retry id)) ∨
+    run.senderEvent n = some (.retry ref)) → _
+  samples n <;> simp [req, eq_comm]
+
+private theorem observedLoss (n : Nat) (ref : RequestRef) :
+    (project run input).lostReply n ref ∨ (project run input).replySilence n ref →
+    n = 15 ∧ ref = req := by
+  change ((run.senderEvent n = some (.lose ref) ∨
+    (∃ id, ref = .work id ∧ run.event n = .request (.lose id))) ∨
+    (run.senderEvent n = some (.silence ref) ∨
+      (∃ id, ref = .work id ∧ run.event n = .request (.silence id)))) → _
+  samples n <;> simp [req, eq_comm]
+
+private theorem workNeverReceived (n id : Nat) : ActualSenderReceipt run n (.work id) = none := by
+  have event : ∀ got, run.event n ≠ .request (.receive got) := by
+    intro got
+    samples n
+  unfold ActualSenderReceipt
+  split
+  · rename_i got c label _
+    exact (event got label).elim
+  · rfl
+
+theorem originalRunMeetsCorrectedTransport :
+    Boots run ∧ CausalInputs run input ∧ Temporal run ∧
+      AllReplyTransport run (project run input) := by
+  refine ⟨boots, causal, fair, ?_, ?_, ?_⟩
+  · intro n ref reply receipt
+    change ActualSenderReceipt run n ref = some reply at receipt
+    cases ref with
+    | work id =>
+      rw [workNeverReceived] at receipt
+      cases receipt
+    | grant id =>
+      exact ((actualNonWorkReceipt run n (.grant id) reply (by intro _ h; cases h)).mp receipt).2
+    | terminal id =>
+      exact ((actualNonWorkReceipt run n (.terminal id) reply (by intro _ h; cases h)).mp receipt).2
+    | parent key =>
+      exact ((actualNonWorkReceipt run n (.parent key) reply (by intro _ h; cases h)).mp receipt).2
+  · intro n ref retry
+    obtain ⟨rfl, rfl⟩ := observedRetry n ref retry
+    exact ⟨15, by decide, .inr (.inl rfl), fun m _ => grantNotReceived m⟩
+  · intro n ref lost _ _
+    obtain ⟨rfl, rfl⟩ := observedLoss n ref lost
+    exact ⟨15, Nat.le_refl _, .inr ⟨_, rfl, .inl rfl⟩⟩
 
 #print axioms run
 #print axioms input
@@ -192,5 +249,7 @@ theorem counterexample : Boots run ∧ CausalInputs run input ∧ Temporal run �
 #print axioms causal
 #print axioms fair
 #print axioms counterexample
+#print axioms FrozenAllReplyTransport
+#print axioms originalRunMeetsCorrectedTransport
 
 end Engine.V7.Contracts.Proofs.R12a2.AllReplyTransport
