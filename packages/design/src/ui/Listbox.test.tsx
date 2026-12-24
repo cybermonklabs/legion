@@ -29,7 +29,7 @@ function Picker({ multiple }: { multiple: boolean }) {
         {ROWS.map((row, at) => (
           <ListboxOption
             active={at === active}
-            detail={row === "api" ? "3" : undefined}
+            {...(row === "api" ? { detail: "3" } : {})}
             id={`row-${at}`}
             key={row}
             mark={multiple ? "box" : "check"}
