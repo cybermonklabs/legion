@@ -594,9 +594,9 @@ oci_file(
 # keep
 go_tagged_test(
     name = "natscallout_natslive_test",
+    of = "natscallout_test",
     size = "medium",
     data = [":hub_image_nats_server"],
-    of = "natscallout_test",
     deadline = 60,
     env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},
     services = [],
