@@ -25,6 +25,43 @@ theorem lastDutyOpeningOfForwardRun (r : Runner Original) (boot : Boots r)
 
 #print axioms lastDutyOpeningOfForwardRun
 
+/-- If the duty is closed at an earlier cut and open at a later one,
+take the last actual closed-to-open edge, not the first source write. -/
+theorem dutyHasLastOpeningAfterClosedCut (r : Runner Original) (boot : Boots r)
+    {lower upper : Nat} {key : EscalationKey} {duty : DutyId}
+    (ordered : lower ≤ upper) (closed : ¬ DutyOpen (r.state lower) key duty)
+    (opened : DutyOpen (r.state upper) key duty) :
+    ∃ edge ≥ lower, ∃ debt, LastDutyOpening r edge upper key duty debt := by
+  induction upper with
+  | zero =>
+    have eq : lower = 0 := by omega
+    subst lower
+    exact (closed opened).elim
+  | succ previous ih =>
+    have earlier : lower ≤ previous := by
+      by_contra! beyond
+      have eq : lower = previous + 1 := by omega
+      subst lower
+      exact closed opened
+    by_cases kept : DutyOpen (r.state previous) key duty
+    · obtain ⟨edge, afterLower, debt, certificate⟩ := ih earlier kept
+      refine ⟨edge, afterLower, debt, lastDutyOpeningOfForwardRun r boot (by have := certificate.1; omega)
+        certificate.2.1 certificate.2.2.1 certificate.2.2.2.1 ?_⟩
+      intro k lo hi
+      by_cases before : k ≤ previous
+      · exact (certificate.2.2.2.2 k lo before).1
+      · have eq : k = previous + 1 := by omega
+        subst k
+        exact opened
+    · obtain ⟨debt, sameKey, _, source⟩ := dutyOpenHasSource opened
+      refine ⟨previous, earlier, debt, lastDutyOpeningOfForwardRun r boot (Nat.lt_succ_self _) kept source sameKey ?_⟩
+      intro k lo hi
+      have eq : k = previous + 1 := by omega
+      subst k
+      exact opened
+
+#print axioms dutyHasLastOpeningAfterClosedCut
+
 theorem missingBeforeOpeningIsClosed {s : RuleRunner.State} {key : EscalationKey} {duty : DutyId}
     (missing : NativeDutyDrain.source (timed s) duty.native = none) : ¬ DutyOpen s key duty := by
   intro opened

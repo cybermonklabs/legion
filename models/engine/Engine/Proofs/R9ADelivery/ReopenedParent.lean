@@ -1,9 +1,58 @@
 import Engine.Proofs.R9ADelivery.FrozenHistory
 import Engine.Proofs.R9ADelivery.AlreadyDraining
+import Engine.Proofs.R9ADelivery.LegacyOwnership
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
 open Engine.V6 TimedFleet
+
+/-- A closed parent duty cannot enter a frozen cut through another duty
+key: the stored source determines the exact parent key. -/
+theorem closedParentIsIneligible (s : RuleRunner.State) (parent : ParentDutyKey)
+    (closed : ¬ DutyOpen s parent.parent (.parent parent)) :
+    NativeDutyDrain.eligible (timed s) parent.parent.issue (.parent parent) = none := by
+  cases eligible : NativeDutyDrain.eligible (timed s) parent.parent.issue (.parent parent) with
+  | none => rfl
+  | some debt =>
+    obtain ⟨source, _, _, opened⟩ := NativeDutyDrain.eligibleSource eligible
+    change ((timed s).fleet.engine.owed parent).map
+      (fun d => (⟨parent.parent, d.owedSince, d.deadline, none⟩ : NativeDutyDrain.Debt)) = some debt at source
+    cases stored : (timed s).fleet.engine.owed parent with
+    | none => rw [stored] at source; cases source
+    | some d =>
+      rw [stored] at source
+      have same := Option.some.inj source
+      subst debt
+      exact (closed opened).elim
+
+#print axioms closedParentIsIneligible
+
+/-- The issue-row reflection at a fence cannot itself reopen a parent
+duty. It changes neither the run key nor the parent relation. -/
+theorem parentOpenAfterModeReflection {f : TimedFleet.State} {issue : IssueId} {row : Issue}
+    (found : (NativeDuties.world f).dispatch.issues issue = some row)
+    (mode : OpaqueModeDrain.Mode) (epoch : Nat) (parent : ParentDutyKey) (key : EscalationKey)
+    (opened : NativeDuties.Open (NativeDrain.reflect f issue row mode epoch) key (.parent parent)) :
+    NativeDuties.Open f key (.parent parent) := by
+  have oldRow (i : IssueId) (new : Issue)
+      (visible : (NativeDuties.world (NativeDrain.reflect f issue row mode epoch)).dispatch.issues i = some new) :
+      ∃ old, (NativeDuties.world f).dispatch.issues i = some old ∧ old.key i = new.key i ∧
+        (new.active → old.active) := by
+    change put (NativeDuties.world f).dispatch.issues issue
+      (some { row with stepless := decide (mode = .a2), modeEpoch := epoch }) i = some new at visible
+    by_cases same : i = issue
+    · subst i
+      simp only [put, if_pos rfl] at visible
+      subst new
+      exact ⟨row, found, rfl, id⟩
+    · exact ⟨new, by simpa only [put, same, ite_false] using visible, rfl, id⟩
+  obtain ⟨exactKey, ⟨link, p, c, hasParent, hasChild, keyP, keyC, active, unadmitted⟩, debt, undecided, uncancelled⟩ := opened
+  obtain ⟨p', hasP, sameP, wasActive⟩ := oldRow parent.parent.issue p hasParent
+  obtain ⟨c', hasC, sameC, _⟩ := oldRow parent.child.issue c hasChild
+  exact ⟨exactKey, ⟨link, p', c', hasP, hasC, sameP.trans keyP, sameC.trans keyC, wasActive active, unadmitted⟩,
+    debt, undecided, uncancelled⟩
+
+#print axioms parentOpenAfterModeReflection
 
 /-- Reopening eligibility cannot manufacture an old snapshot for a
 parent duty that was ineligible at the native fence. -/
