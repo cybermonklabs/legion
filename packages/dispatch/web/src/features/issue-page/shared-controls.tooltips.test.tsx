@@ -236,6 +236,7 @@ function answerDefaults(stalledSeen?: number): void {
     open_questions: [],
   });
   stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
