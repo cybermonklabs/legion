@@ -16,6 +16,7 @@ The SQLite read model separates source latency from user requests.
 The service runs each surface's `routes` handlers in a read worker process with its own read-only connection.
 The main process keeps caller identity, assets, OpenAPI, `/api/preview`, the request deadline and the response, so a slow read cannot delay another request.
 `ACTIVITY_READ_WORKERS` reads run at the same time; other requests wait in a queue, and the wait counts against their deadline.
+A route that waits on the transcript store (`readsStore`, such as the transcript page) gets at most `ACTIVITY_READ_WORKERS - 1` of those at once (at least one), so with the default of two a slow store leaves a worker for reads of the read model.
 At the deadline the service returns 504; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement, and an idle loaded worker takes the next request.
 A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries such a read again at most three times.
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s.

@@ -451,6 +451,31 @@ test("a read waits in the queue while every worker is busy, and the wait counts 
   }
 }, 20_000);
 
+test("reads that wait on a slow store leave a worker for reads of the read model", async () => {
+  const directory = temp();
+  const { pool } = await recordedPool(2, { directory });
+  const started = () => readdirSync(directory).filter((name) => name.startsWith("store-"));
+  try {
+    const handle = createHandler(pool, { deadlineMs: 10_000 });
+    const store = (id: string) =>
+      handle(new Request(`http://localhost/api/fixture/store?id=${id}`, { headers }));
+    const first = store("a");
+    const second = store("b");
+    await until("a store read to start", () => started().length >= 1);
+    const begun = performance.now();
+    const fast = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
+    const fastMs = performance.now() - begun;
+    expect(fast.status).toBe(200);
+    expect(fastMs).toBeLessThan(300);
+    // With two workers, one store read runs at a time; the other waits its turn and still answers.
+    expect(started()).toHaveLength(1);
+    expect([(await first).status, (await second).status]).toEqual([200, 200]);
+    expect(started()).toHaveLength(2);
+  } finally {
+    await pool.close();
+  }
+}, 20_000);
+
 test("a worker receives the request body and headers and returns the response the in-process route gives", async () => {
   const config = { directory: temp() };
   const pool = await startReadPool({ size: 1, spawn: fixtureReader(config) });

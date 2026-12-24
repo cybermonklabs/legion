@@ -322,6 +322,7 @@ export function routes({
     defineRoute({
       path: "/api/timeline/transcript",
       experiments: true,
+      readsStore: true,
       schema: transcriptSchema,
       summary: "Read recorded entries for a scoped session.",
       parameters: transcriptParameters,

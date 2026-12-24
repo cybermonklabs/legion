@@ -56,6 +56,9 @@ export type Route<T = unknown> = {
   summary?: string;
   experiments?: true;
   parameters?: readonly Parameter[];
+  /** The handler waits on the transcript store. The read pool runs fewer of these at once than it
+   * has workers, so a slow store cannot hold every worker. */
+  readsStore?: true;
 };
 
 export function defineRoute<T>(route: Route<T>): Route<T> {
@@ -79,6 +82,7 @@ export type RouteOperation = {
   method: "GET" | "POST";
   path: string;
   operation: Record<string, unknown>;
+  readsStore?: true;
 };
 /** Runs routes for `createHandler`, which keeps caller identity, the deadline, and the response. */
 export interface RouteRunner {
@@ -196,6 +200,7 @@ function routeOperation(route: Route): RouteOperation {
   return {
     method: route.method ?? "GET",
     path: route.path,
+    ...(route.readsStore && { readsStore: true }),
     operation: {
       ...(route.summary ? { summary: route.summary } : {}),
       parameters: [

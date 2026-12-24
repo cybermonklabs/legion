@@ -50,6 +50,8 @@ export interface ReadPool extends RouteRunner {
 type Job = {
   message: ReadRequest;
   finish(result: RouteResult): void;
+  /** The route waits on the transcript store (`Route.readsStore`). */
+  readsStore: boolean;
   reader?: Reader;
   kill?: Timer;
 };
@@ -71,6 +73,8 @@ const killGraceMs = 100;
 /**
  * Starts `size + 1` read workers and resolves when the first one has loaded the read model.
  * At most `size` workers hold a request, so a loaded worker is idle when another is killed.
+ * At most `size - 1` of them (at least one) hold a request that waits on the transcript store, so
+ * with two or more workers a slow store leaves a worker for reads of the read model.
  * A worker that stops is started again, after a doubling delay if it never loaded, and the
  * others keep serving: one worker that cannot open the read model never stops the service.
  */
@@ -79,8 +83,10 @@ export async function startReadPool({ size, spawn, signal }: ReadPoolOptions): P
   const queue: Job[] = [];
   const respawns = new Set<Timer>();
   const started = Promise.withResolvers<void>();
+  const storeLimit = Math.max(1, size - 1);
   let closing = false;
   let operations: readonly RouteOperation[] = [];
+  let storeRoutes = new Set<string>();
   let nextId = 0;
   // Workers in a row that stopped before they loaded the read model.
   let loadFailures = 0;
@@ -101,6 +107,11 @@ export async function startReadPool({ size, spawn, signal }: ReadPoolOptions): P
       reader.ready = true;
       loadFailures = 0;
       operations = message.operations;
+      storeRoutes = new Set(
+        operations
+          .filter(({ readsStore }) => readsStore)
+          .map(({ method, path }) => `${method} ${path}`)
+      );
       started.resolve();
       dispatch();
       return;
@@ -116,13 +127,18 @@ export async function startReadPool({ size, spawn, signal }: ReadPoolOptions): P
   function dispatch() {
     const serving = [...readers].filter(({ stopping }) => !stopping);
     let busy = serving.filter(({ job }) => job).length;
+    let storeBusy = serving.filter(({ job }) => job?.readsStore).length;
     for (const reader of serving) {
       if (busy >= size || queue.length === 0) return;
       if (!reader.ready || reader.job) continue;
-      const job = queue.shift() as Job;
+      // The oldest job that may start: a store job waits while the store limit is reached.
+      const index = queue.findIndex((job) => !job.readsStore || storeBusy < storeLimit);
+      if (index < 0) return;
+      const [job] = queue.splice(index, 1) as [Job];
       reader.job = job;
       job.reader = reader;
       busy++;
+      if (job.readsStore) storeBusy++;
       job.kill = setTimeout(
         () => retire(reader),
         Math.max(0, job.message.deadline + killGraceMs - performance.timeOrigin - performance.now())
@@ -256,6 +272,7 @@ export async function startReadPool({ size, spawn, signal }: ReadPoolOptions): P
             deadline,
           },
           finish: outcome.resolve,
+          readsStore: storeRoutes.has(`${request.method} ${new URL(request.url).pathname}`),
         };
         queue.push(job);
         dispatch();

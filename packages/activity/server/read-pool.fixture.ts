@@ -43,6 +43,18 @@ export function fixtureRoutes({ directory, database }: FixtureConfig): Route[] {
       },
     }),
     defineRoute({
+      // Waits on the network as a transcript read does, without blocking its worker's event loop.
+      path: "/api/fixture/store",
+      readsStore: true,
+      parameters: [{ name: "id", required: true, description: "Name of this read." }],
+      schema: z.strictObject({ pid: z.int() }),
+      async handle({ url }) {
+        writeFileSync(join(directory, `store-${url.searchParams.get("id")}-${process.pid}`), "");
+        await Bun.sleep(2_000);
+        return { pid: process.pid };
+      },
+    }),
+    defineRoute({
       path: "/api/fixture/fast",
       schema: z.strictObject({ pid: z.int(), value: z.int() }),
       handle: () => ({
