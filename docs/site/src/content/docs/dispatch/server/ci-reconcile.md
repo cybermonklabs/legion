@@ -296,7 +296,6 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Either marked run in place of an unmarked run of its name re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   Restoring `app_id` and `started_at` alone writes them without changing the generation, claim, quiet period or settled hash.
   Only the listener marks a run (`ENVOY_MERGE_WINDOW_APP_ID`, `ENVOY_MERGE_BOT_APP_ID`); Dispatch's writer keeps a stored mark and sets none.
-  The listener also names that App in each record it writes a run of the name into (`own_apps`), so Dispatch's writer, which is told no App, keeps a replay of that App's own run, marked or not, out of the record's other runs and per-App runs; another App's runs of the two names are kept as any check's are.
   The listener gives a verify claim a random `id` when it takes the claim (`ClaimSettlement`), and sets `settled_hash` only when it publishes a verified settlement, or settles a verified snapshot again (`MarkSettled`).
 
 - With `ENVOY_CI_VERIFY=on` on the listener, a head's settlement is published only after a GitHub read that began after the listener asked for one (`packages/envoy/internal/cistore/verify.go`, `cireconcile.Reconciler.Verify`).

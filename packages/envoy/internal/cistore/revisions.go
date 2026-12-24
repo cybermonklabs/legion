@@ -47,6 +47,7 @@ type RecordRevisions struct {
 	changed    <-chan struct{}
 	maxAge     time.Duration
 	ageMoved   time.Time
+	ageKnown   bool
 	attaching  func()
 }
 
@@ -66,10 +67,10 @@ func NewRecordRevisions(client *bus.Client, c clock.Clock) *RecordRevisions {
 // spellings that has not outlived the bucket's MaxAge (pastMaxAge) as the watch last read it, at
 // attach or at a probe every revisionsProbeEvery, a key with none included. The generation changes
 // on each effective update, attach, detach or expiration. watched is false until the watch has
-// read every record, and for revisionsProbeEvery after a probe read a change of the bucket's
-// MaxAge, as long as a Reader keeps the MaxAge it read (bucketMaxAge): until then a Reader can fold
-// a head under the MaxAge before the change while the version follows the new one, so no fence of
-// that fold may stand.
+// read every record, and for revisionsProbeEvery after it read a change of the bucket's MaxAge
+// from the one it last read attached, at a probe or when it attached again, as long as a Reader
+// keeps the MaxAge it read (bucketMaxAge): until then a Reader can fold a head under the MaxAge
+// before the change while the version follows the new one, so no fence of that fold may stand.
 func (r *RecordRevisions) Revisions(keys []string) (version string, generation uint64, watched bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -178,9 +179,8 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			moved := r.watched && current.MaxAge != r.maxAge
 			raised := moved && r.maxAge > 0 && (current.MaxAge == 0 || current.MaxAge > r.maxAge)
 			if moved {
-				r.ageMoved = r.clock.Now()
+				r.ageMoved, r.maxAge = r.clock.Now(), current.MaxAge
 			}
-			r.maxAge = current.MaxAge
 			r.mu.Unlock()
 			if raised {
 				return nil
@@ -252,7 +252,10 @@ func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamSta
 		}
 		r.revisions[folded][key] = at
 	}
-	r.created, r.maxAge, r.changed, r.watched = state.Created, state.MaxAge, changed, true
+	if r.ageKnown && state.MaxAge != r.maxAge {
+		r.ageMoved = r.clock.Now()
+	}
+	r.created, r.maxAge, r.ageKnown, r.changed, r.watched = state.Created, state.MaxAge, true, changed, true
 }
 
 func (r *RecordRevisions) detach() {

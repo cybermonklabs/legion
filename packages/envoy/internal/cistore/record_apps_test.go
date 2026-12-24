@@ -177,11 +177,11 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	}
 }
 
-// The record keeps no run of the window's or the bot's own App beside its run of that name, so its
-// run 300's completion after another App's newer run writes nothing, while another App's older
-// run of the name is kept among the name's other runs (State.Runs), as a run of any other name is,
-// and changes no published evidence.
-func TestAnotherAppsRunsOfTheWindowsAndTheBotsNamesAreKeptAndTheirOwnAreNot(t *testing.T) {
+// Under another App's newer run of the window's or the bot's name, the record keeps the App's own
+// displaced run 300 and another App's older run 350 among the name's other runs (State.Runs), and
+// neither run 300's completion nor run 350 changes the published evidence: run 300 keeps its mark,
+// and run 350 is of the App of the name's run.
+func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	for _, row := range []struct {
 		name, app string
@@ -209,19 +209,25 @@ func TestAnotherAppsRunsOfTheWindowsAndTheBotsNamesAreKeptAndTheirOwnAreNot(t *t
 			}
 			fake.Advance(time.Second)
 			recordAll(t, s, own("completed", "success", at+"6:00Z"))
-			if st, again := recordRunsStored(t, s); again != revision || !st.SettledEmitted {
-				t.Fatalf("the %s App's run 300 completing after App %s's newer run wrote the record again (revision %d, then %d) or left it unsettled: %+v",
-					row.name, foreignApp, revision, again, st)
+			st, again := recordRunsStored(t, s)
+			if again <= revision || !st.SettledEmitted || st.Hash() != settled.Hash() ||
+				st.Generation != settled.Generation || st.LastEventAt != settled.LastEventAt || len(st.ChecksByApp[row.name]) != 0 {
+				t.Fatalf("the %s App's older completion should change only the archive: before %+v, after %+v", row.name, settled, st)
 			}
+			if got := st.Runs[row.name]; len(got) != 1 || got[0].CheckRunID != 300 || got[0].Status != "completed" {
+				t.Fatalf("archived %s runs = %+v, want run 300 completed", row.name, got)
+			}
+			completed := again
 			olderForeign := recordRunsCheck(row.name, 350, "completed", "failure", at+"4:00Z")
 			olderForeign.AppID = foreignApp
 			recordAll(t, s, olderForeign)
-			st, again := recordRunsStored(t, s)
-			if again <= revision || len(st.Runs[row.name]) != 1 || st.Runs[row.name][0].CheckRunID != 350 {
-				t.Fatalf("App %s's older run 350 of %s left the record at revision %d (was %d) with the name's other runs %+v; want it written and run 350 kept",
-					foreignApp, row.name, again, revision, st.Runs[row.name])
+			st, again = recordRunsStored(t, s)
+			if got := st.Runs[row.name]; again <= completed || len(got) != 2 || got[0].CheckRunID != 300 || got[1].CheckRunID != 350 {
+				t.Fatalf("App %s's older run 350 of %s left the record at revision %d (was %d) with the name's other runs %+v; want it written and runs 300 and 350 kept",
+					foreignApp, row.name, again, completed, got)
 			}
-			if st.Hash() != settled.Hash() || st.Generation != settled.Generation || st.LastEventAt != settled.LastEventAt || !st.SettledEmitted {
+			if st.Hash() != settled.Hash() || st.Generation != settled.Generation || st.LastEventAt != settled.LastEventAt || !st.SettledEmitted ||
+				len(st.ChecksByApp[row.name]) != 0 {
 				t.Fatalf("keeping App %s's older run 350 of %s changed its published evidence: before %+v, after %+v", foreignApp, row.name, settled, st)
 			}
 		})

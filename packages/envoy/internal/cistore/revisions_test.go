@@ -210,9 +210,9 @@ func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 // names. Both follow a change of the bucket's MaxAge within revisionsProbeEvery: a shorter one
 // leaves the younger record out of the version, and a longer one brings each record the old MaxAge
 // left out, and the server still holds, back into the read and into the version. For
-// revisionsProbeEvery after the watch reads a change, while the reader can still fold under the
-// MaxAge it read before, no fence around its read stands; then a fence stands around the read of
-// both records.
+// revisionsProbeEvery after the watch reads a change, at a probe or when it attaches again after a
+// reconnect in place, while the reader can still fold under the MaxAge it read before, no fence
+// around its read stands; then a fence stands around the read of both records.
 func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testing.T) {
 	url := testnats.URL(t)
 	conn := bustest.Connect(t, url)
@@ -220,7 +220,20 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	client := bustest.Client(t, url)
 	fake := clocktest.New(time.Now())
 	at := clocktest.WithNow(clock.Real(), fake.Now)
-	revisions := runRevisions(t, NewRecordRevisions(client, at))
+	revisions := NewRecordRevisions(client, at)
+	rescan, rescanned := make(chan chan struct{}, 1), make(chan struct{}, 1)
+	revisions.attaching = func() {
+		select {
+		case release := <-rescan:
+			rescanned <- struct{}{}
+			select {
+			case <-release:
+			case <-t.Context().Done():
+			}
+		default:
+		}
+	}
+	runRevisions(t, revisions)
 	reader, err := OpenReader(client.Connection(), client.JS(), WithSettlerLookup(), WithReaderClock(at))
 	if err != nil {
 		t.Fatalf("open the settler's reader: %v", err)
@@ -338,9 +351,51 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 		t.Fatalf("within %s of the longer MaxAge a fence stood at version %s around the settler's read of #%s, which left out the older record under the MaxAge the reader read before; both records are version %s",
 			revisionsProbeEvery, version, recordRunsNumber, both)
 	}
-	fake.Advance(revisionsProbeEvery)
+	fake.Set(primed.Add(revisionsProbeEvery - time.Nanosecond))
+	if st, version, stands := fence(); stands && !folded(st, "build") {
+		t.Fatalf("a nanosecond short of %s after the longer MaxAge a fence stood at version %s around the settler's read of #%s, which left out the older record",
+			revisionsProbeEvery, version, recordRunsNumber)
+	}
+	fake.Set(primed.Add(revisionsProbeEvery))
 	if st, version, stands := fence(); !stands || !folded(st, "build") || !folded(st, "lint") || version != both {
 		t.Fatalf("%s after the longer MaxAge a fence around the settler's read of #%s stood %t at version %s with build %t and lint %t; want it to stand around both records at %s",
+			revisionsProbeEvery, recordRunsNumber, stands, version, folded(st, "build"), folded(st, "lint"), both)
+	}
+
+	reprimed := fake.Now().Add(2 * revisionsProbeEvery)
+	setMaxAge(t, conn, reprimed.Sub(olderPut))
+	probedMaxAge(t, revisions, reprimed.Sub(olderPut), 0)
+	fake.Set(reprimed)
+	if st, held := read(recordRunsNumber); !held || folded(st, "build") || !folded(st, "lint") {
+		t.Fatalf("under a MaxAge that ends at the older record's put again the settler's read of #%s answered held %t, build %t, lint %t; want the younger record alone",
+			recordRunsNumber, held, folded(st, "build"), folded(st, "lint"))
+	}
+	revisions.mu.Lock()
+	attached = revisions.generation
+	revisions.mu.Unlock()
+	release := make(chan struct{})
+	rescan <- release
+	connection := client.Connection()
+	if err := connection.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place: %v", err)
+	}
+	testwait.Receive(t, "the watch's scan after the reconnect", rescanned)
+	setMaxAge(t, conn, 2*time.Hour)
+	close(release)
+	probedMaxAge(t, revisions, 2*time.Hour, attached+2)
+	if client.Connection() != connection {
+		t.Fatal("the reconnect replaced the client's connection, want a reconnect in place")
+	}
+	for _, short := range []time.Duration{0, revisionsProbeEvery - time.Nanosecond} {
+		fake.Set(reprimed.Add(short))
+		if st, version, stands := fence(); stands && !folded(st, "build") {
+			t.Fatalf("%s after the watch attached again under the longer MaxAge a fence stood at version %s around the settler's read of #%s, which left out the older record under the MaxAge the reader read before the reconnect",
+				short, version, recordRunsNumber)
+		}
+	}
+	fake.Set(reprimed.Add(revisionsProbeEvery))
+	if st, version, stands := fence(); !stands || !folded(st, "build") || !folded(st, "lint") || version != both {
+		t.Fatalf("%s after the watch attached again a fence around the settler's read of #%s stood %t at version %s with build %t and lint %t; want it to stand around both records at %s",
 			revisionsProbeEvery, recordRunsNumber, stands, version, folded(st, "build"), folded(st, "lint"), both)
 	}
 }

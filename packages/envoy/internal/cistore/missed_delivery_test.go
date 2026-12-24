@@ -141,7 +141,9 @@ func missedHead(n int) head {
 // completion older than the newest attempt's start is held as running, and at an equal second
 // counts only where it was folded after that attempt's first fact and no run placed in the attempt
 // began or ended after it. Dispatch's repair and backfill answers, folded onto the records the
-// store holds, make such a head whole, and a head with no record takes none of them. Each row runs
+// store holds, make such a head whole, and a head with no record takes none of them. A listing's
+// answer that gives the window's or the bot's displaced run its App, where an earlier answer gave
+// it none, takes that run's suite, which no writer records, out of the head's suites. Each row runs
 // the summarizer's own pass with verify off on a fake clock.
 func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 	t.Run("a a suite completed short of a run, then the listing's answers", func(t *testing.T) {
@@ -421,6 +423,40 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 				r.record(completedSuite(h, "15001", 1, "2026-11-19T15:47:00Z"))
 				if got := r.settle(h); got != 1 {
 					t.Fatalf("suite 15001 counts 1 run, Actions' merge-bot run 200 beside the bot's run 300: %d settlements, want 1", got)
+				}
+			})
+		}
+	})
+
+	t.Run("o the window's or the bot's displaced run answered with no App, then the listing's answer with its App", func(t *testing.T) {
+		for n, row := range []struct{ name, app string }{
+			{checknames.MergeBotCheck, botApp},
+			{checknames.MergeWindowCheck, windowApp},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				r, h := newMissedRig(t, WithMergeBotApp(botApp), WithMergeWindowApp(windowApp)), missedHead(17+n)
+				foreign := actionsRun(h, row.name, 400, "", "2026-11-19T15:41:00Z", "2026-11-19T15:42:00Z")
+				foreign.AppID = foreignApp
+				r.record(
+					actionsRun(h, "build", 1701, "17001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"),
+					completedSuite(h, "17001", 1, "2026-11-19T15:46:00Z"),
+					foreign,
+				)
+				own := actionsRun(h, row.name, 300, "17002", "2026-11-19T15:38:00Z", "2026-11-19T15:39:00Z")
+				own.AppID = ""
+				r.answer(own)
+				if got := r.settle(h); got != 0 {
+					t.Fatalf("run 300 with no App names suite 17002, which no writer records: %d settlements, want none", got)
+				}
+				r.wantHeld(h, heldSuiteMissing)
+				own.AppID = row.app
+				r.listing(1, own)
+				st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+				if i := slices.IndexFunc(st.Runs[row.name], func(run Check) bool { return run.CheckRunID == 300 }); i < 0 || st.Runs[row.name][i].AppID != row.app {
+					t.Fatalf("after the listing's answer the record keeps the other runs %+v of %s, want run 300 of App %s", st.Runs[row.name], row.name, row.app)
+				}
+				if got := r.settle(h); got != 1 {
+					t.Fatalf("the listing's answer gave run 300 its App %s, whose suites hold no head: %d settlements, want 1", row.app, got)
 				}
 			})
 		}
