@@ -1,0 +1,74 @@
+# A scratch branch's workflow, never merged: Verification v10's check that a merge of main keeps
+# the cold migration's calibration. It builds the race-built coldmigration binary and
+# //bazel/postgres:server at the two commits that .github/cold-migration-digests.txt names, on one
+# ubuntu-24.04-arm runner, and compares the SHA-256 of the binary and of every runfile of the server.
+name: Cold migration digests
+
+on:
+  push:
+    branches: ['**-cold-migration-digests']
+
+permissions:
+  contents: read
+
+jobs:
+  digests:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Read the two commits
+        id: commits
+        run: |
+          set -euo pipefail
+          read -r calibrated head < .github/cold-migration-digests.txt
+          echo "calibrated=$calibrated" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          cp .github/cold-migration-digests.txt "$RUNNER_TEMP/commits.txt"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: 'true'
+          host-go: 'true'
+      - name: Build and hash at both commits
+        env:
+          CALIBRATED: ${{ steps.commits.outputs.calibrated }}
+          HEAD_COMMIT: ${{ steps.commits.outputs.head }}
+        run: |
+          set -euo pipefail
+          race=(--config=ci --@rules_go//go/config:race)
+          out="$RUNNER_TEMP/digests"
+          mkdir -p "$out"
+          printf 'runner: %s\n' "$RUNNER_NAME" | tee "$out/runner.txt"
+          for commit in "$CALIBRATED" "$HEAD_COMMIT"; do
+            git checkout --quiet --detach "$commit"
+            bazel build "${race[@]}" //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration //bazel/postgres:server
+            root=$(bazel info "${race[@]}" execution_root)
+            binary=$(bazel cquery "${race[@]}" --output=files //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration)
+            server=$(bazel cquery "${race[@]}" --output=files //bazel/postgres:server)
+            {
+              (cd "$root" && sha256sum "$binary" | sed 's#  .*#  coldmigration#')
+              (cd "$root/$server.runfiles" && find -L . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+            } > "$out/$commit.txt"
+            echo "$commit: $(wc -l < "$out/$commit.txt") files"
+          done
+          if diff "$out/$CALIBRATED.txt" "$out/$HEAD_COMMIT.txt"; then
+            echo "SAME: every digest at $HEAD_COMMIT equals its digest at $CALIBRATED"
+          else
+            echo "DIFFERENT: the digests above differ"
+            exit 1
+          fi
+      - name: Keep the digests
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cold-migration-digests
+          path: ${{ runner.temp }}/digests
+          retention-days: 90
