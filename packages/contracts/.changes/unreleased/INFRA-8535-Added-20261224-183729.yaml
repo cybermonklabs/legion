@@ -1,0 +1,5 @@
+kind: Added
+body: 'The role chain declaration (`src/envoy-native-role-chain.ts`) has a second kind, `sweep_watermark`. Its request names a `role`, one subject token, and a `subject`, that role''s mailbox subject `notifications.envoy.mailbox.role.<project>.<role>`. Its answer `watermark` holds `stream_id`, 32 lowercase hexadecimal characters, and `sequence`, an integer from 0 to 2^53−1; the kind also answers the shared `unavailable` and `refused`. Shared vectors for both codecs are in `fixtures/envoy-native/role-chain.json`, where the rows that refused `sweep_watermark` as `unknown_kind` now name `sweep_watermark_v2`.'
+time: 2026-12-24T18:37:29.055317260Z
+custom:
+    Issue: INFRA-8535
