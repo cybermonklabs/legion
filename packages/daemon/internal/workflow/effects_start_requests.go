@@ -182,7 +182,7 @@ func (e *Engine) startAtOf(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if !ok || step.Role != string(role) {
 		return nil, nil
 	}
-	givenPull, _, err := record.ResolvePreparation(ctx, tx, e.store, s.taskID, givenPull)
+	givenPull, _, err := record.ResolvePreparation(ctx, tx, e.store, s.plan, s.taskID, s.walk.Place, givenPull)
 	if err != nil {
 		return nil, err
 	}

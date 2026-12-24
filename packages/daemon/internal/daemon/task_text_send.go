@@ -138,16 +138,19 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 			branch := active.BranchOf(issue.Key)
 			given := run.Entry.GivenPull
 			if place.Kind == record.PlaceStep {
-				given, own, err = record.ResolvePreparation(ctx, tx, records, active.ID, given)
+				given, own, err = record.ResolvePreparation(ctx, tx, records, stored, active.ID, place, given)
 				if err != nil {
 					return "", err
 				}
-				if branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue) &&
-					stored.PreparesAt(taskID, place, given) == place.Position && (own == nil || own.Branch != branch) {
+				switch {
+				case branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue) &&
+					stored.PreparesAt(taskID, place, given) == place.Position && (own == nil || own.Branch != branch):
 					own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
-					if err != nil {
-						return "", err
-					}
+				case !given.Known && stepplan.RunsAs(string(run.Role)) == phase.Step:
+					own, err = records.PullRequestRowOfTask(ctx, tx, active.ID)
+				}
+				if err != nil {
+					return "", err
 				}
 			}
 			task, err = workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, place, given, own, task)

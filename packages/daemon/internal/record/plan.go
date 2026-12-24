@@ -393,36 +393,44 @@ func implements(steps []PlanStep) bool {
 // PreparesAt names the preparation step for this start. A later step of a task without
 // implementation can prepare when its recorded start found no pull request.
 func (p *StoredPlan) PreparesAt(task string, place TaskPlace, givenPull PullRequestSnapshot) int {
+	at, requiresMissingPull := p.branchPreparationAt(task, place)
+	if requiresMissingPull && (!givenPull.Known || givenPull.Number != 0) {
+		return 1
+	}
+	return at
+}
+
+func (p *StoredPlan) branchPreparationAt(task string, place TaskPlace) (at int, requiresMissingPull bool) {
 	if p == nil {
-		return 0
+		return 0, false
 	}
 	row, ok := p.TaskOf(task)
 	if !ok {
-		return 0
+		return 0, false
 	}
 	steps := p.Steps[task]
 	step, atStep := StepAt(steps, place)
 	if atStep && step.Type == plan.TypeImplementation {
-		return place.Position
+		return place.Position, false
 	}
 	if implementer := slices.IndexFunc(steps, func(step PlanStep) bool { return step.Role == string(claim.RoleImplementer) }); implementer >= 0 {
-		return implementer + 1
+		return implementer + 1, false
 	}
 	if first := slices.IndexFunc(steps, func(step PlanStep) bool { return step.Type == plan.TypeImplementation }); first >= 0 {
-		return first + 1
+		return first + 1, false
 	}
 	if len(steps) == 0 {
-		return 0
+		return 0, false
 	}
 	if len(row.Needs) < 2 {
 		if merging, _ := p.MergingTask(); merging != task {
-			return 0
+			return 0, false
 		}
 	}
-	if atStep && !step.Together && givenPull.Known && givenPull.Number == 0 {
-		return place.Position
+	if atStep && place.Position > 1 && !step.Together {
+		return place.Position, true
 	}
-	return 1
+	return 1, false
 }
 
 func OwnersRetro(steps []PlanStep) bool {

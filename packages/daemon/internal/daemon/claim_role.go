@@ -135,13 +135,9 @@ func preparationOfRun(ctx context.Context, tx pgx.Tx, records record.Store, plan
 		return "", nil
 	}
 	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
-	given := run.Entry.GivenPull
-	if place.Position > 1 {
-		var err error
-		given, _, err = record.ResolvePreparation(ctx, tx, records, run.Ref.Task(), given)
-		if err != nil {
-			return "", err
-		}
+	given, _, err := record.ResolvePreparation(ctx, tx, records, planned, run.Ref.Task(), place, run.Entry.GivenPull)
+	if err != nil {
+		return "", err
 	}
 	if planned.PreparesAt(task, place, given) != place.Position {
 		return "", nil
