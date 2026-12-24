@@ -170,6 +170,7 @@ theorem parentOpenAtConclusionExcludesEarlyFinal (r : Runner Original) (boot : B
   cases saved : (r.state last).native.dutyDrain.dispositions (parent.parent.issue, old, .parent parent) with
   | none => rfl
   | some record =>
+    exfalso
     obtain ⟨k, after, before, _, noncarry, allowed, final⟩ :=
       exactA2DrainFinalHasFirstWriter r boot configured fenced later draining (.parent parent) record saved
     obtain ⟨undecided, uncancelled⟩ := parentOpenExcludesEarlierFinals r (Nat.le_of_lt before) openAtConclusion

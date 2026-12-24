@@ -86,7 +86,8 @@ private theorem ordinaryEdge (merge : OpaqueMerge.State) (j : Nat) (within : j <
     RuleRunner.Step Original (ordinary merge j) .dispatch
       (.drain (.complete 0 (oldAddress j))) (ordinary merge (j + 1)) := by
   have rows := ordinaryRows merge j (by omega)
-  have build (effect : OpaqueModeDrain.Effect)
+  let effect : OpaqueModeDrain.Effect := ⟨(oldAddress j).2, (oldAddress j).1, .a2, 0⟩
+  have build
       (openRow : NativeDrain.Open (ordinary merge j).native.drain 0 (oldAddress j) effect)
       (receipt : ((ordinary merge j).native.drain.rows 0).receipts (oldAddress j) = some 0)
       (draining : NativeDrain.InDrain (ordinary merge j).native.drain (ordinary merge j).fleet 0)
@@ -99,7 +100,7 @@ private theorem ordinaryEdge (merge : OpaqueMerge.State) (j : Nat) (within : j <
   all_goals
     apply build
     · refine ⟨?_, rfl, ?_, by intro h; cases h⟩ <;> rw [rows] <;> rfl
-    · rw [rows]; rfl
+    · rw [rows] <;> rfl
     · exact ⟨(by intro h; cases h), .a2, .a1, rfl⟩
     · exact Nat.zero_lt_succ 0
     · rfl
