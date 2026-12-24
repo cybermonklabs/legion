@@ -153,8 +153,9 @@ func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS)
 // empty database at the store's real bound and seeded (migrateAndSeed), closed to connections, each
 // key of it that holds its key for sure, by oid, with the statement that made it (madeKeys; a
 // file_copy clone keeps the oids), and the time its migration and its seed took. It is made once
-// per binary for each set, by the first test that asks, and dropped with the template ladder's
-// (migratedTemplates.dropAll), since the tests that copy it outlive the one that made it.
+// per binary for each set's files (migrationSetDigest), by the first test that asks, so a change
+// base that holds the embedded set's files shares its template. It is dropped with the template
+// ladder's (migratedTemplates.dropAll), since the tests that copy it outlive the one that made it.
 type seededTemplate struct {
 	built    chan struct{}
 	failed   bool
@@ -164,22 +165,23 @@ type seededTemplate struct {
 	seeded   time.Duration
 }
 
-// seededTemplates holds this binary's seeded templates by the set each holds.
+// seededTemplates holds this binary's seeded templates by the digest of the set each holds.
 var seededTemplates = struct {
 	sync.Mutex
 	sets map[string]*seededTemplate
 }{sets: map[string]*seededTemplate{}}
 
-// seededTemplateOf is the seeded template of set, which key names: the one an earlier test made,
-// once its build ends, or one it makes on t's goroutine.
-func seededTemplateOf(t *testing.T, key string, set fs.FS) seededTemplate {
+// seededTemplateOf is the seeded template of set, which what names: the one an earlier test made
+// of the same files, once its build ends, or one it makes on t's goroutine.
+func seededTemplateOf(t *testing.T, what string, set fs.FS) seededTemplate {
 	t.Helper()
+	key := migrationSetDigest(t, set)
 	seededTemplates.Lock()
 	if made, ok := seededTemplates.sets[key]; ok {
 		seededTemplates.Unlock()
-		testwait.Receive(t, "the build of the seeded template of "+key, made.built)
+		testwait.Receive(t, "the build of the seeded template of "+what, made.built)
 		if made.failed {
-			t.Fatalf("the build of the seeded template of %s failed in the test that started it", key)
+			t.Fatalf("the build of the seeded template of %s (%s) failed in the test that started it", what, key)
 		}
 		return *made
 	}
@@ -196,10 +198,11 @@ func seededTemplateOf(t *testing.T, key string, set fs.FS) seededTemplate {
 	ctx := context.Background()
 	store, err := Open(ctx, databaseOn(admin, template.name))
 	if err != nil {
-		t.Fatalf("open the seeded template of %s: %v", key, err)
+		t.Fatalf("open the seeded template of %s: %v", what, err)
 	}
 	defer store.Pool.Close()
 	template.made, template.migrated, template.seeded = migrateAndSeed(t, ctx, store, set)
+	t.Logf("added migrations: the seeded template of %s (%s): its migration took %v, its seed %v", what, key, template.migrated, template.seeded)
 	store.Pool.Close()
 	adminExec(t, admin, "alter database "+template.name+" with allow_connections false")
 	template.failed = false
