@@ -410,7 +410,7 @@ func TestRepoNoteRoundTrips(t *testing.T) {
 	})
 }
 
-func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
+func TestAForwardReadRoundTripsWithoutReadingOrWritingTheLegacyAsk(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
@@ -425,37 +425,41 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 	answered.Answer = &dispatch.ForwardMergeAnswer{Read: true, Base: "base", From: "approved", To: "pushed",
 		ForwardMergeOnly: true, ConflictMerges: []string{}}
 	answered.Clean = true
-	ask := &MergeForward{Head: "pushed", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
-		Why: ConflictMergeNext, AskedAt: time.Date(2026, 12, 8, 19, 6, 41, 0, time.UTC)}
+	const legacyAsk = `"not a merge-forward object"`
 	pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue.Key),
 		Base: "main", HeadSHA: "pushed", State: PullRequestOpen, Failing: []string{}}
 	for _, tc := range []struct {
-		name string
-		read *ForwardRead
-		ask  *MergeForward
+		name   string
+		read   *ForwardRead
+		legacy bool
 	}{
-		{name: "neither"},
-		{name: "pending without an ask", read: &pending},
-		{name: "answered without an ask", read: &answered},
-		{name: "pending beside an ask", read: &pending, ask: ask},
-		{name: "cleared beside an ask", ask: ask},
+		{name: "no read"},
+		{name: "pending", read: &pending},
+		{name: "answered", read: &answered},
+		{name: "pending beside a legacy value", read: &pending, legacy: true},
+		{name: "cleared beside a legacy value", legacy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pr.ForwardRead, pr.MergeForward = tc.read, tc.ask
+			pr.ForwardRead = tc.read
 			inTx(t, st, func(tx pgx.Tx) {
+				if tc.legacy {
+					_, err := tx.Exec(ctx, `update pull_requests set merge_forward = $2::jsonb where issue = $1`, issue.Key, legacyAsk)
+					must(t, err)
+				}
 				must(t, records.PutPullRequest(ctx, tx, pr))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
 				must(t, err)
-				if got == nil || !reflect.DeepEqual(got.ForwardRead, tc.read) || !reflect.DeepEqual(got.MergeForward, tc.ask) {
-					t.Fatalf("stored pull request = %+v, want read %+v and ask %+v independently", got, tc.read, tc.ask)
+				if got == nil || !reflect.DeepEqual(got.ForwardRead, tc.read) {
+					t.Fatalf("stored pull request = %+v, want forward read %+v", got, tc.read)
 				}
-				var readNull, askNull bool
-				must(t, tx.QueryRow(ctx, `select forward_read is null, merge_forward is null from pull_requests where issue = $1`,
-					issue.Key).Scan(&readNull, &askNull))
-				if readNull != (tc.read == nil) || askNull != (tc.ask == nil) {
-					t.Fatalf("SQL null: read=%t ask=%t, want %t and %t", readNull, askNull, tc.read == nil, tc.ask == nil)
+				var readNull, legacyKept bool
+				must(t, tx.QueryRow(ctx, `select forward_read is null, merge_forward is not distinct from
+					(case when $2 then $3::jsonb else null end) from pull_requests where issue = $1`,
+					issue.Key, tc.legacy, legacyAsk).Scan(&readNull, &legacyKept))
+				if readNull != (tc.read == nil) || !legacyKept {
+					t.Fatalf("SQL null for read = %t, want %t; legacy value unchanged = %t, want true", readNull, tc.read == nil, legacyKept)
 				}
 			})
 		})
@@ -474,7 +478,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pr.ForwardRead, pr.MergeForward = &pending, nil
+			pr.ForwardRead = &pending
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, records.PutPullRequest(ctx, tx, pr))
 			})
@@ -484,8 +488,14 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
 				must(t, err)
-				if got == nil || got.ForwardRead != nil || got.MergeForward != nil {
-					t.Fatalf("after %s the pull request = %+v, want the open row with neither read nor ask", tc.name, got)
+				if got == nil || got.ForwardRead != nil {
+					t.Fatalf("after %s the pull request = %+v, want the open row with no forward read", tc.name, got)
+				}
+				var unchanged bool
+				must(t, tx.QueryRow(ctx, `select merge_forward is not distinct from $2::jsonb from pull_requests where issue = $1`,
+					issue.Key, legacyAsk).Scan(&unchanged))
+				if !unchanged {
+					t.Errorf("%s changed the legacy merge_forward column", tc.name)
 				}
 			})
 		})
@@ -587,8 +597,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		EvidenceReadAt:     updatedAt.Add(-time.Minute),
 		ConflictingHead:    "a0b1c2",
 		ConflictRead:       &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
-		MergeForward: &MergeForward{Head: "a0b1c2", Base: "main", Phase: phase.Accepting, Why: ConflictCheckNotGreen,
-			AskedAt: updatedAt.Add(-time.Hour), Landed: "b1c2d3", Earlier: []LandedMergeForward{{Head: "8e7d6c", Landed: "9f8e7d"}}},
 		ForwardRead: &ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-round-trip", Generation: 4, Task: "default",
 			Repo: "sjawhar/legion", Number: 1243, BaseBranch: "main", From: "a0b1c2", Head: "b1c2d3"},
 			Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: "f0e1d2", From: "a0b1c2", To: "b1c2d3",
@@ -1112,7 +1120,7 @@ func samePullRequest(got, want PullRequest) bool {
 		got.EvidenceReadAt.Equal(want.EvidenceReadAt) &&
 		got.ConflictingHead == want.ConflictingHead &&
 		got.StateReadAt.Equal(want.StateReadAt) &&
-		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) && reflect.DeepEqual(got.MergeForward, want.MergeForward) &&
+		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) &&
 		reflect.DeepEqual(got.ForwardRead, want.ForwardRead) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.ReviewDecision, want.ReviewDecision) &&
