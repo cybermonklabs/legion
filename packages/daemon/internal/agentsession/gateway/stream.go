@@ -127,8 +127,11 @@ func (s *stream) takeLive() []live {
 func (s *stream) pump() {
 	defer func() {
 		if recover() != nil {
-			close(s.failed)
 			s.c.g.opts.Logger.Error("gateway: recovered a session stream panic", "session", s.sid, "stack", string(debug.Stack()))
+			const why = "this gateway failed while showing the session; reconnect to read it again"
+			s.failure = internal(errors.New(why))
+			s.notify(s.c.ctx, acp.UpdateAgentMessageText("\n[Transcript stopped: "+why+"]\n"), updateMeta{})
+			close(s.failed)
 			s.detach(false)
 		}
 	}()

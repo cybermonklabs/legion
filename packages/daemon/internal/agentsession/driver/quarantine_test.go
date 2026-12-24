@@ -93,8 +93,8 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 			if future {
 				wantCount = 0
 			}
-			if first.FaultCount != wantCount || first.QuarantineReason != "" || first.LeaseOwner != "first" {
-				t.Fatalf("first observation: count %d reason %q owner %q", first.FaultCount, first.QuarantineReason, first.LeaseOwner)
+			if first.FaultCount != wantCount || first.QuarantineReason != "" || first.LeaseOwner != "" {
+				t.Fatalf("first observation: count %d reason %q owner %q; want %d, none, and the lease released", first.FaultCount, first.QuarantineReason, first.LeaseOwner, wantCount)
 			}
 			stopFirst()
 			d, _ := r.start("second", tweak)
@@ -102,15 +102,23 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 			r.send(goodB, "good-b", "run during the retry")
 			r.await(goodB, "the second healthy turn to end", turnEnded(1))
 			if future {
-				h := testwait.Until(t, "the old readers to refuse three leases", func() (sessionlog.Head, bool) {
+				if testwait.Holds(3*time.Second, 50*time.Millisecond, func() bool {
 					h, err := r.log.Head(ctx, bad)
-					return h, err == nil && h.Epoch >= 3 && d.Held() == 0
-				})
-				if h.FaultCount != 0 || h.QuarantineReason != "" {
-					t.Fatalf("unsupported event layout counted against the session: %+v", h)
+					return err != nil || h.Epoch != first.Epoch
+				}) {
+					t.Fatal("the build that could not read the session took it again")
+				}
+				if h, err := r.log.Head(ctx, bad); err != nil || h.FaultCount != 0 || h.QuarantineReason != "" {
+					t.Fatalf("unsupported event layout counted against the session: %+v, %v", h, err)
 				}
 				restore()
-				r.await(bad, "the readable session to finish without a release", turnEnded(1))
+				newer, err := sessionlog.Open(ctx, r.dsn, sessionlog.Config{Lease: 2 * time.Second, DriverRevision: "newer"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(newer.Close)
+				r.start("newer", func(c *Config) { c.Log = newer })
+				r.await(bad, "a reader of the layout to finish the session without a release", turnEnded(1))
 				return
 			}
 			setAside := testwait.Until(t, "the second driver to set aside the poisoned session", func() (sessionlog.Head, bool) {
@@ -183,13 +191,9 @@ func TestFiveMinutesOfDatabaseReadOutageDoesNotSetAside(t *testing.T) {
 			t.Fatalf("did not exercise the resume read failure: %v", err)
 		}
 		h, err := r.log.Head(ctx, sid)
-		if err != nil || h.FaultCount != 0 || h.QuarantineReason != "" {
-			t.Fatalf("counted a database outage against a session: count=%d reason=%q error=%v", h.FaultCount, h.QuarantineReason, err)
-		}
-		// Postgres uses its own clock for leases. Releasing here stands in for
-		// advancing that clock to the next Wake sweep.
-		if err := r.log.Release(ctx, sid, h.Epoch); err != nil {
-			t.Fatal(err)
+		if err != nil || h.FaultCount != 0 || h.QuarantineReason != "" || h.LeaseOwner != "" {
+			t.Fatalf("counted a database outage against a session or kept its lease: count=%d reason=%q owner=%q error=%v",
+				h.FaultCount, h.QuarantineReason, h.LeaseOwner, err)
 		}
 		clk.Advance(30 * time.Second)
 	}
@@ -246,10 +250,24 @@ func TestNewBuildRetriesQuarantineWithoutOperator(t *testing.T) {
 	for _, sid := range recoverable {
 		r.await(sid, "the new build to finish the turn without a release", turnEnded(1))
 	}
-	testwait.Eventually(t, "only the poison to exhaust both builds", func() bool {
+	testwait.Eventually(t, "only the poison to exhaust both builds; the old build stays out of the rest", func() bool {
 		rows, err := updated.ListQuarantined(ctx)
-		return err == nil && len(rows) == 1 && rows[0].Session == bad && rows[0].Since != nil &&
-			slices.Equal(rows[0].Builds, []string{"new-build", "old-build"})
+		if err != nil || len(rows) != 6 {
+			return false
+		}
+		for _, row := range rows {
+			want := []string{"old-build"}
+			if row.Session == bad {
+				want = []string{"new-build", "old-build"}
+				if row.Since == nil {
+					return false
+				}
+			}
+			if !slices.Equal(row.Builds, want) {
+				return false
+			}
+		}
+		return true
 	})
 	for _, log := range []*sessionlog.PG{old, updated} {
 		if _, err := log.Acquire(ctx, bad, "exhausted"); !errors.Is(err, sessionlog.ErrHeld) {
@@ -312,4 +330,69 @@ func TestModelWorkerPanicEndsAnAttemptWithoutQuarantine(t *testing.T) {
 	if h := r.head(sid); second.Code != event.CodeDone || h.FaultCount != 0 || h.QuarantineReason != "" {
 		t.Fatalf("model panic damaged later work: code=%s count=%d reason=%q", second.Code, h.FaultCount, h.QuarantineReason)
 	}
+}
+
+// A checkpoint of a later release is no fault of the session: each of two old builds meets it once
+// and gives the lease up at once, neither takes the session again, also after new input, nothing
+// is counted, and a third build takes it. Control: a build that only releases takes the session
+// again at every sweep.
+func TestOldBuildsMeetANewerCheckpointOnceEach(t *testing.T) {
+	t.Parallel()
+	const lease = 2 * time.Second
+	r := newRig(t, rigOptions{lease: lease})
+	r.agent("a", "role")
+	db := newCrashLog(t, r)
+	ctx := testwait.Context(t)
+	open := func(build string) *sessionlog.PG {
+		t.Helper()
+		l, err := sessionlog.Open(ctx, r.dsn, sessionlog.Config{Lease: lease, DriverRevision: build})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(l.Close)
+		return l
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "a"})
+	epoch, err := r.log.Acquire(ctx, sid, "a-later-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodOpen, CoreStateVersion: core.StateVersion + 1, CoreState: []byte{0}, WindowHead: &event.WindowHead{},
+	})
+	if _, err := r.log.Write(ctx, sid, epoch, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.log.Release(ctx, sid, epoch); err != nil {
+		t.Fatal(err)
+	}
+	r.send(sid, "wake", "hello")
+	meets := func(build string) {
+		t.Helper()
+		log := open(build)
+		r.start(build, func(c *Config) { c.Log = log })
+		epoch++
+		testwait.Eventually(t, build+" to meet the newer checkpoint and give the lease up", func() bool {
+			h, err := r.log.Head(ctx, sid)
+			return err == nil && h.Epoch == epoch && h.LeaseOwner == ""
+		})
+	}
+	meets("old-a")
+	meets("old-b")
+	r.send(sid, "again", "new input changes no driver decision")
+	if testwait.Holds(3*time.Second, 50*time.Millisecond, func() bool {
+		h, err := r.log.Head(ctx, sid)
+		return err != nil || h.Epoch != epoch
+	}) {
+		t.Fatalf("an old build took the session again: %+v", r.head(sid))
+	}
+	for _, build := range []string{"old-a", "old-b"} {
+		if _, err := open(build).AcquireLease(ctx, sid, build, true); !errors.Is(err, sessionlog.ErrHeld) {
+			t.Fatalf("%s took the session it could not read: %v", build, err)
+		}
+	}
+	if h, err := r.log.Head(ctx, sid); err != nil || h.FaultCount != 0 || h.QuarantineReason != "" || db.crashes(sid) != 0 {
+		t.Fatalf("a newer checkpoint was counted: %+v, %d deaths, %v", h, db.crashes(sid), err)
+	}
+	meets("newer")
 }

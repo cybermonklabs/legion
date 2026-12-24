@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/legionacp"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -87,6 +90,14 @@ func TestQuarantineAnswersPendingPromptAndNewClients(t *testing.T) {
 	if submitted.Seq <= poisonSeq || submitted.QuarantineReason != why {
 		t.Fatalf("async input wasn't acknowledged as queued: %+v", submitted)
 	}
+	steering := legionacp.SteeringParams{SessionID: sid.String(), Prompt: []acp.ContentBlock{acp.TextBlock("steer")}}
+	if err := steering.Meta.Set(legionacp.KeyDeliveryID, "steer"); err != nil {
+		t.Fatal(err)
+	}
+	if steered := actorExtension[legionacp.SteeringResult](fresh, legionacp.MethodSteering, steering); steered.Outcome != legionacp.OutcomeQueued ||
+		steered.QuarantineReason != why {
+		t.Fatalf("a steer to a set-aside session answered %+v, want queued with the reason", steered)
+	}
 	if err := r.log.ClearQuarantine(r.ctx, sid, event.Person(testOwner), "repair completed"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,5 +155,102 @@ func TestQuarantineDoesNotOverwriteACommittedTurnEnd(t *testing.T) {
 	_, end := p.wait(t)
 	if end.Turn != 1 || end.InputSeq != input {
 		t.Fatalf("wrong completed turn: %+v", end)
+	}
+}
+
+// layoutLog is the gateway's log, but its Range shows the event at seq future in body layout 2,
+// as a newer driver stores one, and panics once panicking is set.
+type layoutLog struct {
+	Log
+	future    atomic.Int64
+	panicking atomic.Bool
+}
+
+func (l *layoutLog) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
+	if l.panicking.Load() {
+		panic("test: the panic value must not reach a client")
+	}
+	evs, err := l.Log.Range(ctx, sid, from, to)
+	for i := range evs {
+		if evs[i].Seq == l.future.Load() {
+			evs[i].Version = 2
+		}
+	}
+	return evs, err
+}
+
+// streamWithPendingPrompt opens a session through a gateway on layoutLog, sends a prompt and waits
+// until its stream drained and the prompt waits for its turn.
+func streamWithPendingPrompt(t *testing.T) (*rig, *layoutLog, *client, uuid.UUID, *prompt, int64) {
+	t.Helper()
+	var log *layoutLog
+	r := newRigWith(t, Options{StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(_ *rig, inner Log) Log {
+		log = &layoutLog{Log: inner}
+		return log
+	})
+	c := r.dialStdio()
+	c.initialize()
+	sid, err := r.log.Create(r.ctx, event.Person(testOwner), sessionlog.SessionSpec{Agent: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.prompt(sid, "start work", "pending")
+	input := r.waitInput(sid, "pending")
+	testwait.Eventually(t, "initial drain and prompt registration", func() bool {
+		r.g.mu.Lock()
+		defer r.g.mu.Unlock()
+		for s := range r.g.streams[sid] {
+			s.mu.Lock()
+			waiting := len(s.waiters[input]) > 0 && s.next > input
+			s.mu.Unlock()
+			return waiting
+		}
+		return false
+	})
+	return r, log, c, sid, p, input
+}
+
+// A gateway that meets an event layout it cannot read tells the streaming client where the
+// transcript stopped, refuses the waiting prompt with unsupported_event, and refuses the next
+// prompt before storing it. Control: a stream that only logs the failure leaves the prompt
+// waiting; a prompt that is stored first is kept although its client was refused.
+func TestAnUnreadableEventStopsTheStreamAndSaysWhy(t *testing.T) {
+	t.Parallel()
+	r, log, c, sid, p, input := streamWithPendingPrompt(t)
+	log.future.Store(input + 1)
+	r.startTurn(sid, 1, input)
+	c.waitUntil("the stopped-transcript notice", func() bool {
+		return strings.Contains(strings.Join(c.texts(sid, "agent"), ""), "[Transcript stopped:")
+	})
+	testwait.Eventually(t, "the waiting prompt to be refused", p.answered)
+	after := c.prompt(sid, "more work", "after")
+	testwait.Eventually(t, "the next prompt to be refused", after.answered)
+	for _, err := range []error{p.err, after.err} {
+		if _, data := errorData(t, err); data.Code != legionacp.ErrUnsupportedEvent || !strings.Contains(data.Detail, "unsupported version 2") {
+			t.Fatalf("refusal %+v, want %s naming the layout", data, legionacp.ErrUnsupportedEvent)
+		}
+	}
+	if n := r.inputs(sid, "after"); n != 0 {
+		t.Fatalf("a prompt refused for an unreadable stream was stored %d times", n)
+	}
+}
+
+// A panic while a gateway shows a session stops only that session's stream: the client is told
+// the transcript stopped and to reconnect, and the waiting prompt gets the same answer, without
+// the panic's value. Control: a stream that stops silently leaves the client no notice.
+func TestAStreamPanicTellsTheClient(t *testing.T) {
+	t.Parallel()
+	r, log, c, sid, p, input := streamWithPendingPrompt(t)
+	log.panicking.Store(true)
+	r.startTurn(sid, 1, input)
+	c.waitUntil("the stopped-transcript notice", func() bool {
+		return strings.Contains(strings.Join(c.texts(sid, "agent"), ""), "[Transcript stopped: this gateway failed")
+	})
+	testwait.Eventually(t, "the waiting prompt to be answered", p.answered)
+	if _, data := errorData(t, p.err); data.Code != legionacp.ErrInternal || !strings.Contains(data.Detail, "reconnect") {
+		t.Fatalf("refusal %+v, want an internal error that says to reconnect", data)
+	}
+	if strings.Contains(strings.Join(c.texts(sid, "agent"), ""), "must not reach") {
+		t.Fatal("the panic value reached the client")
 	}
 }

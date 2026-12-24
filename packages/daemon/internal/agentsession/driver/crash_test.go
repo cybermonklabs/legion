@@ -1,0 +1,409 @@
+package driver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/agentloop"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+var errProcessGone = errors.New("test: this driver process is gone")
+
+// dyingLog is the log as one driver process reaches it. Once dead, every write fails, as for a
+// process that is gone; while browned out, renewals and ForgetLostLease fail, as for a database
+// that does not answer a live process. killOnMark, if set, kills the process just before the
+// first renewal that would store a mark, so that renewal never lands.
+type dyingLog struct {
+	sessionlog.Log
+	dead, brownout *atomic.Bool
+	killOnMark     bool
+}
+
+func newDyingLog(log sessionlog.Log) dyingLog {
+	return dyingLog{Log: log, dead: new(atomic.Bool), brownout: new(atomic.Bool)}
+}
+
+func (l dyingLog) gone() error {
+	if l.dead.Load() {
+		return errProcessGone
+	}
+	return nil
+}
+
+func (l dyingLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if err := l.gone(); err != nil {
+		return nil, err
+	}
+	return l.Log.Write(ctx, sid, epoch, evs...)
+}
+
+func (l dyingLog) AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (sessionlog.Taken, error) {
+	if err := l.gone(); err != nil {
+		return sessionlog.Taken{}, err
+	}
+	return l.Log.AcquireLease(ctx, sid, owner, alone)
+}
+
+func (l dyingLog) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
+	for _, h := range held {
+		if l.killOnMark && h.Resumed {
+			l.dead.Store(true)
+		}
+	}
+	if err := l.gone(); err != nil {
+		return nil, err
+	}
+	if l.brownout.Load() {
+		return nil, errors.New("test: the database does not answer")
+	}
+	return l.Log.Renew(ctx, held...)
+}
+
+func (l dyingLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
+	if err := l.gone(); err != nil {
+		return err
+	}
+	return l.Log.Release(ctx, sid, epoch)
+}
+
+func (l dyingLog) ForgetLostLease(ctx context.Context, sid uuid.UUID, epoch int64) error {
+	if err := l.gone(); err != nil {
+		return err
+	}
+	if l.brownout.Load() {
+		return errors.New("test: the database does not answer")
+	}
+	return l.Log.ForgetLostLease(ctx, sid, epoch)
+}
+
+func (l dyingLog) RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head, failedAt int64, unreadable bool, reason string) error {
+	if err := l.gone(); err != nil {
+		return err
+	}
+	return l.Log.RecordSessionFault(ctx, sid, epoch, head, failedAt, unreadable, reason)
+}
+
+func (l dyingLog) RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error {
+	if err := l.gone(); err != nil {
+		return err
+	}
+	return l.Log.RecordAgentDefinition(ctx, sid, epoch, origin, digest)
+}
+
+// crashLog reads what the log holds of a session's deaths and marks.
+type crashLog struct {
+	t    *testing.T
+	pool *pgxpool.Pool
+}
+
+func newCrashLog(t *testing.T, r *rig) crashLog {
+	t.Helper()
+	pool, err := pgxpool.New(testwait.Context(t), r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return crashLog{t, pool}
+}
+
+// crashes is the deaths every build holds against sid.
+func (c crashLog) crashes(sid uuid.UUID) int {
+	c.t.Helper()
+	var n int
+	if err := c.pool.QueryRow(testwait.Context(c.t), `select coalesce((select sum((value ->> 'crashes')::int)
+		from jsonb_each(fault_builds)), 0) from sessions where id = $1`, sid).Scan(&n); err != nil {
+		c.t.Fatal(err)
+	}
+	return n
+}
+
+// awaitMarked waits until the log stores the mark of sid's live lease.
+func (c crashLog) awaitMarked(sid uuid.UUID) {
+	c.t.Helper()
+	testwait.Eventually(c.t, "the mark of "+sid.String()+" to be stored", func() bool {
+		var marked bool
+		err := c.pool.QueryRow(testwait.Context(c.t), `select lease_resumed and lease_owner is not null from sessions where id = $1`, sid).Scan(&marked)
+		return err == nil && marked
+	})
+}
+
+// blockingModel answers "done" once finish is set; before, each call signals called and waits
+// for its context, a long model call.
+func blockingModel(r *rig, finish *atomic.Bool, called chan<- string) {
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if finish.Load() {
+			return say("done"), nil
+		}
+		called <- req.lastUser()
+		<-ctx.Done()
+		return agentloop.CallResult{}, ctx.Err()
+	}
+}
+
+// A healthy session in a long model call is on a driver process that dies six times. Its leases
+// were marked once its request was built, so no death counts, and the seventh driver finishes its
+// turn. Control: counting an unmarked or marked expired lease alike charges each death and sets
+// the session aside at the fifth.
+func TestSixProcessDeathsDoNotSetAsideAHealthySession(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agent("coder", "You code.")
+	db := newCrashLog(t, r)
+	finish := new(atomic.Bool)
+	called := make(chan string, 16)
+	blockingModel(r, finish, called)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "work", "a long model call")
+	for i := range 6 {
+		log := newDyingLog(r.log)
+		_, stop := r.start(fmt.Sprintf("driver-%d", i), func(c *Config) { c.Log = log })
+		testwait.Receive(t, fmt.Sprintf("driver %d's model call", i), called)
+		if got := db.crashes(sid); got != 0 {
+			t.Fatalf("driver %d took the session with %d deaths charged, want 0", i, got)
+		}
+		db.awaitMarked(sid)
+		log.dead.Store(true)
+		stop()
+	}
+	finish.Store(true)
+	r.start("driver-6", nil)
+	r.await(sid, "the seventh driver to finish the turn", turnEnded(1))
+	if h := r.head(sid); h.QuarantineReason != "" {
+		t.Fatalf("a healthy session was set aside: %q", h.QuarantineReason)
+	}
+}
+
+// A live driver loses its lease to six database brownouts. In a model call the lease was marked;
+// before the mark (its resume held up past Stop) the driver tells the log, once it answers again,
+// that no process died. Neither counts, and the turn finishes. Control: counting a marked lease, or
+// a driver that does not take back its unmarked lost lease, sets the session aside.
+func TestSixBrownoutsUnderALiveDriverDoNotCount(t *testing.T) {
+	t.Parallel()
+	const lease, brownout = 2 * time.Second, 1200 * time.Millisecond
+	t.Run("in a model call", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, rigOptions{lease: lease})
+		r.agent("coder", "You code.")
+		db := newCrashLog(t, r)
+		finish := new(atomic.Bool)
+		called := make(chan string, 16)
+		blockingModel(r, finish, called)
+		log := newDyingLog(r.log)
+		r.start("live", func(c *Config) { c.Log = log })
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+		r.send(sid, "work", "a long model call")
+		for i := range 6 {
+			testwait.Receive(t, fmt.Sprintf("model call %d", i), called)
+			if got := db.crashes(sid); got != 0 {
+				t.Fatalf("brownout %d: %d deaths charged, want 0", i, got)
+			}
+			db.awaitMarked(sid)
+			log.brownout.Store(true)
+			time.Sleep(brownout)
+			log.brownout.Store(false)
+		}
+		testwait.Receive(t, "the model call after six brownouts", called)
+		finish.Store(true)
+		if got := db.crashes(sid); got != 0 {
+			t.Fatalf("six brownouts charged %d deaths, want 0", got)
+		}
+	})
+	t.Run("before the mark", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, rigOptions{lease: lease})
+		r.agent("coder", "You code.")
+		db := newCrashLog(t, r)
+		r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
+		log := newDyingLog(r.log)
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+		var resumes atomic.Int32
+		r.start("live", func(c *Config) {
+			c.Log = log
+			c.Stepped = func(id uuid.UUID, _ core.State, ev core.Event) {
+				if _, input := ev.(core.Input); !input || id != sid || resumes.Add(1) > 6 {
+					return
+				}
+				log.brownout.Store(true)
+				time.AfterFunc(brownout+300*time.Millisecond, func() { log.brownout.Store(false) })
+				time.Sleep(brownout)
+			}
+		})
+		r.send(sid, "work", "resume me")
+		r.await(sid, "the turn to finish after six brownouts", turnEnded(1))
+		if n := resumes.Load(); n < 7 {
+			t.Fatalf("the session resumed %d times, want six brownouts and a seventh resume", n)
+		}
+		if got, h := db.crashes(sid), r.head(sid); got != 0 || h.QuarantineReason != "" {
+			t.Fatalf("brownouts before the mark charged %d deaths (reason %q), want 0", got, h.QuarantineReason)
+		}
+	})
+}
+
+// A session whose resume kills the driver process is set aside after five deaths, while a healthy
+// session that resumes beside it on the same drivers takes at most one charge: once both are
+// suspects, a driver runs one unmarked suspect at a time, so a death charges only the session that
+// was resuming. Control: letting both suspects resume at once charges the healthy one every death.
+func TestPoisonDuringResumeIsStillSetAside(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agent("coder", "You code.")
+	db := newCrashLog(t, r)
+	finish := new(atomic.Bool)
+	called := make(chan string, 64)
+	blockingModel(r, finish, called)
+	poison := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	healthy := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(poison, "poison", "kill the driver")
+	r.send(healthy, "work", "a long model call")
+	setAside := func() bool { return r.head(poison).QuarantineReason != "" }
+	for i := 0; !setAside(); i++ {
+		if i == 7 {
+			t.Fatalf("the poison was not set aside after %d drivers: %d deaths", i, db.crashes(poison))
+		}
+		log := newDyingLog(r.log)
+		_, stop := r.start(fmt.Sprintf("driver-%d", i), func(c *Config) {
+			c.Log = log
+			c.Stepped = func(id uuid.UUID, _ core.State, ev core.Event) {
+				if _, input := ev.(core.Input); !input {
+					return
+				}
+				switch id {
+				case poison:
+					log.dead.Store(true)
+				case healthy:
+					time.Sleep(300 * time.Millisecond)
+				}
+			}
+		})
+		testwait.Eventually(t, fmt.Sprintf("driver %d to die or the poison to be set aside", i), func() bool {
+			return log.dead.Load() || setAside()
+		})
+		stop()
+		if got := db.crashes(healthy); got > 1 {
+			t.Fatalf("after driver %d the healthy session holds %d deaths, want at most 1", i, got)
+		}
+	}
+	if h := r.head(poison); !strings.Contains(h.QuarantineReason, "five leases ended uncleanly") {
+		t.Fatalf("the poison was set aside for %q", h.QuarantineReason)
+	}
+	finish.Store(true)
+	r.start("healthy-driver", nil)
+	r.await(healthy, "the healthy session to finish its turn", turnEnded(1))
+}
+
+// A session whose compaction kills the driver process is set aside, although each lease marked it
+// resumed when its first request was built: compaction takes the mark back before it rebuilds
+// from the stored window, and the cut attempt it follows is no driver decision. Turn 1 leaves a
+// window to compact; after it, a resume takes the window's definition from its checkpoint, so only
+// a compaction reads the definition file. Control: a compaction that keeps the mark is never
+// charged after the first death, and the session is never set aside.
+func TestAPoisonedCompactionIsStillSetAside(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	db := newCrashLog(t, r)
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "first" {
+			return say("answered first"), nil
+		}
+		return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "first", "first")
+	_, stopFirst := r.start("driver-first", nil)
+	r.awaitRelease(sid)
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	stopFirst()
+	r.send(sid, "work", "too large for every model")
+	setAside := func() bool { return r.head(sid).QuarantineReason != "" }
+	for i := 0; !setAside(); i++ {
+		if i == 9 {
+			t.Fatalf("the poisoned compaction was not set aside after %d drivers: %d deaths", i, db.crashes(sid))
+		}
+		log := newDyingLog(r.log)
+		_, stop := r.start(fmt.Sprintf("driver-%d", i), func(c *Config) {
+			c.Log = log
+			agents := c.Agents
+			c.Agents = func(name string) ([]byte, string, error) {
+				log.dead.Store(true)
+				return agents(name)
+			}
+		})
+		testwait.Eventually(t, fmt.Sprintf("driver %d to die in compaction or the session to be set aside", i), func() bool {
+			return log.dead.Load() || setAside()
+		})
+		stop()
+	}
+	if h := r.head(sid); !strings.Contains(h.QuarantineReason, "five leases ended uncleanly") || db.crashes(sid) != 5 {
+		t.Fatalf("set aside for %q with %d deaths", h.QuarantineReason, db.crashes(sid))
+	}
+}
+
+// A healthy session's mark rides in its next renewal, so a death between the mark and that renewal
+// charges a lease that committed nothing once (the turn here started on an earlier lease, which
+// died once marked). A session with a death charged is a suspect, whose mark is stored before its
+// model call starts: five more deaths in model calls charge nothing, and the last driver finishes
+// the turn. Control: a suspect whose mark also waits for the next renewal is charged each death
+// and set aside.
+func TestTheMarkGapChargesAHealthySessionOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	r.agent("coder", "You code.")
+	db := newCrashLog(t, r)
+	finish := new(atomic.Bool)
+	var current atomic.Pointer[atomic.Bool]
+	called := make(chan string, 16)
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if finish.Load() {
+			return say("done"), nil
+		}
+		if dead := current.Load(); dead != nil {
+			dead.Store(true)
+		}
+		called <- req.lastUser()
+		<-ctx.Done()
+		return agentloop.CallResult{}, ctx.Err()
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "work", "a long model call")
+	start := newDyingLog(r.log)
+	_, stop := r.start("driver-start", func(c *Config) { c.Log = start })
+	testwait.Receive(t, "the model call that started the turn", called)
+	db.awaitMarked(sid)
+	start.dead.Store(true)
+	stop()
+	gap := newDyingLog(r.log)
+	gap.killOnMark = true
+	_, stop = r.start("driver-gap", func(c *Config) { c.Log = gap })
+	testwait.Receive(t, "the gap driver's model call", called)
+	testwait.Eventually(t, "the renewal that stores the mark to find the process gone", gap.dead.Load)
+	stop()
+	for i := range 5 {
+		log := newDyingLog(r.log)
+		current.Store(log.dead)
+		_, stop := r.start(fmt.Sprintf("driver-%d", i), func(c *Config) { c.Log = log })
+		testwait.Receive(t, fmt.Sprintf("driver %d's model call", i), called)
+		if got := db.crashes(sid); got != 1 {
+			t.Fatalf("driver %d took the session with %d deaths charged, want the gap's one", i, got)
+		}
+		stop()
+	}
+	finish.Store(true)
+	r.start("driver-last", nil)
+	r.await(sid, "the last driver to finish the turn", turnEnded(1))
+	if h := r.head(sid); h.QuarantineReason != "" {
+		t.Fatalf("a healthy session was set aside: %q", h.QuarantineReason)
+	}
+}

@@ -105,16 +105,15 @@ var errLeaseLost = errors.New("driver: the lease is lost")
 // sweep at most a lease later, yields it again. A panic in the session's work stays its own.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err error) {
 	defer catchSessionPanic(&err)
-	// The database runs the lease from when Acquire's statement ran, at or after this.
-	taken := d.cfg.Clock.Now()
-	epoch, err := d.cfg.Log.Acquire(ctx, sid, d.cfg.Owner)
-	switch {
-	case errors.Is(err, sessionlog.ErrHeld), errors.Is(err, sessionlog.ErrNoSession):
-		return nil
-	case err != nil:
+	taken, at, held, err := d.take(ctx, sid)
+	if err != nil {
+		if errors.Is(err, sessionlog.ErrHeld) || errors.Is(err, sessionlog.ErrNoSession) || ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("acquire: %w", err)
 	}
-	l := d.hold(ctx, sid, epoch, taken)
+	epoch := taken.Epoch
+	l := d.hold(ctx, sid, taken, at, held)
 	defer l.end()
 	s := &session{
 		d: d, entry: e, id: sid, lease: l, historySeq: -1,
@@ -129,6 +128,9 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 	l.stop()
 	switch {
 	case errors.Is(err, errLeaseLost), s.isLost(err):
+		if !l.markStored() {
+			d.forget(ctx, sid, epoch)
+		}
 		return nil
 	case ctx.Err() != nil:
 		err = nil // An orderly shutdown releases the lease without charging a fault.
@@ -137,7 +139,10 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 	defer cancel()
 	if errors.Is(err, event.ErrUnsupportedLayout) {
 		d.cfg.Logger.Warn("driver: session needs a driver that reads its event layout", "session", sid, "error", err)
-		err = nil
+		if rel := d.cfg.Log.ReleaseUnreadable(bound, sid, epoch, err.Error()); rel != nil && !errors.Is(rel, sessionlog.ErrFenced) {
+			return fmt.Errorf("release to a reader of a later layout: %w", rel)
+		}
+		return nil
 	}
 	if err != nil {
 		var p *sessionPanic
@@ -157,6 +162,59 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 		}
 	}
 	return err
+}
+
+// take acquires sid's lease within the driver's admission. It takes the exclusive slot when the
+// driver holds no other unmarked lease, so the session may be a suspect; otherwise it takes a
+// shared slot and, if the log refuses the session as a suspect, waits for the exclusive slot and
+// tries again. A suspect waiting so holds no lease, so a death of this process cannot charge it.
+// at is when the Acquire that took the lease was sent: the database runs the lease from when its
+// statement ran, at or after then.
+func (d *Driver) take(ctx context.Context, sid uuid.UUID) (taken sessionlog.Taken, at time.Time, held slot, err error) {
+	if held, err = d.admit.enterAlone(ctx); err != nil {
+		return taken, at, noSlot, err
+	}
+	at = d.cfg.Clock.Now()
+	taken, err = d.cfg.Log.AcquireLease(ctx, sid, d.cfg.Owner, held == exclusive)
+	if errors.Is(err, sessionlog.ErrSuspect) {
+		d.admit.leave(held)
+		if held, err = exclusive, d.admit.enter(ctx, exclusive); err != nil {
+			return taken, at, noSlot, err
+		}
+		at = d.cfg.Clock.Now()
+		taken, err = d.cfg.Log.AcquireLease(ctx, sid, d.cfg.Owner, true)
+	}
+	switch {
+	case err != nil:
+		d.admit.leave(held)
+		return taken, at, noSlot, err
+	case held == exclusive && !taken.Suspect:
+		d.admit.share()
+		held = shared
+	}
+	return taken, at, held, nil
+}
+
+// forget tells the log that this live driver lost the lease of epoch before the log stored its
+// mark, every Renew until the log answers, or once more after ctx ends: no process died, so the
+// lease charges nobody.
+func (d *Driver) forget(ctx context.Context, sid uuid.UUID, epoch int64) {
+	for {
+		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
+		err := d.cfg.Log.ForgetLostLease(bound, sid, epoch)
+		cancel()
+		if err == nil || errors.Is(err, sessionlog.ErrNoSession) || ctx.Err() != nil {
+			return
+		}
+		d.cfg.Logger.Warn("driver: could not tell the log a lost lease was no death; trying again", "session", sid, "epoch", epoch, "error", err)
+		timer := d.cfg.Clock.NewTimer(d.cfg.Renew)
+		select {
+		case <-timer.C():
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		}
+	}
 }
 
 func (s *session) runHeld() (err error) {
@@ -189,6 +247,11 @@ func (s *session) runHeld() (err error) {
 				return err
 			}
 			continue
+		}
+		if s.model == nil {
+			if err := l.mark(s.ctx()); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-s.ctx().Done():

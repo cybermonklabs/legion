@@ -348,22 +348,22 @@ type driverLog struct {
 	s *simDriver
 }
 
-// Acquire takes only the schedule's own session: the schedules of one test share a database, and
-// an earlier one's session is no work of this schedule's drivers.
-func (l *driverLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
+// AcquireLease takes only the schedule's own session: the schedules of one test share a database,
+// and an earlier one's session is no work of this schedule's drivers.
+func (l *driverLog) AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (sessionlog.Taken, error) {
 	if err := l.s.enter(); err != nil {
-		return 0, err
+		return sessionlog.Taken{}, err
 	}
 	if sid != l.s.w.sid {
-		return 0, sessionlog.ErrHeld
+		return sessionlog.Taken{}, sessionlog.ErrHeld
 	}
-	epoch, err := l.Log.Acquire(ctx, sid, owner)
+	taken, err := l.Log.AcquireLease(ctx, sid, owner, alone)
 	if err == nil {
-		l.s.epoch.Store(epoch)
+		l.s.epoch.Store(taken.Epoch)
 		l.s.loaded.Store(false)
-		l.s.w.acquired(l.s, epoch)
+		l.s.w.acquired(l.s, taken.Epoch)
 	}
-	return epoch, err
+	return taken, err
 }
 
 // Load keeps, for the first load after each acquire, the started calls with no result it shows.

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -29,6 +31,24 @@ func TestSharedStorePanicIsNotASessionFault(t *testing.T) {
 		if got := sharedStorePanic(tc.site); got != tc.want {
 			t.Errorf("shared store panic at %q: got %v, want %v", tc.site, got, tc.want)
 		}
+	}
+}
+
+// A panic inside the database pool, here a nil pool's Stat, goes on past the session's boundary,
+// so the process stops and no session is charged with it. Control: a boundary that returns it as
+// the session's fault leaves the outer recover nothing.
+func TestAPanicInThePoolStopsTheProcess(t *testing.T) {
+	var outer any
+	var charged error
+	func() {
+		defer func() { outer = recover() }()
+		func() {
+			defer catchSessionPanic(&charged)
+			(*pgxpool.Pool)(nil).Stat()
+		}()
+	}()
+	if _, shared := outer.(sharedPanic); !shared || charged != nil {
+		t.Fatalf("a pool panic reached the outer recover as %#v and was charged as %v; want a sharedPanic and no charge", outer, charged)
 	}
 }
 

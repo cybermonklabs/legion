@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "driver",
     srcs = [
+        "admission.go",
         "children.go",
         "driver.go",
         "effects.go",
@@ -46,10 +47,20 @@ EXECUTOR_TESTS = [
     "TestHungExecutorDoesNotBlockTheLoop",
 ]
 
+# keep
+CRASH_TESTS = [
+    "TestAPoisonedCompactionIsStillSetAside",
+    "TestPoisonDuringResumeIsStillSetAside",
+    "TestSixBrownoutsUnderALiveDriverDoNotCount",
+    "TestSixProcessDeathsDoNotSetAsideAHealthySession",
+    "TestTheMarkGapChargesAHealthySessionOnce",
+]
+
 go_test(
     name = "driver_test",
     size = "small",  # keep
     srcs = [
+        "crash_test.go",
         "driver_test.go",
         "quarantine_test.go",
         "replay_test.go",
@@ -58,7 +69,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(EXECUTOR_TESTS),
+        anchored(EXECUTOR_TESTS + CRASH_TESTS),
     ],  # keep
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
@@ -96,6 +107,7 @@ go_test(
 # keep
 go_test_part(
     name = "driver_replay_fuzz_test",
+    size = "small",
     of = "driver_test",
     args = [
         "-test.run",
@@ -105,9 +117,8 @@ go_test_part(
         "-test.fuzztime=10s",
         "-test.parallel=2",
     ],
-    gc_goopts = ["-d=libfuzzer"],
     deadline = 60,
-    size = "small",
+    gc_goopts = ["-d=libfuzzer"],
 )
 
 # keep
@@ -122,6 +133,20 @@ go_test_part(
     deadline = 60,
     shared = True,
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# Each crash test kills or starves several drivers in turn and waits out their leases.
+# keep
+go_test_part(
+    name = "driver_crash_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(CRASH_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # TestSimulation's controls act-before-saving and rerun-in-doubt (internal/agentsession/sim/controls),

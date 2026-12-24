@@ -104,7 +104,7 @@ func (s *session) callModel(e core.CallModel) error {
 	s.model = run
 	client := s.client()
 	// A route whose known context window cannot hold the request is skipped with no call.
-	routes, done, size := s.routes, s.modelDone, s.requestTokens()
+	routes, done, size, lease := s.routes, s.modelDone, s.requestTokens(), s.lease
 	go func() {
 		var result modelResult
 		result.run = run
@@ -112,6 +112,9 @@ func (s *session) callModel(e core.CallModel) error {
 		defer catchSessionPanic(&result.err)
 		request := func(route modelcall.Route) (modelcall.Request, error) {
 			if route.Route == firstRoute.Route {
+				if err := lease.mark(ctx); err != nil && ctx.Err() == nil {
+					return firstReq, err
+				}
 				return firstReq, nil
 			}
 			req, err := window.Build(current, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
@@ -309,6 +312,9 @@ func (s *session) compactAt() int {
 // If no method fits, keep the smallest usable checkpoint; only a failure of every method
 // leaves the session without a checkpoint.
 func (s *session) compact(e core.Compact) error {
+	if err := s.lease.unmark(s.ctx()); err != nil {
+		return err
+	}
 	order := s.def.CompactionOrder(event.Method(e.Method))
 	attempts := []event.Attempt{}
 	var spent event.Usage
@@ -436,7 +442,12 @@ func (s *session) summarize(ctx context.Context, req modelcall.Request) (string,
 	}
 	req.Time = s.d.cfg.ModelTime
 	size := modelcall.RequestTokens(req, s.apiKind()) + req.OutputTokens
-	out, err := s.client().Call(ctx, s.routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
+	out, err := s.client().Call(ctx, s.routes, size, func(modelcall.Route) (modelcall.Request, error) {
+		if err := s.lease.mark(ctx); err != nil && ctx.Err() == nil {
+			return req, err
+		}
+		return req, nil
+	}, nil)
 	var spent event.Usage
 	for _, a := range out.Attempts {
 		u := a.Result.Step.Usage

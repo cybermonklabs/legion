@@ -249,13 +249,13 @@ type wakeTestLog struct {
 	acquired        []string
 }
 
-func (l *wakeTestLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
+func (l *wakeTestLog) AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (sessionlog.Taken, error) {
 	l.acquires.Add(1)
-	epoch, err := l.Log.Acquire(ctx, sid, owner)
+	taken, err := l.Log.AcquireLease(ctx, sid, owner, alone)
 	l.mu.Lock()
-	l.acquired = append(l.acquired, fmt.Sprintf("%s epoch %d (%v) at %s", sid, epoch, err, time.Now().Format("15:04:05.000000")))
+	l.acquired = append(l.acquired, fmt.Sprintf("%s epoch %d (%v) at %s", sid, taken.Epoch, err, time.Now().Format("15:04:05.000000")))
 	l.mu.Unlock()
-	return epoch, err
+	return taken, err
 }
 
 func (l *wakeTestLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
@@ -2685,7 +2685,7 @@ func (l fenceDriverWrite) Write(ctx context.Context, sid uuid.UUID, epoch int64,
 	if err := l.Log.Release(ctx, sid, epoch); err != nil {
 		return nil, err
 	}
-	next, err := l.Log.Acquire(ctx, sid, "held until the first driver stops")
+	next, err := l.Log.AcquireLease(ctx, sid, "held until the first driver stops", true)
 	if err != nil {
 		return nil, err
 	}
@@ -2693,7 +2693,7 @@ func (l fenceDriverWrite) Write(ctx context.Context, sid uuid.UUID, epoch int64,
 	if !errors.Is(err, sessionlog.ErrFenced) {
 		l.t.Errorf("%s write at epoch %d: got %v, want ErrFenced", evs[0].Kind, epoch, err)
 	}
-	l.taken <- next
+	l.taken <- next.Epoch
 	return seqs, err
 }
 

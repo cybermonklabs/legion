@@ -375,7 +375,8 @@ type SteeringMeta struct {
 
 // SteeringResult answers MethodSteering: OutcomeInjected when the input joined the running turn,
 // OutcomeStartedNewTurn when no turn ran, OutcomePromptRequired (Reason ReasonNoRunningTurn) when
-// no turn ran and the client asked to send the prompt itself.
+// no turn ran and the client asked to send the prompt itself, and OutcomeQueued, with
+// QuarantineReason, when the input is kept for a session set aside.
 type SteeringResult struct {
 	Outcome          string `json:"outcome"`
 	Reason           string `json:"reason,omitempty"`
