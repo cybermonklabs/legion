@@ -1,20 +1,6 @@
-/**
- * The fixed CPU work unit a timed Job runs before its browser starts and after its last press
- * (inbox-open-press.md, "The timing launch path"). It does the same JavaScript work in V8 on one
- * thread, with no I/O, every time, so its duration says how fast the node ran the press's kind of
- * work at that moment; the record check holds both points to the bound the run terms post, since
- * a node of the pinned machine type can still run the same product at half the speed of another.
- *
- *   node packages/dispatch/e2e/acceptance/timing-calibration.mjs
- *
- * prints {"ms": <the median run's milliseconds>, "runs": [<each run's milliseconds>],
- * "check": <the work's result>}, `check` the same on every node.
- */
-
 const RUNS = 5;
 const ITEMS = 20_000;
 
-/** Builds, copies through JSON, sorts and counts a fixed set of records; returns a checksum. */
 function unit() {
   let state = 0x9e3779b9;
   const next = () => {
