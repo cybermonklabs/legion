@@ -59,7 +59,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	c.pod_replacement_operation, c.pod_replacement_incarnation, c.pod_replacement_pod_uid,
 	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
-	d.queued_at, d.delivered_at, d.event_id, d.replaces, d.publish_key, d.sent_again, d.published_generation, d.published_hash,
+	d.queued_at, d.delivered_at, d.event_id, d.replaces, d.publish_key, d.published_generation, d.published_hash,
 	d.earlier_event_id, d.earlier_publish_key, d.earlier_carried_news, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
@@ -1120,22 +1120,22 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		assignmentRevision = int64(d.PhaseAssignmentRevision)
 	}
 	_, err = tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task,
-		phase, generation, entry, check_look, check_opened_at, queued_at, delivered_at, event_id, replaces, publish_key, sent_again, published_generation, published_hash, earlier_event_id,
+		phase, generation, entry, check_look, check_opened_at, queued_at, delivered_at, event_id, replaces, publish_key, published_generation, published_hash, earlier_event_id,
 		confirmed_at, interrupted, prompted, out_of_memory,
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
 		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, earlier_carried_news, prompt_reason, earlier_publish_key,
 		plugin_contract_floor, owner_step)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
-		coalesce($25::jsonb, '{}'::jsonb), $26, $27, $28::jsonb, $29::jsonb, $30::jsonb, $31, $32, $33, $34::jsonb, $35, nullif($36::text, ''),
-		$37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47::jsonb, $48, $49, $50::jsonb, $51::jsonb)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+		coalesce($24::jsonb, '{}'::jsonb), $25, $26, $27::jsonb, $28::jsonb, $29::jsonb, $30, $31, $32, $33::jsonb, $34, nullif($35::text, ''),
+		$36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46::jsonb, $47, $48, $49::jsonb, $50::jsonb)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
 		check_opened_at = excluded.check_opened_at, retro_run = excluded.retro_run, queued_at = excluded.queued_at,
 		delivered_at = excluded.delivered_at, event_id = excluded.event_id, replaces = excluded.replaces,
-		publish_key = excluded.publish_key, sent_again = excluded.sent_again,
+		publish_key = excluded.publish_key,
 		published_generation = excluded.published_generation, published_hash = excluded.published_hash,
 		earlier_event_id = excluded.earlier_event_id, earlier_publish_key = excluded.earlier_publish_key,
 		earlier_carried_news = excluded.earlier_carried_news,
@@ -1155,7 +1155,7 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		plugin_contract_floor = excluded.plugin_contract_floor, owner_step = excluded.owner_step,
 		prompt_reason = excluded.prompt_reason`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
-		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.EventID, d.Replaces, d.PublishKey, d.Again, int64(d.PublishedGeneration), d.PublishedHash, d.EarlierEventID,
+		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.EventID, d.Replaces, d.PublishKey, int64(d.PublishedGeneration), d.PublishedHash, d.EarlierEventID,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
@@ -1284,7 +1284,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		workingIncarnation                                   string
 		deliveryID, task                                     *string
 		eventID, replaces, publishKey                        *string
-		sentAgain                                            *bool
 		publishedGeneration                                  *int64
 		publishedHash, earlierEventID, earlierPublishKey     *string
 		deliveryPhase                                        *string
@@ -1383,7 +1382,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.ProcessEnded.Incarnation, &startOwedGeneration,
 		&c.PodReplacement.Operation, &c.PodReplacement.Incarnation, &c.PodReplacement.PodUID, &c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
-		&queuedAt, &delivered, &eventID, &replaces, &publishKey, &sentAgain, &publishedGeneration, &publishedHash,
+		&queuedAt, &delivered, &eventID, &replaces, &publishKey, &publishedGeneration, &publishedHash,
 		&earlierEventID, &earlierPublishKey, &earlierCarried, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
@@ -1542,7 +1541,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			EventID:                 *eventID,
 			Replaces:                *replaces,
 			PublishKey:              *publishKey,
-			Again:                   *sentAgain,
 			PublishedGeneration:     uint64(*publishedGeneration),
 			PublishedHash:           *publishedHash,
 			EarlierEventID:          *earlierEventID,

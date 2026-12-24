@@ -100,48 +100,6 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 	h.wantCalls("Resume", 0)
 }
 
-// A held relaunch that decides nothing at the turn's end leaves the task delivered while that turn
-// ran where the turn left it: published, with the bound for its take armed. refreshPlugin decides
-// the relaunch again as the claim stands then, and by then a registration may have recorded this
-// daemon's own contract — the case holdStaleRelaunch's own rule allows — so nothing is relaunched
-// and nothing is launching. No turn holds a task back, so the task was published as it was
-// delivered, and a claim left holding a publication nothing bounds waits for an event nothing
-// posts.
-func TestAStalePluginRelaunchThatDecidesNothingLeavesThePublishedTaskBound(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, PodUpdateContract-2)
-	h.reach(StateIdle)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	h.m.deps.PluginContract = PodUpdateContract
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	if h.m.staleRelaunch == nil {
-		t.Fatal("no relaunch is held for the turn")
-	}
-	sent := len(h.prompts())
-	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
-	published := h.wantPrompts(sent + 1)[sent]
-	if published.Message != "review the pull request" {
-		t.Errorf("the task published during the turn = %q, want the one delivered", published.Message)
-	}
-	h.must(RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract,
-	})
-
-	h.must(StreamTurnEnd{Claim: h.token})
-
-	h.wantState(StateIdle)
-	h.wantCalls("Resume", 0)
-	h.wantPrompts(sent + 1)
-	if p := h.pending(); p.ID != published.DeliveryID || !p.ConfirmedAt.IsZero() {
-		t.Errorf("the claim holds %+v, want %s still published and untaken", p, published.DeliveryID)
-	}
-	if _, armed := h.m.timers[TimerTurn]; !armed {
-		t.Error("the published task waits for its take on nothing after the turn's end, want the bound armed")
-	}
-}
-
 func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {

@@ -138,70 +138,6 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 	}
 }
 
-// waits, a publish again after the bound for its take included. Its publication tells nothing; the
-// card's take does, and its retirement leaves the run the claim was serving where it was.
-func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
-	h.must(StreamTurnStart{Claim: testToken})
-	h.take()
-	h.must(StreamTurnEnd{Claim: testToken})
-	if served := h.claim().ServingGeneration; served != 5 {
-		t.Fatalf("the claim serves run %d after its task's turn, want 5", served)
-	}
-	h.reportActivity("subagent")
-
-	h.observe(runtime.Gone)
-	h.relaunched()
-
-	ended := h.claim().EndedWork
-	if !ended.Tells() || ended.Turn || ended.TaskTurn || len(ended.Kinds) != 1 {
-		t.Fatalf("the death recorded %+v, want an untold record of the subagent alone", ended)
-	}
-	p := h.pending()
-	if !relaunchTask(p.ID) || p.Phase != "" || p.Generation != 0 || p.Entry != 0 || p.Task != RelaunchSentence(ended) {
-		t.Fatalf("the relaunched claim holds %+v, want the daemon's own delivery of the relaunch's sentence, of no phase, run or entry", p)
-	}
-	sent := h.wantPrompts(2)[1]
-	if sent.DeliveryID != p.ID || sent.Message != RelaunchSentence(ended) {
-		t.Fatalf("the relaunched claim was sent %+v, want the sentence alone under %s", sent, p.ID)
-	}
-	wantSays(t, sent.Message,
-		"Your previous process ended because the process died: ",
-		"You were not in a turn then.",
-		"Each subagent that you started stopped with that process.",
-		"No result of that work will come to you.",
-		"Your transcript does not say so.",
-		"Before you start any of that work again, check what it already did.")
-	if strings.Contains(sent.Message, "continue the task") {
-		t.Errorf("the sentence alone %q tells the agent to continue a task, want no task named", sent.Message)
-	}
-	h.wantEndedTold(false, "", "at the publish")
-
-	h.advance(testRPC)
-	again := h.wantPrompts(3)[2]
-	if again.DeliveryID != p.ID || again.Message != RelaunchSentence(ended) {
-		t.Fatalf("the bound for the take sent %+v, want the sentence again under %s", again, p.ID)
-	}
-	if kept := h.pending(); kept.ID != p.ID {
-		t.Fatalf("the bound for the take left the delivery as %s, want its own id %s", kept.ID, p.ID)
-	}
-	h.wantEndedTold(false, "", "after the bound for the take ran out")
-	h.must(StreamTurnStart{Claim: testToken})
-	h.take()
-	h.wantEndedTold(true, p.ID, "once its card was taken")
-	h.must(StreamTurnEnd{Claim: testToken})
-
-	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 5 {
-		t.Fatalf("after its turn the claim holds %+v serving run %d, want the delivery retired and run 5 still served", c.Pending, c.ServingGeneration)
-	}
-	if stored := h.store.load(testToken); stored.Pending != nil || stored.ServingGeneration != 5 {
-		t.Fatalf("the store holds %+v serving run %d, want the delivery retired and run 5 still served", stored.Pending, stored.ServingGeneration)
-	}
-}
-
 // carries the abandoned session's sentence and not the record's. The card's take tells the
 // abandonment and leaves the record as the forget left it.
 func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
@@ -234,68 +170,9 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 	h.wantAbandonedToldBy(first.DeliveryID, "once the task's card was taken")
 }
 
-// session's interrupted turn. The publish tells nothing: the abandonment is still untold, and the
-// task published again when the bound for its take runs out names it again, and still carries no
-// record sentence, because the record ended at the forget rather than waiting on a take.
 func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 	t.Parallel()
 	lost := fake.SpawnResult{Err: fmt.Errorf("resume %s: %w: no OMP session anywhere", testToken, runtime.ErrSessionFileMissing)}
-
-	t.Run("a claim holding a task", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
-		h.must(StreamTurnStart{Claim: testToken})
-		h.take()
-		h.reportActivity("subagent")
-		h.rt.ScriptResume(lost)
-
-		h.observe(runtime.Gone)
-
-		h.wantState(StateLaunching)
-		if got := h.claim().Abandoned; got.Session != session || !got.Tells() {
-			t.Fatalf("the relaunch left the abandoned session %+v, want %q still to tell", got, session)
-		}
-		if ended := h.claim().EndedWork; !ended.TaskTurn || len(ended.Kinds) != 1 {
-			t.Fatalf("the death recorded %+v, want the record of the task's turn and its subagent", ended)
-		}
-		h.wantEndedTold(true, "", "after the launch forgot the session")
-		if p := h.pending(); !p.Interrupted || p.Task != "implement the plan" {
-			t.Fatalf("the fresh claim holds %+v, want the task the death took back", p)
-		}
-
-		base := len(h.prompts())
-		h.tasks.answerWith(func(taskPublish) (string, error) { return replacingSession, nil })
-		h.registerFresh()
-		first := h.wantPrompts(base + 1)[base]
-		if relaunchTask(first.DeliveryID) {
-			t.Fatalf("the fresh agent was sent %s, want its task", first.DeliveryID)
-		}
-		want := abandonedTask(h.claim(), nil, true) + "implement the plan"
-		if first.Message != want {
-			t.Fatalf("the fresh agent's first prompt is %q, want %q: the abandoned session's sentence alone in front of the task", first.Message, want)
-		}
-		recordSentences := []string{"Your previous process ended", "Your process ended", "interrupted", "No result of that work will come to you."}
-		wantSaysNot(t, first.Message, recordSentences...)
-		if p := h.pending(); p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("the first publish left %+v, want it read and untaken", p)
-		}
-		h.wantEndedTold(true, "", "at the publish")
-		h.wantAbandonedToldBy("", "at the publish")
-
-		h.advance(testRPC)
-		second := h.wantPrompts(base + 2)[base+1]
-		if second.Message != want {
-			t.Fatalf("the publish after the bound for the take is %q, want %q: the abandonment again, and no record", second.Message, want)
-		}
-		wantSaysNot(t, second.Message, recordSentences...)
-		h.wantAbandonedToldBy("", "after the bound for the take ran out")
-
-		h.must(StreamTurnStart{Claim: testToken})
-		h.take()
-		h.wantAbandonedToldBy(second.DeliveryID, "once the task's card was taken")
-		h.wantEndedTold(true, "", "once the task's card was taken")
-	})
 
 	t.Run("a claim holding the daemon's own delivery of the record", func(t *testing.T) {
 		h := newHarness(t)
@@ -469,49 +346,12 @@ func TestARelaunchSentenceComesBeforeAProviderErrorNote(t *testing.T) {
 
 // The record is told at the take of a message that carried it, and only there. A publish is the
 // message on the holder's subject, which the agent may never take, so a sentence marked told at the
-// publish could reach nobody: the publish again after the bound for the take carries it again, and
-// the card's take tells it. A take of a message this machine did not publish — one an earlier
+// publish could reach nobody. A take of a message this machine did not publish — one an earlier
 // daemon published, taken after a restart — tells nothing either, since this machine knows nothing
 // of what that message carried, and the next task carries the sentence again: told twice, never
 // not at all.
 func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 	t.Parallel()
-	t.Run("a publish whose card is not taken within its bound", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
-		h.must(StreamTurnStart{Claim: testToken})
-		h.take()
-		h.observe(runtime.Gone)
-		h.relaunched()
-
-		want := relaunchSentence(h.claim().EndedWork, true) + "\n\n" + "implement the plan"
-		first := h.wantPrompts(2)[1]
-		if first.Message != want {
-			t.Fatalf("the task was re-sent as %q, want %q", first.Message, want)
-		}
-		if p := h.pending(); p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("the re-sent task is %+v, want it read and untaken", p)
-		}
-		h.wantEndedTold(false, "", "at the publish")
-
-		h.advance(testRPC)
-		second := h.wantPrompts(3)[2]
-		if second.Message != want {
-			t.Fatalf("the publish after the bound for the take is %q, want the sentence again in front of the task: nobody read it", second.Message)
-		}
-		h.wantEndedTold(false, "", "after the bound for the take ran out")
-		h.must(StreamTurnStart{Claim: testToken})
-		h.take()
-		h.wantEndedTold(true, second.DeliveryID, "once the task's card was taken")
-
-		h.must(StreamTurnEnd{Claim: testToken})
-		h.must(RequestDeliver{Claim: testToken, Task: "review it", Generation: 5})
-		if next := h.wantPrompts(4)[3]; next.Message != "review it" {
-			t.Fatalf("the task after the told one was sent as %q, want it as it was queued", next.Message)
-		}
-	})
-
 	t.Run("a take of a message an earlier daemon published", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)

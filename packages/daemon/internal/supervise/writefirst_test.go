@@ -202,16 +202,6 @@ func daemonDecisions() []daemonDecision {
 			to: StateFailed, first: died, acts: stoppedAndToldAfter,
 		},
 		{
-			name: "a failure at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
-			before: func(r *recordFirst) {
-				r.reachEnrolled(StateReady)
-				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
-			},
-			record: writesState(StateFailed),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
-			to:     StateFailed, acts: stoppedAfter,
-		},
-		{
 			name: "a failure at the registration deadline with the launch budget spent", claim: func() Claim {
 				c := recordsSession()
 				c.Budgets.LaunchFailures = 2
@@ -335,18 +325,6 @@ func daemonDecisions() []daemonDecision {
 			record: writesState(StateRetired),
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
 			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
-		},
-		{
-			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
-			before: func(r *recordFirst) {
-				r.reachEnrolled(StateReady)
-				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
-			},
-			record: writesState(StateLaunching),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
-			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
-			refuse:         refuseSuspend,
-			runtimeRefused: StateReady,
 		},
 		{
 			name: "a relaunch: a registration deadline whose count does not spend the launch budget", claim: recordsSession,

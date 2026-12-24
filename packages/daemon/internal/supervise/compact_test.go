@@ -1214,8 +1214,7 @@ func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 }
 
 // pending and unconfirmed under the id it was published as, so the agent's take of its card once
-// the handoff is over confirms it, and a publication the agent takes no card of within the bound
-// is published again (noTake).
+// the handoff is over confirms it.
 func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNoTurnIsRunning(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)

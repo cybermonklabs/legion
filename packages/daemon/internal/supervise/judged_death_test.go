@@ -86,9 +86,6 @@ func TestAReadThatFindsTheProcessRunningEndsItsDeathSoALaterEndFromOutsideIsJudg
 			h.must(RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), EndReading: runtime.PodEndNotOurs}})
 
 			c := h.claim()
-			if c.ProcessGone && h.armed(TimerTurn) {
-				t.Errorf("TimerTurn is armed over the process %s reported gone, want it disarmed", ended.Incarnation)
-			}
 			waiting, queue, told := h.wantWaitingWake(WakeLaunch), wakepace.Second, endFromOutside+"."
 			if row.death {
 				queue, told = wakepace.First, "the process died"

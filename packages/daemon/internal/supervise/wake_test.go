@@ -1102,8 +1102,7 @@ func TestATaskDeliveredWhileALaunchWaitsItsTurnWaitsForTheProcessThatLaunchStart
 	}
 }
 
-// launch can still take the card of a task published to it before the park — the park disarms
-// the bound for that take with the rest of the process's timers (waitOnMachine), but the card
+// launch can still take the card of a task published to it before the park — the card
 // stands on the role's subject — and a task confirmed by that take is one settle retires as served
 // the moment the launch writes the claim launching, though the turn was cut off by the launch
 // itself (retirePending). So the launch's turn takes such a turn back before it lets the process
@@ -1701,51 +1700,6 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 	h.wantCalls("Suspend", 1)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantStarts(h.token, 2)
-}
-
-// The third timer the same refusal hands back: the bound a published task waits for its take on
-// (taskPublished). The park takes it with the rest of the process's timers (waitOnMachine)
-// because the launch would replace the process that holds the card anyway, and a refusal at that
-// turn keeps both the process and the publication — so without the bound armed again
-// (watchAgain) an agent that never takes the card would leave that task pending for ever, where
-// an unpaced daemon's refusal leaves it charged and published again (noTake).
-// publication, so nothing is charged past the wait, which this test reads at the budgets.
-func TestALaunchRefusedAtItsTurnBindsTheTakeItsPublishedTaskAwaits(t *testing.T) {
-	t.Parallel()
-	h := pacedHarness(t, wakeRate)
-	h.reach(StateReady)
-	store := &unansweredCheckLaunchStore{memStore: h.store}
-	h.m.deps.Store = store
-
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-	published := h.wantPrompts(1)[0].DeliveryID
-	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the published task waits for its take on nothing, want the bound armed")
-	}
-	h.m.deps.PluginContract = 25
-	h.m.deps.PluginRelaunchable = true
-
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
-		t.Fatal("the park left the turn bound of the process the launch replaces armed, want it disarmed")
-	}
-
-	store.failing = true
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantState(StateReady)
-	h.wantStarts(h.token, 1)
-	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the publication the refusal kept waits for its take on nothing, want the bound armed again")
-	}
-
-	h.advance(testRPC)
-
-	h.wantBudgets(Budgets{PromptFailures: 1})
-	if p := h.pending(); p.ID != published || p.DeliveredAt.IsZero() {
-		t.Fatalf("the task is %+v, want %s kept under its id with its read mark, past the bound of its take", p, published)
-	}
 }
 
 func workingOverTheProcessItsRefusedRelaunchKept(t *testing.T) (*harness, runtime.Locator) {

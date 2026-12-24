@@ -10,9 +10,8 @@
 -- (supervise's Delivery.Replaces), which the task's text names; '' for every other task.
 -- publish_key is the dedupe key a task whose take was undone is published under (supervise's
 -- Delivery.PublishKey), so it reaches the session that took its earlier message as a message of
--- its own; '' is the delivery id. sent_again is whether the task goes under such a key because
--- the bound for its take ran out on a publish the listener answered as a repeat (supervise's
--- Delivery.Again), whose card says it is the same task again. published_generation is the claim's
+-- its own; '' is the delivery id.
+-- published_generation is the claim's
 -- launch the stored publication was sent to (supervise's Delivery.PublishedGeneration): it stands
 -- only for that launch; 0 for a task never published. published_hash is the hash of the text that
 -- publication carried (supervise's Delivery.PublishedHash): a send of other text goes under a key
@@ -38,7 +37,6 @@
 --   drop column if exists event_id,
 --   drop column if exists replaces,
 --   drop column if exists publish_key,
---   drop column if exists sent_again,
 --   drop column if exists published_generation,
 --   drop column if exists published_hash,
 --   drop column if exists earlier_event_id,
@@ -51,7 +49,6 @@ alter table pending_task_deliveries
 	add column event_id text not null default '',
 	add column replaces text not null default '',
 	add column publish_key text not null default '',
-	add column sent_again boolean not null default false,
 	add column published_generation bigint not null default 0,
 	add column published_hash text not null default '',
 	add column earlier_event_id text not null default '',

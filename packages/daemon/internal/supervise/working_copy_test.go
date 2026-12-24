@@ -55,8 +55,7 @@ const (
 )
 
 // the one place a task goes out, writes the task's working copy line from the answer first
-// that send: the first send of a task composed for another directory, and a send again after a
-// publish that was lost, which went out before the answer moved. The task it writes is persisted
+// that send: the first send of a task composed for another directory. The task it writes is persisted
 func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, answer *workingCopyAnswer) *harness {
@@ -88,22 +87,6 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 		h := ready(t, answer)
 		h.must(task)
 		wantSentMoved(t, h, h.wantPrompts(1)[0].Message)
-	})
-
-	t.Run("a task sent before the answer moved is sent again naming the directory it names then", func(t *testing.T) {
-		answer := &workingCopyAnswer{dir: leftDirectory}
-		h := ready(t, answer)
-		h.tasks.answerWith(func(taskPublish) (string, error) { return "", errors.New("the listener did not answer") })
-		h.must(task)
-		if sent := h.wantPrompts(1)[0]; sent.Message != task.Task || sent.DeliveryID != task.ID {
-			t.Fatalf("the send before the move = %+v, want the task as it was queued: the case's own premise", sent)
-		}
-		h.wantBudgets(Budgets{})
-
-		answer.moves(movedDirectory, nil)
-		h.tasks.answerWith(nil)
-		h.observe(runtime.Alive)
-		wantSentMoved(t, h, h.wantPrompts(2)[1].Message)
 	})
 
 	t.Run("an answer that fails sends nothing and drops nothing", func(t *testing.T) {

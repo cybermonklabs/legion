@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1502,10 +1501,9 @@ func (w *retroWindow) deliver() {
 }
 
 // booting after the resume, the task published into a turn of the agent's own that has not taken
-// it, its publish lost by the transport and waiting for the next sweep, and a turn that took it
-// before the close and ended in a provider error after it, which takes the task back to be sent
-// again. Each window ends with the task sent and taken, and its completion is the retro's report,
-// answered 200 with the rating.
+// it, and a turn that took it before the close and ended in a provider error after it, which takes
+// the task back to be sent again. Each window ends with the task sent and taken, and its completion
+// is the retro's report, answered 200 with the rating.
 func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1529,17 +1527,6 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 		}, after: func(w *retroWindow) {
 			w.conn.SetStreaming(false)
 			endTurn(w.r.ctx, w.t, w.machine, w.token)
-		}},
-		{name: "waiting for the next sweep after the transport lost its publish", before: func(w *retroWindow) {
-			w.resume()
-			readyUp(w.r.ctx, w.t, w.machine, w.token)
-			tasksOf(w.r.sup).answerWith(func(rigTask) (string, error) { return "", errors.New("the connection to the listener dropped") })
-			w.deliver()
-		}, after: func(w *retroWindow) {
-			tasksOf(w.r.sup).answerWith(nil)
-			if err := w.machine.Handle(w.r.ctx, aliveObservation(w.machine)); err != nil {
-				w.t.Fatalf("post the sweep's observation: %v", err)
-			}
 		}},
 		{name: "sent again after a turn that ended in a provider error", before: func(w *retroWindow) {
 			w.resume()

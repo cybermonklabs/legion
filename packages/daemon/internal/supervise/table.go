@@ -109,10 +109,6 @@ type TimerKind string
 const (
 	TimerBoot         TimerKind = "boot"
 	TimerRegistration TimerKind = "registration"
-	// TimerTurn bounds a published task's take while the agent is ready or idle. A running
-	// turn or bridge initialization can postpone a take without charging it (noTake).
-	TimerTurn TimerKind = "turn"
-	// TimerPublishRetry gives the claim's session time to take its role before publishing again.
 	TimerPublishRetry TimerKind = "publish_retry"
 	TimerProbe        TimerKind = "probe"
 	TimerSuspend      TimerKind = "suspend"
@@ -471,7 +467,6 @@ const (
 	onRefused           eventKind = "prompt_refused"
 	onBootTimer         eventKind = timerPrefix + eventKind(TimerBoot)
 	onDeadline          eventKind = timerPrefix + eventKind(TimerRegistration)
-	onTurnTimer         eventKind = timerPrefix + eventKind(TimerTurn)
 	onPublishRetryTimer eventKind = timerPrefix + eventKind(TimerPublishRetry)
 	onProbeTimer        eventKind = timerPrefix + eventKind(TimerProbe)
 	onSuspendTimer      eventKind = timerPrefix + eventKind(TimerSuspend)
@@ -790,12 +785,6 @@ func fillTable(t *builder) {
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, StateLaunching, StateShimConnected, StateRegistered)
 	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
-
-	t.row(onTurnTimer, "the take bound ran out: recover a streaming turn, wait for startup, or charge a missed take and publish again", noTake,
-		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
-	t.ignore(onTurnTimer, "the agent reads its cards at its next step, which a long step holds back: the turn's end arms the bound again", StateWorking)
-	t.ignore(onTurnTimer, noSend, unready...)
-	t.ignore(onTurnTimer, noSend, gone...)
 
 	t.row(onPublishRetryTimer, "retry publishing to the claim's role", publishRetryDue,
 		[]ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
@@ -1168,9 +1157,6 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		m.recoverable = p.ID
 	}
 	level := slog.LevelWarn
-	if unknown && !workerEventUnavailable {
-		level = slog.LevelDebug
-	}
 	message := "supervise: the task publish outcome is unknown; the delivery waits"
 	if holderRefused {
 		message = "supervise: the task was not published; the delivery waits"
@@ -1190,10 +1176,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	case unknown || (!knownRefusal && !holderRefused && !errors.Is(r.Err, errNoTaskPublisher)):
 		m.unknownPublishKey, m.lapsed = taskKey(*p), ""
 		m.resetPublishRetry()
-		if !m.processGone && m.claim.State != StateWorking {
-			m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
-		}
-	case holderRefused || workerEventUnavailable:
+	case workerEventUnavailable:
 		m.armPublishRetry(p.ID)
 	default:
 		m.resetPublishRetry()
@@ -1207,7 +1190,6 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 func turnStarted(m *Machine, ctx context.Context, _ Event) error {
 	m.lostCompaction = nil
 	m.runStopReason = ""
-	m.disarm(TimerTurn)
 	m.claim.State = StateWorking
 	return m.beginTurn(ctx, m.startTurn)
 }

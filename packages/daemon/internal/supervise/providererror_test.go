@@ -764,8 +764,8 @@ func TestAFailureKeepsTheTaskTheLadderKept(t *testing.T) {
 }
 
 // The window the task the ladder kept is in once it is published again and before the agent takes
-// its card: no send of the machine's own is out, the task is not taken, and the bound for its
-// take is armed. The ladder's own wait went when the timer fired, so nothing but this decides it.
+// its card: no send of the machine's own is out, the task is not taken. The ladder's own wait went
+// when the timer fired, so nothing but this decides it.
 // The task is in the agent's hands there, so a newer task waits behind it (ErrDeliveryPending). A
 // task replaced in that window would be lost: its card is on the holder's subject, and the agent
 // would take and work it while the claim holds the task that replaced it, with the owed task's

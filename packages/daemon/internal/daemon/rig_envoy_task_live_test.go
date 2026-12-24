@@ -19,16 +19,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	legionruntime "github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const (
-	envoyRelaunchUnwritten = "resumed-card-unwritten"
-	envoyRelaunchWritten   = "resumed-card-written"
-	envoyRelaunchSpawned   = "spawned-new-session"
-)
+const envoyRelaunchUnwritten = "resumed-card-unwritten"
 
 const envoyRelaunchTakeBound = 15 * time.Second
 
@@ -38,7 +33,6 @@ var envoyRelaunchEventID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 const (
 	envoyRelaunchPublishedLine = "supervise: the task was published to the claim's role"
-	envoyRelaunchNoTakeLine    = "supervise: the agent took no card of the published task within the wait; it is charged as a missed turn and published again"
 	envoyRelaunchChargedLine   = "supervise: prompt failure"
 	envoyRelaunchRetiredLine   = "supervise: retired after prompt failures"
 	envoyRelaunchLaunchedLine  = "supervise: launched"
@@ -54,15 +48,12 @@ const (
 // after it, the copies the stream holds and the take that settles the task.
 func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReachesTheSession(t *testing.T) {
 	t.Parallel()
-	names := []string{envoyRelaunchUnwritten, envoyRelaunchWritten, envoyRelaunchSpawned}
+	names := []string{envoyRelaunchUnwritten}
 	plans := map[string]idleRigPlan{
 		envoyRelaunchUnwritten: {TakeTurn: false, WithholdsDone: true},
-		envoyRelaunchWritten:   {TakeTurn: false},
-		envoyRelaunchSpawned:   {TakeTurn: false, SessionPerSpawn: true},
 	}
 	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.WorkerRPCTimeout = envoyRelaunchTakeBound
-		envoyRelaunchStoresNoSession(r, r.issue(envoyRelaunchSpawned))
 	}}, plans, names...)
 	ctx := testwait.Context(t)
 	proofs := map[string]*envoyRelaunchProof{}
@@ -80,14 +71,6 @@ func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReach
 		t.Fatalf("consumer of the unwritten card at sequence %d: info %+v, error %v; want it delivered but not acknowledged", unwrittenFirst.sequence, info, err)
 	}
 	ends[envoyRelaunchUnwritten] = unwritten.suspend(unwrittenFirst)
-	written := proofs[envoyRelaunchWritten]
-	writtenFirst := firsts[envoyRelaunchWritten]
-	writtenConsumer := written.relayConsumer(writtenFirst.session)
-	testwait.WithinPolling(t, envoyRelaunchTakeBound/2, 50*time.Millisecond, "the session consumer to acknowledge the written card", func() bool {
-		info, err := writtenConsumer.Info(ctx)
-		return err == nil && info.AckFloor.Stream >= writtenFirst.sequence
-	})
-	ends[envoyRelaunchWritten] = written.suspend(writtenFirst)
 	for _, issue := range rig.issues {
 		p, first, end := proofs[issue.name], firsts[issue.name], ends[issue.name]
 		t.Run(issue.name, func(t *testing.T) {
@@ -101,40 +84,8 @@ func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReach
 			case envoyRelaunchUnwritten:
 				again := p.resumed(first, end, idleRigPlan{TakeTurn: true})
 				p.unwrittenCardIsTakenFromTheRelay(first, end, again)
-			case envoyRelaunchWritten:
-				again := p.resumed(first, end, idleRigPlan{TakeTurn: true})
-				p.writtenCardGoesAgainUnderAKeyOfItsOwn(first, end, again)
-			case envoyRelaunchSpawned:
-				retired, last := p.chargedToTheRetirement(first)
-				again := p.relaunched(first, retired, last)
-				p.newSessionGetsItsOwnCopy(first, again)
 			}
 		})
-	}
-}
-
-func envoyRelaunchStoresNoSession(r *idleWakeRig, issue idleRigIssue) {
-	r.t.Helper()
-	ctx := context.Background()
-	if _, err := r.pool.Exec(ctx, `create table envoy_relaunch_lost_sessions (prefix text primary key)`); err != nil {
-		r.t.Fatalf("make the table of session files no store holds: %v", err)
-	}
-	prefix := strings.TrimSuffix(idleRigSessionFile(issue.key+"-"+string(issue.role)), ".jsonl")
-	if _, err := r.pool.Exec(ctx, `insert into envoy_relaunch_lost_sessions (prefix) values ($1)`, prefix); err != nil {
-		r.t.Fatalf("name the session files of %s's %s as held by no store: %v", issue.key, issue.role, err)
-	}
-	if _, err := r.pool.Exec(ctx, `
-		create function envoy_relaunch_lose_session() returns trigger language plpgsql as $$
-		begin
-			if exists (select 1 from envoy_relaunch_lost_sessions where left(new.path, length(prefix)) = prefix) then
-				return null;
-			end if;
-			return new;
-		end
-		$$;
-		create trigger envoy_relaunch_lost_session before insert or update on omp_session_files
-			for each row execute function envoy_relaunch_lose_session();`); err != nil {
-		r.t.Fatalf("keep the session files of %s's %s out of the session table: %v", issue.key, issue.role, err)
 	}
 }
 
@@ -186,11 +137,7 @@ type envoyRelaunchEnd struct {
 }
 
 type envoyRelaunchAgain struct {
-	line       int
-	generation string
-	key        string
-	session    string
-	eventID    string
+	line int
 }
 
 func (p *envoyRelaunchProof) firstPublish(delivery string) envoyRelaunchFirst {
@@ -299,7 +246,7 @@ func (p *envoyRelaunchProof) resumed(first envoyRelaunchFirst, end envoyRelaunch
 	if envoyRelaunchField(lines[launched], "resumedBy") != "file" {
 		p.t.Fatalf("the relaunch after the suspension = %v; want it to resume the session's file, the session %s", lines[launched], first.session)
 	}
-	return envoyRelaunchAgain{line: launched, generation: envoyRelaunchField(lines[launched], "generation")}
+	return envoyRelaunchAgain{line: launched}
 }
 
 func (p *envoyRelaunchProof) unwrittenCardIsTakenFromTheRelay(first envoyRelaunchFirst, end envoyRelaunchEnd, again envoyRelaunchAgain) {
@@ -325,165 +272,6 @@ func (p *envoyRelaunchProof) unwrittenCardIsTakenFromTheRelay(first envoyRelaunc
 		p.t.Fatalf("the listener's stream holds %s of task %s on all sessions' agent subjects; want the first copy %s under key %s alone",
 			envoyRelaunchEvents(copies), first.delivery, first.eventID, envoyRelaunchForward+first.delivery)
 	}
-}
-
-func (p *envoyRelaunchProof) writtenCardGoesAgainUnderAKeyOfItsOwn(first envoyRelaunchFirst, end envoyRelaunchEnd, again envoyRelaunchAgain) {
-	p.t.Helper()
-	var lines []map[string]any
-	repeat, renewed := -1, -1
-	idleRigEventually(p.t, "the publishes of task "+first.delivery+" after the resume: a repeat, and one bound later a copy under a key of its own", func() bool {
-		lines = p.lines()
-		repeat = envoyRelaunchLineAfter(lines, again.line, envoyRelaunchPublishedLine, envoyRelaunchOfTask(first.delivery))
-		if repeat < 0 {
-			return false
-		}
-		renewed = envoyRelaunchLineAfter(lines, repeat, envoyRelaunchPublishedLine, envoyRelaunchOfTask(first.delivery))
-		return renewed >= 0
-	})
-	if line := lines[repeat]; envoyRelaunchField(line, "key") != first.delivery || envoyRelaunchField(line, "holder") != first.session ||
-		envoyRelaunchField(line, "repeat") != "true" || envoyRelaunchField(line, "eventID") != first.eventID {
-		p.t.Fatalf("the first publish of task %s after the resume = %v; want it to the same session %s under the task's delivery id, answered as a repeat, the daemon keeping event %s",
-			first.delivery, line, first.session, first.eventID)
-	}
-	bound := envoyRelaunchLineAfter(lines, repeat, envoyRelaunchNoTakeLine, envoyRelaunchOfTask(first.delivery))
-	charged := envoyRelaunchLineAfter(lines, repeat, envoyRelaunchChargedLine, nil)
-	if bound < 0 || bound > renewed || charged < 0 || charged > renewed ||
-		envoyRelaunchField(lines[charged], "outcome") != string(legionruntime.OutcomeNoTurnStarted) {
-		p.t.Fatalf("between the repeat of task %s and its next publish the claim's lines hold the bound's end at %d and the charge at %d (next publish at %d); want the bound for the take run out and charged as a turn the task never started",
-			first.delivery, bound, charged, renewed)
-	}
-	line := lines[renewed]
-	key, eventID := envoyRelaunchField(line, "key"), envoyRelaunchField(line, "eventID")
-	wantKey := first.delivery + ".again." + first.eventID
-	if key != wantKey || envoyRelaunchField(line, "holder") != first.session ||
-		envoyRelaunchField(line, "repeat") != "false" || eventID == "" || eventID == first.eventID {
-		p.t.Fatalf("the publish of task %s one bound after the repeat = %v; want it to session %s under %s, answered with a copy stored new",
-			first.delivery, line, first.session, wantKey)
-	}
-	p.copyHeld(first, first.session, key, eventID, again.generation)
-	p.oneCopy(first)
-	idleRigEventually(p.t, "the resumed process of session "+first.session+" to be relayed copy "+eventID+" of task "+first.delivery, func() bool {
-		return len(p.relayed(eventID, first.delivery, first.session)) > 0
-	})
-	p.settled(first, renewed, eventID)
-	for _, relayed := range p.rig.agents.prompts(p.issue.key, p.role) {
-		if relayed.Delivery == first.delivery && relayed.At.After(end.at) && relayed.ID != eventID {
-			p.t.Fatalf("the resumed process of session %s was relayed task %s as event %s; want nothing of it but the new copy %s, its session having acknowledged the first",
-				first.session, first.delivery, relayed.ID, eventID)
-		}
-	}
-	p.t.Logf("after the repeat the task went under key %s as event %s, which the resumed session took", key, eventID)
-}
-
-func (p *envoyRelaunchProof) chargedToTheRetirement(first envoyRelaunchFirst) (envoyRelaunchEnd, string) {
-	p.t.Helper()
-	limit := p.rig.cfg.PromptFailureLimit
-	var lines []map[string]any
-	at := -1
-	idleRigEventually(p.t, "the retirement of "+string(p.token)+" after the charges for the take of task "+first.delivery, func() bool {
-		lines = p.lines()
-		at = envoyRelaunchLineAfter(lines, first.line, envoyRelaunchRetiredLine, nil)
-		return at >= 0
-	})
-	retired := lines[at]
-	if envoyRelaunchField(retired, "outcome") != string(legionruntime.OutcomeNoTurnStarted) ||
-		envoyRelaunchField(retired, "promptFailures") != strconv.Itoa(limit) {
-		p.t.Fatalf("the retirement = %v; want it after %d charges of a turn the task never started (%s)", retired, limit, legionruntime.OutcomeNoTurnStarted)
-	}
-	key, eventID := first.delivery, first.eventID
-	bounds, repeats, renewals, repeated := 0, 0, 0, false
-	for i := first.line + 1; i < at; i++ {
-		line := lines[i]
-		switch line["msg"] {
-		case envoyRelaunchChargedLine:
-			if envoyRelaunchField(line, "outcome") != string(legionruntime.OutcomeNoTurnStarted) {
-				p.t.Fatalf("a charge before the retirement = %v; want each one a turn the task never started", line)
-			}
-		case envoyRelaunchNoTakeLine:
-			if envoyRelaunchField(line, "delivery") == first.delivery {
-				bounds++
-			}
-		case envoyRelaunchPublishedLine:
-			if envoyRelaunchField(line, "delivery") != first.delivery {
-				continue
-			}
-			if envoyRelaunchField(line, "holder") != first.session {
-				p.t.Fatalf("a publish of task %s before the retirement = %v; want it to the same session %s", first.delivery, line, first.session)
-			}
-			if envoyRelaunchField(line, "repeat") == "true" {
-				repeats, repeated = repeats+1, true
-				if envoyRelaunchField(line, "key") != key || envoyRelaunchField(line, "eventID") != eventID {
-					p.t.Fatalf("a repeat of task %s before the retirement = %v; want it under the key %s the task went under last, the daemon keeping event %s",
-						first.delivery, line, key, eventID)
-				}
-				continue
-			}
-			next, stored := envoyRelaunchField(line, "key"), envoyRelaunchField(line, "eventID")
-			wantKey := first.delivery + ".again." + eventID
-			if !repeated || next != wantKey || stored == "" || stored == eventID {
-				p.t.Fatalf("a publish of task %s stored new before the retirement = %v; want one only a bound after a repeat, under %s, with an event id of its own",
-					first.delivery, line, wantKey)
-			}
-			p.copyHeld(first, first.session, next, stored, first.generation)
-			key, eventID, repeated = next, stored, false
-			renewals++
-		}
-	}
-	if bounds < limit || repeats == 0 || renewals == 0 {
-		p.t.Fatalf("before the retirement the bound for the take of task %s ran out %d times, and the task was published as a repeat %d times and under a key of its own %d times; want at least %d, one and one",
-			first.delivery, bounds, repeats, renewals, limit)
-	}
-	p.oneCopy(first)
-	when, err := time.Parse(time.RFC3339Nano, envoyRelaunchField(retired, "time"))
-	if err != nil {
-		p.t.Fatalf("read the moment of the retirement %v: %v", retired, err)
-	}
-	p.t.Logf("the take bound ran out %d times before the retirement at %s; the task went to session %s as a repeat %d times and under a key of its own %d times, last under %s",
-		bounds, when.Format(time.RFC3339Nano), first.session, repeats, renewals, key)
-	return envoyRelaunchEnd{line: at, at: when}, key
-}
-
-func (p *envoyRelaunchProof) relaunched(first envoyRelaunchFirst, retired envoyRelaunchEnd, last string) envoyRelaunchAgain {
-	p.t.Helper()
-	var lines []map[string]any
-	launched, published := -1, -1
-	idleRigEventually(p.t, "the relaunch of "+string(p.token)+" and its first publish of task "+first.delivery, func() bool {
-		lines = p.lines()
-		launched = envoyRelaunchLineAfter(lines, retired.line, envoyRelaunchLaunchedLine, nil)
-		if launched < 0 {
-			return false
-		}
-		published = envoyRelaunchLineAfter(lines, launched, envoyRelaunchPublishedLine, envoyRelaunchOfTask(first.delivery))
-		return published >= 0
-	})
-	launch, publish := lines[launched], lines[published]
-	if envoyRelaunchField(launch, "resumedBy") != "none" {
-		p.t.Fatalf("the relaunch after the retirement = %v; want its process spawned fresh, no store holding the session's file", launch)
-	}
-	again := envoyRelaunchAgain{line: launched, generation: envoyRelaunchField(launch, "generation"), key: envoyRelaunchField(publish, "key"),
-		session: envoyRelaunchField(publish, "holder"), eventID: envoyRelaunchField(publish, "eventID")}
-	if again.key != last || again.session == "" || again.session == first.session ||
-		envoyRelaunchField(publish, "repeat") != "false" || again.eventID == "" || again.eventID == first.eventID {
-		p.t.Fatalf("the publish of task %s after the spawn = %v; want a new copy under the existing key %s for a holder other than %s",
-			first.delivery, publish, last, first.session)
-	}
-	p.t.Logf("the relaunch spawned generation %s and published task %s under key %s to session %s (event %s)",
-		again.generation, first.delivery, again.key, again.session, again.eventID)
-	return again
-}
-
-func (p *envoyRelaunchProof) newSessionGetsItsOwnCopy(first envoyRelaunchFirst, again envoyRelaunchAgain) {
-	p.t.Helper()
-	stored := p.copyHeld(first, again.session, again.key, again.eventID, again.generation)
-	if !strings.Contains(stored.payload.Task, "The session this claim ran before this one, "+strconv.Quote(first.session)) ||
-		strings.Contains(stored.payload.Task, "This message replaces the earlier copy of task "+first.delivery) {
-		p.t.Fatalf("the task for fresh session %s = %q, want it to name the abandoned session %s without claiming to replace a card shown to the fresh session",
-			again.session, stored.payload.Task, first.session)
-	}
-	p.oneCopy(first)
-	idleRigEventually(p.t, "the process of the new session "+again.session+" to be relayed copy "+again.eventID+" of task "+first.delivery, func() bool {
-		return len(p.relayed(again.eventID, first.delivery, again.session)) > 0
-	})
 }
 
 func (p *envoyRelaunchProof) settled(first envoyRelaunchFirst, from int, eventID string) {
@@ -540,15 +328,6 @@ func (p *envoyRelaunchProof) copyHeld(first envoyRelaunchFirst, session, key, ev
 			eventID, session, stored.envelope.Topic, stored.payload, topic, first.delivery, p.token, generation)
 	}
 	return stored
-}
-
-func (p *envoyRelaunchProof) oneCopy(first envoyRelaunchFirst) {
-	p.t.Helper()
-	copies := envoyRelaunchUnder(p.storedOn(idleRigAgentSubjectPrefix+first.session, first.delivery), first.delivery)
-	if len(copies) != 1 || copies[0].envelope.EventID != first.eventID {
-		p.t.Fatalf("the listener's stream holds %s for session %s under key %s; want the first copy %s alone",
-			envoyRelaunchEvents(copies), first.session, envoyRelaunchForward+first.delivery, first.eventID)
-	}
 }
 
 func (p *envoyRelaunchProof) storedOn(subject, delivery string) []envoyRelaunchCopy {

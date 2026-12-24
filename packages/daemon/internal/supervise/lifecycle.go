@@ -223,10 +223,6 @@ func (m *Machine) watchAgain() {
 			m.armRegistration()
 		}
 	}
-	if p := m.claim.Pending; p != nil && !m.processGone && m.publicationStands(p) && p.ConfirmedAt.IsZero() &&
-		m.claim.State != StateWorking && !armed(TimerTurn) {
-		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
-	}
 }
 
 type waitingRelaunch struct {

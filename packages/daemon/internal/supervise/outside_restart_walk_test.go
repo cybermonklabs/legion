@@ -42,11 +42,7 @@ const (
 // held for the turn where the claim is in one over a process the daemon does not hold gone
 // (holdSuspension), and landing where it arrives otherwise. An event the machine answers with an
 // error is allowed.
-//  6. No prompt failure is charged for a process reported gone, and the bound for a published
-//     task's take (TimerTurn) is never armed while the machine holds the process gone
-//     (Claim.ProcessGone). A process a running verdict found running can let the bound for the
-//     take of a task published to it run out, which charges a prompt failure as for any live
-//     process.
+//  6. No prompt failure is charged for a process reported gone.
 //     prompt to that process tells that end in its own words, until the agent takes one that
 //
 // invariant 1 where the claim stood holding nothing or holding its task published and not taken;

@@ -165,44 +165,6 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndIsAdmittedAgain
 	gate.wantAsks(t, "the sweep after the turn ended", refreshAsks{asked: 2, granted: 2, released: 1})
 }
 
-// the bound the published task waits for its take on, which the park disarmed, is armed again, so
-// a card the agent never takes is still charged rather than waited on for ever (noTake).
-func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *testing.T) {
-	t.Parallel()
-	h, gate := gatedHarness(t, wakeRate)
-	h.reach(StateReady)
-	h.m.deps.PluginContract = refreshContract
-	kept := h.locator()
-
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
-	published := h.wantPrompts(1)[0].DeliveryID
-
-	h.mustRefreshPass(gate, "sweep")
-	waiting := h.wantWaitingWake(WakePluginRefresh)
-	if _, awaiting := h.m.timers[TimerTurn]; awaiting {
-		t.Fatal("the park left the turn bound of the process the refresh replaces armed, want it disarmed")
-	}
-
-	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: refreshContract})
-
-	h.advance(waiting.At.Sub(h.clock.Now()))
-
-	h.wantStarts(h.token, 1)
-	h.wantCalls("Resume", 0)
-	if got := h.claim(); got.Locator == nil || *got.Locator != kept || got.PluginRelaunchFor != 0 {
-		t.Fatalf("the claim whose refresh found it current records %+v marked for %d, want the process it still runs, %+v, marked for 0",
-			got.Locator, got.PluginRelaunchFor, kept)
-	}
-	if p := h.pending(); p.ID != published {
-		t.Fatalf("the claim holds %+v, want the task %s it was already published", p, published)
-	}
-	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
-		t.Fatal("the published task the aborted refresh kept waits for its take on nothing, want the bound armed again")
-	}
-	gate.wantAsks(t, "the refresh that found its claim current", refreshAsks{asked: 1, granted: 1, released: 1})
-}
-
 func TestEveryRefreshThatRaisesNoRelaunchGivesItsCreditBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

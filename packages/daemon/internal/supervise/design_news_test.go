@@ -3,8 +3,6 @@ package supervise
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -368,125 +366,6 @@ func TestATaskCarryingNewsIsPublishedOnceAndRenderedAgainForItsNextAttempt(t *te
 			stored, ok := h.store.delivery(testToken)
 			if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.News, []byte(tc.movedNews)) || !bytes.Equal(stored.Carried, []byte(tc.movedNews)) {
 				t.Fatalf("stored delivery after the attempt's take = %+v (held %t), want it confirmed carrying and crediting only %s", stored, ok, tc.movedNews)
-			}
-		})
-	}
-}
-
-func wantNewsRepublication(t *testing.T, h *harness, tc newsCarryingStart, moved bool) (first, second taskPublish) {
-	t.Helper()
-	h.wantPrompts(2)
-	sends := h.tasks.all()
-	first, second = sends[0], sends[1]
-	if first.EventID == "" || first.DedupeKey != tc.start.ID || first.Message != tc.start.Task {
-		t.Fatalf("first publish = %+v, want %s stored with text %q", first, tc.start.ID, tc.start.Task)
-	}
-	if !moved {
-		if second.DedupeKey != first.DedupeKey || !second.Answer.Duplicate || second.EventID != "" {
-			t.Fatalf("second publish = %+v, want a duplicate of the first message", second)
-		}
-		return first, second
-	}
-	digest := sha256.Sum256([]byte(tc.movedTask))
-	key := fmt.Sprintf("%s.%x", tc.start.ID, digest[:8])
-	prefix := "This message replaces the earlier copy of task " + tc.start.ID +
-		". If you see both copies, do this task one time only.\n\n"
-	if second.EventID == "" || second.EventID == first.EventID || second.DedupeKey != key ||
-		second.Payload["delivery_id"] != tc.start.ID || second.Message != prefix+tc.movedTask {
-		t.Fatalf("second publish = %+v, want a separate message under %s, with the same delivery id and the newly rendered text", second, key)
-	}
-	return first, second
-}
-
-// The take bound can pass while the agent still holds the first card. If the news changes, the
-// next publish stores another card. A late take of the first card must still credit the first
-// message's news, and the end of its turn retires the task.
-func TestALateTakeOfATaskCarryingNewsCreditsTheNewsItsStoredMessageCarried(t *testing.T) {
-	t.Parallel()
-	for _, tc := range newsCarryingStarts() {
-		t.Run(tc.name, func(t *testing.T) {
-			answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
-			h := newsHarness(t, answer)
-			h.reach(StateReady)
-
-			h.must(tc.start)
-			h.wantPrompts(1)
-			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
-			h.advance(testRPC)
-
-			first, second := wantNewsRepublication(t, h, tc, true)
-			if len(answer.asked) != 2 {
-				t.Fatalf("DesignNews was asked %d times, want twice: once at each send", len(answer.asked))
-			}
-			if p := h.pending(); p.EventID != second.EventID || p.EarlierEventID != first.EventID ||
-				!bytes.Equal(p.Carried, []byte(tc.movedNews)) {
-				t.Fatalf("pending after the copy = %+v, want both event ids and the new copy's news", p)
-			}
-
-			h.must(StreamTurnStart{Claim: testToken})
-			h.must(StreamCardTaken{Claim: testToken, EventID: first.EventID})
-			stored, ok := h.store.delivery(testToken)
-			if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, tc.start.News) {
-				t.Fatalf("stored delivery after the late take = %+v (held %t), want it confirmed crediting %s", stored, ok, tc.start.News)
-			}
-
-			h.must(StreamTurnEnd{Claim: testToken})
-			if c := h.claim(); c.Pending != nil {
-				t.Fatalf("pending after the end of the turn that took the task = %+v, want the task retired", c.Pending)
-			}
-			h.wantPrompts(2)
-			if len(answer.asked) != 2 {
-				t.Fatalf("DesignNews was asked %d times, want only at the two sends", len(answer.asked))
-			}
-		})
-	}
-}
-
-// A restart must remember the news of each stored copy. Either card can be replayed, and its
-// take credits only that copy's news. If the turn's take is undone, the retry uses the event id
-// of the card the agent actually took.
-func TestARestartAfterAReRenderCreditsTheNewsOfTheStoredMessage(t *testing.T) {
-	t.Parallel()
-	tc := newsCarryingStarts()[0]
-	for _, earlier := range []bool{true, false} {
-		name := "new copy"
-		if earlier {
-			name = "earlier copy"
-		}
-		t.Run(name, func(t *testing.T) {
-			answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
-			h := newsHarness(t, answer)
-			h.reach(StateReady)
-			h.must(tc.start)
-			h.wantPrompts(1)
-			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
-			h.advance(testRPC)
-			first, second := wantNewsRepublication(t, h, tc, true)
-			if stored, ok := h.store.delivery(testToken); !ok || stored.EventID != second.EventID ||
-				stored.EarlierEventID != first.EventID || !bytes.Equal(stored.Carried, []byte(tc.movedNews)) ||
-				!bytes.Equal(stored.News, []byte(tc.movedNews)) {
-				t.Fatalf("stored delivery = %+v (held %t), want both event ids with the new rendering", stored, ok)
-			}
-
-			h.restart()
-			h.must(StreamHello{Claim: testToken, Generation: h.generation()})
-			h.wantPrompts(2)
-			event, news := second.EventID, []byte(tc.movedNews)
-			if earlier {
-				event, news = first.EventID, tc.start.News
-			}
-			h.must(StreamTurnStart{Claim: testToken})
-			h.must(StreamCardTaken{Claim: testToken, EventID: event})
-			if stored, ok := h.store.delivery(testToken); !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, news) {
-				t.Fatalf("stored delivery after taking %s = %+v (held %t), want it confirmed crediting %s", event, stored, ok, news)
-			}
-
-			h.must(StreamAnswered{Claim: testToken, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
-			h.must(StreamTurnEnd{Claim: testToken})
-			h.advance(promptRetryDelay(1))
-			h.wantPrompts(3)
-			if retry := h.tasks.all()[2]; retry.DedupeKey != tc.start.ID+"."+event || retry.EventID == "" {
-				t.Fatalf("retry = %+v, want a new publication keyed to the taken card %s", retry, event)
 			}
 		})
 	}

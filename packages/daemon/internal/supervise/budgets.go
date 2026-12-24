@@ -12,11 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-//   - PromptFailures: published tasks the agent did not take within their bound. An unsuccessful
+//   - PromptFailures: An unsuccessful
 //     publication is not charged: the listener has not confirmed storing a task for the claim's
 //     session. The charge policy is Charges; taking a card clears the count.
 //   - PromptRetires: processes retired because PromptFailures ran out. Taking a card clears the
-//     count, but a relaunch does not: an agent that never takes a card runs out.
+//     count, but a relaunch does not.
 type Budgets struct {
 	LaunchFailures int
 	Deaths         int

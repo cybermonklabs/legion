@@ -11,9 +11,9 @@ import (
 // A task's read mark says a worker may have read it, which is what lets a completion from a turn
 // that took no card of it be attributed to that task. The listener's 200 that stores the task's
 // message for the claim's own session sets it (taskPublished): the agent may read that message from
-// then on. The take bound keeps it: the card may still be taken, late. A publish no live session
-// holds, or one stored for another session, reached no agent this claim can hear, so it marks
-// nothing. The process a relaunch starts is published the task, and that publication marks it.
+// then on. A publish no live session holds, or one stored for another session, reached no agent
+// this claim can hear, so it marks nothing. The process a relaunch starts is published the task,
+// and that publication marks it.
 func TestOnlyAStoredPublicationMarksTheTaskRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -24,7 +24,6 @@ func TestOnlyAStoredPublicationMarksTheTaskRead(t *testing.T) {
 		publishes int
 	}{
 		{name: "a publication the listener stored", read: true, publishes: 1},
-		{name: "no take within the bound", after: func(h *harness) { h.advance(testRPC) }, read: true, publishes: 2},
 		{
 			name:      "a publish no live session holds",
 			answer:    func(taskPublish) (string, error) { return "", notify.ErrNoHolder },

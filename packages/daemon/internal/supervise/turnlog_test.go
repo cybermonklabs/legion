@@ -150,6 +150,23 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	})
 }
 
+func TestATurnThatTookNoCardEndsNamingNoTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, ID: "row-1", Task: "the task"})
+	h.wantPrompts(1)
+
+	h.must(StreamTurnStart{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
+
+	wantTurnLine(t, h, startedLine, h.generation(), "")
+	wantTurnLine(t, h, endedLine, h.generation(), "")
+	if p := h.pending(); p.ID != "row-1" || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending %+v after a turn that took no card, want row-1 unconfirmed", p)
+	}
+}
+
 func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

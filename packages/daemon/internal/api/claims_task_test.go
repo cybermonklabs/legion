@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -52,40 +51,6 @@ func taskHarness(t *testing.T) (*harness, *turnClock, liveClaim) {
 		t.Fatalf("the tester after its first turn holds %+v in %s, want nothing, idle", c.Pending, c.State)
 	}
 	return h, clock, tester
-}
-
-func publishTestingTask(t *testing.T, h *harness, c liveClaim, id string) taskPublish {
-	t.Helper()
-	machine := machineOf(t, c)
-	hasConnection(h, c.token)
-	before := len(h.tasks.to(c.token))
-	if err := machine.Handle(context.Background(), supervise.RequestDeliver{Claim: c.token, ID: id, Task: "Test the head of " + c.issue + ".",
-		Phase: phase.Testing, Generation: issueGeneration(t, h, c.issue)}); err != nil {
-		t.Fatalf("deliver the testing task to %s: %v", c.token, err)
-	}
-	eventID := publishedTask(t, machine, id)
-	sent := h.tasks.to(c.token)[before:]
-	if len(sent) != 1 || sent[0].DeliveryID != id || sent[0].EventID != eventID ||
-		sent[0].DedupeKey != id || sent[0].Topic != "notifications.role."+string(c.token) || sent[0].Holder != c.session {
-		t.Fatalf("the daemon published %+v, want one Envoy card of %s for %s in session %s", sent, id, c.token, c.session)
-	}
-	return sent[0]
-}
-
-func missTaskCard(t *testing.T, h *harness, clock *turnClock, c liveClaim, first taskPublish) {
-	t.Helper()
-	before := len(h.tasks.to(c.token))
-	if fired := clock.fire(h.supervisor.deps.Timeouts.RPC); fired != 1 {
-		t.Fatalf("fired %d waits for the card's take, want the one its publication armed", fired)
-	}
-	machineOf(t, c).Wait()
-	if sent := h.tasks.to(c.token)[before:]; len(sent) != 1 || sent[0].DeliveryID != first.DeliveryID ||
-		sent[0].DedupeKey != first.DedupeKey || sent[0].EventID != "" {
-		t.Fatalf("the daemon published %+v when the take wait ran out, want one deduplicated repeat of %+v", sent, first)
-	}
-	if p := c.claimNow(t).Pending; p == nil || p.ID != first.DeliveryID || p.EventID != first.EventID || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the tester holds %+v once the wait for the take ran out, want %s pending and unconfirmed", p, first.DeliveryID)
-	}
 }
 
 // The route never answers another live claim's task: another claim's token, a wrong secret, a
@@ -223,122 +188,6 @@ func TestClaimTaskIsNoTaskForARetiredOrAFailedClaim(t *testing.T) {
 	})
 }
 
-// After the take wait runs out, the claim's own session is answered the text and delivery ID of
-// the Envoy card it did not take. The plugin's carried word makes its next turn the task's turn.
-// The task retires at that turn's end; neither the shim's hello nor the turn sends another card.
-func TestClaimTaskIsThePendingTaskAPromptOfItRanNoTurnFor(t *testing.T) {
-	h, clock, tester := taskHarness(t)
-	sent := publishTestingTask(t, h, tester, "outbox:42")
-	if got := tester.task(t); got != (taskAnswer{}) {
-		t.Fatalf("the tester was answered %+v while the first Envoy card could still arrive, want no task", got)
-	}
-	missTaskCard(t, h, clock, tester, sent)
-	beforeAnswer := len(h.tasks.to(tester.token))
-
-	if got := tester.task(t); got.Task != sent.Message || got.DeliveryID != "outbox:42" {
-		t.Fatalf("the tester was answered %+v, want the text its Envoy card carried, %q, and the delivery outbox:42", got, sent.Message)
-	}
-
-	machine := machineOf(t, tester)
-	ctx := context.Background()
-	if err := machine.Handle(ctx, supervise.StreamHello{Claim: tester.token, Generation: tester.claimNow(t).Generation}); err != nil {
-		t.Fatalf("the shim's hello: %v", err)
-	}
-	machine.Wait()
-	if sent := h.tasks.to(tester.token)[beforeAnswer:]; len(sent) != 0 {
-		t.Fatalf("the daemon published %+v by the hello after the answer, want no new Envoy card", sent)
-	}
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/task", map[string]string{"claimToken": string(tester.token),
-		"sessionId": tester.session, "secret": tester.secret, "carried": "outbox:42"}, nil)
-	var carried taskAnswer
-	decodeInto(t, recorder, &carried)
-	if recorder.Code != http.StatusOK || carried != (taskAnswer{}) {
-		t.Fatalf("the carried word was answered %d %+v, want 200 and no task", recorder.Code, carried)
-	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
-		t.Fatalf("start the turn the plugin starts: %v", err)
-	}
-	if p := tester.claimNow(t).Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() {
-		t.Fatalf("the turn the plugin started left %+v, want outbox:42 confirmed by it", p)
-	}
-	if got := tester.task(t); got != (taskAnswer{}) {
-		t.Fatalf("the tester was answered %+v after the task was confirmed, want no task", got)
-	}
-	finishesTurn(t, machine, tester.token)
-	if p := tester.claimNow(t).Pending; p != nil {
-		t.Fatalf("the tester holds %+v once that turn ended, want the task retired at its end", p)
-	}
-	machine.Wait()
-	if sent := h.tasks.to(tester.token)[beforeAnswer:]; len(sent) != 0 {
-		t.Fatalf("the daemon published %+v by the end of the turn, want no new Envoy card", sent)
-	}
-}
-
-type askerGone struct{ context.Context }
-
-func (askerGone) Err() error { return context.Canceled }
-
-// Forget ends the D3 mark and allows one new Envoy card for the same delivery, under a fresh key.
-// An already ended request is written nothing and logs no failure; an unrelated turn does not
-// retire its pending task. TestAnAskWhoseRequestIsDoneIsAnsweredNothingAndLeavesNoMark covers the
-// case where the request ends while the machine decides.
-func TestClaimTaskMarkIsLeftByNoAnswerTheAgentDidNotGet(t *testing.T) {
-	for _, lost := range []string{"forgotten by the plugin", "cancelled by the asker"} {
-		t.Run(lost, func(t *testing.T) {
-			h, clock, tester := taskHarness(t)
-			first := publishTestingTask(t, h, tester, "outbox:42")
-			missTaskCard(t, h, clock, tester, first)
-			if lost == "forgotten by the plugin" {
-				if got := tester.task(t); got.DeliveryID != "outbox:42" {
-					t.Fatalf("the tester was answered %+v, want its pending task outbox:42", got)
-				}
-				beforeForget := len(h.tasks.to(tester.token))
-				recorder := h.request(http.MethodPost, "/legion/v1/claims/task", map[string]string{"claimToken": string(tester.token),
-					"sessionId": tester.session, "secret": tester.secret, "forget": "outbox:42"}, nil)
-				var answer taskAnswer
-				decodeInto(t, recorder, &answer)
-				if recorder.Code != http.StatusOK || answer != (taskAnswer{}) {
-					t.Fatalf("the forget was answered %d %+v, want 200 and no task", recorder.Code, answer)
-				}
-				machine := machineOf(t, tester)
-				if err := machine.Handle(context.Background(), supervise.StreamHello{Claim: tester.token, Generation: tester.claimNow(t).Generation}); err != nil {
-					t.Fatalf("the shim's hello: %v", err)
-				}
-				machine.Wait()
-				if sent := h.tasks.to(tester.token)[beforeForget:]; len(sent) != 1 || sent[0].DeliveryID != first.DeliveryID ||
-					sent[0].DedupeKey == first.DedupeKey || sent[0].DedupeKey == "" || sent[0].EventID == "" {
-					t.Fatalf("the daemon published %+v by the hello after the forget, want one new Envoy card for %s under a fresh key", sent, first.DeliveryID)
-				}
-				return
-			}
-			encoded, err := json.Marshal(map[string]string{"claimToken": string(tester.token), "sessionId": tester.session, "secret": tester.secret})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := httptest.NewRequestWithContext(askerGone{context.Background()}, http.MethodPost, "/legion/v1/claims/task", bytes.NewReader(encoded))
-			recorder := httptest.NewRecorder()
-			h.handler.ServeHTTP(recorder, req)
-			if recorder.Body.Len() != 0 {
-				t.Fatalf("the ended ask was written %d %s, want nothing", recorder.Code, recorder.Body)
-			}
-			if failed := h.serverLog.lines("could not"); len(failed) != 0 {
-				t.Fatalf("the ended ask logged %q, want no failure", failed)
-			}
-			machine := machineOf(t, tester)
-			ctx := context.Background()
-			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
-				t.Fatalf("start a turn of another origin: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-				t.Fatalf("end that turn: %v", err)
-			}
-			if p := tester.claimNow(t).Pending; p == nil || p.ID != "outbox:42" {
-				t.Fatalf("the end of the turn of another origin left %+v, want outbox:42 still pending, not retired as an asked task's turn would", p)
-			}
-		})
-	}
-}
-
 func standingRunWait(t *testing.T, h *harness, c liveClaim, id string, wakeAt time.Time) record.Run {
 	t.Helper()
 	var run record.Run
@@ -355,36 +204,6 @@ func standingRunWait(t *testing.T, h *harness, c liveClaim, id string, wakeAt ti
 		t.Fatalf("declare a wait on the run of %s: %v", c.token, err)
 	}
 	return run
-}
-
-// While a wait the claim declared stands, before the time it named, the claim is answered no
-// task, whatever it holds: the agent that declared a wait is told nothing again before that time.
-// Its controls: the same claim is answered its task once the wait ends, and a wait whose time has
-// come holds nothing back.
-func TestClaimTaskIsNoTaskWhileTheClaimsDeclaredWaitStands(t *testing.T) {
-	h, clock, tester := taskHarness(t)
-	sent := publishTestingTask(t, h, tester, "outbox:42")
-	missTaskCard(t, h, clock, tester, sent)
-	run := standingRunWait(t, h, tester, "wait-a", time.Now().UTC().Add(time.Hour))
-
-	if got := tester.task(t); got != (taskAnswer{}) {
-		t.Fatalf("the tester whose wait stands was answered %+v, want no task", got)
-	}
-
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().EndRunWait(ctx, tx, run.Ref, "wait-a", "news", "test-news", time.Now().UTC())
-		return err
-	}); err != nil {
-		t.Fatalf("end the wait: %v", err)
-	}
-	if got := tester.task(t); got.Task != sent.Message || got.DeliveryID != "outbox:42" {
-		t.Fatalf("the tester whose wait ended was answered %+v, want its pending task", got)
-	}
-
-	standingRunWait(t, h, tester, "wait-b", time.Now().UTC().Add(-time.Minute))
-	if got := tester.task(t); got.Task != sent.Message || got.DeliveryID != "outbox:42" {
-		t.Fatalf("the tester whose wait's time has come was answered %+v, want its pending task", got)
-	}
 }
 
 // A claim that holds no task and owes nothing is answered no task: the tester of an issue that

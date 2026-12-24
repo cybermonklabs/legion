@@ -641,11 +641,9 @@ type Machine struct {
 	publishRetry          taskPublishRetry
 	published, lapsed     string
 	unknownPublishKey     string
-	waitedAskEvent        string
 	cards                 []seenCard
 	runStopReason         string
 	runEnded              bool
-	repeatEventID         string
 	answeredSinceTake     bool
 	recoverable           string
 	asked                 askedTask
@@ -789,8 +787,8 @@ func (m *Machine) build(c Claim) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.carryPending = false
 	m.published, m.lapsed, m.cards, m.runStopReason, m.runEnded = "", "", nil, "", false
-	m.unknownPublishKey, m.waitedAskEvent = "", ""
-	m.answeredSinceTake, m.repeatEventID = false, ""
+	m.unknownPublishKey = ""
+	m.answeredSinceTake = false
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.restoredTurn, m.unansweredAsks = false, 0
@@ -1701,7 +1699,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry, TimerPublishRetry:
+	case TimerPromptRetry, TimerPublishRetry:
 		return true
 	default:
 		return false
@@ -3090,7 +3088,6 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		return alive(ctx)
 	case runtime.Gone, runtime.NotRecordedProcess:
 		m.compactionLostProcess()
-		m.disarm(TimerTurn)
 		if observation.Displaced {
 			return m.displaced(ctx, observation)
 		}
@@ -3359,7 +3356,7 @@ func (m *Machine) disarmAll() {
 func (m *Machine) forgetSend() {
 	m.send, m.helloDuringSend, m.restoredTurn = nil, false, false
 	m.asked, m.askConfirmed, m.askRetired = askedTask{}, "", nil
-	m.unknownPublishKey, m.waitedAskEvent = "", ""
+	m.unknownPublishKey = ""
 	m.recoverable = ""
 	m.resetPublishRetry()
 }
@@ -3680,8 +3677,8 @@ func HoldsRole(state ClaimState, by SuspendSource) bool {
 // The plugin claims the Envoy role as soon as the ready request answers. There can still be a
 // short window with no holder for the new session, including while the plugin retries a 503
 // after 1, 2, 4 and 8 seconds. The listener refuses a keep: false publish to a role no live
-// session holds with 404 (notify.ErrNoHolder). A task retries without charging the claim; other
-// senders decide their own outcome. A kept role message can wait for the role's next live
+// session holds with 404 (notify.ErrNoHolder).
+// A kept role message can wait for the role's next live
 // holder instead (internal/daemon's publishKeptToRole).
 func SaidReady(state ClaimState) bool {
 	return state == StateReady || state == StateWorking || state == StateIdle

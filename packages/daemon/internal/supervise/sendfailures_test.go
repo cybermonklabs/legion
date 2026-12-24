@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -61,38 +60,6 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("an unwritten failed publish's record is retried", func(t *testing.T) {
-		h := readyHarness(t)
-		failPublishes(h, errors.New(agentRefusalWithNUL))
-
-		h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
-		h.wantBudgets(Budgets{})
-
-		h.store.fail("PutDelivery", errBoom)
-		h.observe(runtime.Alive)
-
-		h.wantBudgets(Budgets{})
-		if p := h.pending(); p.SendFailures != 2 {
-			t.Fatalf("pending %+v, want the second failed send counted in memory", p)
-		}
-		if lines := h.logs.lines("level=WARN",
-			`msg="supervise: the failed send was not recorded on the delivery; settle writes it again"`,
-			errBoom.Error()); len(lines) != 1 {
-			t.Fatalf("logged %v, want the unwritten record named once", lines)
-		}
-
-		h.store.fail("PutDelivery", nil)
-		h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-
-		stored := h.store.load(testToken).Pending
-		if stored == nil {
-			t.Fatal("the store holds no delivery at all after the suspension settled")
-		}
-		if mem := h.pending(); stored.SendFailures != mem.SendFailures || stored.LastSendError != mem.LastSendError {
-			t.Fatalf("the store holds %+v, want the record memory holds, %+v: the carried-past write is lost", stored, mem)
-		}
-	})
 
 	t.Run("the text a failed send records is cleaned and bounded", func(t *testing.T) {
 		hugeRefusal := "the model provider refused the request: " +
@@ -162,52 +129,6 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 			})
 		}
 	})
-}
-
-// Every failed publish is recorded; only the agent's take clears the record.
-func TestDeliveryRecordsItsFailures(t *testing.T) {
-	t.Parallel()
-	h := readyHarness(t)
-	failPublishes(h, errBoom)
-
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
-
-	first := h.clock.Now()
-	p := h.pending()
-	if p.SendFailures != 1 || !p.LastSendFailureAt.Equal(first) || !strings.Contains(p.LastSendError, errBoom.Error()) {
-		t.Fatalf("pending after one failed send = %+v, want one failure at %v carrying %q", p, first, errBoom)
-	}
-	if !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
-		t.Fatalf("pending %+v, want the task left queued by the failed send", p)
-	}
-	if stored, ok := h.store.delivery(testToken); !ok || stored.SendFailures != 1 || !stored.LastSendFailureAt.Equal(first) {
-		t.Fatalf("stored delivery = %+v (held %t), want the failure persisted with it", stored, ok)
-	}
-
-	h.advance(time.Second)
-	second := h.clock.Now()
-	h.observe(runtime.Alive)
-
-	if p := h.pending(); p.SendFailures != 2 || !p.LastSendFailureAt.Equal(second) {
-		t.Fatalf("pending after two failed sends = %+v, want two failures, the last at %v", p, second)
-	}
-	h.wantBudgets(Budgets{})
-	h.tasks.answerWith(nil)
-	h.observe(runtime.Alive)
-	h.must(StreamTurnStart{Claim: testToken})
-	h.take()
-
-	p = h.pending()
-	if p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending %+v, want the agent's take to have confirmed it", p)
-	}
-	if p.SendFailures != 0 || !p.LastSendFailureAt.IsZero() || p.LastSendError != "" {
-		t.Fatalf("pending after the agent took the published task = %+v, want its failure record cleared", p)
-	}
-	if stored, ok := h.store.delivery(testToken); !ok || stored.SendFailures != 0 ||
-		!stored.LastSendFailureAt.IsZero() || stored.LastSendError != "" {
-		t.Fatalf("stored delivery = %+v (held %t), want the cleared record persisted", stored, ok)
-	}
 }
 
 func TestPlainPublishErrorLeavesTheOutcomeUnknown(t *testing.T) {

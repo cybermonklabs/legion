@@ -1628,51 +1628,6 @@ func (c *turnClock) fire(after time.Duration) int {
 	return len(due)
 }
 
-func TestACompletionInATurnThatTookItsTaskAfterTheWaitForItsTakeIsAccepted(t *testing.T) {
-	t.Parallel()
-	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	clock := &turnClock{}
-	h.supervisor.deps.Clock = clock
-	seedIssueAt(t, h, "LEGION-208", phase.Testing)
-	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	machine, ok := h.supervisor.Machine(tester.token)
-	if !ok {
-		t.Fatal("no machine for the tester")
-	}
-	ctx := context.Background()
-	takeTask(t, h, tester.token, "outbox:41", "test the first head", 1, 1)
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the earlier entry's turn: %v", err)
-	}
-	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
-	first := "outbox:42"
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "test the new head", ID: first, Generation: 1, Entry: 2}); err != nil {
-		t.Fatalf("deliver the new entry's task: %v", err)
-	}
-	event := publishedTask(t, machine, first)
-	if fired := clock.fire(h.supervisor.deps.Timeouts.RPC); fired != 1 {
-		t.Fatalf("fired %d waits for the task's take, want the one its publish armed", fired)
-	}
-	machine.Wait()
-	if published := h.tasks.of(first); len(published) != 2 || published[0].DedupeKey != published[1].DedupeKey || published[1].EventID != "" {
-		t.Fatalf("the publishes of %s are %+v, want the first and, once the wait ran out, its repeat under the same key", first, published)
-	}
-	if p := machine.Claim().Pending; p == nil || p.ID != first || p.EventID != event || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the wait ran out is %+v, want %s untaken, naming the message its first publish stored (%s)", p, first, event)
-	}
-
-	startsTaskTurn(t, machine, tester.token, first)
-	if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 2 {
-		t.Fatalf("pending in the late turn = %+v, want the new entry's task taken", p)
-	}
-
-	recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Report: tester.report("test", 1)})
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("the completion from the late turn = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-}
-
 // A task whose publish the listener refused is not a task the agent read, whichever way it was
 // refused: stored for a session that is not the claim's, or held by no live session at all. The
 // refusal leaves the task unread, so the claim serves no run, and what becomes of a completion

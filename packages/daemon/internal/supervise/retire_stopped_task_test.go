@@ -106,7 +106,7 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 // The retirement of a stopped phase's task holds to the rules a standing publication, a turn that
 // took the task and a relaunch's record keep, in each state those rules leave the task in. A task
 // whose publish is still leaving waits for the send (ErrTaskSending) and goes once it has settled.
-// A task published and not yet taken goes with the bound for its take, so the return's own start
+// A task published and not yet taken goes, so the return's own start
 // is published at once rather than held behind the retired publication, and a card of the retired
 // task the agent takes later takes nothing: the return's task waits for its own card, and the end
 // of the turn that read the retired card publishes nothing again. A task a turn has taken goes,
@@ -127,12 +127,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 		if err != nil || !retired {
 			h.t.Fatalf("the retirement of the stopped phase's task = %t, %v; want it retired", retired, err)
 		}
-	}
-	turnBound := func(h *harness) bool {
-		h.m.mu.Lock()
-		defer h.m.mu.Unlock()
-		_, armed := h.m.timers[TimerTurn]
-		return armed
 	}
 
 	t.Run("a task on its way waits for its send", func(t *testing.T) {
@@ -156,9 +150,6 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
 		}
-		if turnBound(h) {
-			t.Fatal("the bound for the retired task's take is still armed")
-		}
 	})
 
 	t.Run("a published task no card has taken", func(t *testing.T) {
@@ -167,16 +158,10 @@ func TestRetiringAStoppedPhasesTaskHoldsToTheStandingTakenAndRelaunchRules(t *te
 		h.must(stopped)
 		h.wantPrompts(1)
 		retiredEvent := h.tasks.eventOf(stopped.ID)
-		if !turnBound(h) {
-			t.Fatal("the published task waits for its take on nothing, want the bound armed")
-		}
 
 		retire(h)
 		if p := h.claim().Pending; p != nil {
 			t.Fatalf("the stopped phase's task is still pending as %+v", p)
-		}
-		if turnBound(h) {
-			t.Fatal("the bound for the retired task's take is still armed")
 		}
 
 		h.must(returned)

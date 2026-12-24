@@ -123,7 +123,6 @@ type Delivery struct {
 	EarlierPublishKey       string
 	EarlierCarried          []byte
 	PublishedGeneration     uint64
-	Again                   bool
 	Replaces                string
 	ConfirmedAt             time.Time
 	Interrupted             bool
@@ -264,9 +263,6 @@ func (d Delivery) message(c Claim) (string, string, sentences) {
 	}
 	if d.Replaces != "" {
 		prefix += replacesTask(d.Replaces)
-	}
-	if d.Again {
-		prefix += againTask(d.ID)
 	}
 	if d.HasBranchStart(c.Role) {
 		prefix = workingCopyLine(d) + prefix
@@ -532,9 +528,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		if drop != keepsTask {
 			return m.dropPendingFor(ctx, drop)
-		}
-		if _, armed := m.timers[TimerTurn]; !armed && m.claim.State != StateWorking {
-			m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 		}
 		return nil
 	}
@@ -836,9 +829,6 @@ func (m *Machine) dropPending(ctx context.Context) error {
 // retired then.
 var ErrTaskSending = wait.New("the task is on its way to the agent")
 
-// The bound for the task's take goes with it (TimerTurn): it names the retired id, so its timer is
-// fenced out when it fires and never clears it, and a card of the retired task the agent takes
-// later names no task the claim holds (cardTaken).
 // never retires it. The abandoned session's sentence opens the next message the claim is sent, as
 // it opens every message while it tells (Delivery.message).
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
@@ -860,11 +850,10 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	if err := m.retirePending(ctx); err != nil {
 		return false, err
 	}
-	m.disarm(TimerTurn)
 	return true, m.relaunchAfterDrop(ctx)
 }
 
-// settle at its turn's end, and otherwise retires the task, disarms TimerTurn, answers the
+// settle at its turn's end, and otherwise retires the task, answers the
 // restart's question and gives a claim left holding nothing its relaunch record.
 func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported bool) (bool, error) {
 	m.mu.Lock()
@@ -925,7 +914,6 @@ func (m *Machine) retireEndedTask(ctx context.Context) (retired bool, err error)
 	if err := m.retirePending(ctx); err != nil {
 		return false, err
 	}
-	m.disarm(TimerTurn)
 	return true, nil
 }
 
@@ -1118,7 +1106,7 @@ func (m *Machine) startSend(ctx context.Context) error {
 		m.unsaved = true
 		d = *p
 	}
-	if d.EarlierEventID != "" && !d.Again {
+	if d.EarlierEventID != "" {
 		message = prefix + copyTask(d.ID) + body
 	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
@@ -1239,7 +1227,6 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	m.unknownPublishKey = ""
 	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
-	m.disarm(TimerTurn)
 	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p.SendFailures, p.LastSendFailureAt, p.LastSendError = 0, time.Time{}, ""
 	if a := &m.claim.Abandoned; m.carried.abandoned && a.Tells() {
@@ -1436,7 +1423,6 @@ func (d *Delivery) credit(news []byte) {
 }
 
 func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
-	m.disarm(TimerTurn)
 	p := m.claim.Pending
 	cleared, handshakeMoved := m.takeBackConfirmation(p)
 	if !read {

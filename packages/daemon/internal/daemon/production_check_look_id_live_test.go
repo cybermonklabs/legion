@@ -8,13 +8,10 @@
 //	whose card the agent leaves untaken while it works a turn of its own, which reports with the
 //	look's id (part 1); a look-2 task the daemon published before a restart, whose card the
 //	agent takes from the restarted daemon (part 2); an implementer's check, seeded as a check
-//	opened before the rule that the tester checks production (part 3); and, on the wall clock, a
-//	look-2 task whose card the agent takes only after the daemon's wait for its take ran out and
-//	the daemon published it again (part 4).
+//	opened before the rule that the tester checks production (part 3).
 //	first look's task waits untaken is no report of that look, whatever it names, and the
 //	agent takes the look's card after that turn.
-//	meets (part 3), a claim that failed once the waits for the take of its task ran out (part
-//	4), or the next change a todo on the merged child starts, which closes its check, whose next
+//	meets (part 3), or the next change a todo on the merged child starts, which closes its check, whose next
 //	merge opens a check of its own (part 5) — and the next look's task takes its place, also
 //	where the agent takes the ended look's card late (part 6). Parts 7 to 10 set the checked
 //	issue, whose work merged, back to todo while the turn beside look 1's task runs: a root
@@ -42,10 +39,7 @@
 // takes the implementing task the daemon publishes to it at its ready (takeTask), and the step
 // lookIDAgent, so every task that reaches a session is recorded. What the daemon published to a
 // role, repeats and refusals included, is read from the listener's ledger (noticeListener.sentTo).
-// The daemon's bound for the take of a published task is the configuration's
-// (Config.WorkerRPCTimeout), on the machines' clock: still (fakeRuntime's stillClock) everywhere
-// but part 4 of `late turn` and part 4 of `task ends with its look`, which boot on the wall clock
-// (overrides.clock nil). A look's bound and a look's
+// A look's bound and a look's
 package daemon
 
 import (
@@ -579,29 +573,6 @@ func (f *lookIDFixture) launches(role claim.Role) int {
 	return launched
 }
 
-func (f *lookIDFixture) logMark() int { return f.logged.count() }
-
-func (f *lookIDFixture) awaitLogged(what string, from int, role claim.Role, prefix string, attrs map[string]any) (loggedRecord, int) {
-	f.t.Helper()
-	token := string(f.token(role))
-	at := -1
-	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, what, func() bool {
-		at = f.loggedIndex(from, func(kept loggedRecord) bool {
-			if !strings.HasPrefix(kept.Message, prefix) || kept.Attrs["claim"] != token {
-				return false
-			}
-			for key, value := range attrs {
-				if kept.Attrs[key] != value {
-					return false
-				}
-			}
-			return true
-		})
-		return at >= 0
-	})
-	return f.loggedAt(at), at
-}
-
 type lookIDMoment struct {
 	at   time.Time
 	sent int
@@ -613,21 +584,6 @@ func (f *lookIDFixture) moment(role claim.Role) lookIDMoment {
 
 func (f *lookIDFixture) sentSince(role claim.Role, since lookIDMoment) []rigTask {
 	return f.notices.sentTo(f.token(role))[since.sent:]
-}
-
-func (f *lookIDFixture) awaitSent(what string, role claim.Role, delivery string, n int) int {
-	f.t.Helper()
-	sent := 0
-	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, what, func() bool {
-		sent = 0
-		for _, task := range f.notices.sentTo(f.token(role)) {
-			if task.DeliveryID == delivery {
-				sent++
-			}
-		}
-		return sent >= n
-	})
-	return sent
 }
 
 func (f *lookIDFixture) move(key, status string) string {
@@ -1010,18 +966,6 @@ func (r *lookIDLive) lateTurn() {
 		}
 		r.note("the check closed as %s, the pass", closed.Outcome)
 	})
-	r.part(4, "on the wall clock: the look-2 task is published, the agent takes no card of it within the daemon's wait, which charges a missed turn and publishes it again, and the agent then takes the card late", func() {
-		f, tester := r.secondLook("late turn part 4", func(o *overrides) { o.clock = nil })
-		task := tester.task("the look-2 task", checkTaskLeadText)
-		ran, _ := f.awaitLogged("the daemon's wait for the take of the look-2 card to run out", 0, claim.RoleTester,
-			"supervise: the agent took no card of the published task within the wait", map[string]any{"delivery": task.DeliveryID})
-		sent := f.awaitSent("the daemon to publish the look-2 task again once its wait ran out", claim.RoleTester, task.DeliveryID, 2)
-		r.note("the agent took no card of the look-2 task; the daemon's %v wait for its take ran out, and the daemon published it %d times in all", ran.Attrs["wait"], sent)
-		tester.take(task)
-		r.note("the agent then took the card of the first publish late, and the daemon took that turn for the task's")
-		f.surfaces("after the late take of look 2's card")
-		r.lateTurnReport(f, tester, tester.readLook(task))
-	})
 }
 
 func (r *lookIDLive) secondLook(where string, tune func(*overrides)) (*lookIDFixture, *lookIDAgent) {
@@ -1365,7 +1309,6 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	r.part(1, "look 1 ends by its report, made in the turn beside its task", r.endsByReport)
 	r.part(2, "look 1 ends by its bound, brought forward while a turn the daemon took for no task's runs", r.endsByBound)
 	r.part(3, "the operator suspends the tester, look 1 ends by its bound, look 2's start meets the operator's hold, and the operator resumes the tester", r.endsByOperatorHold)
-	r.part(4, "on the wall clock: look 1 ends with the tester's claim, failed once the waits for the take of its task and its prompt retirements ran out", r.endsByFailedClaim)
 	r.part(5, "a todo on the merged child, while the turn beside look 1's task runs, starts its next change, which closes the check, and the check of the change's next merge opens with a look 1 of its own", r.endsByTheNextChange)
 	r.part(6, "the next look's task takes the place of look 1's untaken task, and the agent's late take of look 1's card confirms nothing", r.nextTaskBehindALateTurn)
 	r.part(7, "a merged root set back to todo inside its tree's linger while the turn beside look 1's task runs: its next change closes the check, and the report of look 1 from that session after the turn is refused", r.rootRunsAgain)
@@ -1629,45 +1572,6 @@ func (r *lookIDLive) secondLookMeetsTheHold(f *lookIDFixture) {
 	held := f.awaitCheck("look 2's start to meet the operator's hold, which ends it", func(c record.ProductionCheck) bool { return c.Looks == 2 && !c.LookOpen })
 	r.note("look 1's bound ended it, and look 2's start met the operator's hold, which ended look 2; its next wake is at %v", held.WakeAt)
 	f.awaitSuspensionsRan("the suspensions the ends of looks 1 and 2 queued to run")
-}
-
-func (r *lookIDLive) endsByFailedClaim() {
-	f, tester, check := r.firstLook("task ends with its look part 4", func(f *lookIDFixture) {
-		f.tune = func(o *overrides) { o.clock = nil }
-	})
-	task := tester.task("the look-1 task", checkTaskLeadText)
-	r.turnBeside(f, tester, task)
-	read := tester.readLook(task)
-	mark := f.logMark()
-	tester.finish()
-	r.note("look 1's task reached the tester, which worked a turn of its own beside it; that turn ended, and the agent takes no card of the task")
-	agent := tester
-	for retired := 1; retired <= f.cfg.PromptRetireLimit; retired++ {
-		launched := f.launches(claim.RoleTester)
-		for missed := 1; missed <= f.cfg.PromptFailureLimit; missed++ {
-			_, at := f.awaitLogged(fmt.Sprintf("the daemon's wait for the take of look 1's card to run out (%d of %d, toward retirement %d)", missed, f.cfg.PromptFailureLimit, retired),
-				mark, claim.RoleTester, "supervise: the agent took no card of the published task within the wait", nil)
-			mark = at + 1
-		}
-		if retired < f.cfg.PromptRetireLimit {
-			f.relaunched(claim.RoleTester, launched, "the prompt failures' retirement to launch the tester's session again")
-			f.stopAgent(agent)
-			agent = f.resume(claim.RoleTester, "ses_tester", launched, "the prompt failures' retirement to launch the tester's session again")
-		}
-	}
-	ended := f.moment(claim.RoleTester)
-	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the last prompt retirement to fail the tester's claim", func() bool {
-		return f.claimView(claim.RoleTester).State == string(supervise.StateFailed)
-	})
-	f.awaitCheck("the failed claim to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
-	r.note("the agent took no card of look 1's task: %d missed takes retired the process and %d more failed the claim, which ended look 1",
-		f.cfg.PromptFailureLimit, f.cfg.PromptFailureLimit)
-	f.stopAgent(agent)
-	launched := f.launches(claim.RoleTester)
-	f.wakeComesDue(2)
-	resumed := f.resume(claim.RoleTester, "ses_tester", launched, "look 2's start to retry the failed claim")
-	r.nextLook(f, resumed, 2, check.OpenedAt, read.id)
-	r.silent(f, "silent", ended, 2, check.OpenedAt)
 }
 
 func (r *lookIDLive) endsByTheNextChange() {

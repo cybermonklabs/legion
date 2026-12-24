@@ -88,17 +88,6 @@ type letGoKind struct {
 	died  bool
 }
 
-func retiresAfterPromptFailures(c *letGoCell) {
-	h := c.h
-	h.t.Helper()
-	if h.claim().Pending == nil {
-		h.must(RequestDeliver{Claim: h.token, Task: "the task its publications carry"})
-	}
-	for range 3 {
-		h.advance(testRPC)
-	}
-}
-
 func dies(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.observe(runtime.Gone)
@@ -331,10 +320,6 @@ func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo 
 }
 
 // of the let-go that took it back, and no message names the older cause or says none was recorded.
-//   - A retirement after prompt failures, in a turn, and in a compaction with or without a turn:
-//     no bound for a take runs out to charge. A take disarms the bound (confirmCarrying,
-//     TimerTurn), the bound decides nothing in working (noTake's row), and nothing is published to
-//     a claim being compacted (sendPending), so noTake and chargePrompt are never reached.
 //   - A stall backstop in no turn: the table ignores the backstop outside StateWorking
 //     (fillTable's onStallBackstop rows).
 //
@@ -352,7 +337,6 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		turnUnderCompaction = claimState{name: "in a compaction with a turn", kinds: subagent, setup: claimInATurnUnderACompaction}
 	)
 	var (
-		retirement        = letGoKind{name: "a retirement after prompt failures", drive: retiresAfterPromptFailures, next: relaunchedToReady}
 		deathBetweenTurns = letGoKind{name: "a death between turns", drive: dies, next: relaunchedToReady, died: true}
 		deathInATurn      = letGoKind{name: "a death in a turn", drive: dies, next: relaunchedToReady, died: true}
 		repoint           = letGoKind{name: "a repoint", drive: repoints, next: relaunchedToReady}
@@ -387,11 +371,6 @@ func TestARelaunchRecordsEveryLetGoKindInEveryClaimState(t *testing.T) {
 		suspended    = endSuspended(SuspendedByOperator)
 	)
 	for _, row := range []relaunchRecordRow{
-		{kind: retirement, state: noTurn, record: recorded{cause: endRetired}, sent: sentTask, says: saysNoTurn},
-		{kind: retirement, state: inATurn, keeps: StateWorking},
-		{kind: retirement, state: compaction, keeps: StateWorking},
-		{kind: retirement, state: turnUnderCompaction, keeps: StateWorking},
-
 		{kind: deathBetweenTurns, state: noTurn, record: recorded{cause: died}, sent: sentRecordAlone, says: saysNoTurn},
 		{kind: deathInATurn, state: inATurn, record: recorded{cause: died, turn: true, taskTurn: true}, sent: sentTaskTakenBack, says: saysTaskTurn},
 		{kind: deathBetweenTurns, state: compaction, record: recorded{cause: died}, sent: sentRecordAlone, says: saysNoTurn},

@@ -70,35 +70,6 @@ func (h *harness) wantEndedLine(cause string) {
 	}
 }
 
-// The prompt-failure retirement: three bounds for the take of a published task that ran out with
-// no card of it taken retire the process and relaunch the same session. The process had run a
-// turn and its own report named a subagent still running, which the retirement ends with it, so
-// the retirement records it under its own cause before the relaunch's write clears that report.
-func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateIdle)
-	h.reportActivity("subagent")
-	h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	h.advance(testRPC)
-	h.observe(runtime.Alive)
-	retired, at := h.generation(), h.clock.Now().Add(testRPC)
-
-	h.advance(testRPC)
-
-	h.wantCalls("Suspend", 1)
-	h.wantCalls("Resume", 1)
-	h.wantState(StateLaunching)
-	h.wantEnded(EndedWork{At: at, Cause: endRetired, Generation: retired,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(endRetired)
-	if _, held, _ := h.store.ClaimActivity(h.ctx, h.token, h.generation()); held {
-		t.Error("the relaunched launch reads a report, want the launch's write to have cleared the retired process's")
-	}
-}
-
 func TestARelaunchRecordsAStalePluginRelaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

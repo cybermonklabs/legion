@@ -3,8 +3,7 @@
 --
 -- A task whose text changes after a publication its holder may still show goes out again under a
 -- key of its own, and the copy it takes the place of stays a take of the task: earlier_event_id
--- names that copy's stored message (20261221162418_delivery_envoy_event), and a task sent again
--- after the bound for its take ran out on a repeat keeps its earlier copy the same way.
+-- names that copy's stored message (20261221162418_delivery_envoy_event).
 -- earlier_publish_key is the dedupe key that earlier copy went under (supervise's
 -- Delivery.EarlierPublishKey, the task's taskKey when the copy was sent), so the take of the
 -- earlier card is recorded under the key the worker lane recorded that copy's send with. It is

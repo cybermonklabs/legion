@@ -1858,8 +1858,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   agent never registered` for an agent that never registered). A prompt retirement waits the same
   way, its error `retire <claim> after <n> prompt failures: launch claim <claim>: bind work of tree
   <tree>: tree cleanup is reserved`, on the Error line of the prompt failure that reached the limit:
-  `supervise: timer` with `timer=turn` for a task whose card the agent did not take within the
-  wait, and `supervise: send outcome` for an adoption the shim refused. Nothing to do: the lines
+  `supervise: send outcome` for an adoption the shim refused. Nothing to do: the lines
   stop once the tree has closed.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
@@ -2041,7 +2040,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the stored message's event id, which the agent's card of it names. With `repeat=true` the
   listener already held a message under that key and answered from it, so the session shows the
   task once. The task counts as read from here. A publication that stands is not published again,
-  after a daemon restart too: the agent's take of it, or the wait for that take, decides it. The
+  after a daemon restart too: the agent's take of it decides it. The
   daemon holds no task while the agent is in a turn: Envoy hands the card to an idle session at
   once and to a running one at its next step. Publishing changes no working copy.
 - **`supervise: the agent took the task from its Envoy card`** at Info, with `delivery=`,
@@ -2057,34 +2056,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   with `eventID=` and `delivery=` (the pending task, empty for none), is a card of another
   message, such as a notice, a peer's message or a task the claim holds no more, or any card the
   agent takes once its pending task is taken. It settles nothing. Nothing to do.
-- **`supervise: the agent took no card of the published task within the wait; it is charged as a
-  missed turn and published again`** at Warn, with `wait=`, `delivery=` and `eventID=`, is a
-  `ready` or `idle` claim whose agent took no card of the published task within
-  `worker_rpc_timeout_seconds` (5 seconds by default). It is charged as a turn that never started,
-  against the prompt budget (`prompt_failure_limit`, then `prompt_retire_limit`), so an agent that
-  never takes its tasks is retired and relaunched, and its claim fails when that budget runs out
-  ([An issue is held](#an-issue-is-held)). The task stays marked read, since its card may still be
-  taken, and goes again under its key: to the same session the listener answers it as a repeat
-  that names the copy it stored, and a relaunched session gets a message of its own. When the wait
-  runs out again after such a repeat, the task goes under `<delivery>.again.<event id>` as a new
-  copy, and a take of either copy is the take. Before it charges, the daemon asks the agent
-  whether it is streaming: an agent that is (a run the daemon did not see start, such as one that
-  began before its ready) is not charged, and the claim goes to `working`. A `working` claim is
-  not charged either: its agent reads its cards at its next step, which a long step holds back,
-  and the end of its turn starts the wait again.
 - **`supervise: the task was not published; the delivery waits`** at Warn, with `delivery=` and
   `error=`, is a publish the listener refused because no live session holds the role (`no live
   session holds the role`) or stored for another session (`the listener stored the task for
   session "<holder>", not the claim's session "<session>"`), as in the seconds between a fresh
   launch's ready and its plugin's claim of the role. Such a send is charged nothing. The task keeps
-  its id and goes again after 1 second, then after twice the last wait, up to
-  `probe_interval_seconds`.
+  its id.
 - **`supervise: the task publish outcome is unknown; the delivery waits`** at Warn, with
   `delivery=` and `error=`, is any other publish that did not end in a stored task: the listener
   refused it, the publish got no answer, or its answer could not be read. The listener may have
-  stored it. Such a send is charged nothing. The task keeps its id and goes again at the next
-  sweep, hello, turn end or ready; a repeat then names the copy the listener stored, and a card of
-  that copy is the take.
+  stored it. Such a send is charged nothing. The task keeps its id; a repeat then names the copy
+  the listener stored, and a card of that copy is the take.
 - **`supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process
   that replaces it`** at Warn, once for each task, with `delivery=`, `pluginContract=` and
   `envoyTaskContract=`, is a claim whose process registered on a plugin contract below the first one

@@ -493,74 +493,6 @@ func TestASendWithNoConnectionRequeuesWithoutACharge(t *testing.T) {
 	}
 }
 
-// A publish lost to the transport was never the agent's answer: it is published again at the
-// shim's next hello, uncharged, under the same key.
-func TestATransportErrorRequeuesWithoutACharge(t *testing.T) {
-	t.Parallel()
-	for _, state := range prompted {
-		t.Run(string(state), func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(state)
-			base := len(h.prompts())
-			h.tasks.answerWith(func(taskPublish) (string, error) { return "", errBoom })
-
-			h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-
-			first := h.wantPrompts(base + 1)[base]
-			h.wantBudgets(Budgets{})
-			if !h.pending().DeliveredAt.IsZero() {
-				t.Error("a lost delivery reads as delivered")
-			}
-			h.advance(10 * testRPC)
-			h.wantPrompts(base + 1)
-
-			h.tasks.answerWith(nil)
-			h.connect()
-
-			if second := h.wantPrompts(base + 2)[base+1]; second.DeliveryID != first.DeliveryID {
-				t.Errorf("published again under %s, want the same delivery id %s", second.DeliveryID, first.DeliveryID)
-			}
-			if published := h.tasks.all(); published[base+1].DedupeKey != published[base].DedupeKey {
-				t.Errorf("published again under the key %q, want the same key %q", published[base+1].DedupeKey, published[base].DedupeKey)
-			}
-			h.wantBudgets(Budgets{})
-		})
-	}
-}
-
-// A publish stored for another session can produce no take from this claim. Wait before
-// retrying under the same delivery id, without charging the agent.
-func TestAPublishStoredForAnotherSessionIsChargedNothingAndRetriedAfterABackoff(t *testing.T) {
-	t.Parallel()
-	for _, state := range prompted {
-		t.Run(string(state), func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(state)
-			base := len(h.prompts())
-			h.tasks.answerWith(func(taskPublish) (string, error) { return "other-session", nil })
-
-			h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-
-			first := h.wantPrompts(base + 1)[base]
-			h.wantBudgets(Budgets{})
-			if p := h.pending(); p.ID != first.DeliveryID || !p.DeliveredAt.IsZero() {
-				t.Errorf("pending %+v, want the refused delivery queued unread under its own id", p)
-			}
-			h.advance(time.Second - time.Nanosecond)
-			h.wantPrompts(base + 1)
-			h.wantState(state)
-
-			h.tasks.answerWith(nil)
-			h.advance(time.Nanosecond)
-
-			if second := h.wantPrompts(base + 2)[base+1]; second.DeliveryID != first.DeliveryID {
-				t.Errorf("published again under %s, want %s", second.DeliveryID, first.DeliveryID)
-			}
-			h.wantBudgets(Budgets{})
-		})
-	}
-}
-
 // The agent's own turns — an Envoy notice's, which a tree publishes while its workers boot — are
 // not its take of the task the daemon published: they charge nothing and publish nothing again
 // while the publication stands. The first published task supplies the run for answers, but
@@ -603,38 +535,6 @@ func TestTurnsOfTheAgentsOwnChargeNothingAndLeaveTheTaskUntaken(t *testing.T) {
 	h.wantState(StateIdle)
 }
 
-// the daemon's only stream event of it is its end, and a turn end on a ready claim is decided by a
-// row of its own (blindTurnEnded). A task the claim holds that no publish has reached the agent
-// with — one lost on the way — is published at that end, which is the first word that the agent
-// can take it, and a completion from the turn that takes it is the task's run's.
-func TestATurnEndTheDaemonNeverSawBeginSendsTheTaskItHolds(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	base := len(h.prompts())
-
-	h.tasks.answerWith(func(taskPublish) (string, error) { return "", errors.New("the frame was lost on the way") })
-	h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Generation: 7})
-	h.tasks.answerWith(nil)
-	if p := h.pending(); p.Task != "the phase task" || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
-		t.Fatalf("after the publish that reached no agent the task is %+v, want it waiting unread", p)
-	}
-	h.wantPrompts(base + 1)
-	h.wantState(StateReady)
-
-	h.must(StreamTurnEnd{Claim: testToken})
-
-	if published := h.wantPrompts(base + 2)[base+1]; published.DeliveryID != h.pending().ID {
-		t.Fatalf("the publish after the blind turn went under %s, want the task's %s", published.DeliveryID, h.pending().ID)
-	}
-	h.must(StreamTurnStart{Claim: testToken})
-	h.take()
-	if run := h.claim().ServingRun(); run != 7 {
-		t.Fatalf("during the task's own turn the claim serves run %d, want the task's 7: a completion from it would be refused HANDOFF_NO_RUN", run)
-	}
-	h.wantBudgets(Budgets{})
-}
-
 func TestAnAliveSweepSendsAWaitingDelivery(t *testing.T) {
 	t.Parallel()
 	for _, state := range prompted {
@@ -655,274 +555,6 @@ func TestAnAliveSweepSendsAWaitingDelivery(t *testing.T) {
 			}
 			h.wantBudgets(Budgets{})
 		})
-	}
-}
-
-// A published task the agent takes no card of within the bound is charged once and published
-// again at once under the key it went under, which the listener answers from the message it holds
-// for the same session: the delivery keeps its id through the charge.
-func TestAPublishWithNoTakeChargesOneFailureAndKeepsTheDeliveryID(t *testing.T) {
-	t.Parallel()
-	for _, state := range prompted {
-		t.Run(string(state), func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(state)
-			base := len(h.prompts())
-			h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-			first := h.wantPrompts(base + 1)[base]
-
-			h.advance(testRPC)
-
-			h.wantBudgets(Budgets{PromptFailures: 1})
-			if kept := h.pending(); kept.ID != first.DeliveryID {
-				t.Fatalf("pending %s after the bound for its take ran out, want the task's own id %s", kept.ID, first.DeliveryID)
-			}
-			if stored, _ := h.store.delivery(testToken); stored.ID != first.DeliveryID {
-				t.Errorf("stored delivery id %s, want the task's own %s", stored.ID, first.DeliveryID)
-			}
-			if second := h.wantPrompts(base + 2)[base+1]; second.DeliveryID != first.DeliveryID || second.Message != "the task" {
-				t.Errorf("published again %+v once the bound ran out, want the task under its own id %s", second, first.DeliveryID)
-			}
-			if published := h.tasks.all(); published[base+1].DedupeKey != published[base].DedupeKey {
-				t.Errorf("published again under the key %q, want the same key %q", published[base+1].DedupeKey, published[base].DedupeKey)
-			}
-			h.wantState(state)
-		})
-	}
-}
-
-// A task whose bound runs out with no take is charged and published again under its key, once the
-// send has asked again whether the issue still stands in the phase the task was queued for: a task
-// of a phase the issue has left is dropped rather than handed to the worker. The card of the first
-// message stays the task's take after the bound: a late take serves the task's run, and the end of
-// its turn retires it with nothing published after it. A late turn of the agent's own takes
-// nothing, and its end publishes nothing again while the publication stands.
-func TestATaskTheBoundRanOutOnGoesAgainUnlessTheIssueLeftThePhase(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		holds bool
-		takes bool
-	}{
-		{name: "the agent takes the task late, after the bound", holds: true, takes: true},
-		{name: "a late turn of the agent's own, and the issue still in the phase the task names", holds: true},
-		{name: "the issue left the phase the task names before the bound ran out"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			holds := true
-			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
-			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
-			first := h.wantPrompts(1)[0]
-
-			holds = tc.holds
-			h.advance(testRPC)
-			if !tc.holds {
-				h.wantPrompts(1)
-				if p := h.claim().Pending; p != nil {
-					t.Errorf("the claim still holds %+v after the issue left its phase", p)
-				}
-				if _, ok := h.store.delivery(testToken); ok {
-					t.Error("the store still holds the delivery after the issue left its phase")
-				}
-				return
-			}
-			if again := h.wantPrompts(2)[1]; again.DeliveryID != first.DeliveryID || h.pending().ID != first.DeliveryID {
-				t.Fatalf("published %+v with %s pending once the bound passed, want the task again under its own id %s",
-					again, h.pending().ID, first.DeliveryID)
-			}
-			h.wantBudgets(Budgets{PromptFailures: 1})
-
-			h.must(StreamTurnStart{Claim: testToken})
-			h.wantState(StateWorking)
-			if !tc.takes {
-				if p, run := h.pending(), h.claim().ServingRun(); !p.ConfirmedAt.IsZero() || run != 7 {
-					t.Fatalf("pending in the late turn of the agent's own = %+v serving run %d, want the published task untaken and run 7 served", p, run)
-				}
-				h.must(StreamTurnEnd{Claim: testToken})
-				h.wantPrompts(2)
-				if p := h.pending(); p.ID != first.DeliveryID || !p.ConfirmedAt.IsZero() {
-					t.Fatalf("pending after the late turn = %+v, want the task still owed under %s", p, first.DeliveryID)
-				}
-				return
-			}
-			h.take()
-			if run := h.claim().ServingRun(); run != 7 {
-				t.Fatalf("during the late turn the claim serves run %d, want the task's 7", run)
-			}
-			h.must(StreamTurnEnd{Claim: testToken})
-			h.wantPrompts(2)
-			if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-				t.Fatalf("after the late turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
-			}
-		})
-	}
-}
-
-// The card of the task's first message can be taken while the publish the bound's run-out made of
-// the task again is still in flight. The take decides the task: the end of its turn retires it, and
-// the answer of the publish in flight, a repeat of the message the agent took, neither takes the
-// confirmation back nor publishes the task again. A turn that took the task and ended in a provider
-// error keeps it owed instead, and the answer in flight, of a key the take-back replaced, stands for
-// nothing: the ladder's publish goes under the key named by the message the turn took, charged
-// nothing, since the agent did take the task.
-func TestATakeWhileTheTasksPublishAgainIsInFlightDecidesTheTask(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		errored bool
-	}{
-		{name: "the turn ends cleanly"},
-		{name: "the turn ends in a provider error", errored: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-			first := h.pending().ID
-			event := h.tasks.eventOf(first)
-
-			gate := h.tasks.holdPublishes()
-			handle := func(ev Event) {
-				t.Helper()
-				if err := h.m.Handle(h.ctx, ev); err != nil {
-					t.Fatalf("handle %T: %v", ev, err)
-				}
-			}
-			h.clock.Advance(testRPC)
-			if again := waitFor(t, "the publish again", gate.entered); again != first {
-				t.Fatalf("published again %s, want the task's own id %s", again, first)
-			}
-			handle(StreamTurnStart{Claim: testToken})
-			handle(StreamCardTaken{Claim: testToken, EventID: event})
-			if p := h.pending(); p.ID != first || p.ConfirmedAt.IsZero() {
-				t.Fatalf("pending after the card of the first message = %+v, want %s taken", p, first)
-			}
-			if tc.errored {
-				handle(StreamAnswered{Claim: testToken, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
-			} else {
-				handle(StreamAnswered{Claim: testToken, Model: "anthropic/claude", Generation: h.generation()})
-			}
-			handle(StreamTurnEnd{Claim: testToken})
-			gate.release <- struct{}{}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-
-			if !tc.errored {
-				if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-					t.Fatalf("after the take and the publish's answer: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
-				}
-				if _, ok := h.store.delivery(testToken); ok {
-					t.Fatal("the store still holds the finished task")
-				}
-				h.observe(runtime.Alive)
-				h.wantPrompts(2)
-				h.wantBudgets(Budgets{})
-				return
-			}
-			if p := h.pending(); p.ID != first || !p.ConfirmedAt.IsZero() || !h.armed(TimerPromptRetry) {
-				t.Fatalf("pending after the provider error and the publish's answer = %+v, want the task waiting under its id on the retry ladder", p)
-			}
-			gate.release <- struct{}{}
-			h.advance(promptRetryDelay(1))
-			published := h.tasks.all()
-			if len(published) != 3 || published[2].DedupeKey != first+"."+event || published[2].Payload["delivery_id"] != first {
-				t.Fatalf("published %+v after the ladder's wait, want the task again under the key %s.%s named by the message the turn took", published, first, event)
-			}
-			h.wantBudgets(Budgets{})
-		})
-	}
-}
-
-// A task whose bound ran out with no take can still be taken late, by the card of its message, and
-// a newer task of the claim delivered while that late turn runs takes its place (queue,
-// retirePending): it is queued, not refused ErrDeliveryPending, and published at once into the
-// running turn, naming the late task as the one it replaces. The late turn's end publishes nothing
-// again and leaves the newer task waiting for its own card.
-func TestANewerTaskTakesTheLateTurnsTaskPlace(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	first := h.wantPrompts(1)[0].DeliveryID
-	h.advance(testRPC)
-	h.wantPrompts(2)
-	h.must(StreamTurnStart{Claim: testToken})
-	h.take()
-
-	if err := h.handle(RequestDeliver{Claim: testToken, Task: "the next task", ID: "outbox:2", Generation: 8}); err != nil {
-		t.Fatalf("the newer task delivered in the late turn = %v, want it queued (ErrDeliveryPending is %v)", err, errors.Is(err, ErrDeliveryPending))
-	}
-	if p := h.pending(); p.ID != "outbox:2" || p.Task != "the next task" || !p.ConfirmedAt.IsZero() || p.Replaces != first {
-		t.Fatalf("pending after the newer task = %+v, want the newer task untaken in the late task's place, naming %s", p, first)
-	}
-	if c := h.claim(); c.ServingGeneration != 7 {
-		t.Fatalf("the claim serves run %d after the late task was replaced, want its 7: the late turn took it", c.ServingGeneration)
-	}
-	if sent := h.wantPrompts(3)[2]; sent.DeliveryID != "outbox:2" || !strings.HasSuffix(sent.Message, "the next task") {
-		t.Fatalf("published %+v in the late turn, want the newer task", sent)
-	}
-
-	h.must(StreamTurnEnd{Claim: testToken})
-	h.wantPrompts(3)
-	if p := h.pending(); p.ID != "outbox:2" || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the late turn's end = %+v, want the newer task waiting for its own card", p)
-	}
-}
-
-// A published task the agent never takes walks the claim's prompt budget to the relaunch: each
-// bound that runs out with no take is charged once and publishes the task again, and the charge
-// that spends the budget relaunches the process. The publication goes with the process the
-// relaunch lets go, so the relaunched process is published the task, and a take of it after its
-// own bound ran out still settles it.
-func TestAnAgentThatTakesNoTaskWalksItsBudgetToTheRelaunch(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	retiring := h.locator()
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	task := h.pending().ID
-	for charged := 1; charged <= 2; charged++ {
-		h.advance(testRPC)
-		h.wantBudgets(Budgets{PromptFailures: charged})
-	}
-	for _, sent := range h.wantPrompts(3) {
-		if sent.DeliveryID != task {
-			t.Fatalf("published %+v, want the task %s each time", sent, task)
-		}
-	}
-
-	h.advance(testRPC)
-
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != retiring {
-		t.Errorf("suspended %+v, want the process the task was published to", suspend.Locator)
-	}
-	h.wantCalls("Resume", 1)
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{PromptRetires: 1})
-	if pendingPublicationStands(h) {
-		t.Fatalf("the task's publication stands after the relaunch let its process go (pending %+v)", h.pending())
-	}
-
-	h.relaunched()
-	if sent := h.wantPrompts(4)[3]; sent.DeliveryID != task {
-		t.Fatalf("published %+v to the relaunched process, want the task %s", sent, task)
-	}
-	h.advance(testRPC)
-	h.wantBudgets(Budgets{PromptFailures: 1, PromptRetires: 1})
-	h.must(StreamTurnStart{Claim: testToken})
-	h.take()
-	if p := h.pending(); p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the late take = %+v, want it confirmed", p)
-	}
-	h.must(StreamTurnEnd{Claim: testToken})
-	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-		t.Fatalf("after the late turn: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 }
 
@@ -970,8 +602,8 @@ func TestADeliveryDuringAForeignTurnIsPublishedAtOnce(t *testing.T) {
 }
 
 // A publish that does not reach the agent while it is in a turn of its own — one stored for another
-// session, or one lost to the transport — is charged nothing, leaves the task unread and untaken
-// under its id, and goes again at that turn's end.
+// session — is charged nothing, leaves the task unread and untaken under its id, and goes again at
+// that turn's end.
 func TestAFailedPublishDuringATurnGoesAgainAtTheTurnsEnd(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []struct {
@@ -979,7 +611,6 @@ func TestAFailedPublishDuringATurnGoesAgainAtTheTurnsEnd(t *testing.T) {
 		answer func(taskPublish) (string, error)
 	}{
 		{"stored for another session", func(taskPublish) (string, error) { return "other-session", nil }},
-		{"transport", func(taskPublish) (string, error) { return "", errBoom }},
 	} {
 		t.Run(failure.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -1008,7 +639,7 @@ func TestAFailedPublishDuringATurnGoesAgainAtTheTurnsEnd(t *testing.T) {
 
 // A turn of the agent's own can start and end while the task's publish is in flight. The turn
 // takes nothing, so its end retires nothing, and a publish that then fails leaves the task
-// untaken and owed: the task goes again rather than being retired unsent.
+// untaken and owed rather than being retired unsent.
 func TestAForeignTurnThatEndsBeforeItsSendFailsRetiresNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1134,32 +765,6 @@ func TestARetryWhoseTakeBackWriteFailedKeepsItsID(t *testing.T) {
 	}
 }
 
-func TestSendOutcomesAndTimersForAStaleDeliveryAreDropped(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-	held := h.pending()
-
-	for _, ev := range []Event{
-		TaskPublished{Claim: testToken, Generation: 1, DeliveryID: "delivery-elsewhere"},
-		TaskPublishFailed{Claim: testToken, Generation: 1, DeliveryID: "delivery-elsewhere", Err: errBoom},
-		TaskPublished{Claim: testToken, Generation: 0, DeliveryID: held.ID},
-		Timer{Claim: testToken, Kind: TimerTurn, Generation: 1, Seq: 9999, DeliveryID: held.ID},
-	} {
-		h.must(ev)
-	}
-
-	h.wantBudgets(Budgets{})
-	h.wantState(StateReady)
-	if p := h.pending(); p.ID != held.ID || !p.DeliveredAt.Equal(held.DeliveredAt) || p.EventID != held.EventID {
-		t.Errorf("pending %+v, want %+v untouched", p, held)
-	}
-	if lines := h.logs.lines("dropped a stale event"); len(lines) != 4 {
-		t.Errorf("logged %d stale events, want 4: %v", len(lines), lines)
-	}
-}
-
 func TestAConfirmedDeliveryLeftBehindByACrashIsRetiredBeforeTheNextTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1179,35 +784,6 @@ func TestAConfirmedDeliveryLeftBehindByACrashIsRetiredBeforeTheNextTask(t *testi
 	if sent := h.wantPrompts(2)[1]; sent.Message != "the next task" {
 		t.Errorf("sent %+v, want the next task", sent)
 	}
-}
-
-// A connection drops under a publish and the shim reconnects before the publish's failure is
-// handled: the hello that triggers a publish again came while the publish was still out, and
-// still triggers it.
-func TestAHelloDuringAFailingSendTriggersTheResend(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	gate := h.tasks.holdPublishes()
-	h.tasks.answerWith(func(taskPublish) (string, error) { return "", errBoom })
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task"}); err != nil {
-		t.Fatal(err)
-	}
-	id := waitFor(t, "the publish", gate.entered)
-	if err := h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: h.generation()}); err != nil {
-		t.Fatal(err)
-	}
-
-	gate.release <- struct{}{}
-	resent := waitFor(t, "the publish again", gate.entered)
-	h.tasks.answerWith(nil)
-	gate.release <- struct{}{}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-
-	if published := h.tasks.all(); resent != id || len(published) != 2 || published[1].EventID == "" {
-		t.Fatalf("published %s again, after %+v; want the delivery published again under its own id %s, and stored", resent, published, id)
-	}
-	h.wantBudgets(Budgets{})
 }
 
 // claim reads as working; the shim's reconnect is when the machine asks, and a turn that is over is

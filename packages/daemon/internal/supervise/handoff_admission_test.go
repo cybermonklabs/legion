@@ -3,7 +3,6 @@ package supervise
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -141,8 +140,8 @@ func TestATaskPublishedUnderTheHandoffIsTakenByItsCardBeforeTheCompactionsEnd(t 
 }
 
 // The same publish, and the compaction's end reaches the machine before the card's take. The claim
-// given back does not publish the task a second time: its publication stands, and the bound for its
-// take runs from the compaction's end (compactEnded, sendPending). The card taken then confirms the
+// given back does not publish the task a second time: its publication stands
+// (compactEnded, sendPending). The card taken then confirms the
 // task, and the end of its turn settles it.
 func TestATaskPublishedUnderTheHandoffIsPublishedOnceWhenTheCompactionEndsFirst(t *testing.T) {
 	t.Parallel()
@@ -173,90 +172,7 @@ func TestATaskPublishedUnderTheHandoffIsPublishedOnceWhenTheCompactionEndsFirst(
 	h.wantPrompts(1)
 }
 
-// The same publish, the compaction ends, and the agent takes no card of it within the bound for
-// its take. The agent had the task and did not take it, so the bound charges a missed turn
-// (noTake), as it does with no handoff, and the task goes again under its key: a repeat the
-// listener answers from the message it holds, which the session never shows twice. The task stays
-// read and untaken, since its card may still be taken.
-func TestATaskPublishedUnderTheHandoffWhoseCardIsNotTakenGoesAgainUnderItsKey(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	gate, sent, release, compacted := takeCompactionWithSendInFlight(t, h)
-	publishLandsUnderTheHandoff(t, h, gate, sent)
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
-		t.Fatalf("compact: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	missed := h.claim().Budgets
-	missed.PromptFailures++
-
-	h.advance(testRPC)
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-
-	if got := h.claim().Budgets; got != missed {
-		t.Fatalf("the claim's budgets are %+v after the bound for the take ran out, want %+v: one missed take charged", got, missed)
-	}
-	published := h.tasks.all()
-	if len(published) != 2 || published[1].DedupeKey != sent || published[1].Payload["delivery_id"] != sent {
-		t.Fatalf("published %+v, want the task and then the task again under %s", published, sent)
-	}
-	if p := h.pending(); p.ID != sent || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the bound the claim holds %+v, want %s still read and untaken", p, sent)
-	}
-}
-
-func publishedPhaseTask(t *testing.T) (*harness, string) {
-	t.Helper()
-	h := newHarness(t)
-	gate, sent, release, compacted := takeCompactionWithDelivery(t, h,
-		RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
-	publishLandsUnderTheHandoff(t, h, gate, sent)
-	release()
-	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
-		t.Fatalf("compact: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	return h, sent
-}
-
-// A missed take under a handoff charges one attempt. The retry still uses the same key and a
-// subsequent unrelated turn takes nothing. Only a card takes the task.
-func TestAnUnrelatedTurnAfterAPhaseTaskIsPublishedAgainTakesNothing(t *testing.T) {
-	h, sent := publishedPhaseTask(t)
-	missed := h.claim().Budgets
-	missed.PromptFailures++
-
-	h.advance(2 * testRPC)
-	h.wantState(StateReady)
-	if got := h.claim().Budgets; got != missed {
-		t.Fatalf("budgets after the bound for the take ran out = %+v, want %+v: one missed take charged", got, missed)
-	}
-
-	h.must(StreamTurnStart{Claim: testToken})
-	if p := h.claim().Pending; p == nil || p.ID != sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after an unrelated turn the claim holds %+v, want %s untaken", p, sent)
-	}
-	h.must(StreamTurnEnd{Claim: testToken})
-	published := h.tasks.all()
-	if len(published) != 2 || published[1].Payload["delivery_id"] != sent || published[1].DedupeKey != sent {
-		t.Fatalf("published %+v, want the task again under %s", published, sent)
-	}
-	if got := h.claim().Budgets; got != missed {
-		t.Fatalf("budgets after the publish again = %+v, want %+v: charged nothing more", got, missed)
-	}
-	h.must(StreamTurnStart{Claim: testToken})
-	h.take()
-	if p := h.claim().Pending; p == nil || p.ID != sent || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after its card was taken the claim holds %+v, want %s confirmed", p, sent)
-	}
-	h.must(StreamTurnEnd{Claim: testToken})
-	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
-		t.Fatalf("after the turn's end: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
-	}
-}
-
-// The ladder has just published the owed task, with the bound for its take armed, when the
+// The ladder has just published the owed task when the
 // compaction starts. A handoff aborts no turn, so the card still takes the task during
 // compaction and the terminal end settles it. Publishing it again would present it twice.
 func TestACompactionTakenWhileTheOwedTaskIsPublishedLeavesTheTaskToItsCard(t *testing.T) {
@@ -334,11 +250,8 @@ func TestACompactionRefusedWhileTheOwedTaskIsPublishedPublishesItNoSecondTime(t 
 	h.wantPrompts(ladderSends + 1)
 }
 
-// The bound for the take of the published task runs out while Oh My Pi writes the handoff, and a
-// working claim ignores it. The handoff's end arms it again, from the moment the agent can take the
-// card: Oh My Pi takes no card into a turn while it writes the handoff document, so the take has
-// not been late and nothing is charged, and the claim given back does not publish the task a
-// second time (compactEnded, sendPending).
+// Oh My Pi takes no card into a turn while it writes the handoff document, and the claim given back
+// does not publish the task a second time (compactEnded, sendPending).
 func TestTheBoundForTheTakeStartsAgainWhenTheCompactionEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -379,9 +292,8 @@ func TestTheBoundForTheTakeStartsAgainWhenTheCompactionEnds(t *testing.T) {
 }
 
 // The agent takes the published task's card in a turn that starts while Oh My Pi still writes the
-// handoff and runs past the compaction's end. The take disarmed the bound, so the compaction's end
-// gives the claim back working for that turn, arms no bound for a take that has come, and nothing
-// is charged however long the turn runs; the end of the turn settles the task.
+// handoff and runs past the compaction's end, and nothing is charged however long the turn runs;
+// the end of the turn settles the task.
 func TestATurnThatTookTheTaskUnderTheCompactionIsChargedNothingPastItsEnd(t *testing.T) {
 	t.Parallel()
 	notices := 0

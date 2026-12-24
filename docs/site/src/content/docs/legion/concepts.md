@@ -1439,8 +1439,8 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 
 ## Supervision
 
-The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
-outstanding, tasks it did not take within the bound after publication, and relaunches after repeated missed takes.
+The daemon counts what goes wrong with each agent: launches that fail and deaths while it had work
+outstanding.
 When a phase worker runs out of a budget, its claim fails without holding its task.
 The workflow owes the worker another start until `launch_failure_limit` attempts of the same run have failed.
 At the limit, the architect receives `worker-restarts-stopped` and can escalate to the controller for a retry.

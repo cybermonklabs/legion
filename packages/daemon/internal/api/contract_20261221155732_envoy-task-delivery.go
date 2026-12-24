@@ -5,7 +5,7 @@ package api
 // worker stream. The payload contains `delivery_id`, `claim`, `generation`, the full `task` text,
 // and `replaces` only when the task replaces an earlier delivery.
 // The delivery id stays the same on every send and is the default dedupe key. An explicit resend
-// can use a different dedupe key after a take is undone, after a repeat's take bound runs out,
+// can use a different dedupe key after a take is undone,
 // or after the text changes.
 // The daemon holds no task while the agent is in a turn: Envoy hands the card to the session at
 // its next step. The agent's take is the card's `message_end` on the worker stream (a custom

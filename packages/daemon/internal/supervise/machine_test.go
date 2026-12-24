@@ -832,34 +832,6 @@ func TestAstraDuplicateObservations(t *testing.T) {
 	h.wantCalls("Resume", 1)
 }
 
-// A daemon restarted between the publish of a task and the agent's take of its card publishes
-// nothing again: the publication the earlier daemon stored stands on the role's subject under the
-// event id the delivery keeps (publicationStands), and the bound for its take is armed at the
-// hello's send, so a card the agent never takes is still charged.
-func TestAfterARestartAnIdleAgentIsPublishedNothingAgain(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	first := h.wantPrompts(1)[0]
-	event := h.pending().EventID
-	if event == "" {
-		t.Fatalf("the published task is %+v, want it to keep the event id its publish stored", h.pending())
-	}
-
-	h.restart()
-	h.connect()
-
-	h.wantPrompts(1)
-	if p := h.pending(); p.ID != first.DeliveryID || p.EventID != event || !p.ConfirmedAt.IsZero() {
-		t.Errorf("pending %+v, want %s unconfirmed under the event id %s its publish stored", p, first.DeliveryID, event)
-	}
-	if _, armed := h.m.timers[TimerTurn]; !armed {
-		t.Error("the standing publication waits for its take on nothing, want the bound armed")
-	}
-	h.wantState(StateReady)
-}
-
 func TestAstraAFailedClaimStaysFailedAcrossARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

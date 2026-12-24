@@ -71,8 +71,6 @@ func (w *outsideWalk) check() {
 			h.prompts()[w.quietPrompts:])
 	case c.Budgets.PromptFailures != w.quietFailures:
 		w.fail("the claim carries budgets %+v, want no prompt failure charged while no running verdict, a read's or a sweep's, found its process running", c.Budgets)
-	case c.ProcessGone && h.armed(TimerTurn):
-		w.fail("TimerTurn is armed over a process reported gone, want it disarmed")
 	case !w.lost && !w.diedFirst && (budgets != Budgets{} || storedBudgets != Budgets{}):
 		w.fail("the claim carries budgets %+v (%+v stored), want nothing charged for an end from outside the pod or a displacement that no restart lost the record of",
 			c.Budgets, stored.Budgets)

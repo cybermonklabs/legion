@@ -494,35 +494,6 @@ func TestClaudeBridgeInitializeHoldDoesNotChargeATake(t *testing.T) {
 	h.wantPrompts(1)
 }
 
-func TestClaudeBridgeEmptyInitializeHoldChargesTheNextIdleTakeCheck(t *testing.T) {
-	t.Parallel()
-	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)
-	h := r.h
-	h.must(RequestDeliver{Claim: h.token, Task: "consumer task"})
-	h.wantPrompts(1)
-	if !h.armed(TimerTurn) {
-		t.Fatal("the published task has no take bound")
-	}
-	for i := 1; i <= 2; i++ {
-		h.advance(testRPC + time.Nanosecond)
-		if live, stored := h.claim(), h.store.load(h.token); live.State != StateReady || stored.State != StateReady ||
-			live.Budgets != (Budgets{}) || stored.Budgets != (Budgets{}) || !h.armed(TimerTurn) {
-			t.Errorf("take check %d during initialize: state live=%s stored=%s, budgets live=%+v stored=%+v, bound armed=%t; want ready, uncharged and re-armed",
-				i, live.State, stored.State, live.Budgets, stored.Budgets, h.armed(TimerTurn))
-		}
-	}
-	h.wantPrompts(1)
-
-	r.release(t)
-	r.waitLogged(t, "initialize control response: success")
-	h.advance(testRPC + time.Nanosecond)
-	if live, stored := h.claim(), h.store.load(h.token); live.State != StateReady || stored.State != StateReady ||
-		live.Budgets != (Budgets{PromptFailures: 1}) || stored.Budgets != (Budgets{PromptFailures: 1}) {
-		t.Fatalf("next take check after empty initialize release: state live=%s stored=%s, budgets live=%+v stored=%+v; want ready with one missed take charged",
-			live.State, stored.State, live.Budgets, stored.Budgets)
-	}
-}
-
 func TestClaudeBridgeInitializeHoldDefersRestoredTurnCheck(t *testing.T) {
 	t.Parallel()
 	r := startBridgeConsumer(t, "LEGION_BRIDGE_CONSUMER_MODE="+bridgeConsumerHoldInit)

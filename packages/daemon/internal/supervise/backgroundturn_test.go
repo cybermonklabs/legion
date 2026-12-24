@@ -110,38 +110,11 @@ func TestATasksTurnRetiresItOnceAtItsEnd(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// A published task whose card the agent did not take within the bound came to nothing as far as
-// the daemon can tell (noTake): the task keeps its id, and its read mark, since its card may still
-// be taken, and the bound is charged as a send that came to nothing is. It goes again under its
-// id.
-func TestAPublishedTaskWhoseCardNoTurnTookIsChargedAtItsBound(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 7})
-	first := h.wantPrompts(1)[0].DeliveryID
-
-	h.advance(testRPC)
-
-	h.wantBudgets(Budgets{PromptFailures: 1})
-	p := h.pending()
-	if p.ID != first {
-		t.Fatalf("the task waits as %s, want its own id %s: one task keeps one delivery id", p.ID, first)
-	}
-	if p.DeliveredAt.IsZero() {
-		t.Error("the task lost its read mark: it was published, so the agent may have read it")
-	}
-	if again := h.wantPrompts(2)[1]; again.DeliveryID != first {
-		t.Fatalf("published %+v at the bound, want the task %s again", again, first)
-	}
-}
-
 // A task published while the agent is in a turn of its own, however long that turn runs, is
-// charged nothing: the agent takes its cards at its next step, which a long step holds back, so
-// the bound for the take decides nothing while the claim works (noTake). Charging that wait
-// can cause repeated relaunches if the resumed session starts its own turn before taking its
-// task. The first published task supplies the run for answers, but a turn without its card
-// leaves it untaken.
+// charged nothing: the agent takes its cards at its next step, which a long step holds back.
+// Charging that wait can cause repeated relaunches if the resumed session starts its own turn
+// before taking its task. The first published task supplies the run for answers, but a turn
+// without its card leaves it untaken.
 func TestATaskPublishedIntoATurnOfTheAgentsOwnIsChargedNothingWhileThatTurnRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -177,33 +150,6 @@ func TestATaskPublishedIntoATurnOfTheAgentsOwnIsChargedNothingWhileThatTurnRuns(
 	}
 	h.wantBudgets(Budgets{})
 	h.wantCalls("Suspend", 0)
-}
-
-// The control: an agent that never takes its task is still retired. Each bound with no card of the
-// task taken is charged, and the budget ends in the retirement and the relaunch it always did.
-func TestAnAgentThatTakesNoCardOfItsTaskIsStillRetired(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	unresponsive := h.locator()
-	base := len(h.prompts())
-	h.must(RequestDeliver{Claim: testToken, Task: "the catch-up", Generation: 7})
-
-	for missed := 1; missed <= 3; missed++ {
-		h.wantPrompts(base + missed)
-		h.advance(testRPC)
-		if missed < 3 {
-			h.wantBudgets(Budgets{PromptFailures: missed})
-			h.wantCalls("Suspend", 0)
-		}
-	}
-
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != unresponsive {
-		t.Errorf("suspended %+v, want the unresponsive process", suspend.Locator)
-	}
-	h.wantCalls("Resume", 1)
-	h.wantBudgets(Budgets{PromptRetires: 1})
-	h.wantState(StateLaunching)
 }
 
 // A turn that took its task and whose last run ended on the provider's failure (the assistant's

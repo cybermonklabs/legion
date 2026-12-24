@@ -95,9 +95,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 		h.reach(StateReady)
 		h.must(reqL1)
 		h.wantPrompts(1)
-		if !h.armed(TimerTurn) {
-			t.Fatal("setup: the bound for L1's take is not armed after its publish")
-		}
 		if !pendingPublicationStands(h) {
 			t.Fatalf("setup: L1's publication does not stand (pending %+v)", h.pending())
 		}
@@ -166,32 +163,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				if sent.DeliveryID != reqL2.ID || sent.Message != reqL2.Task {
 					t.Fatalf("published = %+v, want L2", sent)
 				}
-			},
-		},
-		{
-			name: "3 published L1 with its bound armed replaced by L2 start",
-			run: func(t *testing.T) {
-				h, _ := setupPublishedL1(t)
-				gate := h.tasks.holdPublishes()
-
-				if err := h.m.Handle(h.ctx, reqL2); err != nil {
-					t.Fatalf("L2 start behind published ended L1: %v", err)
-				}
-				gotID := waitFor(t, "L2 publish", gate.entered)
-				if gotID != reqL2.ID {
-					t.Fatalf("published delivery = %s, want L2 (%s)", gotID, reqL2.ID)
-				}
-				if p := h.pending(); p.ID != reqL2.ID || p.CheckLook != look2 {
-					t.Fatalf("pending = %+v, want L2", p)
-				}
-				if pendingPublicationStands(h) {
-					t.Fatalf("a publication stands for L2 (pending %+v) while its publish is in flight, want L1's gone with L1", h.pending())
-				}
-				if h.armed(TimerTurn) {
-					t.Fatal("the bound for L1's take is still armed after L1 retirement")
-				}
-				gate.release <- struct{}{}
-				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			},
 		},
 		{
@@ -519,61 +490,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			},
 		},
 		{
-			name: "17 L1 unconfirmed no send with Reported retired as served TimerTurn disarmed budgets zero",
-			run: func(t *testing.T) {
-				for _, order := range []struct {
-					name  string
-					calls []bool
-				}{
-					{name: "reported then close", calls: []bool{true, false}},
-					{name: "close then reported", calls: []bool{false, true}},
-				} {
-					t.Run(order.name, func(t *testing.T) {
-						ready := fixture(StateReady)
-						ready.Pending = nil
-						ready.PluginContract = 24
-						ready.Budgets = Budgets{PromptFailures: 2, PromptRetires: 1}
-						h, fence := newLookHarness(t, ready)
-						h.conns.Register(testToken, h.conn)
-						fence.open(look1, look1ID)
-						h.must(reqL1)
-						if !h.armed(TimerTurn) {
-							t.Fatal("setup: TimerTurn not armed")
-						}
-
-						fence.end()
-						for i, reported := range order.calls {
-							retired, err := h.m.RetireLookTask(h.ctx, look1, reported)
-							if err != nil {
-								t.Fatalf("call %d (reported=%t): %v", i, reported, err)
-							}
-							if wantRetired := i == 0; retired != wantRetired {
-								t.Fatalf("call %d (reported=%t) retired = %t, want %t", i, reported, retired, wantRetired)
-							}
-						}
-
-						if p := h.claim().Pending; p != nil {
-							t.Fatalf("pending = %+v, want nil", p)
-						}
-						if h.armed(TimerTurn) {
-							t.Fatal("TimerTurn still armed after RetireLookTask")
-						}
-						c := h.claim()
-						if c.ServingCheckLook != look1 {
-							t.Fatalf("ServingCheckLook = %+v, want %+v", c.ServingCheckLook, look1)
-						}
-						if c.Budgets.PromptFailures != 0 || c.Budgets.PromptRetires != 0 {
-							t.Fatalf("budgets = %+v, want zero prompt budgets", c.Budgets)
-						}
-						stored := h.store.load(testToken)
-						if stored.Pending != nil || stored.ServingCheckLook != look1 || stored.Budgets.PromptFailures != 0 || stored.Budgets.PromptRetires != 0 {
-							t.Fatalf("stored = pending %+v look %+v budgets %+v", stored.Pending, stored.ServingCheckLook, stored.Budgets)
-						}
-					})
-				}
-			},
-		},
-		{
 			name: "18 L1 send in flight retire_look returns ErrTaskSending then retry retires L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
@@ -602,9 +518,6 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("pending after retry = %+v, want nil", p)
-				}
-				if h.armed(TimerTurn) {
-					t.Fatal("TimerTurn still armed after RetireLookTask retry")
 				}
 			},
 		},
@@ -1117,9 +1030,6 @@ func TestAnEndedLooksTaskLeftOnAStoppedClaimIsRetired(t *testing.T) {
 					t.Fatalf("RetireLookTask(look 1, reported) retry = %t, %v; want true, nil", retired, err)
 				}
 				wantRetired(h, reqL1.ID, "the retry of RetireLookTask")
-				if h.armed(TimerTurn) {
-					t.Fatal("the bound for L1's take is still armed after the retry retired L1")
-				}
 				wantServing(h, "after the retry", look1)
 				wantCounts(h, "after the retry", both(h), 0, 0, 0)
 				wantKept(h, "after the retry", before.Failure, before.Budgets.LaunchFailures)
