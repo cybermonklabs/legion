@@ -834,7 +834,7 @@ filegroup(
 [
     bun_script_test(
         name = "e2e_" + project.replace("-", "_"),
-        size = "medium",
+        size = "small",
         command = [
             "e2e/run-browser-shard.sh",
             "bash",
