@@ -187,11 +187,6 @@ func readyOlderAttempt(t *testing.T, r *pauseDaemonRig, token claim.Token, regis
 	return registered.Secret
 }
 
-// An adopted process on an older plugin is restarted once for marked work (R43). Where that
-// replacement loads the older plugin again and registers below the work's floor, its
-// registration, the same process registering again and its ready are answered as any process's
-// are. Nothing restarts it again: it keeps its launch, the work stays owed under the same
-// delivery and reaches no process, and no failure is recorded.
 func TestAMarkedReplacementBelowTheFloorIsAcceptedAndRestartsNoMore(t *testing.T) {
 	t.Parallel()
 	floor := api.DaemonAPIVersion() - 1
@@ -232,11 +227,6 @@ func TestAMarkedReplacementBelowTheFloorIsAcceptedAndRestartsNoMore(t *testing.T
 	}
 }
 
-// A direct launch whose start names a minimum plugin contract can register below it before the
-// outbox queues its task, and is answered as any launch is (R43). Once its task is queued, the
-// task restarts the process once onto this daemon's plugin, holding the same delivery; a
-// replacement that loads the older plugin again is accepted too and restarted no more, and the
-// task stays owed with no failure recorded.
 func TestAMarkedDirectLaunchBelowItsFloorIsAcceptedAndRestartsOnceForItsTask(t *testing.T) {
 	t.Parallel()
 	floor := api.DaemonAPIVersion()

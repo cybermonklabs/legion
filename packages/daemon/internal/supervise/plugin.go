@@ -32,7 +32,6 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
 
-// PluginContractFloor is the requirement of an active start or unconfirmed delivery.
 func (c Claim) PluginContractFloor() int {
 	floor := c.Start.MinPluginContract
 	if c.Pending != nil && c.Pending.ConfirmedAt.IsZero() {
@@ -41,18 +40,11 @@ func (c Claim) PluginContractFloor() int {
 	return floor
 }
 
-// PluginRefreshWanted is the cheap check for a sweep or an unsent task.
 func (c Claim) PluginRefreshWanted() bool {
 	p := c.Pending
 	return SaidReady(c.State) && HoldsWork(p) && p.ConfirmedAt.IsZero() && c.NeedsPluginContract(p.MinPluginContract)
 }
 
-// PluginRelaunchSpent reports whether a stale-plugin relaunch onto the plugin of daemon contract
-// daemonContract has already run for the work this claim holds and started a process that still
-// registered below that work's floor: the mark stays past the ready only then (ready). Another
-// relaunch onto the same plugin would start the same older plugin again, so none is raised (R43:
-// one restart with the work, no repeated futile launch). A daemon of another contract installs
-// another plugin, so the mark spends nothing of its relaunch.
 func (c Claim) PluginRelaunchSpent(daemonContract int) bool {
 	return c.PluginRelaunchFor == daemonContract && c.PluginContract < daemonContract
 }

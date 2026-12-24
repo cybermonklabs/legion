@@ -484,9 +484,6 @@ func wakeFirstStartLineOf(s float64, message string, fields map[string]any) wake
 	return wakeFirstStartLine{At: wakeFirstStartAt(s), Message: message, Fields: fields}
 }
 
-// A launch whose last join has no wake line after it is owed at the stop, a drop line after the
-// join is kept with its cause, a refresh is listed apart, and a launch that ran or a line of no
-// claim owes nothing.
 func TestWakeFirstStartOwedAtStopKeepsTheJoinsNoWakeFollowed(t *testing.T) {
 	t.Parallel()
 	parked := wakeFirstStartParked + "; the wake gate parked this launch"
@@ -517,10 +514,6 @@ func TestWakeFirstStartOwedAtStopKeepsTheJoinsNoWakeFollowed(t *testing.T) {
 	}
 }
 
-// Each owed launch is matched to the new boot's first wake of its claim that starts a process
-// within the bound, and is unmatched with no such wake or with one after the bound; an owed refresh
-// with no wake is forgotten; a held row is listed with its restore line and its catch-up's wake, or
-// without either; and a wake of a claim nothing owed is an extra.
 func TestWakeFirstStartJoinMatchesTheOwedToTheNewBootsWakes(t *testing.T) {
 	t.Parallel()
 	inventory := wakeFirstStartInventory{
@@ -575,8 +568,6 @@ func TestWakeFirstStartJoinMatchesTheOwedToTheNewBootsWakes(t *testing.T) {
 	}
 }
 
-// A read of no line matches nothing: every owed launch is unmatched and every held row lacks both
-// its lines, so a case that read no log cannot pass as one whose launches all ran.
 func TestWakeFirstStartJoinOfAnEmptyReadMatchesNothing(t *testing.T) {
 	t.Parallel()
 	inventory := wakeFirstStartInventory{Launches: []wakeFirstStartOwed{{Claim: "a", Kind: "launch"}}, Held: []wakeFirstStartHeld{{Row: 1}}}
@@ -589,9 +580,6 @@ func TestWakeFirstStartJoinOfAnEmptyReadMatchesNothing(t *testing.T) {
 	}
 }
 
-// The busiest minute counts the moments in [t, t+60 s) from each moment t inside the read's
-// bounds: a moment exactly 60 s on falls in the next window, and a moment outside the bounds in
-// none. A read of no moment counts 0 and names no start.
 func TestWakeFirstStartWindowCountsTheBusiestMinute(t *testing.T) {
 	t.Parallel()
 	events := []time.Time{wakeFirstStartAt(70), wakeFirstStartAt(10), wakeFirstStartAt(11), wakeFirstStartAt(12), wakeFirstStartAt(-5), wakeFirstStartAt(400)}
@@ -609,8 +597,6 @@ func TestWakeFirstStartWindowCountsTheBusiestMinute(t *testing.T) {
 	}
 }
 
-// The union's busiest minute takes every project's moments together, and each project's share is
-// its moments inside that minute.
 func TestWakeFirstStartUnionSharesTheBusiestMinute(t *testing.T) {
 	t.Parallel()
 	events := map[string][]time.Time{
@@ -631,8 +617,6 @@ func TestWakeFirstStartUnionSharesTheBusiestMinute(t *testing.T) {
 	}
 }
 
-// The span of four starts is from the earliest to the latest, and a start the log never named,
-// the zero time, or no start at all gives no span.
 func TestWakeFirstStartSpanNeedsEveryStart(t *testing.T) {
 	t.Parallel()
 	span, ok := wakeFirstStartSpan([]time.Time{wakeFirstStartAt(3), wakeFirstStartAt(1), wakeFirstStartAt(50), wakeFirstStartAt(20)})
@@ -669,9 +653,6 @@ func writeWakeFirstStartCopies(t *testing.T, extra map[string]string) string {
 	return dir
 }
 
-// Each copy's first-start keys go through the daemon's loader as the copy writes them, a key it
-// leaves out is listed absent and left to the build, `controller` is read as YAML, the idle release
-// is kept as written, and every other key is named as the rig's.
 func TestWakeFirstStartSettingsLoadsEachCopysFirstStartKeys(t *testing.T) {
 	t.Parallel()
 	dir := writeWakeFirstStartCopies(t, map[string]string{
@@ -736,9 +717,6 @@ func TestWakeFirstStartSettingsLoadsEachCopysFirstStartKeys(t *testing.T) {
 	}
 }
 
-// The case refuses a settings directory it cannot trust: none named, a copy missing, a copy whose
-// SHA-256 is not the one SOURCE names, a copy of another project, and a first-start key the
-// daemon's loader refuses.
 func TestWakeFirstStartSettingsRefusesACopyItCannotTrust(t *testing.T) {
 	t.Parallel()
 	if _, err := wakeFirstStartReadSettings("", t.TempDir()); err == nil || !strings.Contains(err.Error(), wakeFirstStartSettingsEnv) {

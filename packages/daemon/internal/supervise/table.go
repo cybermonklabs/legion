@@ -132,11 +132,6 @@ type StalePlugin struct {
 	Trigger string
 }
 
-// StaleTask is a task waiting for a ready or idle claim whose plugin is stale, which the machine
-// posts to itself (raiseStaleTaskRelaunch) where a send finds one (sendPending): the row relaunches
-// the claim onto the current plugin, and the new process's ready sends the task behind the
-// relaunch's record. Generation is the launch it was raised over, so a claim a launch has moved on
-// since is decided nothing (relaunchForStaleTask).
 type StaleTask struct {
 	Claim      claim.Token
 	Generation uint64

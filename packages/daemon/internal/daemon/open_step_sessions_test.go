@@ -36,22 +36,6 @@ const wordRunning = "running"
 
 var errOneRefusal = errors.New("v-controller refuses this one start")
 
-// Check v-controller (amendment R42). A whole daemon under the Kubernetes runtime's fake, over a
-// real Dispatch, runs the example plan, whose tasks a and b run at one time. The test kills the
-// process of a's open step and has the pod's launcher refuse the next start once; it leaves every
-// agent quiet past the idle release's old sleep and then its old backstop; and it has b's
-// implementer complete inside a turn of its own, so b's review is ready while that turn is open. At
-// each point it reads the issue's Dispatch status and the daemon's record of every claim of the
-// issue (`legion claims list`), and each open step must have its one agent running.
-//
-// A person's move of the issue to backlog and back to todo is not walked here. That return at the
-// same generation, with the agents of the open steps back on their sessions, is Agents B's
-// (#11585), and B's tests carry those two points: this test's base re-admits such a root as a new
-// generation (workflow's leave, admit's readmit).
-//
-// Its controls, each one patch of scripts/e2e/v-controller.sh: the pod release after the old idle
-// minutes put back fails `quiet past the old sleep`; the hand-over gate put back fails `ready task
-// in another agent's turn`; and the killed agent stored suspended fails `kill`.
 func TestTheDaemonKeepsOneSessionOnEachOpenStep(t *testing.T) {
 	t.Parallel()
 	w := newOpenStepWalk(t)
@@ -677,10 +661,6 @@ func (c *openStepClock) At(due time.Time, f func()) supervise.Cancel {
 	return timer
 }
 
-// Sleep returns at once, as heldClock's and waveClock's do, so no wait of the daemon runs on the
-// wall clock: a launch's backoff (supervise's backOff) and a session hold's release attempts.
-// While the test holds sleeps, a sleep that begins once the test's condition holds waits instead
-// for the test to let it go, or for ctx's end (holdSleepsAfter).
 func (c *openStepClock) Sleep(ctx context.Context, _ time.Duration) error {
 	c.mu.Lock()
 	holdAfter, gate := c.holdAfter, c.gate

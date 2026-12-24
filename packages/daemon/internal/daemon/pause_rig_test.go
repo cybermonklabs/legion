@@ -226,15 +226,6 @@ func (r *pauseRuntime) launchesOf(token claim.Token) []waveLaunch {
 	return of
 }
 
-// A daemon whose legion.yaml names no pacing key paces nothing, and still holds a pause. The rig
-// boots with the rate and the burst such a file loads to. Ten claims a stopped daemon left
-// mid-launch all launch at the boot, while the test clock stands at the boot's moment: each writes
-// a wake line that says it was not paced, waited nothing and names rate 0, and no launch waits for
-// a turn. The pause answers 200 and stops ten idle roles, and a message to each only marks its
-// claim: the pause holds no start of them (workflow's listenerWake, markMessage). The resume
-// answers 200, releases every row the store read held, and starts each stopped role itself
-// (workflow's projectResumed), at once and unpaced, with the clock still at the boot's moment. A
-// pacing of any rate would let out its burst and hold every other launch until the clock moved.
 func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) {
 	t.Parallel()
 	const roles = 10
@@ -342,12 +333,6 @@ func TestADaemonWithNoPacingSettingLetsEveryWakeOutAndHoldsAPause(t *testing.T) 
 	}
 }
 
-// A restart writes the line of each held catch-up its boot restores, before the daemon says it
-// started, naming the row, and the catch-up's wake line names the same row once it publishes. The
-// rig boots at its pace of eight a minute, and stops with its architect's catch-up held, as a
-// daemon that stopped with the row waiting its turn leaves it. A daemon with no rate writes no
-// catch-up held, so the row is written while no daemon runs. The restart keeps the rate, or sets
-// none, whose boot makes the row due at once.
 func TestARestartLogsEachHeldCatchUpItRestoresAndItsWakeLineNamesTheRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -437,9 +422,6 @@ func TestUnmarkedWorkReachesTheOlderAdoptedProcess(t *testing.T) {
 	assertAdopted()
 }
 
-// The marked task replaces the adopted process even with no shim connection.
-// The replacement installs the plugin pair and gets the relaunch record and
-// task in one prompt. An unrelated retry can still register an older plugin.
 func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, func(cfg *config.Config) {

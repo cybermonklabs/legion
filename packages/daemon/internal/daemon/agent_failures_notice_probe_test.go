@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A provider outage sends the project's controller nothing: each issue's architect is told of its
-// own claim's run of provider errors, and no notice goes to the controller, however many agents
-// the outage reaches (INFRA-9487 R2: outages send no notice). The controller's registered session
-// holds its topic live throughout, so a notice queued for it would be published; none is, before the
-// outbox's sweep interval closes or after it. Each claim's run is recorded in the store before its
-// report, as the machine's own write records it.
 func TestAProviderOutageSendsTheControllerNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

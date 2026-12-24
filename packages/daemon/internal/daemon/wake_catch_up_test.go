@@ -771,13 +771,6 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 
 const restoredCatchUpLine = "wake: restored a held catch-up into the pacing"
 
-// The boot writes one line for each held catch-up it restores, naming the row, its issue and the
-// moment its hold began (record.Notice.PacedFrom), whether a pacer with a rate gives the row a place
-// or a daemon with no pacing makes it due at once. A row a newer catch-up dropped before its join
-// takes no place, is made due by nothing and writes no line. A row whose payload this daemon cannot
-// decode — here a field it does not know, as a newer daemon's row reads after a rollback — is
-// restored all the same, since the restore decodes it for heldFrom alone: its line names the row
-// and its issue, and the decode error in place of heldFrom, and the start goes on.
 func TestARestoreLogsTheRowOfEachHeldCatchUpItRestores(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

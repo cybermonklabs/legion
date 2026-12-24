@@ -238,11 +238,6 @@ func failureCodeOf(t *testing.T, answer *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// A launch whose work names a minimum plugin contract is answered 200 when its plugin registers
-// below that minimum (R43): the claim keeps its process, its launch generation and the contract
-// the registration declared, nothing is failed, and no process is stopped or launched. The agent
-// can say it is ready, and the same process registering again starts no launch either. The work's
-// delivery decides a restart (supervise's gatePluginTask).
 func TestAMarkedLaunchAcceptsRegistrationBelowItsFloor(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -318,17 +313,6 @@ func newIdleStale(t *testing.T, h *harness, issue string, role claim.Role) idleS
 		launches: launchesOf(h), grant: grant}
 }
 
-// An idle claim on an older plugin contract is relaunched by nothing until the daemon's next task
-// to it, so each call its process makes in the meantime is served as a current claim's is, on
-// every route that refuses a stale caller while its relaunch is under way. Refused, it would fail
-// its phase reminder and leave the silence sweep to task every idle stale worker again.
-// ready_for_update from a claim in no round is refused as a current claim's is, by the round it
-// names (supervise.ErrForeignUpdateRound), and an undecodable body gets the 400 naming its field
-// that a current claim's gets.
-//
-// The same process can register again, once or twice, on its older contract (R43): it keeps its
-// session, its process and its generation, and no launch is raised for it. A launch's registration
-// below its work's minimum is accepted too (TestAMarkedLaunchAcceptsRegistrationBelowItsFloor).
 func TestAnIdleStaleSessionsCallsAndRegistrationRetryAreServed(t *testing.T) {
 	handoffHarness := func(t *testing.T) *harness {
 		h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

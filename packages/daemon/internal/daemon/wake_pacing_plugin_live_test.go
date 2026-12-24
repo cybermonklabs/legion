@@ -41,12 +41,7 @@ const wakePluginOldRootEnv = "LEGION_E2E_OLD_PLUGIN_ROOT"
 const wakePluginOldRevision = "f7705423a455c87742034d80b5b62f0f02a56b96"
 const wakePluginCause = "it ran an older plugin and was started again on the current one"
 
-// The omitted rate, pause's refusal at an explicit rate of 0, eager stale-worker refresh,
-// stale-caller refusal, the stale registration's answer, split relaunch prompt, missing
-// restored-row log and a paced first start on the four projects' settings copies each fail at a
-// different runtime boundary.
 func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
-	// Not parallel: each case sets the daemon log's path with t.Setenv, and the rig gives the process back the operator's own environment (fixtureenv.Live).
 	t.Run("no-rate-wave-and-pause", wakePluginNoRate)
 	t.Run("explicit-rate-zero-pause", wakePluginRateZeroPause)
 	for _, controller := range []bool{true, false} {

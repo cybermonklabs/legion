@@ -401,15 +401,6 @@ func TestTheRetryOfARefusedRefreshTurnRefusedAgainWaitsUnderTheLanesOwnKind(t *t
 	h.wantRetryRunsUnderTheLanesKind("the second retry that ran")
 }
 
-// A claim posted while it is idle and in a turn when that relaunch's wake runs is relaunched not
-// at all. The wake is spent, and the claim keeps the turn and the task that waited for the
-// relaunch, which a turn a wake can be tens of minutes late for must not cut (refreshOverturned,
-// runWake). That turn's end then sends the task, and the task raises the claim's relaunch of its
-// own, under the launch kind (sendPending, StaleTask): no pass posts an idle stale claim again.
-//
-// The negative control is the re-read taken out of runWake: the turn is then cut by a relaunch
-// raised while the claim was idle, and this test reads it at the state, at the starts and at the
-// task the claim no longer holds.
 func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunchesItWhenTheTurnEnds(t *testing.T) {
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
@@ -448,16 +439,6 @@ func TestARefreshWhoseClaimIsInATurnAtItsTurnRelaunchesNothingAndItsTaskRelaunch
 	}
 }
 
-// A claim that registered on this daemon's own contract while its relaunch waited is relaunched
-// by that wake not at all: there is nothing left to replace, and replacing it would cost the claim
-// its process and the task it holds for a fact that is already fixed. The claim is left watched
-// exactly as the lifecycle refusal beside it leaves one (watchAgain): the bound the acknowledged
-// prompt waits for its turn on, which the park disarmed, is armed again, so a prompt the agent
-// read and never turned on still fails rather than waiting for ever.
-//
-// The negative control is the re-read taken out of runWake: the claim's process is then replaced
-// for a contract it already speaks, which this test reads at the starts and at the mark the
-// relaunch would have written.
 func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *testing.T) {
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)

@@ -437,11 +437,6 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	}
 }
 
-// A plugin of a release before this daemon's sends no rating. Where the daemon serves its claim — a
-// claim in a turn, which the stale-caller rule serves so the turn can push what it holds, and an
-// idle one, which it serves until work that needs a newer contract relaunches it (R43) — its
-// retro's completion is taken with no rating (retroRatingOptionalContract), and the fact carries
-// none.
 func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
 	old := DaemonAPIVersion() - 1
 	for _, tc := range []struct {
@@ -470,8 +465,6 @@ func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
 	}
 }
 
-// The same older plugin may complete its retro after the daemon adopts an already registered
-// claim. A release did not replace it.
 func TestAnOldPluginAdoptedBeforeReadyCanCompleteItsRetro(t *testing.T) {
 	old := DaemonAPIVersion() - 1
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

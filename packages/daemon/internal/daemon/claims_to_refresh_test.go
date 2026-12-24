@@ -351,8 +351,6 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	}
 }
 
-// The sweep posts stale claims that reached ready and hold work. A turn or the
-// managed controller's role alone is not work.
 func TestThePassPostsOnlyStaleClaimsWithWork(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
