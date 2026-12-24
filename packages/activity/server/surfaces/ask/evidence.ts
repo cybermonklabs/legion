@@ -8,15 +8,23 @@ import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import type { ExploreRows, ExploreTable, ReadResult, ReadStatement, Value } from "./read";
 
-/** Links of the issues in the CTE `issues` whose session belongs to the issue during the window,
- * one row per belonging period, with that period as `from_at` and `to_at`. The span stored with a
- * link is a copy that the store does not update while a session runs, so Ask, like the Timeline,
- * never reads it. A claim-only link belongs only inside its claim periods. */
-export function linksInWindow(issues: string) {
+/** The belonging periods of the links of the issues in the CTE `issues` that overlap the window,
+ * one row per period, as `from_at` and `to_at`. The span stored with a link is a copy that the
+ * store does not update while a session runs, so Ask, like the Timeline, never reads it. A
+ * claim-only link belongs only inside its claim periods, so it can have several periods. */
+export function periodsInWindow(issues: string) {
   return `(SELECT * FROM (${belongingPeriods(
     `SELECT m.* FROM memberships m JOIN ${issues} USING (issue_key)`,
     "issue"
   )}) WHERE from_at < $to AND to_at > $from)`;
+}
+
+/** The same links, one row per link: `from_at` and `to_at` are the start of its first belonging
+ * period in the window and the end of its last one. */
+export function linksInWindow(issues: string) {
+  return `(SELECT issue_key, host, session_id, title, role, started_at, ended_at, evidence,
+    min(from_at) AS from_at, max(to_at) AS to_at
+  FROM ${periodsInWindow(issues)} GROUP BY issue_key, host, session_id)`;
 }
 
 export type Query = AskResult["queries"][number];
@@ -532,11 +540,12 @@ FROM ${linksInWindow("selected")} m`,
     },
     {
       name: "session_activity",
-      sql: `${cte},\nlinked AS (SELECT host, session_id, min(from_at) AS from_at, max(to_at) AS to_at
-  FROM ${linksInWindow("selected")} GROUP BY host, session_id)
-SELECT a.host, a.session_id, ${isoTime("a.at")} AS at, a.count AS events
-FROM activity a JOIN linked l USING (host, session_id)
-WHERE a.at >= $from AND a.at < $to AND a.at >= l.from_at AND a.at < l.to_at`,
+      // Only activity inside a belonging period counts, not activity between two claims.
+      sql: `${cte},\nperiods AS (SELECT DISTINCT host, session_id, from_at, to_at
+  FROM ${periodsInWindow("selected")})
+SELECT DISTINCT a.host, a.session_id, ${isoTime("a.at")} AS at, a.count AS events
+FROM activity a JOIN periods p USING (host, session_id)
+WHERE a.at >= $from AND a.at < $to AND a.at >= p.from_at AND a.at < p.to_at`,
       params,
     },
     {

@@ -83,7 +83,7 @@ An exploratory result holds at most 50 rows and about 1 MB of data. If more rows
 
 Each entry in `answer.queries` shows the source, the SQL, the bound parameters, the returned rows and `truncated` (more rows matched than the entry shows). A store read also has `queryId`, the ID of that query in the store's query log. An empty result from the correct source is a real zero for that source. Read the coverage before you say that nothing happened.
 
-A session row's `belongingFrom` and `belongingTo` bound the period in which the session belongs to the issue: the session's observed span, or the part of it from a claim to its release when a claim is the only link. They are not the times the session worked on the issue.
+A session row's `belongingFrom` and `belongingTo` bound the period in which the session belongs to the issue: the session's observed span, or, when a claim is the only link, the parts of that span inside its claims, from the first claim's start to the last claim's end. They are not the times the session worked on the issue. Each link is one row, and an exploratory `session_activity` copy holds only activity inside a belonging period.
 
 Pull request events come from `events.issue_pull_requests_public`, which holds only pull requests linked to an issue key. A zero there means that no linked pull request matched; a pull request that names no issue key is not in the source. The receipt's "pull requests (live read)" coverage row is `unknown` because the source reports no completeness watermark.
 

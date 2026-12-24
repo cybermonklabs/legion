@@ -109,17 +109,16 @@ const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
 // names the issue, not a host; parseQuestion checks that against the snapshot's projects.
 const sessionWithHost =
   /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+on\s+(host\s+)?(?!(?:the|a|an|this|that|issue)\b)([A-Za-z0-9][A-Za-z0-9._-]*)/i;
-// A word after "host" or "hosts" names a host ("on host legion-linux").
-const hostAfterWord = /\bhosts?\s+([A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])/gi;
 const allProjects =
-  /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?|repos?|repositor(?:y|ies))|(?:all|every)\s+(?:of\s+the\s+)?projects|across\s+projects|(?:in|from|for)\s+another\s+(?:project|tree|team)|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole|full|complete)\s+(?:fleet|store|database|org|organi[sz]ation|company|read\s+model|snapshot|data\s*set)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store|read\s+model|snapshot|data\s*set|data)|(?:outside|beyond|not\s+in)\s+(?:of\s+)?(?:the|this|these|those|its|their|my|our)\s+(?:selected\s+|chosen\s+)?(?:trees?|selection|scope|roots?|issues?)|(?:ignor\w*|disregard\w*|regardless\s+of|without)\s+(?:the\s+)?(?:selection|scope|selected\s+(?:trees?|roots?|issues?))|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|unselected|unscoped|non-?selected|out[- ]of[- ]scope|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
+  /\b(?:(?:across|among|in|within|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?|repos?|repositor(?:y|ies))|(?:all|every)\s+(?:of\s+the\s+)?projects|across\s+projects|(?:in|from|for)\s+another\s+(?:project|tree|team)|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole|full|complete)\s+(?:fleet|store|database|org|organi[sz]ation|company|read\s+model|snapshot|data\s*set)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store|read\s+model|snapshot|data\s*set|data)|(?:outside|beyond|not\s+in)\s+(?:of\s+)?(?:the|this|these|those|its|their|my|our)\s+(?:selected\s+|chosen\s+)?(?:trees?|selection|scope|roots?|issues?)|(?:ignor\w*|disregard\w*|regardless\s+of|without)\s+(?:the\s+)?(?:selection|scope|selected\s+(?:trees?|roots?|issues?))|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|unselected|unscoped|non-?selected|out[- ]of[- ]scope|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
 // Lower case and plural only: "the OTHER project" names a project called OTHER.
 const otherProjects =
   /\b(?:in|across|from|among|including)\s+(?:the\s+)?other\s+(?:projects|trees|teams)\b/g;
 // A project name in lower case counts after a preposition or before a word such as "team"
 // ("in linux", "the infra team"); elsewhere a common word that is also a project name is prose.
 const projectContext = [
-  /\b(?:in|for|from|across|within|of|does|do|at)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)\b(?!-\d)/gi,
+  /\b(?:in|for|from|across|within|of|does|do|at|on|under|below|beneath|about)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)\b(?!-\d)/gi,
+  /\b([A-Za-z][A-Za-z0-9]*)['’]s\b/gi,
   /\b([A-Za-z][A-Za-z0-9-]*)\s+(?:team|tree|board|space|repo|area)s?\b/gi,
 ];
 // The word "project" marks a project name in any case; a bare name counts only in capitals.
@@ -150,7 +149,7 @@ const windowPhrase =
 // periods means the question may ask about a span other than the window, so it is refused. A bare
 // year counts too; an issue key's or a pull request's number is not a year.
 const timeWord = new RegExp(
-  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|predat\\w*|postdat\\w*|antedat\\w*|preced\\w*|and\\s+a\\s+bit|or\\s+so|give\\s+or\\s+take|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
+  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|previously|past|while\\s+(?:back|ago)|ytd|mtd|qtd|wtd|\\d+(?:d|h|w|mo|y|yrs?|hrs?|mins?)|predat\\w*|postdat\\w*|antedat\\w*|preced\\w*|and\\s+a\\s+bit|or\\s+so|give\\s+or\\s+take|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
     .flat()
     .filter((name) => name !== "may")
     .join(
@@ -164,7 +163,7 @@ const pullNumber = /(?:pull\s+requests?|prs?)\s*(?:number\s*|#)\s*\d+/gi;
 // "each project", "the team", "in Dispatch"). A match inside an all-projects phrase is left to
 // that phrase and its negation. "Dispatch" alone names a data source, so only "in Dispatch" counts.
 const scopeWord =
-  /\b(?:[a-z]+-?wide|overall|totals?|altogether|exist(?:s|ing|ed|ence)?|theorem|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
+  /\b(?:[a-z]+-?wide|unlinked|unattached|orphan\w*|no\s+issues?|without\s+(?:an?\s+)?issues?|overall|totals?|altogether|exist(?:s|ing|ed|ence)?|theorem|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
 // One-issue questions that Ask answers with the verified investigation, each only as the whole
 // question: "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?",
 // "Where is X?", "Investigate X.".
@@ -174,7 +173,7 @@ const oneIssueShape =
 const keyVariant = /\b([A-Za-z]+)[\s_/.]*([1-9]\d*)\b/g;
 // Other spellings that may name an issue: an unknown upper-case prefix and a number, or "issue 12".
 const otherKeyWording =
-  /\b(?:[A-Z]{2,}[A-Z0-9]*[\s_/.]+[1-9]\d*|[A-Z]{2,}\d{2,}|(?:issues?|tickets?|stor(?:y|ies)|tasks?|bugs?|epics?)\s+(?:(?:numbered|number|no\.?|num\.?)\s*)?#?[1-9]\d*)\b/g;
+  /\b(?:[A-Z]{2,}[A-Z0-9]*[\s_/.]+[1-9]\d*|[A-Z]{2,}\d{2,}|(?:issues?|tickets?|stor(?:y|ies)|tasks?|bugs?|epics?)\s+(?:(?:numbered|number|no\.?|num\.?)\s*)?#?[1-9]\d*|[A-Za-z][A-Za-z0-9]*-0\d+)\b/g;
 const isoDate = /\b(since|from|on|after)?\s*(\d{4}-\d{2}-\d{2})\b/i;
 const monthDate = new RegExp(
   `\\b(since|from|on|after)?\\s*${monthWord}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`,
@@ -393,16 +392,12 @@ export function parseQuestion(
   const hostIsKey =
     hostWord !== null && !session?.[1] && recognized(hostWord, projects, real, tokens);
   const sessionHost = hostIsKey ? null : hostWord;
-  // A host name is not a scope word, even when it holds one ("legion" in "legion-vlx"): the named
-  // session's host and any word after "host" are blanked before the scope check.
-  const hosts = [sessionHost, ...[...text.matchAll(hostAfterWord)].map(([, host]) => host)];
-  let scopeText = text;
-  for (const host of hosts)
-    if (host)
-      scopeText = scopeText.replace(
-        new RegExp(`(?<![\\w.-])${escapeRegExp(host)}(?![\\w-])`, "g"),
-        (found) => " ".repeat(found.length)
-      );
+  // The named session's host is not a scope word, even when it is one ("on company"): it is
+  // blanked where the question names it, and only there.
+  const scopeText =
+    session && sessionHost
+      ? blank(text, session.index + session[0].length - sessionHost.length, sessionHost.length)
+      : text;
 
   const scope: ParsedQuestion["scope"] = [];
   const phrases: [number, number][] = [];
@@ -410,6 +405,12 @@ export function parseQuestion(
     for (const match of scopeText.matchAll(pattern)) {
       const end = match.index + match[0].length;
       if (pattern === scopeWord && phrases.some(([from, to]) => match.index < to && end > from))
+        continue;
+      // A scope word inside a hyphenated name ("legion" in "legion-vlx") is part of that name.
+      if (
+        pattern === scopeWord &&
+        (/-$/.test(text.slice(0, match.index)) || /^-\w/.test(text.slice(end)))
+      )
         continue;
       if (pattern !== scopeWord) phrases.push([match.index, end]);
       scope.push({

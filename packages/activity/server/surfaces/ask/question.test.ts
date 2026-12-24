@@ -735,3 +735,44 @@ test("refuses the wordings the af5d1edf recheck found", () => {
   ])
     expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
 });
+
+// Fails if a word after "host" hides a scope word from the check, or if the named session's host
+// hides every later use of the same word (review recheck at 8f6eadcf, H1).
+test("a word after 'host' or a session's host does not hide a scope word elsewhere", () => {
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  for (const question of [
+    "How many sessions ran on hosts everywhere?",
+    "Per host overall, how many sessions ran?",
+    "Which hosts globally had sessions?",
+    "Which host company ran sessions, and how many issues does the company have?",
+    `What did session ${session} on company do, and how many issues does the company have?`,
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(check(`What did session ${session} on company do?`)).not.toThrow();
+  expect(check("Show me a transcript of a session on host legion-linux.")).not.toThrow();
+});
+
+// Fails if a window or scope wording the review recheck at 8f6eadcf found still passes (W1, W2).
+test("refuses the window and scope wordings the 8f6eadcf recheck found", () => {
+  for (const question of [
+    "Which issues moved previously?",
+    "What happened on DEMO-16 in the past?",
+    "What happened a while back on DEMO-16?",
+    "How many issues closed YTD?",
+    "How many issues closed MTD?",
+    "How many sessions ran over 7d?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "How many issues are open within every tree?",
+    "How many unlinked sessions ran?",
+    "How many sessions with no issue ran?",
+    "How many sessions worked on lab?",
+    "How many issues are under ops?",
+    "Count lab's open issues.",
+    "How many sessions worked on DEMO-016?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(check("What happened in the last 24 hours?")).not.toThrow();
+  expect(check("What happened on DEMO-16?")).not.toThrow();
+});
