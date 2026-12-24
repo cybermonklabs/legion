@@ -127,12 +127,21 @@ func (g *gate) open() { g.once.Do(func() { close(g.release) }) }
 // the call only once it is let through, so its Spawn calls are the launches that completed.
 type gatedSpawn struct {
 	*fake.Runtime
-	gate *gate
+	gate           *gate
+	blockedRelease claim.Token
+	releaseGate    *gate
 }
 
 func (g *gatedSpawn) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	g.gate.enter()
 	return g.Runtime.Spawn(ctx, spec)
+}
+
+func (g *gatedSpawn) Release(ctx context.Context, known runtime.Known) error {
+	if known.Claim == g.blockedRelease && g.releaseGate != nil {
+		g.releaseGate.enter()
+	}
+	return g.Runtime.Release(ctx, known)
 }
 
 // gatedPublisher is holderPublisher with every publish behind a gate, kept or not: a notice
@@ -994,6 +1003,61 @@ func TestAStartBlockedOnTheRuntimeHoldsOnlyItsOwnIssuesLifecycleLane(t *testing.
 	testwait.Eventually(t, "both starts ran", func() bool { return outboxRows(t, tree.pool) == 0 })
 	if got := spawnedRoles(tree.rt); fmt.Sprint(got) != "[architect implementer]" || tree.provisions.Load() != 2 {
 		t.Fatalf("launched %v after %d provisions, want the architect then the implementer, each provisioned", got, tree.provisions.Load())
+	}
+}
+
+func TestEngineRunStopReachesSiblingBesideBlockedLifecycleWork(t *testing.T) {
+	for _, blocked := range []string{"start", "disconnected launcher"} {
+		t.Run(blocked, func(t *testing.T) {
+			tree := startLaneTree(t, nil)
+			ctx := testwait.Context(t)
+			sup := tree.runner.supervisor
+			install := func(role claim.Role) record.EngineRunStop {
+				t.Helper()
+				token, err := claim.NewToken("legion", tree.root.Key, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				loc, err := tree.rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: role, Generation: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				c := supervise.Claim{Token: token, Role: role, Issue: tree.root.Key, Tree: tree.root.Tree,
+					Project: "legion", Generation: 1, Session: "ses-" + string(role), State: supervise.StateIdle, Locator: &loc}
+				m, err := supervise.NewMachine(ctx, sup.deps, c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sup.mu.Lock()
+				sup.add(token, m)
+				sup.mu.Unlock()
+				return record.EngineRunStop{Claim: token, Generation: c.Generation, Session: c.Session}
+			}
+			sibling := install(claim.RoleImplementer)
+			rows := []record.OutboxRow{mustOutboxRow(t, tree.root.Key, sibling, tree.clock.Now())}
+			if blocked == "start" {
+				tree.holdArchitectStart(t)
+			} else {
+				first := install(claim.RoleTester)
+				tree.spawn.blockedRelease, tree.spawn.releaseGate = first.Claim, newGate()
+				t.Cleanup(tree.spawn.releaseGate.open)
+				rows = append([]record.OutboxRow{mustOutboxRow(t, tree.root.Key, first, tree.clock.Now())}, rows...)
+			}
+			tree.commit(t, "run-stop", rows...)
+			if tree.spawn.releaseGate != nil {
+				testwait.Eventually(t, "the tester's release to reach its disconnected launcher", func() bool {
+					return tree.spawn.releaseGate.entries() == 1
+				})
+			}
+			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the sibling's process to stop before the blocked call returns", func() bool {
+				for _, call := range tree.rt.Calls() {
+					if call.Method == "Release" && call.Released.Claim == sibling.Claim && call.Released.Locator != nil {
+						return true
+					}
+				}
+				return false
+			})
+		})
 	}
 }
 

@@ -398,13 +398,14 @@ type outbox struct {
 	// between Run's start and its stop, laneCtx is Run's context, which every lane runs under, and
 	// lanes is each live lane by its key. wg counts the lane goroutines, so Run returns only once
 	// every lane has.
-	mu        sync.Mutex
-	running   bool
-	laneCtx   context.Context
-	lanes     map[record.LaneKey]*outboxLane
-	laneCount func(int)
-	permits   *lanePermits
-	wg        sync.WaitGroup
+	mu          sync.Mutex
+	running     bool
+	laneCtx     context.Context
+	lanes       map[record.LaneKey]*outboxLane
+	laneCount   func(int)
+	permits     *lanePermits
+	stopPermits *lanePermits
+	wg          sync.WaitGroup
 }
 
 // outboxNotices is the Envoy listener as the outbox uses it: its publishes (notify.Publisher) and
@@ -1596,7 +1597,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if !ok {
 			return nil
 		}
-		return machine.Handle(ctx, supervise.RequestIssueClose{Claim: value.Claim, Generation: value.Generation, Session: value.Session})
+		stopping, cancel := context.WithTimeout(ctx, 7*time.Second)
+		defer cancel()
+		return machine.Handle(stopping, supervise.RequestIssueClose{Claim: value.Claim, Generation: value.Generation, Session: value.Session})
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.Notice:

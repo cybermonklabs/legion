@@ -1474,16 +1474,14 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 // lifecycleIndexKinds is the lifecycle lane's kinds, which outbox_project_kind_due's predicate
 // names (20261211232919) with the core-point lane's (projectKindDueKinds).
 // TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to laneKinds[LaneLifecycle].
-var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindEngineRunStop, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
+var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 
-// projectKindDueKinds is the kinds the partial predicate of outbox_project_kind_due names (store
-// migration 20261217084910_core_point_due_index): the lifecycle lane's, and the core-point lane's,
-// whose every row is due at the time of the point it carries.
+// projectKindDueKinds is the set of kinds the partial outbox_project_kind_due index covers.
 // TestTheProjectKindDueIndexMatchesTheCodeDefinition holds the index's predicate to it.
-var projectKindDueKinds = append(slices.Clone(lifecycleIndexKinds), laneKinds[LaneCorePoint]...)
+var projectKindDueKinds = slices.Concat(lifecycleIndexKinds, laneKinds[LaneCorePoint], laneKinds[LaneRunStop])
 
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, each one a kind
 // the partial index predicate of outbox_project_kind_due names, so the generic plan can prove the
