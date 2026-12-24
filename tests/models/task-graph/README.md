@@ -117,14 +117,14 @@ The model is not listed in `tests/models/manifest.json`: its mutants are rule fl
 
 # Task-take model
 
-`task_take.qnt` states the take rule: `engine-design-md` version 5, and rules 4, 7 and 8 of `tasks-replace-steps-brief-md` version 9, with the INFRA-3570 owner's answers of 19:25Z, 19:31Z and 20:39Z. It needs none of the graph rules.
-One task X with an input W, two daemons D1 and D2 (one team each), and two checks of X's work: K1, independent of X's authors, and K2, not. Dispatch holds X's holder, attempt, result and readiness revision, the newest confirmed launch number, unspent and fenced confirmations, grants by request id, the checks, the checks the plan names, and the waiting set of a failed round. Messages to and from Dispatch wait in queues while it is down.
+`task_take.qnt` states the take rule: `engine-design-md` version 5, and rules 4, 7 and 8 of `tasks-replace-steps-brief-md` version 17, with the INFRA-3570 owner's answers of 19:25Z, 19:31Z, 20:39Z, 21:29Z and 21:31Z. It needs none of the graph rules.
+One task X with an input W, two daemons D1 and D2 (one team each), and two checks of X's work: K1, independent of X's authors, and K2, not. Dispatch holds X's holder, attempt, result and readiness revision, the newest confirmed launch number of each attempt, grants by request id, the checks, the checks the plan names, and the waiting set of a failed round. Messages to and from Dispatch wait in queues while it is down.
 
 ## Rules
 
 Each rule is a name in `RULES`; a mutant leaves one out.
 
-| Rule | Text (brief version 9 unless named) | Reading in the model | Without it |
+| Rule | Text (brief version 17 unless named) | Reading in the model | Without it |
 | --- | --- | --- | --- |
 | R-take | "It refuses the take if ... another team has the task." | Dispatch grants a take only if nobody holds X (compare and set). | A second take is granted while X is held. |
 | R-attempt | "A take by a team starts a new attempt. A reopening under rule 4 or 5 also starts one, and the team keeps the task." | Each new grant and each reopening starts a new attempt; the holder keeps X. | A take keeps the attempt number. |
@@ -132,7 +132,10 @@ Each rule is a name in `RULES`; a mutant leaves one out.
 | R-idem | "A repeated take returns the grant it made"; owner (3). | A daemon whose answer was lost adopts the attempt Dispatch records for it. | The daemon acts only on answers. |
 | REV | "The take names ... one number: the task's readiness revision that the daemon read. ... It refuses the take if that number has moved." | The take names X's revision; Dispatch refuses it if the revision moved. Dispatch raises it when X leaves the plan, W reopens, W's pass stops counting, X is released, or a round closes. | Dispatch grants without comparing. |
 | REVPASS | "Dispatch raises it when ... whether a pass that it needs still counts" changes. | A pass that stops counting raises X's revision. | It does not. |
-| CONFIRM | "Just before each launch the daemon asks Dispatch to confirm that its team still has this attempt. ... If Dispatch cannot answer, nothing launches." | `confirm` is a Dispatch step that checks the holder and attempt, records the launch number as the attempt's newest, and keeps the confirmation as unspent until the agent starts. The daemon may pause between `confirm` and `launch`. | The daemon launches on its record, also while Dispatch is down. |
+| CONFIRM | "Just before each launch the daemon asks Dispatch to confirm that its team still has this attempt. The confirmation names the launch number, and Dispatch stores that as the attempt's newest launch. ... If Dispatch cannot answer, nothing launches." | `confirm` is a Dispatch step that checks the holder and attempt and stores the launch number as that attempt's newest. It gives the daemon a token; `launch` uses it. A paused launch keeps its token while the daemon does other things (`launchStale` lets an older token go on); a crash drops the daemon's tokens. | The daemon launches on its record, also while Dispatch is down. |
+| AGENTASK | "Before an agent starts on a task message, its plugin asks Dispatch if that launch is still the attempt's newest and if the team still has the task. On a no, it does no work on that task. Until Dispatch answers, it does not start." Owner, 21:31Z: the ask is made before the task message reaches the agent; on a no, or with no answer, the agent never gets the message. | `ask` is the step that delivers the task message: Dispatch answers yes or no; only an agent with a yes can `work`, and any steps may come between the yes and the first work. An agent with a no does no work and exits (`quit`). | Agents work at once. |
+| ASKNEWEST, ASKTEAM, ASKATTEMPT | Brief v17 (Main's wording, owner 21:31Z): "the question names the task, the attempt and the launch number, and Dispatch answers yes only if that attempt is the task's current attempt, that launch is its newest, and the team holds the task." | The three halves of the yes. | ASK-NOATTEMPT, the owner's earlier wording, leaves out ASKATTEMPT. |
+| ASKWAIT | "Until Dispatch answers, it does not start." | No work without an answer. | An agent works without an answer while Dispatch is down. |
 | R-exist | "A launch is keyed by task, attempt and launch number ... The saved start and the check that the agent exists only save duplicate work; the key is the safety rule." | `R-exist-key`: a second launch of a key starts no second agent. `R-exist-check`: no launch while an agent of that attempt lives. | Both off, or each alone. |
 | R-seen | "If an agent ends without a report, the daemon uses the next launch number, only after it has seen that the earlier launch ended." | `seeEnd` raises the launch number only once the daemon's agents have ended. | The daemon moves to the next number without having seen the end. |
 | NEWEST | "Only the newest launch may report, and repeating its accepted report returns the same receipt." | A report counts only if its launch number is the attempt's newest confirmed one. | An older launch's report counts. |
@@ -146,7 +149,7 @@ Each rule is a name in `RULES`; a mutant leaves one out.
 | CANCELNOPASS | Rule 4: "and that counts as no pass." | A cancelled check never counts for the merge. | A cancelled check counts as a pass. |
 | INDEP | Rule 10: at the merge, every check the plan names must count, "and at least one must be independent of its authors." | `merge` requires every named check to have passed on the current attempt and an independent named check. | The independence half is not checked. |
 | RESTART | Owner (6i): a crashed daemon comes back. | `restart` is a move. | A daemon may never come back. |
-| PERSON | "If a daemon never comes back, only a person releases its tasks, and the release asks for evidence of two things: the old agents have ended, and the old daemon can start nothing more of what Dispatch had confirmed to it." | `personRelease` (X) and `personReleaseCheck` (a check). A person cannot tell a paused daemon from a dead one, so the release does not require the daemon to be down. `PERSON-check`: the old agents have ended. `FENCE`: no unspent confirmation of the old daemon; `fence` turns its unspent confirmations into fenced ones, whose launch starts nothing. | PERSON-check off: release while an agent runs. FENCE off: release while a confirmation is unspent. |
+| PERSON | "If a daemon never comes back, only a person releases its tasks, after its agents have ended. If the old daemon goes on later with a launch that was confirmed before the release, that agent asks Dispatch and does no work." | `personRelease` (X) and `personReleaseCheck` (a check). A person cannot tell a paused daemon from a dead one, so the release does not require the daemon to be down. `PERSON-check`: the old agents have ended; unspent confirmations do not block the release. The person's evidence that the old agents have ended is a premise outside the model: the model reads it from its own agent set. | PERSON-check off: release while an agent runs. |
 
 ## Faults
 
@@ -154,7 +157,7 @@ Each rule is a name in `RULES`; a mutant leaves one out.
 | --- | --- |
 | (a) both daemons take X in the same step | `takeBoth` |
 | (b1, b2) a daemon crashes after Dispatch's yes and before the launch, or after the launch and before it learns the launch worked | `crash` |
-| a daemon pauses between its confirmation and its launch | any interleaving between `confirm` and `launch` |
+| a daemon pauses between its confirmation and its launch | any interleaving between `confirm` and `launch` (`launchStale`); the paused daemon's core may meanwhile see it lost X (`lost`) and take X again |
 | (c) Dispatch's answer to a take is lost | `loseAnswer` |
 | (d) the holding team stops while its agent runs | `stopTeam` |
 | (e) X leaves the plan, W reopens, or W's pass stops counting | `changePlan` |
@@ -168,7 +171,8 @@ Each rule is a name in `RULES`; a mutant leaves one out.
 
 | Property | Definition |
 | --- | --- |
-| P1 `p1` | No two live agents of X at once, across teams, attempts and launches; no check has two live agents. |
+| P1w `p1w` | No two agents work on X at once, across teams, attempts and launches; no check has two live agents. The main property. |
+| P1 `p1` | A measure, expected to fail under AGENTASK: no two live agent processes of X at once. |
 | P1a `p1a` | No attempt of X has two live agents. |
 | P2 `p2` | From the state, the fixed fault-free schedule `MOVE_LIST` (Dispatch up, crashed daemons restarting when RESTART is on, a person's fences and releases when PERSON is on) reaches X done, X open, or X held by a team with a live agent within 30 steps. |
 | P3 `p3` | A report of an earlier grant changes nothing in Dispatch's result. |
@@ -180,56 +184,67 @@ Each rule is a name in `RULES`; a mutant leaves one out.
 
 ## Results
 
-Run from this directory with Quint 0.35.0. Each scripted run is `quint test task_take_test.qnt --main=<module>`; each prints `ok <run>Test passed`. The steps of each run are in `task_take_test.qnt`.
+Run from this directory with Quint 0.35.0. Each scripted run is `quint test task_take_test.qnt --main=<module>`; each prints `ok <run>Test passed`. The steps of each run are in `task_take_test.qnt` (generated by the script kept with the session, see the commit message).
+
+### AGENTASK (brief version 17)
+
+| Case | Module and run | Result |
+| --- | --- | --- |
+| The reviewer's trace, every rule | `task_take_test_person_restart`, `reviewerTraceAskSaysNo` | D1 confirms and pauses; a person releases X (D1 has no agent yet); D2 takes, confirms, launches, its agent asks yes and works; D1 goes on and launches; D1's agent asks and gets no. P1w holds; P1 fails (two processes until the refused agent exits). |
+| The same team takes X again, every rule | `task_take_test_person_restart`, `sameTeamRetakeAskSaysNo` | D1 confirms launch 0 of attempt 1 and pauses; a person releases X; D1's core sees it lost X and takes X again (attempt 2), confirms, launches, its agent asks yes and works; the paused launch of attempt 1 goes on and its agent asks: attempt 1 is not X's current attempt, so no. P1w holds; P1 fails. |
+| The same, owner's earlier wording | `task_take_test_ask_noattempt`, `sameTeamRetakeWorksTwice` | The ask checks only "launch 0 is attempt 1's newest" and "team D1 has X": both true, so yes, and both agents work. P1w fails. |
+| Through a reopening, every rule | `task_take_test_all`, `reopenShapeAskSaysNo` | D1's agent of attempt 1 works; D1 crashes and comes back and confirms launch 0 again, but the existence check stops that launch, so its token waits; the agent reports; X is reopened (attempt 2, D1 keeps it); D1 starts attempt 2 and its agent works; the waiting token of attempt 1 launches and its agent asks: no. P1w holds. |
+| Through a reopening, owner's earlier wording | `task_take_test_ask_noattempt`, `reopenWorksTwice` | The same; the stale agent gets yes and works. P1w fails. |
+| The gap between yes and first work, every rule | `task_take_test_person_restart`, `yesThenGapThenWork` | D1's agent gets its yes (and its message); D1 crashes and comes back; Dispatch goes down; the agent starts work. P1w holds. Random runs allow any interleaving in that gap (release, retake, reopen, Dispatch down, crash and restart): P1w `[ok]` (below). A release in the gap needs the agent to have ended (PERSON-check), and a retake or reopen leaves the agent's attempt stale but no other agent can get a yes for X while it lives: another team needs a release, and its own team waits for its agents before starting the next attempt. |
+
+### Mutants
 
 | Rule removed | Module | What the run shows |
 | --- | --- | --- |
-| R-take | `task_take_test_no_take` | D2's take is granted while D1's agent runs; D2 confirms and launches: P1 fails, P1a holds (attempts 1 and 2). Two takes in one step: the last writer, D2, holds X, and D1's confirmation is refused (P1 holds). |
-| R-attempt | `task_take_test_no_attempt` | D1's agent reports; D1 stops and releases; D2 takes X under the same attempt number; D1's late report counts: P3 fails. |
-| R-old | `task_take_test_no_old` | The same with new attempts: the old attempt's report counts: P3 fails. |
-| R-idem | `task_take_test_no_idem` | The take is granted and the answer lost: X held with no agent for good: P2 fails. Random: `--main=task_take_no_idem --invariant=p2 --max-samples=3000 --max-steps=4` finds it in 4 steps. |
-| R-exist (check and key) | `task_take_test_no_exist` | D1's agent lives; D1 crashes, comes back, confirms and launches again: two agents of attempt 1, launch 0: P1 and P1a fail. |
-| R-exist key only | `task_take_test_no_exist_key` | The launch is in flight; D1 crashes, comes back, confirms and launches again; both start: P1 and P1a fail. |
-| R-exist check only | `task_take_test_no_exist_check` | The same relaunch after a crash: the key starts no second agent: P1 holds. |
-| R-seen | `task_take_test_no_seen` | D1 launches (in flight), moves to launch number 1 without having seen the end, confirms and launches; both start, under different keys: P1 and P1a fail. With launch numbers in the key, R-seen is a safety rule. |
-| R-stop | `task_take_test_no_stop` | D1 stops and releases while its agent runs; D2 takes X and launches: P1 fails, P1a holds. |
-| R-down | `task_take_test_no_down` | D1 launches on its own reading; D2 takes X; D1's ungranted agent reports and counts: P3 fails. |
-| REV | `task_take_test_no_rev` | D1 reads, X is removed, D1's take is granted: P4 fails. Random: `--main=task_take_no_rev --invariant=p4 --max-steps=4`. |
-| REVPASS | `task_take_test_no_revpass` | D1 reads; W's pass stops counting and X's revision stays; D1's take is granted: P4 fails. Random (4 steps): `[State 2] ready: False` `[State 4] ... badGrant: True; holder: D1`. |
-| NEWEST | `task_take_test_no_newest` | D1's agent (launch 0) reports, but the report waits; D1 sees the end, confirms launch 1 and launches it; the launch-0 report then counts: P7 (only the newest launch reports) fails; P3 holds, since both launches belong to one grant. |
-| DSET | `task_take_test_no_dset` | X's attempt is done; K1 runs; D1 crashes; K1 fails X; D2 takes and starts K2 on the failed attempt: P5 fails. |
-| CORDER | `task_take_test_no_corder` | K1 runs; D2 takes K2 but has not confirmed it; K1 fails X; D2 confirms and starts K2 on the held attempt: P5 fails. |
-| RID | `task_take_test_no_rid` | The answer is lost; D1 crashes; a person releases X; D2 takes and launches; D1 comes back and repeats its take; Dispatch brings back the old grant; D1 confirms and launches: P1 fails. |
-| CONFIRM | `task_take_test_no_confirm` | A person releases X of a crashed D1; D2 takes and launches; D1 comes back, receives its queued grant, Dispatch goes down, and D1 launches on its record: P1 fails, P1a holds. |
-| FENCE | `task_take_test_person_nofence` | D1 gets its confirmation and pauses; a person releases X (no agent of D1 lives); D2 takes, confirms and launches; D1 goes on and launches: P1 fails, P1a holds. |
-| PERSON-check | `task_take_test_person_nocheck` | A person releases X while D1's agent runs; D2 takes and launches: P1 fails. The same for a check: K1 is released while its agent runs and D2 takes and starts it: P1 fails. |
-| RETAKE | `task_take_test_no_retake` | K2 fails; K1 (in the set) loses its daemon and its agent; a person releases K1; no team may take K1 again: the round never closes (P6 fails). |
-| CANCELWAIT | `task_take_test_no_cancelwait` | K2 fails while K1 runs; the architect cancels K1; the round still waits for K1 and never closes: P6 fails. |
-| CANCELNOPASS | `task_take_test_no_cancelnopass` | The architect cancels K1, the only independent check; K2 passes; the cancelled K1 counts as a pass, and X merges: P8 fails. |
-| INDEP | `task_take_test_no_indep` | The same cancel; the merge does not ask for an independent check; X merges with K2 alone: P8 fails. |
-| RESTART | `task_take_test_no_restart` | D1's take is granted; D1 crashes for good: P2 fails. Random (4 steps). |
+| AGENTASK | `task_take_test_no_agentask` | The reviewer's trace with agents working at once: D1's late agent works beside D2's. P1w fails. |
+| ASKATTEMPT (the owner's earlier wording) | `task_take_test_ask_noattempt` | Two runs, above. P1w fails. |
+| ASKTEAM | `task_take_test_no_askteam` | The reviewer's trace: the attempt check still says no (a new holder always has a new attempt). P1w holds. |
+| ASKTEAM and ASKATTEMPT | `task_take_test_no_askteam_attempt` | The reviewer's trace: launch 0 is still attempt 1's newest, so yes; both work. P1w fails. |
+| ASKNEWEST, R-seen on | `task_take_test_no_asknewest` | No second launch of an attempt can exist while the first lives (R-seen). P1w holds. |
+| ASKNEWEST and R-seen | `task_take_test_no_asknewest_seen` | D1 launches (in flight), moves to launch 1 without seeing the end, confirms and launches; both start and both get yes. P1w fails. |
+| ASKWAIT | `task_take_test_no_askwait` | The reviewer's trace with Dispatch down when D1's late agent starts: it works without an answer. P1w fails. |
+| PERSON-check | `task_take_test_person_nocheck` | A person releases X while D1's agent works; D2 takes X and its agent works. P1w fails. The same for a check: K1 released while its agent runs, taken and started by D2. P1w fails. |
+| R-seen | `task_take_test_no_seen` | Two launches of attempt 1 live; the older asks and gets no (not the newest). P1w holds; P1 fails. |
+| CONFIRM | `task_take_test_no_confirm` | A person releases X of a crashed D1; D2 works; D1 comes back with a stale grant and launches while Dispatch is down; its agent gets no answer and does not work. P1w holds; P1 fails. |
+| R-down | `task_take_test_no_down` | D1 launches without a grant; D2 takes X; D1's agent asks and gets no. P1w and P3 hold (under v9 this broke P3). |
+| R-take | `task_take_test_no_take` | D2's take is granted while D1's agent works; both work. P1w fails. |
+| R-exist (check and key) | `task_take_test_no_exist` | After a crash D1 launches launch 0 again; both agents of attempt 1, launch 0, get yes. P1w and P1a fail. |
+| R-exist key only | `task_take_test_no_exist_key` | An in-flight launch is repeated after a crash; both start and get yes. P1w and P1a fail. |
+| R-exist check only | `task_take_test_no_exist_check` | The key starts no second agent. P1w holds. |
+| R-stop | `task_take_test_no_stop` | D1 releases while its agent works; D2's agent works too. P1w fails. |
+| RID | `task_take_test_no_rid` | A repeated take after a person's release brings back the old grant; D1's agent gets yes beside D2's. P1w fails. |
+| R-attempt, R-old | `task_take_test_no_attempt`, `task_take_test_no_old` | A late report of an earlier grant counts. P3 fails. |
+| R-idem | `task_take_test_no_idem` | A lost answer strands X. P2 fails. |
+| REV, REVPASS | `task_take_test_no_rev`, `task_take_test_no_revpass` | A take of a removed or no-longer-ready task is granted. P4 fails. |
+| NEWEST | `task_take_test_no_newest` | An older launch's report counts. P7 fails. |
+| DSET, CORDER | `task_take_test_no_dset`, `task_take_test_no_corder` | A check starts on a held attempt. P5 fails. |
+| RETAKE, CANCELWAIT | `task_take_test_no_retake`, `task_take_test_no_cancelwait` | The round never closes. P6 fails. |
+| CANCELNOPASS, INDEP | `task_take_test_no_cancelnopass`, `task_take_test_no_indep` | X merges with no independent named check. P8 fails. |
+| RESTART | `task_take_test_no_restart` | A daemon that never comes back strands X. P2 fails. |
 
-With every rule (`task_take_test_all`, 17 passing): the second take is refused; of two takes in one step one wins; the old report is ignored; a lost answer is adopted; no relaunch while the agent lives; an in-flight relaunch starts one agent; a stopped team's release waits for its agent; a take of a removed task is refused; **the take of the old `voidedInputPassesComparison` trace is now refused** (W's pass stops counting, X's revision moves, the take is refused, holder stays empty); a reopening keeps D1 as holder and starts attempt 2; after X's agent dies, D1 uses launch number 1 once it has seen the end; an older launch's report changes nothing; no new check starts on a failed attempt while X's daemon is down; a check taken but not confirmed cannot start after the failure; a round whose check K1 is cancelled closes (X gets attempt 2); the merge is blocked once the only independent check is cancelled; with both checks passed, X merges.
-With a person's release (`task_take_test_person`, 3 passing; `task_take_test_person_restart`, 4 passing): the person releases X of a daemon that never came back, and P2 holds; the person cannot release while the old agent runs; a released check of the set is taken again by D2 in the same round, passes, and the round closes (X gets attempt 2, held by D1); a repeated take after a release is refused; a stale grant answer is not launched; an unspent confirmation blocks the release; after a fence, the paused daemon's launch starts nothing (one agent).
+With every rule: `task_take_test_all` 18 passing, `task_take_test_person` 3 passing, `task_take_test_person_restart` 6 passing.
 
-Random runs, `quint run task_take_checks.qnt --main=<instance> --invariant=<p> --seed=0x3570`, at `9bf4c74b`:
+Random runs, `quint run task_take_checks.qnt --main=<instance> --invariant=<p> --seed=0x3570`, on the model of `3900e84e`:
 
 | Instance | Result |
 | --- | --- |
-| `task_take_all` (every rule of version 9) | P1, P1a, P3, P4, P5, P7, P8 `[ok]` at 10,000 samples x 40 steps; P2 and P6 `[ok]` at 500 x 30 (each state evaluates a 30-step run); `mergeWitness` `[violation]`: X merges. |
-| `task_take_person` and `task_take_person_restart` | `task_take_person`: P1 `[ok]` 10,000 x 40, P2 and P6 `[ok]` 500 x 30. `task_take_person_restart`: P1 `[ok]` 10,000 x 40. |
+| `task_take_all` (every rule of version 17) | P1w, P1a, P3, P4, P5, P7, P8 `[ok]` at 10,000 samples x 40 steps; P2 and P6 `[ok]` at 500 x 30; `mergeWitness` `[violation]`: X merges. P1 `[ok]` at 10,000 x 40 too: random runs did not reach the paused-launch traces in which P1 fails; the scripted runs above show those. |
+| `task_take_person_restart` | P1w `[ok]`, P1 `[ok]`, at 10,000 x 40. |
+| `task_take_person` | P1w `[ok]` at 10,000 x 40; P2 `[ok]` at 500 x 30; P6 `[ok]` at 500 x 30. |
 
-## How the model represents "the old daemon can start nothing more"
+## Premises outside the model
 
-Dispatch keeps each confirmation (daemon, attempt, launch number) as unspent until the agent of that launch starts. A person's release (FENCE) needs no unspent confirmation of the old daemon, as well as no live or launching agent of it. A person who cannot wait may `fence` the old daemon: its unspent confirmations become fenced, and the process layer starts nothing for a fenced confirmation. So a confirmed but unlaunched grant counts as a possible agent until it is spent or fenced, as the owner confirmed at 20:39Z.
+- A person's evidence that the old agents have ended is a premise outside the model: the model checks it against its own set of agents (`PERSON-check`). If that evidence is wrong, the release breaks P1w (`task_take_test_person_nocheck`).
+- The ask is made before the task message reaches the agent (owner, 21:31Z), so "an agent that got no does no work" is modelled as an agent that never received the message.
 
-## Open cases and proposed rules (brief version 9)
+## Open cases and proposed rules (brief version 17)
 
-1. **The page asks for evidence but names no mechanism for it.** Rule 8 says the release "asks for evidence ... the old daemon can start nothing more of what Dispatch had confirmed to it", but a launch carries nothing that the launcher could check against a release, and Dispatch learns that a confirmation was used only if the launch is seen running. Proposed rule: each launch carries its confirmation (task, attempt, launch number, run); Dispatch keeps a confirmation until that launch is seen running; a person's release first fences the old run's unused confirmations, and the launcher starts nothing whose confirmation is fenced.
-2. **Dispatch must learn the newest launch number.** "Only the newest launch may report" needs Dispatch to know the newest number. Proposed: the confirmation names the launch number, and Dispatch stores it as the attempt's newest.
-3. **R-seen is a safety rule, not only a saver of work.** With the launch number in the key, a relaunch made before the end was seen starts a second agent under a new key, and the existence check cannot see a launch still in flight. Rule 8 says this already ("only after it has seen that the earlier launch ended"); the README of the earlier model said the key alone keeps P1, which is no longer true with launch numbers.
-4. **A replacement of a released check must also pass the confirmation.** Rule 8 exempts the replacement's take from the hold of its own round; the confirmation (CORDER) needs the same exemption, or the replacement can be taken but never start. The model exempts checks of the set at both.
-5. **The revision is raised on a release and when a round closes.** "Its owner" in the list of what raises the revision is read as the holder; the model raises X's revision when X is released and when a round opens a new attempt.
-6. **The revision guards readiness only if the daemon takes what its snapshot shows ready.** A first version of this model let a daemon take X whatever its snapshot said; the random run of P4 (all rules) then found a take after X became not ready, with the revision read after that change, and Dispatch granted it. P4 holds once the take rests on the snapshot's readiness (rule 7's core) and Dispatch compares the revision. Rule 8 could say so: the take is made only for a task the snapshot shows ready, and the revision is the one of that snapshot.
-7. **A repeated take must carry the revision saved with its request id.** Random simulation of P4 (all rules) found, in an earlier version of this model, a repeat that read the revision again: D1 sends a take (revision 0); X leaves the plan (revision 1); D1 crashes; the refusal is lost; D1 comes back, reads, and repeats its take under the same request id with revision 1; Dispatch grants a take of a task no longer in the plan (`quint run task_take_checks.qnt --main=task_take_all --invariant=p4 --max-steps=11`, 11 steps). Rule 8 says the daemon saves the request id first; it should say the revision is saved with it, and a repeat names the saved revision. The model now does so.
-8. **Cancelling the last independent check blocks the merge with no way out in the model**: the model has no move that adds a check to the plan, so X never merges after that (P8 holds, as rule 10 wants).
+1. **The ask must name the attempt** (adopted in v17). Without it, a paused launch of an older attempt of the same team gets a yes: after a person's release and a retake by the same team, or after a reopening when a re-confirmed launch of the old attempt was left waiting. Both traces are above.
+2. **With the attempt in the ask, the team check adds nothing in this model**: every change of holder starts a new attempt (R-attempt). It still matters if a take ever kept the attempt number.
+3. **The existence check and R-seen now save work only for P1w**, as the brief says: an extra process of the attempt asks and gets no. They still keep P1 (processes), which this model reports as a measure.
+4. **A daemon's paused launch can outlive its own loss of the task.** The model lets the daemon's core see that it lost X and take X again while a launch of the old attempt is still pending; only the ask stops that launch's agent. The brief could say that a daemon that sees it lost a task drops its pending launches of that task, which saves the extra process.
