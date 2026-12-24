@@ -1,0 +1,12 @@
+# 20-only-entry-settle-clears-unknown: Only the settle of an entry ends the unknown state; an adoption's settle leaves it. Violates unknownEventuallyResolves.
+--- a/tests/models/follow-intent/follow_intent.qnt
++++ b/tests/models/follow-intent/follow_intent.qnt
+@@ -431,7 +431,7 @@
+       recorded: if (fresh) h.recorded.union(Set(l.transfer)) else h.recorded,
+       seen: if (writes) h.seen.union(Set({ t: tid, place: l.place })) else h.seen,
+       known: h.known.union(Set(ctx(i))),
+-      unknown: h.unknown.exclude(Set(ctx(i))), position: h.position + 1 }
++      unknown: if (entriesOf(i) == Set()) h.unknown else h.unknown.exclude(Set(ctx(i))), position: h.position + 1 }
+     val owed = if (l.adopt or fresh) supplied.map(t => { c: ctx(i), t: tid, topic: t }) else Set()
+     // The host holds a set because of a transfer only where the settle records it as intent: an
+     // adopted context set, or a transfer snapshot that applies. A late settle that only records its
