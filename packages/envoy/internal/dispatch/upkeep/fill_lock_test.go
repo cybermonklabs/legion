@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,7 +52,7 @@ func TestTheCountsFillLocksItsInputsBeforeItsSnapshot(t *testing.T) {
 // The activation's counts fill waits for its input tables past the role's default
 // statement_timeout, under its own bound (upkeep.RecountTimeout): behind a writer that holds a
 // table LockWaitPastTheDefault after the fill queued, on a connection that starts at a role default
-// of LockWaitRoleDefault, the fill answers nil.
+// of LockWaitRoleDefault and has prepared the read of it (testdb.Warm), the fill answers nil.
 //
 //nolint:paralleltest // it runs the fill under the 200 ms role default storetest.SetRoleDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheCountsFillWaitsForItsInputsPastTheRolesDefault(t *testing.T) {
@@ -60,8 +61,14 @@ func TestTheCountsFillWaitsForItsInputsPastTheRolesDefault(t *testing.T) {
 	must(t, upkeep.NewTestWorker(storetest.RawLeases(t, f.Pool), id).Activate(t.Context()))
 
 	storetest.SetRoleDefault(t, f.Store, storetest.LockWaitRoleDefault)
-	slow := storetest.Reopened(t, f.Store, func(*pgxpool.Config) {})
-	leases, pid := oneConnection(t, slow.Pool.Config())
+	leases, pid := oneConnection(t, f.Pool.Config())
+	connection, err := leases.Acquire(t.Context())
+	must(t, err)
+	testdb.Warm(t, connection, func(_ context.Context, tx pgx.Tx) error {
+		storetest.StatementTimeoutIn(t, tx, "in the warm-up of the fill's connection")
+		return nil
+	})
+	connection.Release()
 	if before := storetest.StatementTimeoutIn(t, leases, "on the fill's connection before the fill"); before != storetest.LockWaitRoleDefault {
 		t.Fatalf("the fill's connection starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, storetest.LockWaitRoleDefault)
 	}
