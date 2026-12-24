@@ -100,12 +100,25 @@ interface RigBuild {
   readonly program: (programs: string) => string;
 }
 
+function natsServerStamp(): string[] {
+  const helper = path.join(root, "packages/envoy/scripts/nats-server-stamp.sh");
+  const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0)
+    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim().split("\n");
+}
+
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
-  const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
+  const flags =
+    pkg === "./cmd/dispatch"
+      ? ["-tags", "testhooks"]
+      : pkg === "./internal/testnats/cmd/fixturebuckets"
+        ? natsServerStamp()
+        : [];
   return {
     name,
     wait: {
-      part: `building ${name} before the rows (go build ${[...tags, pkg].join(" ")} in packages/envoy)`,
+      part: `building ${name} before the rows (go build ${[...flags, pkg].join(" ")} in packages/envoy)`,
       boundMs: COLD_BUILD_ROOM * slowestMs,
     },
     cwd: path.join(root, "packages/envoy"),
@@ -114,7 +127,7 @@ function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
       "build",
       "-o",
       path.join(programs, path.basename(pkg)),
-      ...tags,
+      ...flags,
       pkg,
     ],
     program: (programs) => path.join(programs, path.basename(pkg)),

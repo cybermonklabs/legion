@@ -11,7 +11,7 @@ poll_until() {
 }
 
 build_natsd() {
-  (cd -- "$1" && go build -o "$2" ./internal/testnats/cmd/natsd)
+  (cd -- "$1" && go build $(scripts/nats-server-stamp.sh) -o "$2" ./internal/testnats/cmd/natsd)
 }
 
 build_listener() {
@@ -19,7 +19,7 @@ build_listener() {
 }
 
 build_fixturebuckets() {
-  (cd -- "$1" && go build -o "$2" ./internal/testnats/cmd/fixturebuckets)
+  (cd -- "$1" && go build $(scripts/nats-server-stamp.sh) -o "$2" ./internal/testnats/cmd/fixturebuckets)
 }
 
 provision_natsd() {

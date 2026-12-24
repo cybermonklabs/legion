@@ -60,7 +60,7 @@ start_fakes() {
 start_nats() {
   local pid line
   mkdir -p "$work/bin" "$work/nats-store"
-  go -C "$e2e_dir/../../envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd >"$work/natsd-build.log" 2>&1 ||
+  go -C "$e2e_dir/../../envoy" build $("$e2e_dir/../../envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd >"$work/natsd-build.log" 2>&1 ||
     fail setup "build packages/envoy's ./internal/testnats/cmd/natsd" "go build exited non-zero: $(tail -n 20 "$work/natsd-build.log")"
   "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
   pid="$!"
@@ -77,7 +77,8 @@ start_nats() {
 start_ci_listener() {
   local pid healthy_by
   mkdir -p "$work/bin"
-  go -C "$e2e_dir/../../envoy" build -o "$work/bin/" ./cmd/listener ./internal/testnats/cmd/fixturebuckets >"$work/listener-build.log" 2>&1 ||
+  { go -C "$e2e_dir/../../envoy" build -o "$work/bin/" ./cmd/listener &&
+    go -C "$e2e_dir/../../envoy" build $("$e2e_dir/../../envoy/scripts/nats-server-stamp.sh") -o "$work/bin/" ./internal/testnats/cmd/fixturebuckets; } >"$work/listener-build.log" 2>&1 ||
     fail setup "build packages/envoy's ./cmd/listener and ./internal/testnats/cmd/fixturebuckets" "go build exited non-zero: $(tail -n 20 "$work/listener-build.log")"
   listener_secret="$(openssl rand -hex 32)"
   readonly listener_secret

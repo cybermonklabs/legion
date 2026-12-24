@@ -152,7 +152,7 @@ if [ -n "$prebuilt" ]; then
   note "took this checkout's listener, fixturebuckets, legion and legiond from $prebuilt"
 else
   go -C "$root/packages/envoy" build -o "$prep/bin/envoy-listener" ./cmd/listener || fail "./cmd/listener did not build"
-  go -C "$root/packages/envoy" build -o "$prep/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$prep/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
 fi
 export LEGION_E2E_LISTENER_BIN=$prep/bin/envoy-listener

@@ -137,7 +137,7 @@ chmod +x "$work/bin/omp"
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legion" ./cmd/legion)
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && nice -n 19 go build -o "$work/envoy-listener" ./cmd/listener &&
-  nice -n 19 go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  nice -n 19 go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 
 
 

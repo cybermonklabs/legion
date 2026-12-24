@@ -1497,17 +1497,18 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied tags=()
+  local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied flags=()
   supplied=${!name:-}
-  [ "$pkg" = ./cmd/dispatch ] && tags=(-tags testhooks)
+  [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
+  [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || mapfile -t flags < <("$checkout/packages/envoy/scripts/nats-server-stamp.sh")
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf '%s\n' "$supplied"
   else
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "${tags[@]}" "$pkg") || return 1
+      (cd "$checkout/packages/envoy" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
     fi
     printf '%s\n' "$output"
   fi

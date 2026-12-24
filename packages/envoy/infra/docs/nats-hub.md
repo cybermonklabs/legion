@@ -1167,8 +1167,9 @@ this test decides is checked by a reviewer.
   regression judge does not apply and the person's answer governs: on "decline a patch" a pin move
   passes, and on "patch" only a move to a listed patched build passes.
 - A move to a later cut of the same base release. The release line's pull request that moves the
-  module's `replace` to the cut moves with it the stamp's value (the one value the repository's Go
-  build stamps as the linked nats-server's `gitCommit`), `testnats.HubImage` and its row, and the
+  module's `replace` to the cut moves with it the stamp's value (`NATS_SERVER_GIT_COMMIT` in
+  `bazel/go/nats_server_stamp.bzl`, the one value the repository's Go build stamps as the linked
+  nats-server's `gitCommit`), `testnats.HubImage` and its row, and the
   `services:` NATS image. While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the

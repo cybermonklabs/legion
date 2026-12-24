@@ -214,7 +214,7 @@ git -C "$repo" worktree add --quiet --detach --force "$work/listener" "$listener
 # for an older commit, whose listener creates its buckets itself.
 fixturebuckets=
 if [ -d "$work/listener/packages/envoy/internal/testnats/cmd/fixturebuckets" ]; then
-	(cd "$work/listener/packages/envoy" && go build -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+	(cd "$work/listener/packages/envoy" && go build $(scripts/nats-server-stamp.sh) -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 	fixturebuckets=$bin/fixturebuckets
 fi
 nats_server_version=$(cd "$work/listener/packages/envoy" && GOWORK=off go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)

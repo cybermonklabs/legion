@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cuts",
+    srcs = ["cuts.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lastseqfault/cuts",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "cuts_test",
+    size = "small",
+    srcs = ["cuts_test.go"],
+    data = ["//packages/envoy/internal/testnats:all_files"],  # keep
+    embed = [":cuts"],
+)

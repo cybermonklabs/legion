@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // seenLine is what a line of the fault report (lastseqfault.Outcome) says of one run: the row, by
@@ -133,5 +135,50 @@ func TestEveryVaryingDeclarationRestsOnTwoRecordedRunsAtOneHead(t *testing.T) {
 	}
 	if err := seenProblem(Declaration{Varies: d.Varies}, fstest.MapFS{}); err == nil || !strings.Contains(err.Error(), "names no file") {
 		t.Errorf("a varying declaration that names no file: seenProblem answered %v", err)
+	}
+}
+
+// A shipped-fix record names its release line and the first published release of that line that
+// carries the fix, never a pre-release, and a line has one such record at most; a record of another
+// answer names neither, and the services a record names are the hub's. Asks keeps that form, and
+// each row below that breaks it is invalid.
+func TestARecordOutsideTheFormOfAsksIsInvalid(t *testing.T) {
+	t.Parallel()
+	if err := Invalid(Asks); err != nil {
+		t.Errorf("Asks: %v", err)
+	}
+
+	all := []string{"two_holders", "skipped", "lost"}
+	shipped := func(release, line, firstFixed string) Ask {
+		return Ask{Answer: AnswerMinimum, Kinds: all, Build: natsversion.HubBuild{Version: release, GitCommit: "abc1234"}, Line: line, FirstFixed: firstFixed}
+	}
+	held := []natsversion.Service{natsversion.ServiceCatchUp, natsversion.ServiceFanOut}
+	for _, row := range []struct {
+		name    string
+		records map[string]Ask
+		invalid string
+	}{
+		{"an answered patch that names the services it covers", map[string]Ask{patchAsk: {Answer: AnswerPatch, Kinds: all, Services: held}}, ""},
+		{"a shipped-fix record of line 2.15 whose first fixed release is 2.15.5", map[string]Ask{ReleasePage("2.15.6"): shipped("2.15.6", "2.15", "2.15.5")}, ""},
+		{"shipped-fix records of lines 2.15 and 2.16", map[string]Ask{ReleasePage("2.15.6"): shipped("2.15.6", "2.15", "2.15.5"), ReleasePage("2.16.1"): shipped("2.16.1", "2.16", "2.16.0")}, ""},
+		{"two shipped-fix records of line 2.15", map[string]Ask{ReleasePage("2.15.5"): shipped("2.15.5", "2.15", "2.15.5"), ReleasePage("2.15.6"): shipped("2.15.6", "2.15", "2.15.5")}, "two shipped-fix records of line 2.15"},
+		{"a shipped-fix record that names no line", map[string]Ask{ReleasePage("2.15.6"): shipped("2.15.6", "", "2.15.5")}, "names no release line"},
+		{"a shipped-fix record whose line is a whole version", map[string]Ask{ReleasePage("2.15.6"): shipped("2.15.6", "2.15.6", "2.15.5")}, "names no release line"},
+		{"a shipped-fix record whose answer is capitalized and that names no line", map[string]Ask{ReleasePage("2.15.6"): {Answer: "The check's minimum", Kinds: all, Build: natsversion.HubBuild{Version: "2.15.6", GitCommit: "abc1234"}, FirstFixed: "2.15.5"}}, "names no release line"},
+		{"a shipped-fix record that names no first fixed release", map[string]Ask{ReleasePage("2.15.6"): shipped("2.15.6", "2.15", "")}, "which is no release"},
+		{"a first fixed release that is no version", map[string]Ask{ReleasePage("2.15.6"): shipped("2.15.6", "2.15", "2.15.x")}, "which is no release"},
+		{"a first fixed release that is an -RC build", map[string]Ask{ReleasePage("2.15.6"): shipped("2.15.6", "2.15", "2.15.5-RC.1")}, "pre-release"},
+		{"a first fixed release on another line", map[string]Ask{ReleasePage("2.16.1"): shipped("2.16.1", "2.15", "2.16.0")}, "not on its line 2.15"},
+		{"an answered patch that names a line", map[string]Ask{patchAsk: {Answer: AnswerPatch, Kinds: all, Line: "2.15"}}, "only a shipped-fix record"},
+		{"a declined ask that names a first fixed release", map[string]Ask{patchAsk: {Answer: AnswerDecline, Kinds: all, FirstFixed: "2.15.5"}}, "only a shipped-fix record"},
+		{"an answered patch that names a service the hub does not have", map[string]Ask{patchAsk: {Answer: AnswerPatch, Kinds: all, Services: []natsversion.Service{"fanout"}}}, "none of the hub's services"},
+	} {
+		err := Invalid(row.records)
+		switch {
+		case row.invalid == "" && err != nil:
+			t.Errorf("%s: %v", row.name, err)
+		case row.invalid != "" && (err == nil || !strings.Contains(err.Error(), row.invalid)):
+			t.Errorf("%s: Invalid answered %v, want an error naming %q", row.name, err, row.invalid)
+		}
 	}
 }

@@ -260,10 +260,11 @@ SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.s
 ```
 
 `<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. Build them in
-`packages/envoy`, as the `test-arm64` leg's prepare step does in CI:
+`packages/envoy`, `natsd` and `fixturebuckets` with the flags of the stamp rule's helper:
 
 ```bash
-go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+go build -o <dir>/ ./cmd/listener
+go build $(scripts/nats-server-stamp.sh) -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
 ```
 
 The smoke uses those binaries even if you edit `packages/envoy` after the build. It refuses with

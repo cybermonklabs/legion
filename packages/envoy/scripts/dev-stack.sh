@@ -454,6 +454,7 @@ else
   (
     cd "$ENVOY_DIR"
     GOTOOLCHAIN=auto go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
+    GOTOOLCHAIN=auto go build $(scripts/nats-server-stamp.sh) -o "$BIN_DIR/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
   )
   for stack_entry in "${STACK_ENTRIES[@]}"; do
     built="${stack_entry#*=}"

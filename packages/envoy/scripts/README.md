@@ -1028,6 +1028,24 @@ A failed test fails the count.
 It exits 0 only when tests ran, none skipped but the expected ones and none failed.
 A failure prints, on stderr, each failed test, each test a failed package never finished, that package's output from its first `panic: ` on, that of its tests that did not pass, and any line test2json files under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary's goroutine dump and a data race report among them), and the build output.
 
+## nats-server-stamp.sh
+
+Prints, one a line, the go flags of the stamp rule for each build or test outside Bazel that links the nats-server that `go.mod` names: `-buildvcs=false`, and an `-ldflags` whose `-X` sets nats-server's `gitCommit` to `NATS_SERVER_GIT_COMMIT` of `bazel/go/nats_server_stamp.bzl`.
+Bazel stamps the same value through `//patches:nats-server-stamp.patch`, on the server's library, so every binary and test that links it carries it, and `TestTheStampValueIsTheRowsCommit` (`internal/testnats`) holds the value to the `git_commit` of `testnats.HubImage`'s row.
+nats-server's `init()` puts the build's `vcs.revision` in `gitCommit` wherever the build records one, which in a checkout is the checkout's own commit, so a stamped build records none.
+Its arguments are more linker flags for its `-ldflags`, since go keeps only the last `-ldflags` it is given; with arguments that line holds spaces, so read the lines into an array:
+
+```bash
+go build $(scripts/nats-server-stamp.sh) -o natsd ./internal/testnats/cmd/natsd
+go test $(scripts/nats-server-stamp.sh) -run '^TestTheRuleStampsTheModuleBuiltServers$' ./internal/testnats/
+mapfile -t stamp < <(scripts/nats-server-stamp.sh -s -w)
+CGO_ENABLED=0 go build "${stamp[@]}" -o natsd ./internal/testnats/cmd/natsd
+```
+
+`cmdtest`'s builds take its flags, and a host `go test` of a package whose test reads an in-process server's `git_commit` (`internal/testnats`, `internal/bus`) needs them, or that test fails naming this script.
+A value file with no single `NATS_SERVER_GIT_COMMIT = "<hex commit>"` line makes it exit 1 and print a flag that go refuses, so a build that takes its output as arguments stops rather than running unstamped.
+Hooked builds (`forced-order.sh`) link a patched copy and take no stamp.
+
 ## forced-order.sh
 
 Runs the forced-order tests of each package named, every `TestForcedOrder…` test, on a

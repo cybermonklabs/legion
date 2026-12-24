@@ -158,7 +158,10 @@ jobs:
 
       # The stack binaries, as packages/envoy-client/test/envoy-stack.ts builds them.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+        run: |
+          go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener
+          mapfile -t stamp < <(scripts/nats-server-stamp.sh)
+          go build "${stamp[@]}" -o "$RUNNER_TEMP/envoy-bin/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # x64 only: the darwin vet's tagged-test module sources; this step's GOCACHE is saved nowhere.
@@ -237,7 +240,10 @@ jobs:
 
       # The envoy job's build of the same name, so this entry holds those objects too.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
-        run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+        run: |
+          go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener
+          mapfile -t stamp < <(scripts/nats-server-stamp.sh)
+          go build "${stamp[@]}" -o "$RUNNER_TEMP/envoy-bin/" ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
       # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or

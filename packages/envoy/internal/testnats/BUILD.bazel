@@ -169,14 +169,32 @@ go_test(
     size = "small",
     srcs = [
         "duplicate_window_test.go",
+        "image_rows_test.go",
         "images_announce_test.go",
+        "stamp_test.go",
     ],
-    data = [],  # keep
+    data = [
+        "//:.github/ci-images.yaml",
+        "//bazel/go:nats_server_stamp.bzl",
+        "//packages/daemon:go.mod",
+        "//packages/envoy:go.mod",
+        "//packages/envoy/infra:go.mod",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],  # keep
     embed = [":testnats"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "natsd",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+        }],
+    })},  # keep
     race = "on",  # keep
     deps = [
+        "//packages/envoy/internal/cmdtest",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
