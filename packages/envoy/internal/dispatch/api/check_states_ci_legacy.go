@@ -352,33 +352,6 @@ func (b headCIRecords) job(name string, ignoreRun bool) listenerCIJob {
 	return result
 }
 
-func (b headCIRecords) verifiesSkip(name string, id uint64) bool {
-	if id == 0 || !b.settled || b.problem != "" {
-		return false
-	}
-	key := contracts.CheckNameKey(name)
-	matches := func(state *cistore.State) bool {
-		run := state.Checks[key]
-		return uint64(run.CheckRunID) == id && run.AppID == contracts.GithubActionsAppID &&
-			run.Status == ciRunCompleted && run.Conclusion == "skipped" && run.Concluded.CheckRunID == 0
-	}
-	for i := range b.states {
-		state := &b.states[i]
-		if len(state.HeadRecords) == 0 {
-			if matches(state) {
-				return true
-			}
-			continue
-		}
-		for j := range state.HeadRecords {
-			if matches(&state.HeadRecords[j]) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func ciRunFromRecord(name string, check cistore.Check) *ciRun {
 	run := &ciRun{id: int64(check.CheckRunID), name: name, status: check.Status, conclusion: check.Conclusion, htmlURL: check.URL}
 	observed, _ := time.Parse(time.RFC3339Nano, check.ObservedAt)

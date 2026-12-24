@@ -177,14 +177,12 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	if err != nil {
 		return nil, fmt.Errorf("read the CI serving mode: %w", err)
 	}
-	var snapshot *mergebot.SnapshotChecks
 	if gate != nil {
 		gate.at = reader.at
 		view := mergebot.LegacySnapshotChecks(ctx)
 		if view.Repo != "" && view.Event != event {
 			return nil, errors.New("the CI serving mode changed after the merge window read the head")
 		}
-		snapshot = &view
 	}
 	if len(heads) > 0 {
 		if !event {
@@ -233,11 +231,11 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				at := legacy[headIndex[key]]
 				if fallback {
 					subject, found := bridgeSubjects[key]
-					if !found || snapshot != nil && (snapshot.Head != head.HeadSHA || !strings.EqualFold(snapshot.Repo, head.Repo)) {
+					if !found {
 						atHead[key] = bridgeUnread(*p.check, p.name, head, "Dispatch has no verified listener record for this head in the requested read.", words).ci
 						continue
 					}
-					answer, err := s.readBridgeCIAt(ctx, bridgeReads, subject, *p.check, p.name, head, snapshot, words)
+					answer, err := s.readBridgeCIAt(ctx, bridgeReads, subject, *p.check, p.name, head, words)
 					if err != nil {
 						return nil, err
 					}

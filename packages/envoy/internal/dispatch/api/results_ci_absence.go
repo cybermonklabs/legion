@@ -11,9 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -59,15 +57,6 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	}
 	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
 		return resolution, err
-	}
-	live, err := processes.Live(ctx, s.deps.Store.Pool)
-	if err != nil {
-		return resolution, err
-	}
-	for _, process := range live {
-		if process.Commit != s.deps.BuildCommit {
-			return resolution, refused("another Dispatch build that may not read this kind of result still serves")
-		}
 	}
 	resolution.commitRepo = &tested.repo
 	resolution.ciAbsent = true
@@ -386,7 +375,7 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 }
 
 func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead,
-	check displaymodel.CheckBlock, name string, head delivery.NewestHead, snapshot *mergebot.SnapshotChecks, words lineWords,
+	check displaymodel.CheckBlock, name string, head delivery.NewestHead, words lineWords,
 ) (checkStateCI, error) {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	bucket, held := cache[key]
@@ -403,17 +392,7 @@ func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIR
 		}
 		cache[key] = bucket
 	}
-	answer, err := bridgeCIAnswer(ctx, s.deps.Store.Pool, bucket, check, name, head, subject.keepExpired, false, words)
-	if err != nil || answer.ci != nil || snapshot == nil || isLegionSuiteJob(head.Repo, name) {
-		return answer, err
-	}
-	checks := snapshot
-	if slices.Contains(checks.Running, name) || slices.Contains(checks.Failed, name) ||
-		slices.Contains(checks.Successful, name) || slices.Contains(checks.Statuses, name) ||
-		(slices.Contains(checks.Passed, name) && !bucket.verifiesSkip(name, checks.SkippedRunIDs[name])) {
-		return bridgeUnread(check, name, head, "The merge window reports a run or status not explained by the verified listener record.", words), nil
-	}
-	return answer, nil
+	return bridgeCIAnswer(ctx, s.deps.Store.Pool, bucket, check, name, head, subject.keepExpired, false, words)
 }
 
 func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*model.CheckCI) {

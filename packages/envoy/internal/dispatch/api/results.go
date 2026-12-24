@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -544,9 +543,6 @@ func (s *server) recordResultUnderOwnerLocks(
 	seq := int64(event.Seq)
 	result.EventSeq = &seq
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
-		if failure := store.ReadSQLState(err).PgError(); failure != nil && failure.ConstraintName == "check_results_ci_absence_rollback" {
-			return recordedCheckResult{}, ciResultRefusal(check.BlockID, resolved.Attributes.CICheck, "a rollback to a build that cannot read this kind of result is in progress")
-		}
 		return recordedCheckResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

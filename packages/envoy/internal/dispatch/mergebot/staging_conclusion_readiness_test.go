@@ -26,17 +26,13 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
 			pr.FailedChecks, pr.RunningChecks = []string{"lint"}, []string{"slow"}
 			pr.StatusContexts = []string{"deploy/preview"}
-			pr.PassedChecks = append(pr.PassedChecks, "optional")
-			pr.SkippedRunIDs = map[string]uint64{"optional": 42}
 			wantSnapshot := mergebot.SnapshotChecks{
-				Repo:          stagingRepo,
-				Head:          "head-1",
-				Failed:        []string{"lint"},
-				Running:       []string{"slow"},
-				Statuses:      []string{"deploy/preview"},
-				Successful:    []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
-				Passed:        []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict", "optional"},
-				SkippedRunIDs: map[string]uint64{"optional": 42},
+				Repo:       stagingRepo,
+				Head:       "head-1",
+				Failed:     []string{"lint"},
+				Running:    []string{"slow"},
+				Statuses:   []string{"deploy/preview"},
+				Successful: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
 			}
 			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0

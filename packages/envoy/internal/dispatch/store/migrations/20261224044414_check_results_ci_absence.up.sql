@@ -1,7 +1,3 @@
--- Older builds treat fallback results as ordinary and can remove ci_check on settlement.
--- Keep writes off while a serving build cannot read the column.
--- Before rolling back across this release, follow docs/rollbacks/sections/rolling-back-dispatch-ci-absence-results.md.
-
 alter table check_results
     add column if not exists ci_absent boolean not null default false,
     add column if not exists ci_superseded smallint not null default 0,

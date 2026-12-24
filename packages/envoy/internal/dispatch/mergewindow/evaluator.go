@@ -672,24 +672,15 @@ func fingerprintOf(build string, s Snapshot) string {
 		s.Queue = queue
 	}
 	s.PullRequests = slices.Clone(s.PullRequests)
-	var skippedRunIDs map[int]map[string]uint64
 	for k := range s.PullRequests {
-		pr := &s.PullRequests[k]
-		pr.Rank.Priority = nil
-		pr.Labels = nil
-		if len(pr.SkippedRunIDs) != 0 {
-			if skippedRunIDs == nil {
-				skippedRunIDs = make(map[int]map[string]uint64)
-			}
-			skippedRunIDs[pr.Number] = pr.SkippedRunIDs
-		}
+		s.PullRequests[k].Rank.Priority = nil
+		s.PullRequests[k].Labels = nil
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
 		Rules, Method int
 		Snapshot      Snapshot
-		SkippedRunIDs map[int]map[string]uint64 `json:",omitempty"`
-	}{build, verdictRules, conflicts.MethodVersion, s, skippedRunIDs})
+	}{build, verdictRules, conflicts.MethodVersion, s})
 	if err != nil {
 		return ""
 	}

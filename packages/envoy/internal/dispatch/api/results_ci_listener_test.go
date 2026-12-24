@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -177,16 +176,6 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		}
 	}
 	f.set(record(nil, true), true, nil)
-	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "older-fixture-build", SigningKeys: []string{"fixture"}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response := post(); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "another Dispatch build") {
-		t.Errorf("fallback with an older build serving: %d %s", response.Code, response.Body.String())
-	}
-	if err := older.Deregister(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	if response := post(); response.Code != http.StatusCreated {
 		t.Fatalf("the verified absent job refused the tester: %d", response.Code)
 	}
@@ -235,12 +224,6 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	}
 	if a, b, c := read(); a != model.PassStandsYes || b != model.PassStandsYes || c != model.PassStandsYes {
 		t.Errorf("a new digest at the unchanged check version must retain the absence result: %s, %s, %s", a, b, c)
-	}
-	pending := gatePullRequest(issue.Key, headCommit, 70)
-	pending.RunningChecks = []string{"runme"}
-	if body, err := readBridgeGateChecks(t, served, repo, pending); err != nil || len(body.Checks) != 2 ||
-		body.Checks[0].PassStands.Answer == model.PassStandsYes {
-		t.Errorf("a positive snapshot run must veto the fallback: %+v, err=%v", body, err)
 	}
 	for _, tc := range []struct {
 		name  string
@@ -468,14 +451,6 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 					}
 					settlerAt()
 				}
-				if row.source == "settler" && row.conclusion == "success" {
-					f.set(absent, true, nil)
-					pr := gatePullRequest(issue.Key, headCommit, 70)
-					pr.FailedChecks = []string{"runme"}
-					if got := gateAt(pr); got != model.PassStandsUnknown {
-						t.Errorf("a persisted pass and a sparse current bucket cannot clear a window failure: %q", got)
-					}
-				}
 			}
 			writeHeadOf(t, database, repo, 70, issue.Key, pushOf(headCommit, newHeadCommit, 1))
 			f.set(cistore.State{}, false, nil)
@@ -542,39 +517,6 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 		strings.Replace(ciCheckBlock("fixture", attrs+wordsMovedBranch), "builds", "starts", 1))
 	if response := post(); response.Code != http.StatusCreated {
 		t.Errorf("CI authority pinned to the previous wording must not refuse a result for new words: %d %s", response.Code, response.Body.String())
-	}
-}
-
-func TestTheGateWithholdsAnAgentPassForAnUnexplainedNonStrictPass(t *testing.T) {
-	t.Parallel()
-	const repo = "acme/widgets"
-	f := &listenerBridgeFixture{}
-	f.set(settledBridgeFixture("skipped"), true, nil)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f, stagedCI: true})
-	issue := issueInRepository(t, handler, "CISNAP", repo, "Do not treat a neutral check run as absent")
-	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-	if response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil)); response.Code != http.StatusCreated {
-		t.Fatalf("record at a skipped-only job: %d %s", response.Code, response.Body.String())
-	}
-	pr := gatePullRequest(issue.Key, headCommit, 70)
-	pr.PassedChecks = append(pr.PassedChecks, "runme")
-	body, err := readBridgeGateChecks(t, served, repo, pr)
-	if err != nil || len(body.Checks) != 1 || body.Checks[0].PassStands.Answer == model.PassStandsYes {
-		t.Errorf("a positive, non-strict snapshot without a verified skip is not absence: %+v, err=%v", body, err)
-	}
-	for _, id := range []uint64{24, 23} {
-		pr.SkippedRunIDs = map[string]uint64{"runme": id}
-		body, err = readBridgeGateChecks(t, served, repo, pr)
-		if err != nil || len(body.Checks) != 1 || (body.Checks[0].PassStands.Answer == model.PassStandsYes) != (id == 23) {
-			t.Errorf("only the same verified skipped run may explain the snapshot pass: id=%d, %+v, err=%v", id, body, err)
-		}
-	}
-	pr.StatusContexts = []string{"runme"}
-	body, err = readBridgeGateChecks(t, served, repo, pr)
-	if err != nil || len(body.Checks) != 1 || body.Checks[0].PassStands.Answer == model.PassStandsYes {
-		t.Errorf("a commit status is not explained by the verified skipped run: %+v, err=%v", body, err)
 	}
 }
 

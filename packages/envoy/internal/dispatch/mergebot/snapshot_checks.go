@@ -9,17 +9,14 @@ import (
 type legacySnapshotChecksKey struct{}
 
 type SnapshotChecks struct {
-	Repo, Head                          string
-	Event                               bool
-	Failed, Passed, Running, Successful []string
-	Statuses                            []string
-	SkippedRunIDs                       map[string]uint64
+	Repo, Head                            string
+	Event                                 bool
+	Failed, Running, Successful, Statuses []string
 }
 
 func withLegacySnapshotChecks(ctx context.Context, repo string, pull mergewindow.PullRequest) context.Context {
-	return context.WithValue(ctx, legacySnapshotChecksKey{}, SnapshotChecks{Repo: repo, Head: pull.ChecksHead, Event: pull.EventCIEvidence,
-		Failed: pull.FailedChecks, Passed: pull.PassedChecks, Running: pull.RunningChecks, Successful: pull.SuccessfulChecks,
-		Statuses: pull.StatusContexts, SkippedRunIDs: pull.SkippedRunIDs})
+	return context.WithValue(ctx, legacySnapshotChecksKey{}, SnapshotChecks{Repo: repo, Head: pull.ChecksHead,
+		Failed: pull.FailedChecks, Running: pull.RunningChecks, Successful: pull.SuccessfulChecks, Statuses: pull.StatusContexts, Event: pull.EventCIEvidence})
 }
 
 func LegacySnapshotChecks(ctx context.Context) SnapshotChecks {

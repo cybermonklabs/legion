@@ -231,7 +231,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
-        "//packages/envoy/scripts:rollback-ci-absence-results.sql",  # keep
     ],
     deadline = 300,  # keep
     embed = [":api"],
