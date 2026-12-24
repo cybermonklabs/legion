@@ -8,7 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workrecord"
 )
 
 func (s *server) postWorkSessionObligation(w http.ResponseWriter, r *http.Request) {
@@ -30,8 +32,8 @@ func (s *server) postWorkSessionObligation(w http.ResponseWriter, r *http.Reques
 		`, issue.Key).Scan(&revision); err != nil {
 			return engineevent.EngineHTTPAnswer{}, err
 		}
-		id, _, err := s.openWorkObligation(ctx, tx, actor, engineevent.EngineWorkObligation{
-			AddressedIssue: issue.Key, Kind: in.Kind, SourceKind: in.Kind, SourceID: in.SourceID, SubjectIssue: in.SubjectIssue,
+		id, err := s.openWorkObligation(ctx, tx, issue, actor, &engineevent.EngineWorkObligation{
+			Kind: in.Kind, SourceKind: in.Kind, SourceID: in.SourceID, SubjectIssue: in.SubjectIssue,
 			OwedSince: in.OwedSince, Deadline: in.Deadline, RecordRevision: revision,
 		})
 		if err != nil {
@@ -41,14 +43,14 @@ func (s *server) postWorkSessionObligation(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (s *server) openWorkObligation(ctx context.Context, tx pgx.Tx, actor model.Actor, obligation engineevent.EngineWorkObligation) (string, model.Event, error) {
-	id, event, err := s.deps.Events.OpenWorkObligation(ctx, tx, actor, obligation)
-	if err == nil && event.ID != 0 {
-		if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
-			*pending = append(*pending, event)
-		}
+func (s *server) openWorkObligation(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, obligation *engineevent.EngineWorkObligation) (string, error) {
+	obligation.AddressedIssue = issue.Key
+	inserted, err := workrecord.OpenObligation(ctx, tx, obligation)
+	if err != nil || !inserted {
+		return obligation.ObligationID, err
 	}
-	return id, event, err
+	architect, engine := events.WorkObligationOpened(obligation, issue.Mode, issue.RunEpoch, issue.ModeEpoch)
+	return obligation.ObligationID, s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkObligationOpened, architect, engine)
 }
 
 func readWorkRecordObligations(ctx context.Context, q queryer, key string) ([]engineevent.EngineWorkObligation, error) {

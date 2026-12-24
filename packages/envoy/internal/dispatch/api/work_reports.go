@@ -178,8 +178,8 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	if err := tx.QueryRow(ctx, `select record_revision from work_records where issue_key = $1`, issue.Key).Scan(&revision); err != nil {
 		return err
 	}
-	id, _, err := s.openWorkObligation(ctx, tx, actor, engineevent.EngineWorkObligation{
-		AddressedIssue: issue.Key, Kind: "report", SourceKind: "report", SourceID: report.ReportID, RecordRevision: revision,
+	id, err := s.openWorkObligation(ctx, tx, issue, actor, &engineevent.EngineWorkObligation{
+		Kind: "report", SourceKind: "report", SourceID: report.ReportID, RecordRevision: revision,
 	})
 	if err != nil {
 		return err

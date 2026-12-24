@@ -320,6 +320,24 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 			t.Errorf("%s = %d, %v; want %d", row.query, got, err, row.want)
 		}
 	}
+	if obligation != nil {
+		var opensBeforeFinalized, defaultDeadline bool
+		var kind, sourceKind, sourceID, state string
+		err := pool.QueryRow(ctx, `select opened.seq < finalized.seq, o.deadline = o.owed_since + interval '15 minutes',
+				o.kind, o.source_kind, o.source_id, o.state
+			from work_obligations o
+			join events opened on opened.issue_key=o.addressed_issue and opened.type='work.obligation_opened'
+				and opened.payload->'payload'->>'obligation_id'=o.obligation_id::text
+			join events finalized on finalized.issue_key=o.addressed_issue and finalized.type='pull_request.finalized'
+				and finalized.payload->'payload'->>'obligation_id'=o.obligation_id::text
+			where o.obligation_id=$1::text::uuid and o.addressed_issue=$2`, *obligation, issue).
+			Scan(&opensBeforeFinalized, &defaultDeadline, &kind, &sourceKind, &sourceID, &state)
+		if err != nil || !opensBeforeFinalized || !defaultDeadline || kind != "pull_request_finalized" ||
+			sourceKind != "pull_request.finalized" || sourceID != "acme/widgets#621:"+wantOutcome || state != "open" {
+			t.Fatalf("finalization obligation: opens first=%t default deadline=%t kind=%q source=%s/%s state=%q (%v)",
+				opensBeforeFinalized, defaultDeadline, kind, sourceKind, sourceID, state, err)
+		}
+	}
 }
 
 func TestAnUnattributedMergeKeepsItsProtectionUntilTheFirstBinding(t *testing.T) {

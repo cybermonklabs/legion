@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -130,14 +131,22 @@ func TestAReportAndItsObligationCommitTogetherWithNoArchitect(t *testing.T) {
 		t.Fatalf("work record obligations: %+v, %v", obligations, err)
 	}
 	var opened engineevent.WorkObligationOpenedArchitect
+	var opensBeforeReport, defaultDeadline bool
 	if err := r.database.Pool.QueryRow(ctx, `
-		select payload from events where issue_key = $1 and type = 'work.obligation_opened'
-	`, r.issueKey).Scan(&opened); err != nil {
+		select opened.payload, opened.seq < recorded.seq, o.deadline = o.owed_since + interval '15 minutes'
+		from events opened
+		join events recorded on recorded.issue_key=opened.issue_key and recorded.type='work.report_recorded'
+		join work_obligations o on o.obligation_id::text=recorded.payload->'payload'->>'obligation_id'
+		where opened.issue_key=$1 and opened.type='work.obligation_opened'
+	`, r.issueKey).Scan(&opened, &opensBeforeReport, &defaultDeadline); err != nil {
 		t.Fatal(err)
 	}
 	if opened.Payload.ObligationID != obligations[0].ObligationID ||
 		opened.Payload.OwedSince != obligations[0].OwedSince || opened.Payload.Deadline != obligations[0].Deadline {
 		t.Fatalf("obligation event differs from the record: %+v", opened.Payload)
+	}
+	if !opensBeforeReport || !defaultDeadline {
+		t.Fatalf("report obligation opens before report event=%t, deadline 15 minutes after owed time=%t", opensBeforeReport, defaultDeadline)
 	}
 }
 
@@ -168,13 +177,33 @@ func TestSessionStateObligationUsesTheProjectDaemonAndItsSource(t *testing.T) {
 	r.storedRequestCount(t, body["request_id"], 0)
 	r.workEventCount(t, "work.obligation_opened", 0)
 	daemon := r.credential(t, legionDaemonToken)
-	requireWorkEngineStatus(t, daemon.send(t, http.MethodPost, path, body), http.StatusOK)
+	post := func() engineevent.EngineRequestObligationResult {
+		response := daemon.send(t, http.MethodPost, path, body)
+		requireWorkEngineStatus(t, response, http.StatusOK)
+		var answer engineevent.EngineHTTPAnswer
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		var result engineevent.EngineRequestObligationResult
+		if err := json.Unmarshal(answer.Result, &result); err != nil {
+			t.Fatal(err)
+		}
+		if answer.Answer != "committed" || result.AddressedIssue != r.issueKey || result.ObligationID == "" {
+			t.Fatalf("obligation answer=%+v, result=%+v", answer, result)
+		}
+		return result
+	}
+	first := post()
 	body["request_id"] = uuid.NewString()
-	requireWorkEngineStatus(t, daemon.send(t, http.MethodPost, path, body), http.StatusOK)
+	body["deadline"] = now.Add(2 * time.Minute).Format(time.RFC3339Nano)
+	if repeat := post(); repeat != first {
+		t.Fatalf("repeat obligation = %+v, want original %+v", repeat, first)
+	}
 	r.workEventCount(t, "work.obligation_opened", 1)
 	obligations, err := readWorkRecordObligations(t.Context(), r.database.Pool, r.issueKey)
 	if err != nil || len(obligations) != 1 || obligations[0].Kind != "session_state" ||
-		obligations[0].SourceID != "attempt-1" || obligations[0].Deadline != body["deadline"] {
+		obligations[0].ObligationID != first.ObligationID || obligations[0].SourceID != "attempt-1" ||
+		obligations[0].Deadline != now.Add(time.Minute).Format(time.RFC3339Nano) {
 		t.Fatalf("unexpected session-state obligations: %+v, %v", obligations, err)
 	}
 }

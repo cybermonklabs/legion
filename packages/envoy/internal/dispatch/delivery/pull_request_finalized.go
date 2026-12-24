@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workrecord"
 )
 
 const finalizedObligationKind = "pull_request_finalized"
@@ -456,17 +457,25 @@ func (refresh CloseBasisRefresh) writeFinalization(ctx context.Context, tx pgx.T
 		if ownerRevision != 0 {
 			sourceID += fmt.Sprintf(":%d", ownerRevision)
 		}
-		id, event, err := broker.OpenWorkObligation(ctx, tx, finalizedActor, engineevent.EngineWorkObligation{
+		obligation := engineevent.EngineWorkObligation{
 			AddressedIssue: *issue, Kind: finalizedObligationKind, SourceKind: engineevent.EngineEventPullRequestFinalized,
 			SourceID: sourceID, SubjectIssue: issue, RecordRevision: revision,
-		})
+		}
+		inserted, err := workrecord.OpenObligation(ctx, tx, &obligation)
 		if err != nil {
 			return nil, err
 		}
-		if event.ID != 0 {
+		if inserted {
+			architect, engine := events.WorkObligationOpened(&obligation, mode, runEpoch, modeEpoch)
+			event, err := broker.Append(ctx, tx, events.EngineWorkEvent(model.Event{
+				IssueKey: issue, Type: engineevent.EngineEventWorkObligationOpened, Actor: finalizedActor.Recorded(),
+			}, architect, engine))
+			if err != nil {
+				return nil, err
+			}
 			written = append(written, event)
 		}
-		obligationID = &id
+		obligationID = &obligation.ObligationID
 	}
 	if _, err := tx.Exec(ctx, `insert into work_pr_finalized
 		(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base,obligation_id,owner_revision)
