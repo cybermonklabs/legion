@@ -76,8 +76,10 @@ type EngineEventsPage struct {
 }
 
 type EngineRuntimeReportInput struct {
-	ReportID     UUID    `json:"report_id"`
-	EvidenceLink *string `json:"evidence_link"`
+	ReportID     UUID                    `json:"report_id"`
+	EvidenceLink *string                 `json:"evidence_link"`
+	Outcome      string                  `json:"outcome"`
+	PullRequests []EnginePullRequestHead `json:"pull_requests"`
 }
 
 type EngineRuntimeCheckInput struct {

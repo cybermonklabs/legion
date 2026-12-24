@@ -122,7 +122,12 @@
       "brief": null,
       "task_text": "Update the integration.",
       "inputs": [
-        { "report_id": "56794a83-a304-4c02-bd59-9ecf90eef1f5", "evidence_link": null },
+        {
+          "report_id": "56794a83-a304-4c02-bd59-9ecf90eef1f5",
+          "evidence_link": null,
+          "outcome": "changes",
+          "pull_requests": [{ "repo": "example/widgets", "number": 7, "head": "1111111111111111111111111111111111111111" }]
+        },
         { "check_id": "integration", "failure_link": "https://example.com/checks/integration" },
         { "request_id": "16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4" }
       ],

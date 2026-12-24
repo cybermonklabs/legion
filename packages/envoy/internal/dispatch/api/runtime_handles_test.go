@@ -27,9 +27,12 @@ func TestRuntimeHandleReadsCurrentReportsAndKeepsCheckout(t *testing.T) {
 		t.Fatalf("create runtime handle: status=%d body=%s", created.Code, created.Body)
 	}
 	id, handle, reportID := *result.Actions[0].RequestID, *result.Actions[0].RuntimeHandle, uuid.NewString()
+	const head = "1111111111111111111111111111111111111111"
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into work_reports
 		(issue_key, report_id, task_id, session_request_id, session_attempt, state, payload)
-		values ($1,$2,'implement',$3,$4,'credited',jsonb_build_object('report_id',$2::uuid,'evidence',jsonb_build_object('link','https://example.com/evidence')))`, key, reportID, id, uuid.NewString()); err != nil {
+		values ($1,$2,'implement',$3,$4,'credited',jsonb_build_object('report_id',$2::uuid,'outcome','changes','evidence',jsonb_build_object(
+			'link','https://example.com/evidence','pull_requests',jsonb_build_array(jsonb_build_object('repo','example/project','number',7,'head',$5::text)))))`,
+		key, reportID, id, uuid.NewString(), head); err != nil {
 		t.Fatal(err)
 	}
 	for _, project := range []string{"WORK", "OUTSIDE"} {
@@ -46,6 +49,10 @@ func TestRuntimeHandleReadsCurrentReportsAndKeepsCheckout(t *testing.T) {
 	var input engineevent.EngineRuntimeReportInput
 	if err := json.Unmarshal(resolved.Inputs[0], &input); err != nil || input.ReportID != reportID || input.EvidenceLink == nil {
 		t.Fatalf("runtime report input: %s", resolved.Inputs[0])
+	}
+	if input.Outcome != "changes" || len(input.PullRequests) != 1 || input.PullRequests[0].Head != head ||
+		input.PullRequests[0].Repo != "example/project" || input.PullRequests[0].Number != 7 {
+		t.Fatalf("the runtime report input %s does not carry the report's outcome and its reviewed head %s", resolved.Inputs[0], head)
 	}
 	for _, name := range []string{"OUTSIDE", "worker"} {
 		got := rig.serve(caller.presenting(t, http.MethodGet, path, name, nil))

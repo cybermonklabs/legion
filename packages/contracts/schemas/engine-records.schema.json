@@ -177,10 +177,15 @@
     "EngineRuntimeReportInput": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["report_id", "evidence_link"],
+      "required": ["report_id", "evidence_link", "outcome", "pull_requests"],
       "properties": {
         "report_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "evidence_link": { "anyOf": [{ "type": "string", "format": "uri" }, { "type": "null" }] }
+        "evidence_link": { "anyOf": [{ "type": "string", "format": "uri" }, { "type": "null" }] },
+        "outcome": { "type": "string" },
+        "pull_requests": {
+          "type": "array",
+          "items": { "$ref": "engine-requests.schema.json#/$defs/EnginePullRequestHead" }
+        }
       }
     },
     "EngineRuntimeCheckInput": {
