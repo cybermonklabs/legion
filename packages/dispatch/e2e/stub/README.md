@@ -16,9 +16,6 @@ reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools
 
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.
-`e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of the
-tool. CI generates the map in each run of //packages/dispatch:bun_test_harness_cached, the target
-that runs that test in ci.yaml's test-arm64 legs.
 
 Each spec file declares in its own header whether its rows run stubbed or on the real stack: a
 JSDoc tag that is the last part of the `/**` comment starting at the file's first byte.
@@ -31,10 +28,7 @@ stand before the tag:
  *  what it decided */
 ```
 
-The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone`
-projects, or in `stub-layout` for `layout-rule.stub.e2e.ts`, whose layout rows run one at a time
-(`e2e/README.md`, "The Playwright configuration"), and declares `@stack stub`; every other spec
-file, each `*.multiprocess.e2e.ts` file among them, declares `@stack real`.
+Files named `*.stub.e2e.ts` run in `stub` and `stub-phone` and declare `@stack stub`. All other specs declare `@stack real`.
 `e2e/stub/stack-declaration.ts` is the one reader of the tag.
 The row map's generation reads every spec file's declaration before it lists a row, and refuses a
 file with no declaration, a declaration with no text, two declarations, or a choice its name does
@@ -63,14 +57,14 @@ The four
 tables of `page-structure.ts`, and code in `page-words.ts`, stay shared. A key that two files give
 fails `page-words.test.ts`, which names the key and both files.
 
-The stubbed layer reads two variables of its own, and a run that is not recording needs neither
+The stubbed layer reads three variables of its own, and a run that is not recording needs none
 of them. `DISPATCH_E2E_STUB_RECORD=1` makes the stubbed rows meet the real harness and write
-what they fetched (`bun run e2e:stub:record`). And
+what they fetched (`bun run e2e:stub:record`). `DISPATCH_E2E_STUB_PORT` moves the static file
+server off 4319, which is what a second checkout on one machine needs, since the server refuses
+to reuse one already listening rather than serve another checkout's build. And
 `DISPATCH_E2E_STUB_RECORDINGS` points a run at a set of recordings other than the committed
 one, which the nightly's re-record job uses so that it can see a committed recording no row
-writes any more. The static file server binds port 0; Playwright sets `DISPATCH_E2E_STUB_PORT`
-to the port it got (e2e/stub/origin.ts), so nobody sets that one by hand.
-A third, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries "this run is
+writes any more. A fourth, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries "this run is
 the stubbed layer alone" to the rest of the run; set by hand it tells `globalSetup` to start no
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.

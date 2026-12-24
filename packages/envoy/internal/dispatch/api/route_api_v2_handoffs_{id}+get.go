@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/handoffs/{id}", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/handoffs/{id}"),
+		Sight: sightUntilPrivate,
+		Read:  declaredRead("GET /api/v1/handoffs/{id}"),
 		Description: "One handoff by id with its body, the text as stored, check_states_serial only where a " +
 			"handoff another release wrote stores one: this build stores none, so the member is absent from every handoff it writes, " +
 			"and step_session where the handoff stores one (a handoff the issue's own Legion daemon wrote for a step, naming " +

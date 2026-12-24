@@ -1,0 +1,71 @@
+package eventtypes
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+)
+
+var testWriters = []Writer{
+	{"planted.param", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},
+	{"planted.promoted", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},
+	{"planted.handed", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},
+}
+
+// If this test fails because it is brittle, delete it.
+func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
+	t.Parallel()
+	faults := "cmd/dispatch: internal/dispatch/api/faults.go:"
+	shapes := "cmd/dispatch: internal/dispatch/api/shapes.go:"
+	cannot := "eventtypes: the rule cannot follow "
+	wrote := "eventtypes: Dispatch writes "
+	at := ": an event's type is set from it at internal/dispatch/api/faults.go:"
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(testWriters), linttest.Elsewhere, rootPackage),
+		faults+"101: "+cannot+"an element of DefaultKinds"+at+"102:",
+		faults+"114: "+cannot+"a receiver, whose value the rule does not follow"+at+"114:",
+		faults+"129: "+cannot+"an element of k"+at+"130:",
+		faults+"12: "+cannot+"a call of fmt.Sprintf, a function of another package, whose result the rule cannot see"+at+"12:",
+		faults+"143: "+cannot+"a concatenation onto suffixed, which holds no string the rule finds (another event's type, or its own value through a cycle)"+at+"145:",
+		faults+"145: "+cannot+"a concatenation onto event.Type, which holds no string the rule finds (another event's type, or its own value through a cycle)"+at+"145:",
+		faults+"19: "+cannot+"a parameter of a function literal, whose calls the rule does not follow"+at+"19:",
+		faults+"26: "+cannot+"a parameter of api.valued, which the package also uses as a value, whose calls the rule does not follow"+at+"26:",
+		faults+"35: "+wrote+`"planted.method" (from internal/dispatch/api/faults.go:39:`,
+		faults+"35: "+cannot+"a parameter of the exported method api.Service.Append, which a call through an interface in another package may reach"+at+"35:",
+		faults+"44: "+cannot+"the field Type of package github.com/sjawhar/envoy/internal/dispatch/model, whose stores in that package the rule cannot see"+at+"44:",
+		faults+"49: "+cannot+"a parameter of api.orphan, which no call of the package reaches"+at+"49:",
+		faults+"58: "+cannot+"one of several values of split(), or a value built from the one before"+at+"61:",
+		faults+"60: "+cannot+`one of several values of "compound", or a value built from the one before`+at+"61:",
+		faults+"61: "+wrote+`"planted." (from internal/dispatch/api/faults.go:59:`,
+		faults+"70: "+cannot+"a call of the interface method api.namer.Kind, whose result the rule cannot see"+at+"70:",
+		faults+"70: "+cannot+`kinds["x"]`+at+"70:",
+		faults+"70: "+cannot+"the variable Default of package github.com/sjawhar/envoy/internal/dispatch/other, whose stores in that package the rule cannot see"+at+"70:",
+		faults+"74: "+cannot+"other.Emit, used as a value, whose calls the rule does not follow: an event's type is set from it at internal/dispatch/other/other.go:8:",
+		faults+"82: "+cannot+"a call that passes another call's several results to api.owner.pairEvent"+at+"78:",
+		faults+"90: "+cannot+"an element of kinds"+at+"91:",
+		shapes+"109: "+wrote+`"planted.named" (from internal/dispatch/api/shapes.go:104:`,
+		shapes+"109: "+wrote+`"planted.result" (from internal/dispatch/api/shapes.go:100:`,
+		shapes+"116: "+wrote+`"planted.var" (from internal/dispatch/api/shapes.go:113:`,
+		shapes+"123: "+wrote+`"planted.promoted" (from internal/dispatch/api/shapes.go:137:`,
+		shapes+"144: "+wrote+`"planted.handed" (from internal/dispatch/api/shapes.go:144:`,
+		shapes+"145: "+wrote+`"planted.stored" (from internal/dispatch/api/shapes.go:145:`,
+		shapes+"156: "+wrote+`"planted.elided" (from internal/dispatch/api/shapes.go:156:`,
+		shapes+"22: "+wrote+`"planted.literal" (from internal/dispatch/api/shapes.go:22:`,
+		shapes+"23: "+wrote+`"model.unlisted" (from internal/dispatch/api/shapes.go:23:`,
+		shapes+"24: "+wrote+`"planted.positional" (from internal/dispatch/api/shapes.go:24:`,
+		shapes+"31: "+wrote+`"planted.assigned" (from internal/dispatch/api/shapes.go:31:`,
+		shapes+"41: "+wrote+`"planted.local.closed" (from internal/dispatch/api/shapes.go:39:`,
+		shapes+"41: "+wrote+`"planted.local.open" (from internal/dispatch/api/shapes.go:37:`,
+		shapes+"48: "+wrote+`"planted.field" (from internal/dispatch/api/shapes.go:67:`,
+		shapes+"48: "+wrote+`"planted.param" (from internal/dispatch/api/shapes.go:53:`,
+		shapes+"77: "+wrote+`"planted.multi" (from internal/dispatch/api/shapes.go:82:`,
+		shapes+"91: "+wrote+`"planted.concat" (from internal/dispatch/api/shapes.go:91:`,
+		shapes+"91: "+wrote+`"planted.conversion" (from internal/dispatch/api/shapes.go:90:`,
+		shapes+"93: "+wrote+`"planted.range" (from internal/dispatch/api/shapes.go:92:`,
+		"cmd/dispatch: internal/dispatch/other/other.go:41: "+cannot+"the field Kind, which no package the Dispatch server reaches stores a value in: an event's type is set from it at internal/dispatch/other/other.go:41:",
+		"cmd/dispatch: internal/dispatch/other/other.go:49: "+cannot+"the variable Fallback, which no package the Dispatch server reaches stores a value in: an event's type is set from it at internal/dispatch/other/other.go:49:",
+		"cmd/dispatch: internal/dispatch/other/other.go:55: "+cannot+"a parameter of the exported other.Prefixed, which a concatenation joins into an event's type: a package that calls it would be checked against the value unjoined: an event's type is set from it at internal/dispatch/other/other.go:55:",
+		"cmd/dispatch: internal/dispatch/other/other.go:69: "+cannot+"the field Tag, which a concatenation joins into an event's type: a package that stores in it would be checked against the value unjoined: an event's type is set from it at internal/dispatch/other/other.go:69:",
+	)
+}

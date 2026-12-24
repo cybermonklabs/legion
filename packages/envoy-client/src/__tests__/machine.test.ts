@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { hostname } from "node:os";
-import { machineID } from "../machine";
+import { machineID, machineLabel } from "../machine";
 
-const KEYS = ["HOSTNAME", "ENVOY_MACHINE_ID", "AGENTBOX_HOST"] as const;
+const KEYS = ["HOSTNAME", "ENVOY_MACHINE_ID", "AGENTBOX_HOST", "ENVOY_MACHINE_LABEL"] as const;
 
 describe("machineID", () => {
   let saved: Partial<Record<(typeof KEYS)[number], string>>;
@@ -41,5 +41,19 @@ describe("machineID", () => {
   test("an empty AGENTBOX_HOST falls back to the kernel hostname", () => {
     process.env.AGENTBOX_HOST = "";
     expect(machineID()).toBe(hostname());
+  });
+
+  test("the machine label is the launch's ENVOY_MACHINE_LABEL, trimmed, and never the machine id", () => {
+    process.env.ENVOY_MACHINE_ID = "example-pod-a";
+    process.env.ENVOY_MACHINE_LABEL = " example-devpods\n";
+    expect(machineLabel()).toBe("example-devpods");
+    expect(machineID()).toBe("example-pod-a");
+  });
+
+  test("a launch that names no label, or a blank one, gives no machine label", () => {
+    process.env.ENVOY_MACHINE_ID = "example-pod-a";
+    expect(machineLabel()).toBeUndefined();
+    process.env.ENVOY_MACHINE_LABEL = "  ";
+    expect(machineLabel()).toBeUndefined();
   });
 });
