@@ -32,8 +32,20 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 	return cievidence.Status{
 		ID: id, Context: context, State: state, CreatedAt: observedAt.Add(time.Duration(id) * time.Second),
 		TargetURL: "https://example.test/" + context, Description: "the " + string(state) + " of " + context,
-		CreatorLogin: "legion-tester[bot]", CreatorID: 271000,
 	}
+}
+
+func throughJSON[T any](t *testing.T, value T) T {
+	t.Helper()
+	text, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded T
+	if err := json.Unmarshal(text, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	return decoded
 }
 
 // TestTheOutputIsCutAt2000Characters holds the output title and summary of a check run to 2,000
@@ -68,8 +80,8 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 			}
 			run := everyFieldRun(9102)
 			run.Output = got
-			if decoded := roundTrip(t, revisionOf(run)).Record.CheckRuns[0].Output; decoded != got {
-				t.Fatalf("the output read back from a revision is %d and %d characters, want %d and %d",
+			if decoded := throughJSON(t, run).Output; decoded != got {
+				t.Fatalf("the output read back from its JSON text is %d and %d characters, want %d and %d",
 					utf8.RuneCountInString(decoded.Title), utf8.RuneCountInString(decoded.Summary),
 					utf8.RuneCountInString(got.Title), utf8.RuneCountInString(got.Summary))
 			}
@@ -80,43 +92,31 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 	}
 }
 
-// TestEachCommitStatusKeepsItsStateCreatedAtAndCreator holds a commit status of each state GitHub
-// gives, pending among them, to every field the contract names for it, each kept through a
-// revision under the names a reader reads.
-func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
+func TestEachCommitStatusKeepsItsStateCreatedAtAndTexts(t *testing.T) {
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
 			status := everyFieldStatus("ci/"+string(state), 7001, state)
-			revision := revisionOf(everyFieldRun(9103))
-			revision.Record.Statuses = []cievidence.Status{status}
-			text, err := cievidence.EncodeRevision(revision)
+			text, err := json.Marshal(status)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := decode(t, revision, text).Record.Statuses; len(got) != 1 || got[0] != status {
-				t.Fatalf("the statuses read back are %+v, want one entry %+v", got, status)
+			if decoded := throughJSON(t, status); decoded != status {
+				t.Fatalf("the status read back is %+v, want %+v", decoded, status)
 			}
-			var members struct {
-				Record struct {
-					Statuses []map[string]any `json:"statuses"`
-				} `json:"record"`
-			}
-			plain := inflate(t, text)
-			if err := json.Unmarshal(plain, &members); err != nil {
+			var members map[string]any
+			if err := json.Unmarshal(text, &members); err != nil {
 				t.Fatal(err)
 			}
 			want := map[string]any{
-				"context":       status.Context,
-				"state":         string(state),
-				"created_at":    status.CreatedAt.Format(time.RFC3339Nano),
-				"target_url":    status.TargetURL,
-				"description":   status.Description,
-				"creator_login": status.CreatorLogin,
-				"creator_id":    float64(status.CreatorID),
-				"id":            float64(status.ID),
+				"context": status.Context, "state": string(state), "created_at": status.CreatedAt.Format(time.RFC3339Nano),
+				"target_url": status.TargetURL, "description": status.Description, "id": float64(status.ID),
 			}
-			if got := members.Record.Statuses; len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-				t.Errorf("wire statuses = %+v, want one entry %+v", got, want)
+			if !reflect.DeepEqual(members, want) {
+				t.Errorf("wire status = %+v, want %+v", members, want)
+			}
+			status.CreatorLogin, status.CreatorID = "ci-bot", 17
+			if decoded := throughJSON(t, status); decoded != status {
+				t.Fatalf("the status with a creator read back as %+v, want %+v", decoded, status)
 			}
 		})
 	}

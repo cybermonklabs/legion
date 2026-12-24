@@ -755,12 +755,20 @@ func requireFullMarginMemoryBound(t *testing.T, part int) {
 	t.Helper()
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
-	for index, shape := range heaviestAdmittedShapes(t) {
+	for index, build := range heaviestAdmittedBuilds() {
 		if index%2 != part {
 			continue
 		}
-		t.Run(shape.name, func(t *testing.T) {
+		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
+			markdown, units, err := heaviestAdmitted(build)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if units != build.units {
+				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
+			}
+			shape := admittedShape{name: build.name, markdown: markdown}
 			stored := storedCopyForConsumer(t, shape)
 			noMarginDB, artifactID := stored.open(t)
 			dispatchSlots.reserve(t, 2)

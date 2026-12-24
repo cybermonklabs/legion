@@ -978,7 +978,7 @@ describe("live arm launch", () => {
     );
   }
 
-  test("prepares a separate trial block and journals intent for the authenticated native root", async () => {
+  async function authenticatedRoot(): Promise<ClaimPane> {
     const pane = await claimPane({
       role: "implementer",
       issue: "REPO-43",
@@ -997,6 +997,115 @@ describe("live arm launch", () => {
     process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
     process.env.LEGION_ISSUE = "REPO-99";
     await pane.start();
+    return pane;
+  }
+
+  async function taskChildTrial(options: {
+    readonly arm: string;
+    readonly passage: string;
+    readonly verified: boolean;
+    readonly branch?: (child: Pick<ClaimPane, "entries">) => readonly unknown[];
+  }) {
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      globalRegistry.mockRestore();
+    });
+
+    const rootSessionId = "ses_task_trial_worker";
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: rootSessionId,
+    });
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const base = sessionContext("ses_task_trial_child", path.join(worker.stateDir, "child.jsonl"));
+    const { branch } = options;
+    const childContext: SessionContext = {
+      ...base,
+      ...(branch === undefined
+        ? {}
+        : { sessionManager: { ...base.sessionManager, getBranch: () => branch(child) } }),
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      {
+        id: "worker",
+        kind: "main",
+        session: worker.context,
+        sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
+      },
+      {
+        id: "task-child",
+        kind: "sub" as const,
+        parentId: options.verified ? "worker" : "missing-parent",
+        session: childContext,
+        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
+      }
+    );
+
+    const file = promptPath(worker);
+    await writeArmManifest(worker, file, undefined, [
+      { experiment: "trial", arm: options.arm, text: options.passage },
+    ]);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await worker.start();
+    await hook(child.handlers, "session_start")({}, childContext);
+    return { worker, child, childContext, rootSessionId };
+  }
+
+  const storedBranch = (
+    reads: Map<string, number>,
+    walks = new Map<string, number>()
+  ): readonly unknown[] => {
+    const typed = (id: string, type: string, fields: Record<string, unknown>) =>
+      Object.defineProperty({ ...fields, id }, "type", {
+        enumerable: true,
+        get: () => {
+          walks.set(id, (walks.get(id) ?? 0) + 1);
+          return type;
+        },
+      });
+    const journal = (id: string, data: unknown) => {
+      const record = JSON.stringify(data);
+      return Object.defineProperty(typed(id, "custom", { customType: "experiments" }), "data", {
+        enumerable: true,
+        get: () => {
+          reads.set(id, (reads.get(id) ?? 0) + 1);
+          return JSON.parse(record);
+        },
+      });
+    };
+    const reply = (id: string) =>
+      typed(id, "message", {
+        message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+      });
+    return [
+      reply("m0"),
+      journal("j1", { v: 1, live: { issueKey: null, ancestry: "unverified" } }),
+      reply("m2"),
+      journal("j3", {
+        v: 1,
+        live: {
+          experiment: "earlier",
+          issueKey: "REPO-7",
+          arm: "current",
+          intendedArm: "rewrite",
+          intendedText: "Earlier trial instructions.",
+          surface: "system_prompt",
+        },
+      }),
+      reply("m4"),
+    ];
+  };
+
+  test("prepares a separate trial block and journals intent for the authenticated native root", async () => {
+    const pane = await authenticatedRoot();
     expect(experimentEntries(pane)).toEqual([]);
 
     const beforeAgentStart = hook(pane.handlers, "before_agent_start");
@@ -1217,52 +1326,11 @@ describe("live arm launch", () => {
   ] as const)(
     "prepares and journals the Task child for %s",
     async (_case, arm, passage, verified) => {
-      const roster = testAgentRoster();
-      const registry = { list: () => roster };
-      const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-        registry
-      );
-      onTestFinished(() => {
-        globalRegistry.mockRestore();
+      const { worker, child, childContext, rootSessionId } = await taskChildTrial({
+        arm,
+        passage,
+        verified,
       });
-
-      const rootSessionId = "ses_task_trial_worker";
-      const worker = await claimPane({
-        role: "implementer",
-        issue: "REPO-43",
-        sessionId: rootSessionId,
-      });
-      const child = await createPi({ bindEnvoy: false });
-      legionExtension(child.pi);
-      const childContext: SessionContext = {
-        ...sessionContext("ses_task_trial_child", path.join(worker.stateDir, "child.jsonl")),
-        agent: { kind: "sub", id: "task-child" },
-        taskDepth: 1,
-      };
-      const childRef = {
-        id: "task-child",
-        kind: "sub" as const,
-        parentId: verified ? "worker" : "missing-parent",
-        session: childContext,
-        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
-      };
-      roster.push(
-        {
-          id: "worker",
-          kind: "main",
-          session: worker.context,
-          sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
-        },
-        childRef
-      );
-
-      const file = promptPath(worker);
-      await writeArmManifest(worker, file, undefined, [
-        { experiment: "trial", arm, text: passage },
-      ]);
-      process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
-      await worker.start();
-      await hook(child.handlers, "session_start")({}, childContext);
 
       const ordinaryPrompt = ["Task child instructions."];
       const beforeAgentStart = hook(child.handlers, "before_agent_start");
@@ -1326,6 +1394,97 @@ describe("live arm launch", () => {
       }
     }
   );
+
+  test("a Task child's model requests read each journal entry's data once, also after the branch moves, and walk only what the branch gained", async () => {
+    const reads = new Map<string, number>();
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
+    let moved: unknown[] = [];
+    const { child, childContext } = await taskChildTrial({
+      arm: "rewrite",
+      passage: "Read the rewritten passage.",
+      verified: true,
+      branch: (pane) => [...stored, ...moved, ...pane.entries],
+    });
+    await hook(child.handlers, "before_agent_start")(
+      { prompt: "Read the repository.", systemPrompt: ["Task child instructions."] },
+      childContext
+    );
+    const providerRequest = hook(child.handlers, "before_provider_request");
+    await providerRequest(request, childContext);
+    const walked = new Map(walks);
+    await providerRequest(request, childContext);
+
+    expect(walks).toEqual(walked);
+    moved = [
+      {
+        type: "message",
+        id: "m5",
+        message: { role: "assistant", content: [{ type: "text", text: "Another branch." }] },
+      },
+    ];
+    await providerRequest(request, childContext);
+
+    expect(experimentEntries(child)).toHaveLength(1);
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
+
+  test("an authenticated root's turn starts read each journal entry's data once and walk only what the branch gained", async () => {
+    const reads = new Map<string, number>();
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
+    const pane = await authenticatedRoot();
+    const context = {
+      ...pane.context,
+      sessionManager: {
+        ...pane.context.sessionManager,
+        getBranch: () => [...stored, ...pane.entries],
+      },
+    };
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    await beforeAgentStart(preparation(), context);
+    const walked = new Map(walks);
+    await beforeAgentStart(preparation(), context);
+
+    expect(walks).toEqual(walked);
+    expect(experimentEntries(pane)).toHaveLength(1);
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
+
+  test("a session with no trial reads each journal entry's data once across its turn starts, and walks only what the branch gained", async () => {
+    const reads = new Map<string, number>();
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
+    const fixture = await createPi({ bindEnvoy: false });
+    legionExtension(fixture.pi);
+    const base = sessionContext("ses_no_trial_turns");
+    const context: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getBranch: () => [...stored] },
+    };
+    const beforeAgentStart = hook(fixture.handlers, "before_agent_start");
+    expect(await beforeAgentStart(preparation(), context)).toBeUndefined();
+    const walked = new Map(walks);
+    expect(await beforeAgentStart(preparation(), context)).toBeUndefined();
+
+    expect(walks).toEqual(walked);
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
 });
 
 const isRoleSetPath = (path: string): boolean =>
@@ -2161,6 +2320,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly branch?: readonly unknown[];
       readonly complete?: () => Response;
       readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>;
+      readonly task?: (init: RequestInit | undefined) => Response | Promise<Response>;
       readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>;
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
       readonly order?: "envoy.ts" | "legion.ts";
@@ -2228,6 +2388,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
             return Response.json({ ...state.issues["REPO-43"], ...claimed });
           }
           if (url.pathname === "/legion/v1/claims/owed") return owed(init);
+          if (url.pathname === "/legion/v1/claims/task") {
+            return options.task?.(init) ?? Response.json({ task: "" });
+          }
           if (url.pathname === "/legion/v1/grants") {
             return Response.json({ grantId: "grant-stall", expiresAt: "2099-01-01T00:00:00Z" });
           }
@@ -2408,6 +2571,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         phase: { nextReminderAt },
       },
     });
+    const armedWake = expect.any(String) as unknown as string;
 
     test("a turn the host closes with no session_stop pass is reported once, at its agent_end", async () => {
       const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
@@ -2416,7 +2580,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await architect.ends(endedOn("Spec posted."));
 
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
     });
 
     test("a turn its session_stop pass reported is not reported again at its agent_end, and the next turn is judged on its own", async () => {
@@ -2426,13 +2590,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await architect.settles("Spec posted.");
       await architect.ends(endedOn("Spec posted."));
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       await architect.starts();
       await architect.ends(endedOn("Waves released."));
       expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
+        reportOf(architect, armedWake),
+        reportOf(architect, armedWake),
       ]);
     });
 
@@ -2446,13 +2610,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
       expect(activityReports(architect)).toEqual([]);
       await architect.settles("Waiting on the job.");
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       await architect.starts();
       await architect.ends(endedOn("Read the job's result."));
       expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
+        reportOf(architect, armedWake),
+        reportOf(architect, armedWake),
       ]);
     });
 
@@ -2493,18 +2657,18 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await publish.taken;
 
       await architect.ends({ messages: [stop.last_assistant_message] });
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
       await architect.starts();
 
       interrupted.abort();
       published.resolve();
       expect(await pass).toBeUndefined();
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       await architect.ends(endedOn("Read the review."));
       expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
+        reportOf(architect, armedWake),
+        reportOf(architect, armedWake),
       ]);
     });
 
@@ -2522,17 +2686,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await publish.taken;
 
       await architect.ends({ messages: [stop.last_assistant_message] });
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       published.resolve();
       expect(await pass).toBeUndefined();
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
 
       await architect.starts();
       await architect.ends(endedOn("Read the review."));
       expect(activityReports(architect)).toEqual([
-        reportOf(architect, null),
-        reportOf(architect, null),
+        reportOf(architect, armedWake),
+        reportOf(architect, armedWake),
       ]);
     });
 
@@ -2546,7 +2710,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(architect)).toEqual([]);
       await architect.ends(endedOn("Spec posted."));
 
-      expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
+      expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
     });
 
     // If this test fails because it is brittle, delete it.
@@ -2650,7 +2814,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
-    test("the reminder that would continue a phase worker's turn closed with no session_stop pass is not sent, and its report names no wake", async () => {
+    test("the reminder that would continue a phase worker's turn closed with no session_stop pass comes from a timer, whose wake the report names", async () => {
       const worker = await bootStalling({});
       await worker.starts();
       await worker.arrives(assignment);
@@ -2660,11 +2824,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
 
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
       expect(warnings).toEqual([
         { message: expect.stringContaining("no session_stop pass"), context: { issue: "REPO-43" } },
       ]);
-      expect(activityReports(worker)).toEqual([reportOf(worker, null)]);
+      expect(activityReports(worker)).toEqual([
+        reportOf(worker, expect.any(String) as unknown as string),
+      ]);
+
+      await fires(worker);
+      expect(steered(worker)).toEqual([steeredReminder(STALL_REMINDER)]);
     });
 
     test("the reminder a phase worker's turn closed with no session_stop pass did not send is not counted, and the next run's first settle is answered by its continuation", async () => {
@@ -2687,7 +2859,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const said = "Read the CI notice.";
       expect(await worker.settles(said)).toEqual(followUp("handoff_complete"));
 
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
       expect(recorded(worker).at(-1)).toEqual({
         state: "active",
         count: 1,
@@ -3119,6 +3294,71 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
     });
 
+    test("a worker whose task never arrived is steered the task the daemon records for its step by its resume timer", async () => {
+      const recordedTask =
+        "Working copy: /workspace/REPO-43\n\nWrite the retro of REPO-43. Resume the existing phase work.";
+      const worker = await bootStalling({ task: () => Response.json({ task: recordedTask }) });
+
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      await fires(worker);
+
+      expect(steered(worker)).toEqual([
+        steeredReminder(
+          `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${recordedTask}`
+        ),
+      ]);
+      expect(
+        daemonRequests(worker.requests).filter(
+          (request) => request.path === "/legion/v1/claims/task"
+        )
+      ).toEqual([
+        {
+          path: "/legion/v1/claims/task",
+          body: {
+            claimToken: worker.claimToken,
+            sessionId: "ses_stall",
+            secret: worker.registration.secret,
+          },
+        },
+      ]);
+      expect(recorded(worker)).toEqual([{ state: "active", count: 1, reported: false }]);
+    });
+
+    test("the card that carries a steered task names its delivery to the daemon once a run holds it, and no other message does", async () => {
+      const recordedTask =
+        "Working copy: /workspace/REPO-43\n\nWrite the retro of REPO-43. Resume the existing phase work.";
+      const worker = await bootStalling({
+        task: () => Response.json({ task: recordedTask, deliveryId: "outbox:42" }),
+      });
+      await fires(worker);
+      const text = `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${recordedTask}`;
+      expect(steered(worker)).toEqual([steeredReminder(text)]);
+      const carried = () =>
+        daemonRequests(worker.requests).flatMap((request) =>
+          request.path === "/legion/v1/claims/task" &&
+          typeof request.body === "object" &&
+          request.body !== null &&
+          "carried" in request.body
+            ? [request.body.carried]
+            : []
+        );
+      const card = (content: string) => ({
+        role: "custom",
+        customType: "legion-phase-reminder",
+        content,
+        display: true,
+        timestamp: Date.now(),
+      });
+
+      await worker.arrives({ message: card("Another reminder.") });
+      expect(carried()).toEqual([]);
+      await worker.arrives({ message: card(text) });
+      expect(carried()).toEqual([]);
+      await worker.starts();
+      await turnsUntil("the run's start to name the card", () => carried().length === 1);
+      expect(carried()).toEqual(["outbox:42"]);
+    });
+
     test.each(["legion-workspace-recreated", "other-context-note"])(
       "an idle context-only %s message preserves the owed resume reminder",
       async (customType) => {
@@ -3221,7 +3461,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(await worker.settles("I think I already completed.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
       expect(recorded(worker).at(-1)).toEqual({
         state: "active",
         count: 0,
@@ -3259,7 +3502,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       }
     });
 
-    test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake", async () => {
+    test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails arms the next and reports its wake", async () => {
       const failing = () => Response.json({ error: "the daemon is restarting" }, { status: 503 });
       const worker = await bootStalling({ owed: failing });
       await worker.arrives(assignment);
@@ -3271,41 +3514,96 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         reported: false,
         lastMessage: "Pushed.",
       });
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
+      expect(activityReports(worker).at(-1)).toMatchObject({
+        activity: { phase: { nextReminderAt: expect.any(String) } },
+      });
 
       const restored = await bootStalling({
         owed: failing,
         branch: branchAt({ state: "active", count: 1, reported: false }),
       });
-      expect(await restored.settles("Still pushing.")).toBeUndefined();
-      expect(activityReports(restored).at(-1)).toMatchObject({
-        activity: { phase: { nextReminderAt: expect.any(String) } },
-      });
+      const settledAt = Date.UTC(2026, 11, 22, 1);
+      const firedAt = settledAt + 60_000;
       const reportsBefore = activityReports(restored).length;
+      try {
+        setSystemTime(new Date(settledAt));
+        expect(await restored.settles("Still pushing.")).toBeUndefined();
+        expect(activityReports(restored).at(-1)).toMatchObject({
+          activity: {
+            phase: {
+              nextReminderAt: new Date(settledAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+            },
+          },
+        });
 
-      const armed = restored.timers.length;
+        setSystemTime(new Date(firedAt));
+        const armed = restored.timers.length;
+        await fires(restored);
+        const reported = Promise.withResolvers<void>();
+        setImmediate(reported.resolve);
+        await reported.promise;
+        expect(steered(restored)).toEqual([]);
+        expect(restored.timers).toHaveLength(armed + 1);
+        expect(restored.timers.at(-1)?.delayMs).toBe(DEFAULT_STALL_LIMITS.reminderMs);
+        expect(activityReports(restored)).toHaveLength(reportsBefore + 2);
+        expect(activityReports(restored).at(-1)).toMatchObject({
+          activity: {
+            phase: {
+              nextReminderAt: new Date(firedAt + DEFAULT_STALL_LIMITS.reminderMs).toISOString(),
+            },
+          },
+        });
+      } finally {
+        setSystemTime();
+      }
+
+      restored.answersOwed(owesWork);
       await fires(restored);
-      const reported = Promise.withResolvers<void>();
-      setImmediate(reported.resolve);
-      await reported.promise;
-      expect(steered(restored)).toEqual([]);
-      expect(restored.timers).toHaveLength(armed);
-      expect(activityReports(restored)).toHaveLength(reportsBefore + 1);
-      expect(activityReports(restored).at(-1)).toMatchObject({
-        activity: { phase: { nextReminderAt: null } },
-      });
+      expect(steered(restored)).toEqual([steeredReminder(STALL_REMINDER)]);
     });
 
     for (const phase of ["accepting", "retro"] as const) {
-      test(`an architect whose own issue stands in ${phase} reports no time of a next reminder`, async () => {
+      test(`an architect whose own issue stands in ${phase} reports the time of its next reminder`, async () => {
         const architect = await bootStalling({ role: "architect", phase });
 
         expect(await architect.settles("Waiting on the children of REPO-43.")).toBeUndefined();
         expect(steered(architect)).toEqual([]);
+        expect(architect.timers.at(-1)?.delayMs).toBe(DEFAULT_STALL_LIMITS.reminderMs);
         expect(activityReports(architect).at(-1)).toMatchObject({
-          activity: { phase: { nextReminderAt: null } },
+          activity: { phase: { nextReminderAt: expect.any(String) } },
         });
       });
     }
+
+    test("an architect's timer steers in the task the daemon records for it, and never asks what it owes", async () => {
+      const ownerTask = "Accept REPO-43: read its record and sign off or send it back.";
+      const architect = await bootStalling({
+        role: "architect",
+        phase: "accepting",
+        task: () => Response.json({ task: ownerTask }),
+      });
+      expect(architect.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+      ]);
+
+      await fires(architect);
+
+      expect(steered(architect)).toEqual([
+        steeredReminder(
+          `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${ownerTask}`
+        ),
+      ]);
+      expect(
+        daemonRequests(architect.requests).filter(
+          (request) => request.path === "/legion/v1/claims/owed"
+        )
+      ).toEqual([]);
+      expect(recorded(architect)).toEqual([]);
+    });
 
     const stopRowGuardMs = OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000;
     // If this test fails because it is brittle, delete it.
@@ -3534,7 +3832,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       worker.answersOwed(owesNothing);
       expect(await worker.settles("Asked for the move.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
     });
 
     test("a ready_for_update answer earns no continuation: the answering turn ends, and no timer is armed in the wait", async () => {
@@ -3661,7 +3962,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       worker.answersOwed(owesNothing);
       expect(await worker.settles("Reported.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
 
       await worker.arrives(envoyEvent);
       expect(await worker.settles("Answered the reviewer.")).toBeUndefined();
@@ -3674,7 +3978,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
       expect(await worker.settles("Nothing of mine to push.")).toBeUndefined();
       expect(await worker.settles("Still nothing.")).toBeUndefined();
-      for (const timer of worker.timers) await timer.callback();
+      for (const timer of [...worker.timers]) await timer.callback();
       expect(steered(worker)).toEqual([]);
 
       worker.answersOwed(owesWork);
@@ -3819,7 +4123,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await worker.arrives(envoyEvent);
       expect(await worker.settles("Read the notice.")).toBeUndefined();
       expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
+      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
 
       const owing = await bootStalling({});
       await fires(owing);
@@ -3867,16 +4176,20 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
     });
 
-    test("a sub-architect is never reminded", async () => {
+    test("a sub-architect gets no continuation, and its timer steers nothing while the daemon records no task for it", async () => {
       const subArchitect = await bootStalling({ role: "architect", issue: "REPO-43" });
       await subArchitect.arrives(assignment);
 
       expect(await subArchitect.settles("Waves released.")).toBeUndefined();
+      expect(subArchitect.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
+      await fires(subArchitect);
       expect(steered(subArchitect)).toEqual([]);
-      expect(subArchitect.timers).toEqual([]);
     });
 
-    test("a root architect is never reminded", async () => {
+    test("a root architect gets no continuation, and its settle arms its timer", async () => {
       const pane = await bootPane({
         role: "architect",
         issue: "REPO-42",
@@ -3901,7 +4214,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(await root.settles("Spec posted.")).toBeUndefined();
       expect(steered(pane)).toEqual([]);
-      expect(pane.timers).toEqual([]);
+      expect(pane.timers.map((timer) => timer.delayMs)).toEqual([
+        DEFAULT_STALL_LIMITS.resumeMs,
+        DEFAULT_STALL_LIMITS.reminderMs,
+      ]);
       const legionTool = pane.tools.find((tool) => tool.name === "legion");
       await expect(
         legionTool?.execute(

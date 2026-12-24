@@ -80,19 +80,18 @@ repliesList(
     await page.goto("/replies");
 
     await expect(page).toHaveURL(
-      (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
+      (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
     );
-    for (const type of ["Comment", "Message"]) {
-      await expect(
-        control(page, CONTROL.chip).and(
-          page.getByRole("button", { name: `Remove Type: ${type} filter` })
-        )
-      ).toHaveCount(1);
-    }
+    await expect(
+      control(page, CONTROL.chip).and(
+        page.getByRole("button", { name: "Remove Type: Threads filter" })
+      )
+    ).toHaveCount(1);
     const rows = page.locator("[data-inbox-row]");
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(3);
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.message)}"]`)).toBeVisible();
+    await expect(rows.locator('[data-inbox-kind="agent"]')).toHaveCount(1);
 
     const navigation = page.getByRole("navigation", { name: "Navigation" });
     await expect(navigation.getByRole("link", { name: /Replies/ })).toHaveCount(0);
@@ -126,6 +125,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(1);
 
   const options = await openField(page, "type");
+  await expect(options.getByRole("option")).toHaveCount(4);
   const counted = async (name: string): Promise<number> => {
     const label = await options
       .getByRole("option", { name: new RegExp(`^${name}, `) })
@@ -134,40 +134,46 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   };
   expect((await counted("Question")) + (await counted("Decision"))).toBe(4);
   expect(await counted("Approval")).toBe(2);
-  expect(await counted("Comment")).toBe(2);
-  expect(await counted("Message")).toBe(1);
-  expect(await counted("Agent message")).toBe(4);
+  expect(await counted("Threads")).toBe(7);
 
   const search = page.getByRole("combobox", { name: "Search type" });
-  await search.fill("comm");
+  await search.fill("thre");
   await expect(options.getByRole("option")).toHaveCount(1);
   await expect(options.getByRole("option").first()).toHaveAttribute(
     "aria-label",
-    "Comment, 2 rows"
+    "Threads, 7 rows"
   );
   await search.fill("");
 
-  for (const [value, name, count] of [
-    ["approval", "Approval", 2],
-    ["comment", "Comment", 2],
-    ["message", "Message", 1],
-    ["agent", "Agent message", 4],
+  for (const [name, count, kinds] of [
+    ["Approval", 2, [["approval", 2]]],
+    [
+      "Threads",
+      7,
+      [
+        ["comment", 2],
+        ["message", 1],
+        ["agent", 4],
+      ],
+    ],
   ] as const) {
     await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
     await expect(rows).toHaveCount(count);
-    await expect(page.locator(`[data-inbox-row] [data-inbox-kind="${value}"]`)).toHaveCount(count);
+    for (const [kind, kindCount] of kinds) {
+      await expect(rows.locator(`[data-inbox-kind="${kind}"]`)).toHaveCount(kindCount);
+    }
     await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
     await expect(rows).toHaveCount(scene.listed);
   }
 
   await options.getByRole("option", { name: /^Approval, / }).click();
-  await options.getByRole("option", { name: /^Comment, / }).click();
-  await expect(rows).toHaveCount(4);
-  await expect(page).toHaveURL(/type=approval%2Ccomment/);
+  await options.getByRole("option", { name: /^Threads, / }).click();
+  await expect(rows).toHaveCount(9);
+  await expect(page).toHaveURL(/type=approval%2Creply/);
   await page.reload();
-  await expect(rows).toHaveCount(4);
+  await expect(rows).toHaveCount(9);
   await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Remove Type: Comment filter" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Remove Type: Threads filter" })).toHaveCount(1);
 });
 
 const LONG_LOGIN = "maximiliana-featherstonehaugh-cholmondeley-worthington-smythe";

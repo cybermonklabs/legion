@@ -12,13 +12,8 @@ import (
 
 const replayBase = "https://replay.invalid"
 
-// ReplayName is the file of dir that answers a GET of path (with its query), as the client sends
-// it: /repos/<owner>/<repo>/actions/artifacts?name=ci-results-1&per_page=100&page=1. The file holds
-// the body that `gh api` prints for that path; an artifact's …/zip file holds its archive.
 func ReplayName(dir, path string) string { return filepath.Join(dir, url.PathEscape(path)) }
 
-// NewReplayClient is a client of the repository repo that reads every answer from the files of
-// dir that ReplayName names, and answers 404 for a request with no file.
 func NewReplayClient(dir, repo string) *Client {
 	return &Client{base: replayBase, repo: repo, http: &http.Client{Transport: replay(dir)}, now: time.Now, sleep: sleep}
 }

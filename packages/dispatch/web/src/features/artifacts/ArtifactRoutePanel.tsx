@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
@@ -14,6 +16,8 @@ import { DeletedDocumentRoute } from "./DeletedDocument";
 export function ArtifactRoutePanel({
   active,
   artifact,
+  artifactFailure,
+  artifactPending,
   artifactRoute,
   children,
   documentHasWords,
@@ -27,6 +31,8 @@ export function ArtifactRoutePanel({
 }: {
   active: boolean;
   artifact: Artifact | undefined;
+  artifactFailure: { error: unknown; isFetching: boolean; refetch: () => unknown } | undefined;
+  artifactPending: boolean;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
   children: ReactNode;
   documentHasWords?: boolean;
@@ -50,7 +56,20 @@ export function ArtifactRoutePanel({
         route.kind === "artifacts" ? (
           <ArtifactsTab isClosed={isClosed} />
         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
-          artifact === undefined ? (
+          artifactPending ? (
+            <p className={textMutedOnCanvas} role="status">
+              Loading artifact…
+            </p>
+          ) : artifactFailure !== undefined ? (
+            <div {...{ elementtiming: "issue-panel-empty" }}>
+              <QueryError
+                error={artifactFailure.error}
+                message="Could not load this artifact."
+                onRetry={() => void artifactFailure.refetch()}
+                retrying={artifactFailure.isFetching}
+              />
+            </div>
+          ) : artifact === undefined ? (
             <DeletedDocumentRoute
               missing={
                 <section className="space-y-3">

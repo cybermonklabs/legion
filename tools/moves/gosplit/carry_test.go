@@ -2,7 +2,6 @@ package gosplit_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"go/format"
 	"maps"
@@ -45,7 +44,7 @@ func modelMap() manifest.Manifest {
 
 func commitMove(t *testing.T, dir, tab string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(t.Context())
 	m := modelMap()
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -81,7 +80,7 @@ func commitMove(t *testing.T, dir, tab string) {
 func carryClean(t *testing.T, dir string) string {
 	t.Helper()
 	var stdout, printed bytes.Buffer
-	result, err := carry.Run(context.Background(), carry.Options{Dir: dir, Target: "main"}, &stdout)
+	result, err := carry.Run(testrepo.Context(t.Context()), carry.Options{Dir: dir, Target: "main"}, &stdout)
 	if code := refuse.Print(&printed, err); err != nil || result.Exit != 0 {
 		t.Fatalf("the carry did not carry clean: exit %d (%d)\nstdout:\n%s\nerror:\n%s", result.Exit, code, stdout.String(), printed.String())
 	}
@@ -107,7 +106,7 @@ func carried(t *testing.T, dir string, want map[string]string) {
 }
 
 func TestCarryAcrossAGoSplit(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, map[string]string{
 		"go.mod":             "module example.com/m\n\ngo 1.27\n",
 		modelFile:            baseModel,
@@ -145,7 +144,7 @@ func TestCarryAcrossAGoSplit(t *testing.T) {
 }
 
 func TestCarryMergesWholeAtALaterRunOfAPart(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	const (
 		src = "package model\n\n" +
 			"// Ask is one ask.\ntype Ask struct {\n\tTitle string\n}\n\n" +
@@ -182,7 +181,7 @@ func TestCarryMergesWholeAtALaterRunOfAPart(t *testing.T) {
 }
 
 func TestCarryAcrossACutBlock(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	const (
 		src = "package model\n\nimport (\n\t\"errors\"\n)\n\n" +
 			"// The refusals of the package.\nvar (\n" +

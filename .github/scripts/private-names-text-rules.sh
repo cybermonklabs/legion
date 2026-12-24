@@ -60,8 +60,8 @@ decide() {
 if jq -e '.changes.base' "$event" > /dev/null; then
   decide no "the edit of #$number changes its base"
 fi
-if ! jq -e '.changes.title' "$event" > /dev/null; then
-  decide no "the edit of #$number leaves its title unchanged and pr-title.yaml skips its job"
+if ! jq -e '.changes.title or .changes.body' "$event" > /dev/null; then
+  decide no "the edit of #$number leaves its title and body unchanged and pr-title.yaml skips its job"
 fi
 
 default_branch=$(jq -r '.repository.default_branch // "main"' "$event")

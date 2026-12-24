@@ -37,14 +37,15 @@ import (
 // (sessionDelivery.refollowStrict): a lock that was not free and an update the server refused or
 // denied are failures here, where the unsubscribe route's repair leaves them to the session's next
 // heartbeat. It answers the narrowing it made (refusedNarrowing) and nil once done, and otherwise
-// the answer of the step that failed, which the route writes in place of the 403, and which the
-// client retries: the retryable 503 of a release that failed (writeEdgeReleaseRefusal),
-// private_projects_unknown or the bus-unavailable 503 of a decision the rule could not make
-// (writePrivateHoldError), and, for a read, a removal, a filter repair, a known-session record
-// write or a narrowing that failed, whatever its cause - a consumer update the listener's grant
-// denied included, which the store's answer would make a 403 the client never retries -
-// registration_repair_failed, 503 with Retry-After: 1 (registrationRepairRefusal), the cause logged
-// apart.
+// the answer of the step that failed, which the route writes in place of the 403, counted under
+// its cause (registrationRefusals), and which the client retries: the retryable 503 of a release
+// that failed (writeEdgeReleaseRefusal, edge_release_failed or edge_bus_unavailable),
+// private_projects_unknown where the rule could not judge the stored topics for want of a list
+// it may act on (refusedTopics' one error), and, for a read, a removal, a filter repair, a
+// known-session record write or a narrowing that failed, whatever its cause - a consumer update
+// the listener's grant denied included, which the store's answer would make a 403 the client
+// never retries - registration_repair_failed, 503 with Retry-After: 1
+// (registrationRepairRefusal), the cause logged apart.
 //
 // A row missing while the session is not gone is no failure of the refusal, whatever the session's
 // delivery. A missing answer from the refusal's leader read is judged before either write. The
@@ -71,16 +72,20 @@ import (
 // writes its own scope after it. Its credential fence protects a registration admitted meanwhile
 // and a role claim that recorded different projects; a claim naming the same projects is narrowed
 // with them. No field used by the hold's state judgement or the relay's ownership read changes.
-func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) (refusedNarrowing, func(http.ResponseWriter)) {
-	unavailable := func(what string, err error) (refusedNarrowing, func(http.ResponseWriter)) {
+func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
+	unavailable := func(what string, err error) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
-		return refusedNarrowing{}, func(w http.ResponseWriter) { registrationRepairRefusal().write(w) }
+		return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+			registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
+		}
 	}
 	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
 		logger.Warn("listener could not release a role claim of a private project the session's token does not name from a registration it refused; the registration is answered 503",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return refusedNarrowing{}, func(w http.ResponseWriter) { writeEdgeReleaseRefusal(ctx, w, err) }
+		return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
+		}
 	}
 	filterHeld := false
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
@@ -107,7 +112,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	if !filterHeld {
 		refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
 		if err != nil {
-			return refusedNarrowing{}, func(w http.ResponseWriter) { writePrivateHoldError(w, err) }
+			return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+				privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+			}
 		}
 		if len(refused) > 0 {
 			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))

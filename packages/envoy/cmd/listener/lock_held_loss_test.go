@@ -102,7 +102,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		budgetEnds, _ := budget.Deadline()
 		var passErr error
 		returned := sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() {
-			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, nil, false)
+			_, _, _, passErr = rig.deps.registerPass(budget, budgetEnds, "test-machine", body, plan, nil, false, nil, nil)
 		})
 		testwait.Receive(t, "the registration's pass to return", returned)
 		if !errors.Is(passErr, bus.ErrRequestLostWithConnection) {
@@ -124,7 +124,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 	t.Run("storedFilter", func(t *testing.T) {
 		t.Parallel()
 		rig, hold, client := mainHeldRig(t)
-		relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+		relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 		if err != nil {
 			t.Fatalf("start the session relays: %v", err)
 		}
