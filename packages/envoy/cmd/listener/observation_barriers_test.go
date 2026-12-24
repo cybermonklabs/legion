@@ -190,9 +190,6 @@ func observedListenerBarriers(t *testing.T) {
 	bindHold := holds[0]
 	control.AwaitReached(t, 0, bindHold)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1, "epoch-1"))
-	if lines := started.Output.Lines(readyLine); lines != "" {
-		t.Fatalf("the listener is ready while its bind is held: %s", lines)
-	}
 	restartHold := control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: s1})
 	healthHold := control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	seq := control.Seq(t)

@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -161,6 +162,7 @@ func requireReaped(t *testing.T, pod stateTestPod, role, holder string, released
 
 type heldRoleDeleteKV struct {
 	natsgo.KeyValue
+	base  bus.KeyValue
 	role  string
 	held  chan struct{}
 	letGo chan struct{}
@@ -170,6 +172,11 @@ type heldRoleDeleteKV struct {
 func (kv *heldRoleDeleteKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
 	kv.hold(key)
 	return kv.KeyValue.Delete(key, opts...)
+}
+
+func (kv *heldRoleDeleteKV) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
+	kv.hold(key)
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
 
 func (kv *heldRoleDeleteKV) hold(key string) {
@@ -225,8 +232,11 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	ageRoleClaim(t, a.deps, role, 2*live)
 	judged := storedRoleClaim(t, a.deps.registry, role)
 
-	release := &heldRoleDeleteKV{KeyValue: registryRoleKV(t, a.deps.registry), role: role, held: make(chan struct{}), letGo: make(chan struct{})}
-	setRegistryRoleKV(t, a.deps.registry, release)
+	release := &heldRoleDeleteKV{role: role, held: make(chan struct{}), letGo: make(chan struct{})}
+	swapRegistryRoleHandle(t, a.deps.registry, func(base bus.KeyValue) bus.KeyValue {
+		release.KeyValue, release.base = base.Legacy(), base
+		return bus.NewKeyValue(release, watchHandleFor(release, base.WatchHandle()), base.Streams())
+	})
 	letGo := sync.OnceFunc(func() { close(release.letGo) })
 	defer letGo()
 
