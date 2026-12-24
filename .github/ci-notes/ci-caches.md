@@ -902,7 +902,7 @@ The `-` after a base separates architectures, so one platform's run deletes none
 
 The workspace `.bazelrc` selects `.github/actions/setup-bazel/downloader.cfg`, so build-cluster jobs use the same public mirrors as GitHub Actions.
 CI's `home-rc.sh` copies that file to `$RUNNER_TEMP/bazel-downloader.cfg` and sets its absolute path in `~/.bazelrc`, so the same rules apply in detached base worktrees.
-The [Go test Job](../../scripts/e2e/docs/daemon-go-job.md) passes `downloader.cfg` to fixture builds when the tested checkout sets no downloader configuration.
+The [Go test Job](../../scripts/e2e/docs/daemon-go-job.md) passes its own staged copy of `downloader.cfg` to fixture builds unless the tested checkout's root `.bazelrc` sets `--downloader_config` on a plain `common` or `build` line.
 The Zig 0.15.2 rule tries two community mirrors before `ziglang.org`. The Zig 0.17.1 archives in `bazel/archives.MODULE.bazel` list community mirrors directly for both Linux architectures. Both versions keep their pinned SHA-256 checksums.
 The `rules_jvm_external` 6.3 rules send the GitHub release asset named by the [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) to `mirror.bazel.build/` first and then to the original GitHub URL.
 This note writes no whole release-asset address, because `.github/scripts/check-ci-tools.sh` reads one under `.github/` as an install that no row of `.github/ci-tools.yaml` names.
