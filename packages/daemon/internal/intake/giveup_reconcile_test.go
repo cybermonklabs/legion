@@ -12,15 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A message of the Dispatch consumer the intake gives up tells the daemon's issue reconcile the key
-// of the issue it was about, once the give-up commits (ConsumerSpec.DispatchGivenUp), so the
-// reconcile reads that issue from Dispatch at once in place of the event given up: one whose
-// handling failed to the bound, one that does not decode, and one whose subject names the issue in
-// either form, read by the one reader the decoder reads a subject by (subjectforms.IssueEventKey).
-// A message of the GitHub consumer given up tells nothing: no issue's status, label or parent rides
-// on it. A give-up whose transaction does not commit tells nothing either.
 func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -67,7 +61,7 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 
 	t.Run("a give-up whose transaction does not commit", func(t *testing.T) {
 		var told atomic.Int64
-		refusing := &failingRecordPool{TxPool: pool}
+		refusing := &failingRecordPool{TxPool: testpg.ForProject(pool)}
 		refusing.refuseNextCommit.Store(true)
 		run := boundRun(t, refusing, &lockedBuffer{}, clocktest.New(now))
 		run.spec.DispatchGivenUp = func(string) { told.Add(1) }
@@ -82,23 +76,14 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 	})
 }
 
-// The Dispatch consumer created where its stream may have passed events it never delivered tells
-// the daemon (ConsumerSpec.DispatchGap), which then reads every issue of its project from Dispatch:
-// created at the next message, the pool keeping no position for it, and created at a stored
-// position older than the stream's first message. One created at a stored position the stream still
-// holds, and one found in place, tell nothing; nor does the GitHub consumer created at an old
-// position, whose events move no issue's status, label or parent.
 func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// stored is the position the pool keeps for consumer before the open, none where consumer is
-		// empty, as an offset from now.
+		name     string
 		consumer string
 		stored   time.Duration
-		// exists opens the consumers once before the open the row counts.
-		exists bool
-		told   int64
+		exists   bool
+		told     int64
 	}{
 		{name: "created at the next message, with no stored position", told: 1},
 		{name: "created at a stored position older than the stream's first message", consumer: dispatchConsumerName("CAPTURE"), stored: -100 * time.Hour, told: 1},
@@ -112,7 +97,7 @@ func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
 			if row.exists {
-				if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
+				if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 					t.Fatalf("OpenConsumers before the counted open: %v", err)
 				}
 				if row.consumer != "" {
@@ -130,7 +115,7 @@ func TestTheDispatchConsumerCreatedPastAGapTellsTheDaemon(t *testing.T) {
 			}
 			var told atomic.Int64
 			spec.DispatchGap = func() { told.Add(1) }
-			if _, err := OpenConsumers(context.Background(), js, pool, spec); err != nil {
+			if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
 			if got := told.Load(); got != row.told {

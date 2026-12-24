@@ -1,6 +1,3 @@
-// minted_test.go drives the token a broker pod mints for a grant of a capability the broker mints
-// and holds (requests.MintedKind): what introspection answers of it, and that it is no subject
-// token for another exchange. The fixture is exchange_test.go's.
 package oauth_test
 
 import (
@@ -19,26 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// mintedGrant is a minted grant acting for person under the session ses_minted_test, holding
-// scope, that ends at expires.
 func mintedGrant(scope string, expires time.Time) oauthstore.MintedGrant {
 	return oauthstore.MintedGrant{
 		ID: uuid.NewString(), Subject: person, Session: "ses_minted_test", Principal: person, Scopes: []string{scope},
-		Extra: map[string]any{
-			oauth.ClaimSession: "ses_minted_test", oauth.ClaimPerson: person, oauth.ClaimProjectScope: oauthwire.ProjectScopePerson,
+		Claims: oauthwire.Claims{
+			Session: "ses_minted_test", Person: person, ProjectScope: oauthwire.ProjectScopePerson,
 		},
 		ExpiresAt: expires.UTC().Truncate(time.Second),
 	}
 }
 
-// TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant: the token a broker pod mints for a
-// minted grant (MintGrantToken) is live, carries the grant's decision - its session, its person,
-// its project scope and its scopes - is bound to the pod's key, and ends when the grant ends. The
-// access lifetime is an hour, longer than the grant's fifteen minutes, so a token that ended with
-// the access lifetime and not with its grant reads apart. Presented as the subject token of
-// another exchange it mints nothing, since the library refuses a client's own token, so the
-// capability the airlock holds never turns into a token of another session. Asked for with no pod
-// key, nothing is minted and no access token is stored.
+// If this test fails because it is brittle, delete it.
 func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
@@ -76,8 +64,11 @@ func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 // 7638 thumbprint of the pod key it is bound to, which is what an audit compares a string found
 // anywhere with to say whether it is such a token. No line holds the token itself. Two mints for
 // one grant write two lines, each the hash of its own token.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestEachMintedTokensHashAndBindingAreLoggedAndNeverTheToken(t *testing.T) {
-	// Not parallel: logtest.SetDefault
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
 	logged := capturedLog(t)
 	grant := mintedGrant(oauthwire.ScopeApprove, time.Now().Add(15*time.Minute))

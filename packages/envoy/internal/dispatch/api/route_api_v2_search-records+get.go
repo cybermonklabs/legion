@@ -14,8 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 	least, fallback, most := searchRecordsList.limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
-		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
-		Read: readNoHistory,
+		Sight: sightFiltered,
+		Read:  readNoHistory,
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
@@ -56,8 +56,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller may see it as it may see every other record: a record whose filters name projects only to a " +
 			"caller who sees each of them, and one whose search named more projects than the record keeps only to a " +
 			"caller who sees every project; a record that names none only to a caller that is not a restricted " +
-			"member; and a record of a person (a browser, a personal token, or a broker token acting for a person) " +
-			"or of a session only to a caller who may see that person or session; " +
+			"member. A limited member reads only its own records, those of its person (a browser, a personal token, " +
+			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
+			"records and reads a session's records where the viewer may see the session; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
 			"(caller_kind user) or of a client that starts with " + strings.Join(realCallerClientPrefixes, ", ") +
 			", and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, " +

@@ -39,8 +39,7 @@ controller, installs both the same way as the daemon's profile.
 Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist/legion.js`, which
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
-`dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-retro` and
-`legion-stalled-work`), the pinned community packages under `node_modules/`, and
+`dist/skills` from the role skill catalog, the pinned community packages under `node_modules/`, and
 the task agents in one canonical `agents/` directory.
 Agents declare their model as a role the operator maps (`docs/kubernetes/operator-configuration.md`, "Model roles").
 The Dispatch and Envoy skills ship in `@sjawhar/pi-envoy`.
@@ -114,8 +113,6 @@ bun test src/tools.test.ts   # one file
 bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
 bunx biome check extensions/ src/ preload/
 ```
-
-A row on Bun's fake clock waits for a fact through `test/settled-in-real-time.ts`.
 
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
 binary and `LEGION_TEST_NATS_URL` a NATS server, except on GitHub Actions, where they never skip:

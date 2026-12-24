@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// brokerGrants is the broker's session as LandWrites sees it: each profile's grant carries the
-// placeholder placeholder(profile), and asked keeps each profile asked for, in order.
 type brokerGrants struct {
 	mu    sync.Mutex
 	asked []string
@@ -31,10 +29,6 @@ func (g *brokerGrants) Grant(_ context.Context, profile string) (brokertokens.Gr
 
 func placeholder(profile string) string { return "agent-secrets-placeholder-" + profile }
 
-// Each land write asks the broker for its profile's grant and carries the grant's placeholder: the
-// merge-bot check GITHUB_DISPATCH_CHECKS, a merge GITHUB_MERGE_BOT_LAND, or its _WORKFLOWS profile
-// for a unit that changes a workflow file, and the stack merge's read the plain land profile. No
-// write mints a token of Dispatch's own App.
 func TestLandWritesTakeEachWritesProfile(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	var mu sync.Mutex

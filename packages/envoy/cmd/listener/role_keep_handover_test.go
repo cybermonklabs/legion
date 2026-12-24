@@ -26,45 +26,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptHandover is one forward a drain of a kept lane made: the session it reached, the dedupe
-// key it carried and the Nats-Msg-Id it went under, which is what keeps one message to one
-// stored copy per holder however often it is forwarded (bus.ForwardMsgID, roleForward.msgID).
 type keptHandover struct {
 	holder string
 	key    string
 	msgID  string
 }
 
-// keptLaneUnderClaim is one listener's kept lane under test: the harness's stores, a delivery
-// config whose role forwards the test stands in for, and the /v1/roles/set route over them. A
-// drain is started in one of the ways production starts one - by a claim through that route, by a
-// keep (keepForNextHolder) or by the sweep (sweepKeptRoleLanes) - rather than by calling the drain
-// itself, since what these tests are about is what happens after one walk of the lane ends. A test
-// that drives the handover's pauses (clock) or sets its walk's bounds (keptDrainMax) sets them on
-// deps.delivery before the claim, since the claim route hands its handover a copy of it.
 type keptLaneUnderClaim struct {
 	harness listenerDeliveryHarness
 	deps    *listenerDeps
 
-	mu     sync.Mutex
-	handed []keptHandover
-	// forwards carries each forward as it is made, so a test waits for the copies it expects
-	// rather than for a drain whose rounds it cannot see.
+	mu       sync.Mutex
+	handed   []keptHandover
 	forwards chan keptHandover
 }
 
-// newKeptLaneUnderClaim builds the lane over harness. forward stands in for the holder: it is
-// called with the number of the forward being attempted, counting from 1, the session it is
-// addressed to and the envelope, and a forward it fails is one the drain could not make.
-//
-// A forward it does not fail is published on the holder's agent subject, through the harness's
-// own client and under the Nats-Msg-Id this records, before it is recorded: that is what the
-// real forward does (startRoleForward), and a test about what the holder's host is handed - the
-// comment under one key, and under which - can read it nowhere else, the recorded handover
-// saying only what the drain meant to send. No holder is waited for, the stand-in being the
-// holder here and no session answering a forward at all, so the publish costs the drain one
-// round trip to the stream and nothing more; the stream collapses two forwards of one message
-// to one holder, as it does in production, since they carry one id.
 func newKeptLaneUnderClaim(t *testing.T, harness listenerDeliveryHarness, forward func(attempt int, holder string, item contracts.Envelope) error) *keptLaneUnderClaim {
 	t.Helper()
 	lane := &keptLaneUnderClaim{harness: harness, forwards: make(chan keptHandover, 64)}
@@ -101,9 +77,6 @@ func newKeptLaneUnderClaim(t *testing.T, harness listenerDeliveryHarness, forwar
 	return lane
 }
 
-// keep stores count copies on role's kept lane, as the listener's own give-up paths store one
-// (keepRoleMessage), and returns the dedupe keys a drain forwards them under, in the order they
-// were kept.
 func (l *keptLaneUnderClaim) keep(t *testing.T, role, prefix string, count int) []string {
 	t.Helper()
 	keys := make([]string, 0, count)
@@ -117,18 +90,11 @@ func (l *keptLaneUnderClaim) keep(t *testing.T, role, prefix string, count int) 
 	return keys
 }
 
-// deliver hands item to the role lane as a core message, the way a client publishes a role topic
-// straight onto NATS. It is this lane's own delivery configuration rather than the harness's,
-// because the keep the lane makes for a role with no live holder hands that lane over in a
-// goroutine of its own (keepForNextHolder): that handover resolves whoever holds the role by
-// the time it runs, so it must forward through the stand-in this rig records, and not through
-// the harness's own forward to a session nothing stands in for.
 func (l *keptLaneUnderClaim) deliver(t *testing.T, item contracts.Envelope) {
 	t.Helper()
 	coreNATSDeliveryHandler(*l.deps.delivery)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 }
 
-// register registers sessionID as the live self-subscribed session a drain forwards to.
 func (l *keptLaneUnderClaim) register(t *testing.T, sessionID string) {
 	t.Helper()
 	if err := l.harness.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -136,8 +102,6 @@ func (l *keptLaneUnderClaim) register(t *testing.T, sessionID string) {
 	}
 }
 
-// claim takes role for sessionID through POST /v1/roles/set, the route a session claims a role
-// through and the one that hands the claimant the role's kept lane.
 func (l *keptLaneUnderClaim) claim(t *testing.T, sessionID, role string) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -148,8 +112,6 @@ func (l *keptLaneUnderClaim) claim(t *testing.T, sessionID, role string) {
 	}
 }
 
-// await collects the next count forwards, each through the shared wait, which fails naming how
-// many had arrived; the harness prints the listener's log for a test that failed.
 func (l *keptLaneUnderClaim) await(t *testing.T, count int) []keptHandover {
 	t.Helper()
 	collected := make([]keptHandover, 0, count)
@@ -160,46 +122,29 @@ func (l *keptLaneUnderClaim) await(t *testing.T, count int) []keptHandover {
 	return collected
 }
 
-// awaitHandoverPause waits until the handover under test has armed its pause of pause on clk, the
-// clock of its configuration (handOverKeptRole waits each pause with cfg.clk().Sleep), a pause
-// begun at clk's present. Use it only when no read can arm a bound of the same duration, or after
-// the test has seen the work the pause follows. Claim pauses use endedOrClaimPaused because
-// discovery arms roleKeepDrainWindow, which is as long as bus.KeptRoleClaimWindow.
 func awaitHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 	t.Helper()
 	clk.AwaitArmedAt(t, fmt.Sprintf("the handover's pause of %s before its next walk", pause), clk.Now().Add(pause))
 }
 
-// passHandoverPause waits until the handover under test has armed its pause of pause on clk
-// (awaitHandoverPause), then moves clk to that pause's end, so the handover walks the lane again.
 func passHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 	t.Helper()
 	awaitHandoverPause(t, clk, pause)
 	clk.Advance(pause)
 }
 
-// startDrain starts a handover of role's kept lane (drainKeptRole) on cfg under ctx, with now as
-// the walk's clock (the clock a copy's hour and another walk's claim are judged on), on a goroutine
-// of its own, and returns the channel its error comes on once it has returned.
 func startDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) <-chan error {
 	ended := make(chan error, 1)
 	go func() { ended <- drainKeptRole(ctx, cfg, role, now) }()
 	return ended
 }
 
-// handoverEnd is what endedOrPaused found: the handover returned with err, or it is waiting in
-// the pause it armed (paused), and the deadlines armed on its clock at that reading.
 type handoverEnd struct {
 	paused bool
 	err    error
 	armed  []time.Time
 }
 
-// endedOrPaused waits until the handover whose error comes on ended has returned, or has armed
-// its pause of pause on clk (awaitHandoverPause), whichever it does, and reports which. No pause
-// on clk ends until the test moves clk, so a handover that returned took no pause; and pause is
-// not a bound a read can arm at the same moment. Use endedOrClaimPaused for a claim pause when
-// the handover discovers lanes. A handover found paused is still waiting in that pause.
 func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended <-chan error) handoverEnd {
 	t.Helper()
 	if pause == roleHolderReadTimeout {
@@ -217,7 +162,6 @@ func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended
 	})
 }
 
-// claimPauseClock signals a Sleep for a busy claim, not a read with the same timeout.
 type claimPauseClock struct {
 	*clocktest.Fake
 	paused chan struct{}
@@ -239,8 +183,6 @@ func (c *claimPauseClock) Sleep(ctx context.Context, pause time.Duration) error 
 	return c.Fake.Sleep(ctx, pause)
 }
 
-// endedOrClaimPaused is for a test that cancels the handover once it starts its busy-claim
-// pause. The clock signals entry into Sleep, before arming its timer.
 func endedOrClaimPaused(t *testing.T, clk *claimPauseClock, ended <-chan error) handoverEnd {
 	t.Helper()
 	return testwait.Until(t, "the handover to end or begin its busy-claim pause", func() (handoverEnd, bool) {
@@ -255,7 +197,6 @@ func endedOrClaimPaused(t *testing.T, clk *claimPauseClock, ended <-chan error) 
 	})
 }
 
-// keys is the dedupe key of each forward made so far, in order.
 func (l *keptLaneUnderClaim) keys() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -266,16 +207,6 @@ func (l *keptLaneUnderClaim) keys() []string {
 	return keys
 }
 
-// A role's kept lane is handed over whole, from the one claim that started it. One walk of the
-// lane forwards at most the configuration's drain bound of copies (keptDrainBound,
-// roleKeepDrainMax in the listener), and nothing starts another drain while the holder stays live:
-// a keep happens only while a role has no live holder, a live holder claims no second time, and a
-// heartbeat of a holder that was live already starts no handover, since only the registration that
-// makes a holder live again (subscribeHandler) and the claim route's refresh of a claimant that
-// was not live (roleSetHandler) start one. A lane of more copies than one walk forwards therefore
-// used to strand every copy past the walk's last until it aged out unread, with every sender
-// answered 202 kept. The walk here forwards a few copies (keptDrainMax), so a lane one walk's
-// budget and five longer is ten copies rather than roleKeepDrainMax and five.
 func TestOneClaimHandsOverAKeptLaneLongerThanOneWalkOfIt(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -303,12 +234,6 @@ func TestOneClaimHandsOverAKeptLaneLongerThanOneWalkOfIt(t *testing.T) {
 	}
 }
 
-// A copy whose forward failed is left on the lane for the role's next drain, and while the role's
-// holder stays live nothing but the sweep starts one: no claim follows a holder that already holds
-// the role, no keep follows a role that has one, and a heartbeat of a holder that was live already
-// starts none (subscribeHandler). The handover walks the lane again itself, after a back-off, so
-// the copy reaches the holder its sender was told it was kept for. The back-off is waited on the
-// handover's clock, which the test moves past it once the handover has armed it.
 func TestAKeptCopyWhoseForwardFailedReachesTheHolderWithNoSecondClaim(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -339,11 +264,6 @@ func TestAKeptCopyWhoseForwardFailedReachesTheHolderWithNoSecondClaim(t *testing
 	}
 }
 
-// A drain forwards to the session it was started for, so a role that changes holder under it
-// would have the rest of its lane forwarded to a session that no longer holds it - the two-holder
-// case the kept lane exists to avoid. The drain reads the role's claim record before each copy
-// instead, leaves the lane when the record no longer names its own session, and the handover walks
-// it again for the holder it finds then.
 func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -356,9 +276,7 @@ func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(attempt int, _ string, _ contracts.Envelope) error {
 		if attempt == changed {
-			// The role moves to its second holder exactly here, with half the lane still on it:
-			// a claim another listener took, which this listener's drain reads but did not make.
-			if _, err := harness.registry.SetRole(second, "test-machine", role, false); err != nil {
+			if _, _, err := harness.registry.SetRole(second, "test-machine", role, false); err != nil {
 				t.Errorf("claim %s for %s: %v", role, second, err)
 			}
 		}
@@ -383,14 +301,6 @@ func TestADrainStopsWhenTheRoleChangesHolderUnderIt(t *testing.T) {
 	}
 }
 
-// A lane of copies past roleKeepWindow is walked through rather than given up on. A walk that only
-// drops or passes copies over forwards nothing, and a handover that read such walks as idle gave
-// the lane up after roleKeepDrainIdleRounds of them: a role left unheld for long enough gathers
-// more expired copies than those walks read, and every copy behind them - each with a sender
-// answered 202 kept and a live holder waiting - was stranded until it expired too. A walk that
-// moved the role's cursor made progress, so the handover goes on to the copies behind them. Each
-// walk here reads a few copies (keptScanMax), so more expired copies than its idle walks read is
-// a few dozen rather than roleKeepScanMax for each walk.
 func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -418,10 +328,6 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 			want = append(want, roleForwardDedupePrefix+item.DedupeKey)
 		}
 	}
-	// The drain's clock, read once for each copy it judges and in the order the copies lie on the
-	// lane: the first expired of them are read as past the keep window, the rest as fresh. The
-	// age is the stream's own store time, which no caller may choose, so the clock moves rather
-	// than the copies aging.
 	judged := 0
 	now := func() time.Time {
 		judged++
@@ -441,13 +347,6 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 	}
 }
 
-// A handover does not spend its budget of walks that made no progress on walks that failed. A bus
-// that is not answering is a reason to walk the lane again rather than to leave it: the copies on
-// it have senders answered 202 kept and a live holder waiting, and no claim and no keep will start
-// another handover while that holder holds the role. The handover retries on a cadence that widens
-// instead (roleKeepDrainBackoff), for longer than roleKeepDrainIdleRounds walks. Each pause of that
-// cadence is waited on the handover's clock, which the test moves past it once the walk before it
-// has failed and the handover has armed it.
 func TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -483,15 +382,6 @@ func TestAHandoverRetriesMoreFailedWalksThanItsIdleWalksAllow(t *testing.T) {
 	}
 }
 
-// Each walk of a handover forwards to the holder the pass that started it resolved, and that
-// resolution is made after the pause before the walk rather than before it. A handover that
-// resolved the holder and then waited started its walk for a session read up to
-// bus.KeptRoleClaimWindow ago, and a walk that read a role nobody claims as no evidence that its
-// session had lost it sent the copies to a session that had released the role, moving the cursor
-// past them. The walk also reads the role's claim record before each copy now
-// (roleKeepDrainHolds), so either check ends it: no copy reaches the session that released the
-// role inside the pause. The pause is waited on the handover's clock: the role is released once
-// the handover has armed it and before the test moves the clock past it.
 func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -519,7 +409,6 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 		if len(attempts) > 1 {
 			return nil
 		}
-		// The walk ends on this forward, which earns the handover a pause before its next one.
 		close(failed)
 		return errors.New("the forward this listener's first walk of the lane ended on")
 	})
@@ -527,10 +416,6 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 
 	testwait.Receive(t, "the first walk's forward, which fails", failed)
 	awaitHandoverPause(t, clk, roleKeepDrainRetryPause)
-	// The holder releases the role inside that pause, which is where a handover that had resolved
-	// its holder before the pause could not see it. Its claim names no process, so the release
-	// is the forced one DELETE /v1/interests/<session_id> makes
-	// (store.RoleReleaseAuthority.Force).
 	if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 	}
@@ -540,16 +425,9 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	if len(attempts) != 1 {
 		t.Fatalf("the handover forwarded %v; only the first was attempted while %s held the role, and the copies behind it belong to whoever claims it next", attempts, holder)
 	}
-	// A handover reports the error of its last walk, and its last walk here is the one the pass
-	// after the pause made with no live holder, which stops at the first copy still inside its
-	// hour and fails nothing, so the handover reports no error.
 	if err != nil {
 		t.Fatalf("the handover of role %s's kept lane reported %v; want none: its last walk had no live holder and stopped at the copy that waits for the next one", role, err)
 	}
-	// What shows that its first walk ended on the forward it failed is the cursor that walk left:
-	// a claim written, then released, with no copy passed, so the copy the forward never reached
-	// is the first one the role's next holder is handed. A walk that ended anywhere else wrote
-	// no cursor, or one past a copy.
 	stored, err := harness.client.ReadKeptRoleCursor(ctx, role)
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", role, err)
@@ -560,26 +438,15 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	}
 }
 
-// sweepOnce makes one pass of the kept-role sweep over cfg, as the first pass of a sweep's loop
-// (startKeptRoleSweep), which walks every kept copy the stream holds, and returns once every
-// handover the pass started has ended, with the wake report it raises (sweepPassEnded).
 func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	sweepPassEnded(ctx, cfg, newKeptRoleSweep())
 }
 
-// sweepAgain makes one more pass of sweep, one sweep loop's state (newKeptRoleSweep), over cfg, as
-// that loop makes each of its passes, walking from where the last pass of that loop that completed
-// left off, and returns once every handover the pass started has ended (sweepPassEnded).
 func sweepAgain(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	t.Helper()
 	sweepPassEnded(testwait.Context(t), cfg, sweep)
 }
 
-// sweepPassEnded makes one pass of sweep over cfg and returns once every handover the pass started
-// has ended, with the wake report it raises: it takes back every slot of the sweep's pool, which a
-// handover the sweep started gives back as its last act, after its walks, after the role's guard it
-// gives back before the wake read, and after that wake read and the report it raises
-// (sweepKeptRoleLanes). It then gives the slots back, for the loop's next pass.
 func sweepPassEnded(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	sweepKeptRoleLanes(ctx, cfg, sweep)
 	for range roleKeepSweepHandovers {
@@ -590,10 +457,6 @@ func sweepPassEnded(ctx context.Context, cfg listenerDeliveryHandlerConfig, swee
 	}
 }
 
-// sweptRoleWakes is every wake report the stream holds for role that a sweep raised: the reports
-// on bus.LegionWakeTopic named by an interval of role's (sweptRoleWakeID), in the order the
-// stream stored them. A test's stream is its own (testnats.URL), so it holds that test's reports
-// alone.
 func sweptRoleWakes(t *testing.T, client *bus.Client, role string) []contracts.Envelope {
 	t.Helper()
 	reports, err := readStored(testwait.Context(t), client, bus.LegionWakeTopic)
@@ -613,17 +476,6 @@ func sweptRoleWakes(t *testing.T, client *bus.Client, role string) []contracts.E
 	return found
 }
 
-// The sweep is the backstop under which no kept copy waits past its hour, and it hands over every
-// lane its walk finds with copies left, whether or not a session claims the role. A handover runs in a
-// goroutine of the process that started it, so a listener restarted or replaced mid-handover ends
-// it with copies behind its cursor, and nothing starts another: a keep happens only while a role
-// has no live holder, a live holder claims no second time, and a heartbeat of a holder that was
-// live already starts no handover, since only the registration that makes a holder live again
-// (subscribeHandler) and the claim route's refresh of a claimant that was not live
-// (roleSetHandler) start one. One pass of the sweep hands such a lane to the role's live holder
-// with no claim and no keep behind it. The same pass walks a lane whose role no session claims:
-// its copy, inside its hour, reaches nobody, and it wakes its role again (raiseKeptRoleWake),
-// where the claimed lane, whose holder is live, wakes nothing.
 func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -656,9 +508,6 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the first copy on role %s's kept lane: %v", role, err)
 	}
-	// The cursor a listener that ended mid-handover leaves: it is finished with the first copy
-	// and the copies behind that one are nobody's. It is written as the bytes a drain writes
-	// rather than through a drain, so no handover of this role has run in this process.
 	cursor := []byte(fmt.Sprintf(`{"kept":%d,"claiming":0}`, first.Sequence))
 	if _, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), cursor, 0); err != nil {
 		t.Fatalf("write the cursor role %s's ended handover left: %v", role, err)
@@ -667,8 +516,6 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 
 	sweepOnce(ctx, cfg)
 
-	// sweepOnce returns once every handover its pass started has ended, so every forward the pass
-	// made is on forwards already.
 	left := map[string]bool{keys[1]: true, keys[2]: true}
 	for len(left) > 0 {
 		key := testwait.Receive(t, fmt.Sprintf("the sweep's forwards of the %d copies left behind role %s's cursor", len(left), role), forwards)
@@ -691,12 +538,6 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 	}
 }
 
-// A handover of a role whose kept lane holds nothing resolves no holder at all. Every claim the
-// claim route grants starts one and most roles have nothing kept for them, so a pass that resolved
-// the holder before it read the lane spent a claim read and a session read on every such claim -
-// and made them from a goroutine the claim's own answer had already outlived, which is how a
-// claim's handover came to read the session registry under a test that was replacing it. The pass
-// opens with the lane instead, and ends there when the lane holds nothing.
 func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 	t.Parallel()
 	harness, held := heldSessionHarness(t, setupPublishTestClient(t))
@@ -707,9 +548,6 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	ctx := testwait.Context(t)
-	// The holder is registered through a session registry of its own, with this listener's cache
-	// no longer watching the bucket, so resolving either role's holder must read the session
-	// bucket itself: the read a handover of a lane with nothing on it is not to make.
 	claimRoleBeyondTheSessionCacheOn(t, harness, held.Now, holder, empty, full)
 	keys := lane.keep(t, full, "kept-filled", 1)
 	reads := countSessionBucketReads(t, nil, harness.sessions)
@@ -722,9 +560,6 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 			empty, got, harness.logs.String())
 	}
 
-	// The same counter over a lane that does hold a copy: the pass resolves the holder, reads the
-	// bucket for it and hands the copy over, so the count above is this handover's own work and
-	// not a counter that counts nothing.
 	if err := drainKeptRole(ctx, *lane.deps.delivery, full, time.Now); err != nil {
 		t.Fatalf("hand over role %s's kept lane: %v\n%s", full, err, harness.logs.String())
 	}
@@ -737,10 +572,6 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 	}
 }
 
-// A role topic published straight onto the role lane as a core message is sent once: NATS
-// accepting it is a flush with no receipt behind it, and its sender reads no no_holder exception
-// and never sends it again. The role lane keeps every message it finds no live holder for, so the
-// listener keeps this one, and the role's next live holder is handed it inside its hour.
 func TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -750,8 +581,6 @@ func TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder(t *testing.T
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 
-	// The shape publishRoute hands the bus for a role route: the event's own envelope, on the
-	// role topic.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "dispatch-route-1")
 	lane.deliver(t, item)
 	waitForKeptRoleMessage(t, harness.client, role, item.EventID)
@@ -765,23 +594,6 @@ func TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder(t *testing.T
 	}
 }
 
-// A lane-head read that did not answer says nothing about the role's holder, so what decides
-// whether the handover reads that lane again is the role's claim record. A cursor body no read
-// can decode - which any NATS user whose grant covers notifications.> can write - is such a read
-// that no retry ever gets past, made deterministic.
-//
-// A claim naming a session is a lane whose copies have a holder waiting, each with a sender
-// answered 202 kept: the read is retried after a pause of its own and the failure is carried out
-// of the handover. A handover that ended on the first such read returned nil, so the line every
-// start of a handover writes for one that failed (reportKeptRoleDrain) was never written, and
-// the lane waited for the sweep with nothing above Debug said about it.
-//
-// A role no claim names is the keep's own case, a copy kept for a role nobody holds
-// (keepForNextHolder), and the handover ends on its first read. Retrying that one instead spent
-// the whole of roleKeepHandoverWindow - about twenty-five reads, each writing its own Debug line
-// - on a lane no claim was coming for, while every further keep for that role queued one more
-// goroutine on its guard. It ends with one WARN that it left the lane to the role's next claim,
-// naming the read that failed; the claimed row, whose lane is not left, writes none.
 func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -813,13 +625,6 @@ func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T
 				claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 			}
 
-			// Every read fails, so a handover that retries is ended by its own window. The window
-			// runs on the handover's clock, as its pauses do, and is two of its first pause: once
-			// that pause is armed the test moves the clock over it and the window's end in one step,
-			// which reaches nothing a read after the pause arms (its reads' bound and the pause after
-			// it), so whether the handover reads again before it finds its window ended or not, it
-			// ends on a read that failed. A handover that does not retry ends on its first read, with
-			// no pause armed.
 			clk := clocktest.New(time.Now())
 			cfg := harness.config
 			cfg.clock = clk
@@ -843,8 +648,6 @@ func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T
 				t.Fatalf("the handover of role %s armed its first pause of %s, so it read the lane again: %v (its clock held %v); want %v",
 					role, roleKeepDrainRetryPause, end.paused, end.armed, test.wantRetried)
 			}
-			// What that error is for: the one line every start of a handover writes for one that
-			// failed, which is the whole of what either handover says at Error.
 			reportKeptRoleDrain(harness.config, role, err)
 			if said := len(errorLine.FindAllString(harness.logs.String(), -1)); said != test.wantErrorLines {
 				t.Fatalf("the handover of role %s is reported at Error %d times, want %d:\n%s",
@@ -855,9 +658,6 @@ func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T
 				"bound":             float64(roleKeepDrainWindow),
 				"claim_read_failed": false,
 			}, "read role "+role+"'s kept-lane cursor stored at")
-			// Nothing was walked: a walk writes the role's cursor before it forwards a copy or
-			// passes one over, so a cursor still stored where this test wrote it is a lane whole
-			// for the role's next claim or the sweep.
 			stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleCursorSubject(role))
 			if err != nil {
 				t.Fatalf("read role %s's drain cursor: %v", role, err)
@@ -870,22 +670,11 @@ func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T
 	}
 }
 
-// claimRoleBeyondTheSessionCache registers holder and claims each of roles for it with this
-// listener's session cache no longer watching the bucket, so every resolution of those roles'
-// holder reads the session bucket itself (session.SessionRegistry.Refresh, or RefreshFromLeader
-// for a resolution through cachedThenLeaderHolderSessions): the read these tests fail. The holder
-// is registered through a registry of its own, since the cache this listener has stopped would
-// otherwise answer for it. That registry stamps the registration on the real clock, the one a
-// harness's session registry runs on unless its test holds one (claimRoleBeyondTheSessionCacheOn).
 func claimRoleBeyondTheSessionCache(t *testing.T, harness listenerDeliveryHarness, holder string, roles ...string) {
 	t.Helper()
 	claimRoleBeyondTheSessionCacheOn(t, harness, time.Now, holder, roles...)
 }
 
-// claimRoleBeyondTheSessionCacheOn is claimRoleBeyondTheSessionCache for a harness whose session
-// registry runs on now (heldSessionHarness): the registry of its own stamps the registration on
-// now, the clock the harness's registry judges it on, so a holder registered live is read live
-// however long the row takes.
 func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarness, now func() time.Time, holder string, roles ...string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -901,19 +690,12 @@ func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarn
 		t.Fatalf("register %s: %v", holder, err)
 	}
 	for _, role := range roles {
-		if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 	}
 }
 
-// A resolution of the role's holder that did not answer is a bus that missed a read, not a role
-// nobody holds: roles.ResolveHolder answers a role no claim names with roles.Unclaimed and no
-// error at all. A claim's handover, whose role was claimed a moment ago, used to end on the first
-// such failure all the same - at Debug, reporting nothing - and the copies it left behind waited
-// for the five-minute sweep, whose own handover could end the same way, until they aged past
-// roleKeepWindow. The role's claim record names the session that claimed it, so the read is
-// retried and the copy reaches the holder its sender was told it was kept for.
 func TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed(t *testing.T) {
 	t.Parallel()
 	harness, held := heldSessionHarness(t, setupPublishTestClient(t))
@@ -938,12 +720,6 @@ func TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed(t *testing.T)
 		t.Fatalf("the handover of role %s resolved its holder with no bucket read, so no resolution of it failed:\n%s",
 			role, harness.logs.String())
 	}
-	// That a read of the bucket failed is not that this handover's own resolution was the read
-	// that took it: any other reader of the session registry could spend that one failure, and
-	// the handover would forward the copy below having retried nothing. The pause a failed read
-	// earns is the handover's own (roleKeepDrainBackoff), armed on its clock, so a handover that
-	// armed one is a handover whose own resolution failed and reads again, and one that ended
-	// with none armed retried nothing.
 	if !end.paused {
 		t.Fatalf("the handover of role %s ended (%v) with no pause armed on its clock, inside the first pause of %s a failed read earns: the read that failed was another reader's, not its own resolution of the holder:\n%s",
 			role, end.err, roleKeepDrainRetryPause, harness.logs.String())
@@ -958,10 +734,6 @@ func TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed(t *testing.T)
 	}
 }
 
-// sessionBucketThatStalls is a session bucket whose first read, a direct get or a read from the
-// stream's leader, fails at once and whose reads after it answer nothing until done is closed:
-// the request a bus leaves unanswered until the context of the handover making it has passed.
-// Each read that stalls says so on stalled first, when nothing waits there yet.
 type sessionBucketThatStalls struct {
 	natsgo.KeyValue
 	failed  atomic.Bool
@@ -985,20 +757,6 @@ func (kv *sessionBucketThatStalls) NewestFromLeader(context.Context, string) (na
 	return kv.Get("")
 }
 
-// A read that did not answer is carried out of a claimed role's handover to the one line above
-// Debug its start writes (reportKeptRoleDrain): a bus failing a lane whose copies have a holder
-// waiting is worth an Error line. A context the listener cancelled is not. The listener's
-// shutdown cancels the sweep's handovers (sweepKeptRoleLanes), so a handover cancelled in the
-// middle of resolving a role's holder reported `listener kept role drain failed` at Error, and an
-// alert on that line would have fired on every deploy. Such a read ends the handover where the
-// loop's own ctx checks end it, with nothing above Debug, and a read that genuinely failed is
-// still reported.
-//
-// A deadline is not a shutdown. A read the bus leaves unanswered holds the handover until a
-// window passes - roleKeepDrainWindow for a request with no reply, where a pause waits at most
-// roleKeepDrainRetryCap - so roleKeepHandoverWindow usually ends inside a read rather than inside
-// a pause. Quieting that read too ended ten minutes of a claimed role's lane failing with nothing
-// above Debug, where the same failure whose window ended in a pause was reported at Error.
 func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1023,16 +781,6 @@ func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *t
 			}
 			claimRoleBeyondTheSessionCache(t, harness, holder, role)
 
-			// The window runs on the handover's clock, as its pauses and its reads' bounds do:
-			// two of the first pause a failed read earns, which ends before anything the
-			// handover's second read arms (that read's bound and the pause after it). The
-			// cancelled handover ends its own window from inside the read, as the listener's
-			// shutdown cancels a sweep's handover in the middle of one; the failed handover reads
-			// once, fails and arms its pause, and the test moves the clock over that pause and the
-			// window's end in one step, so whether the handover reads again before it finds its
-			// window ended or not, it ends on a read that failed; the stalled handover waits its
-			// pause out and is inside its second read when the window ends, which is where a
-			// handover's window usually ends.
 			clk := clocktest.New(time.Now())
 			cfg := harness.config
 			cfg.clock = clk
@@ -1075,17 +823,8 @@ func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *t
 	}
 }
 
-// A keep's handover that finds another handover of the same role already running waits for the
-// guard, and that wait ends with its own context. The window a handover waits in is the whole of
-// its life (roleKeepHandoverWindow): one that has spent it walks nothing whatever the guard is
-// holding, so waiting past it would queue one goroutine per keep behind a handover that is
-// spending its window on a bus which is not answering. Before the guard saw a context this wait
-// was a plain Lock, and only the handover ahead of it could end it.
 func TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds(t *testing.T) {
 	t.Parallel()
-	// The guard is channels and a context, all inside one synctest bubble, so the test reads
-	// whether the second hold is waiting once every goroutine of the bubble is durably blocked
-	// (synctest.Wait) rather than holding a span for it.
 	testwait.Bubble(t, func(t testing.TB) {
 		guards := newRoleKeepGuards()
 		const role = "kept-guard-cancel"
@@ -1106,8 +845,6 @@ func TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds(t *testing.T) {
 			waited <- ok
 		}()
 
-		// Every goroutine of the bubble is durably blocked here: a second hold that answered
-		// while the first holds the guard has sent its answer by now.
 		synctest.Wait()
 		select {
 		case ok := <-waited:
@@ -1120,8 +857,6 @@ func TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds(t *testing.T) {
 			t.Fatalf("the cancelled hold of role %s reported that it took the guard, which the first hold still holds", role)
 		}
 
-		// The guard is the first holder's throughout: a release the cancelled wait never made
-		// would free a guard it never took, and the next holder would run beside the first.
 		if _, free := guards.tryHold(role); free {
 			t.Fatalf("role %s's guard is free while its first hold still holds it", role)
 		}

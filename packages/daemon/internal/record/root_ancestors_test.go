@@ -7,15 +7,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A root has no ancestors here (Ancestors): every rule written over the one chain walk is a rule
-// about one tree, and a root's own Dispatch parent belongs to another. The root of this test ran
-// as a tree of its own — it was handed over, so no tree adopts it — while Dispatch still shows it
-// under a member of another tree, that member is done and that tree's own root waits for its
-// merge.
 func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -34,7 +31,7 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", root, err)
 		}
 	})
@@ -48,8 +45,6 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}
-		// The control: the pass does hold the records of the other tree, so a walk that reads
-		// them reaches the issue waiting for its merge.
 		if _, carried := facts.Parents[doneMember]; !carried {
 			t.Fatalf("the pass's facts hold no record of %s, the done parent of %s in the other tree: this test proves nothing", doneMember, root)
 		}

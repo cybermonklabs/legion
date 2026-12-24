@@ -18,26 +18,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// acceptPhase moves the root of the status harness's tree into at, the phase that makes it an
-// ancestor the daemon has already accepted (setIssue, through recordtest.SeedAt).
 func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
 	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase = at })
 }
 
-// holdFrom stands key at phase.Held, held from at: where a root whose worker died stands. The
-// head its task's last step passed is wherever the hold left it, so a root held from retro or
-// merging is accepted still (record.Accepted).
 func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
 	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at} })
 }
 
-// ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event
-// consumer delivers it. Dispatch shows the write at the issue's next sequence, and the write's
-// event, whose actor is owner's session, is applied through handlers, the daemon's own chain. The
-// daemon takes that write as it takes a person's move (dispatch://INFRA-3178/spec R1), so key
-// leaves the workflow at the write's sequence and nothing sets it back.
 func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses *statusRecorder, owner liveClaim, key string) {
 	t.Helper()
 	shown := statuses.issues[key]
@@ -60,6 +50,7 @@ func ownersBacklog(t *testing.T, h *harness, handlers []intake.Handler, statuses
 }
 
 func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -98,6 +89,7 @@ func TestRerunTakesAChildBeforeItsSignedOffRootMerges(t *testing.T) {
 }
 
 func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
+	t.Parallel()
 	steps := []struct {
 		role, key string
 		typ       plan.Type
@@ -120,8 +112,6 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 		seedOwnerActPlan(t, h, statusRoot, ownerActTaskSeed{id: "a", steps: steps})
 		return h, architect
 	}
-	// moveBack is grant's request_backward_move of the root to implementing: an architect's names
-	// the root as issue, and a phase worker's names none, since it moves its own issue.
 	moveBack := func(t *testing.T, h *harness, grant, issue string) *httptest.ResponseRecorder {
 		t.Helper()
 		body := map[string]any{"grantId": grant, "to": "implementing", "reason": statusChild + " runs again beneath it"}
@@ -151,7 +141,6 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 			h, architect := seed(t)
 			acceptPhase(t, h, statusRoot, tc.at)
 
-			// The architect's own move back is refused outside accepting, and moves nothing.
 			refused(t, moveBack(t, h, architect.grant(t), statusRoot), http.StatusConflict, "BACKWARD_REFUSED")
 			if got := readIssue(t, h, statusRoot); got.Phase != tc.at {
 				t.Fatalf("%s after the architect's refused move back stands in %s, want %s", statusRoot, got.Phase, tc.at)
@@ -181,6 +170,7 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 }
 
 func TestWaveReleaseTakesAGrandchildBeforeItsSignedOffRootMerges(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	acceptPhase(t, h, statusRoot, phase.Merging)
