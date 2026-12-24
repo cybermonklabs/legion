@@ -547,8 +547,12 @@ func windowBaseLockKey(repo string) string {
 	return "merge_window_base:" + repo
 }
 
+func lockWindowBase(ctx context.Context, q store.LockWaiter, repo string) error {
+	return store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
+}
+
 func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope, branch string) (bool, error) {
-	if _, err := db.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(e.repo)); err != nil {
+	if err := lockWindowBase(ctx, db, e.repo); err != nil {
 		return false, err
 	}
 	var wrote bool
