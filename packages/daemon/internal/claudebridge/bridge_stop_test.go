@@ -876,9 +876,6 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 	})
 }
 
-// Each inbox line the bridge writes to Claude Code, as the first message of a turn or as the next
-// step of one, is reported to an inputs watch when the bridge writes it, not when it queues it:
-// with the line's id as its client wrote it and the uuid Claude Code read its message under.
 func TestTheInputsWatchNamesEachInboxLineWithTheUUIDOfItsInput(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
 	w := r.inputsWatch("inputs")
@@ -896,9 +893,6 @@ func TestTheInputsWatchNamesEachInboxLineWithTheUUIDOfItsInput(t *testing.T) {
 	r.expect("agent_end", nil)
 }
 
-// The daemon's prompt, which no inbox line carries, is reported as the bridge's own with the uuid
-// Claude Code read it under, and a watch that asks only after inputs were written is told of them
-// first, in the order they were written.
 func TestTheInputsWatchNamesTheDaemonsPromptAsTheBridges(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
 	w := r.inputsWatch("inputs")
@@ -920,9 +914,6 @@ func TestTheInputsWatchNamesTheDaemonsPromptAsTheBridges(t *testing.T) {
 	late.noAnswer()
 }
 
-// A client that never asks for inputs, as a plugin built before the inputs watch, gets the lines
-// it got before, byte for byte and nothing more, for an inbox line's input and the daemon's
-// prompt alike, while another client of the same bridge is told of both.
 func TestAClientThatDoesNotAskForInputsGetsTheAnswersItGotBefore(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
 	reported := r.inputsWatch("inputs")
@@ -960,10 +951,6 @@ func TestAClientThatDoesNotAskForInputsGetsTheAnswersItGotBefore(t *testing.T) {
 	turns.noAnswer()
 }
 
-// An inputs watch whose client stops reading stays open while its queue holds every report that
-// waits for it, and is closed at the first report more, while the bridge goes on writing inputs;
-// a watch opened again is sent the reports of the inputs written last, at most inputBacklog,
-// oldest first.
 func TestALaggingInputsWatchIsClosedAndAReopenedOneGetsTheBacklog(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
 	lagging := r.dialInbox()

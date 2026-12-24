@@ -175,9 +175,7 @@
 # makes when its image is re-pinned: the session registered on the old plugin's path, went away,
 # the stream stored its events, and the new plugin opens its first consumer. The run judges the
 # table as it always does, so every event of every window must still be counted once. The flag
-# names one tree, as --plugins-from and --build-from do, and is not given with either. Nor is it
-# given with --serve, which runs no window: a served Codex thread moves across plugins with
-# --real-sessions --codex-plugins-from instead.
+# names one tree, as --plugins-from and --build-from do, and is not given with either.
 #
 # --second-followed-issue makes both sessions follow a second Dispatch issue's topic beside the
 # first, and publishes one more comment there in every window. Two followed issue topics and a
@@ -199,22 +197,9 @@
 # before reopening its live view. With pi, `kill -USR2 <pid>` restarts only Oh My Pi the same way:
 # a SIGKILL, then `omp --resume <session file>` under the same id, done at `Oh My Pi restart
 # complete:`. Both also work with `--serve --plugins-from <rev>`.
-# With pi, `touch <evidence>/pi-clean-restart` restarts Oh My Pi as a pod's worker shim stops its
-# agent instead (terminate, packages/daemon/internal/shim/shim.go): SIGTERM to omp alone, up to the
-# shim's grace for it to exit, then SIGKILL to omp. The grace is shim.DefaultGrace, which the run
-# reads from this checkout's shim.go at setup, the grace `legion worker-shim` runs with
-# (workerShimGrace, cmd/legion/worker_shim.go). The run counts the records the transcript holds
-# before the SIGTERM, and once omp has ended looks after them for the session_exit record Oh My
-# Pi appends as it exits (#recordSessionExit, session/agent-session.ts at the pin, written once
-# the session holds an assistant reply or a call left pending), so an earlier stop's session_exit
-# never counts and this stop's counts whatever record follows it. It then resumes the session as
-# the kill path does, done at `Oh My Pi clean restart complete:`, which says how omp ended and
-# quotes the session_exit this stop wrote, or says it wrote none and names the last record since.
 # The run publishes no test events and runs no windows. Stop it with Ctrl-C or SIGTERM to the
-# script. Teardown stops every process and drops the run's database, and with --pi-sql-session
-# then keeps that session's tables in the evidence directory and drops its database too (below).
-# Do not give --serve with --disruptions, --expect-lost or
-# --resume-plugins-from.
+# script. Teardown stops every process and drops the database. Do not give --serve with
+# --disruptions, --expect-lost or --resume-plugins-from.
 # For a local RUM proof, give --serve all four DISPATCH_RUM_* settings and the loopback
 # DISPATCH_TEST_RUM_INTAKE_ORIGIN capture origin. Only the isolated Dispatch process gets these values.
 #
@@ -234,9 +219,8 @@
 # start, are waited for (each registered with listener shared, its own consumer delivering) and
 # are printed in the banner, each with its id and transcript; Claude Code's USR1 restart is armed
 # and printed only with cc, and --log-model-requests, whose proxy only Oh My Pi and Claude Code
-# use, is refused without one of them. A run that names no codex and gives no --real-sessions
-# (below), which starts a Codex session of its own, reads none of the Codex inputs, needs neither
-# npm nor tmux, and installs, builds and starts nothing of Codex's.
+# use, is refused without one of them. A run that names no codex reads none of the Codex inputs,
+# needs neither npm nor tmux, and installs, builds and starts nothing of Codex's.
 #
 # codex is a real Codex CLI session on listener shared, the counterpart of the Claude Code one.
 # Before anything is built or started, the run requires SESSION_DELIVERY_CODEX_BASE_URL and
@@ -295,96 +279,6 @@
 # It takes --serve and --conversation-fixtures, uses the CI Claude Code pin and a loopback
 # scripted model, and does not read a model key or forward a request to a gateway.
 #
-# --real-sessions, which only --serve takes, makes every session a real one, each with its plugin
-# built from the plugins tree, kept up for a browser and run as a deployed session runs:
-#   pi     Oh My Pi as a deployed pod's `omp --mode rpc` runs it: every built-in tool (no
-#          --no-tools, so todo and task among them), its own thinking, skills, rules and LSP, and
-#          no settings overlay, so async.enabled and bash.autoBackground.enabled are the binary's
-#          own defaults, which the banner reads with `omp config get` in the session's home;
-#          OMP_SESSION_STORAGE=file as always
-#   cc     Claude Code at the worker image's pin, which SESSION_DELIVERY_CLAUDE_CODE may not
-#          change, with what claudelaunch.Environment gives a deployed pane: background tasks on
-#          (no CLAUDE_CODE_DISABLE_BACKGROUND_TASKS) and CLAUDE_CODE_DISABLE_CRON=1; nothing sets
-#          CLAUDE_CODE_ENABLE_TASKS or CLAUDE_CODE_ENABLE_TODO_TOOLS, since the run clears every
-#          CLAUDE_* variable of its caller, so the model keeps its own to-do tools
-#   codex  the Codex CLI .codex-pin names: its platform package, downloaded from the npm registry
-#          and held to the sha512 integrity that the codex_linux_amd64 pin, in MODULE.bazel or a
-#          file it includes (linux-x64), or .codex-pin (linux-arm64) holds, as
-#          bazel/ci_tools.bzl's npm_pinned_tarball fetches it; codex-envoy built from the
-#          plugins tree, packed as the release packs it and installed with `codex plugin add` from
-#          a marketplace of the run's own, its hooks trusted through Codex's app server, as a
-#          person trusts them, in a Codex home of its own under the evidence directory
-#          (lib/session-delivery-codex.sh). Its config.toml names a model provider whose base_url
-#          is ANTHROPIC_BASE_URL's /v1 (the logging proxy's under --log-model-requests) with
-#          wire_api responses, the model SESSION_DELIVERY_CODEX_MODEL names, approval_policy never
-#          and sandbox_mode danger-full-access, and no tool or feature setting, so Codex keeps its
-#          default tools; it holds Codex's own answer to its model-upgrade prompt, and the
-#          daemon's settings turn its self-update off, so the thread stays on the pinned release;
-#          the model key reaches Codex alone, in SESSION_DELIVERY_CODEX_MODEL_KEY,
-#          which the provider's env_key names. Its ENVOY_CONFIG_FILE names listener `shared`,
-#          natsd and this run's own Dispatch with its agent token. Codex runs its own terminal in
-#          a tmux server of its own (lib/build-tmux.sh builds a tmux where none is on PATH),
-#          started as `codex "<first prompt>"`: the first prompt makes Codex run the plugin's
-#          SessionStart hook, which records the thread for the plugin to register. The terminal
-#          runs as a person runs Codex with codex-envoy, so a line typed there is the person's
-#          own, it takes what `codex queue` queues, and the plugin's hooks and MCP server run
-#          under it as they do for a person; an app-server client of the run's own would give
-#          neither a typed line nor a person's terminal.
-# Each session's system note asks it to do what each message asks, with the tools it needs. The
-# banner names each session's model and settings, how to send each one a prompt (Oh My Pi and
-# Claude Code through their stdin fifos, Codex by typing in its terminal), Codex's thread id,
-# rollout, CODEX_HOME and plugin state directory, and the commands for a hand-run `codex queue`
-# and for an agent's card to the Codex thread. It is not given with --conversation-fixtures,
-# --native-attachments, --codex or a --sessions other than pi,cc, since it starts a Codex session
-# of its own, and needs ANTHROPIC_BASE_URL. With --plugins-from <rev> every session's plugin,
-# codex-envoy's too, is built from <rev>.
-#
-# --pi-sql-session, which only --real-sessions takes, adds a second Oh My Pi session, pi-sql, run
-# as the real-sessions pi is (the same plugin, argv, model, tools, thinking, skills, rules and LSP,
-# no settings overlay, a home, working directory, stdin fifo, NATS proxy and role of its own), but
-# kept in SQL session storage, as a deployed pod's Oh My Pi keeps its session:
-# OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming sessions/pi-sql/config/session-dsn,
-# mode 0600, which holds the postgres:// URL (the one form Bun's SQL client takes) of a database of
-# the run's own, <Dispatch's database>_omp_sessions, made on LEGION_TEST_PG_DSN's server. Oh My Pi
-# makes its tables there, and its CLI claims every session it writes (claims: true,
-# session-storage-config.ts at the pin): the session is rows of omp_session_files under a lease row
-# of omp_session_leases, and get_state's sessionFile is its row's key, not a file. A resume also
-# carries OMP_SESSION_EXCLUSIVE=1, as a pod's resume does, so it keeps the session's id or exits.
-# The session gets pi's setup prompt and registers at listener shared with this run's Dispatch on;
-# the banner names it, and the run writes conversation.json, as --conversation-fixtures does,
-# naming it as piSql (its id, row key, home, fifo, logs, database and DSN file) beside pi and cc,
-# and again after each restart. `touch <evidence>/pi-sql-restart` SIGKILLs it and resumes it under
-# the same id, done at `Oh My Pi on SQL restart complete:`, and `touch
-# <evidence>/pi-sql-clean-restart` restarts it as pi-clean-restart restarts pi, reading its
-# records from its row, done at `Oh My Pi on SQL clean restart complete:`. The session's rows go
-# with its database. So teardown, after it has stopped every process, removed the DSN file and
-# dropped Dispatch's database, writes every table the session's database lists in schema public,
-# where the store makes its tables, into sessions/pi-sql/stored/<table>.jsonl, one JSON line per
-# row as to_jsonb writes it, and sessions/pi-sql/stored/transcripts.jsonl, each omp_session_files
-# row's path and the session's whole stored text; then it drops the session's database, also when
-# a table could not be read, which it names on stderr.
-#
-# --codex-plugins-from <rev>[,<rev>...], which only --real-sessions takes, runs the one Codex
-# thread, in one Codex home with one plugin state directory, on several codex-envoy plugins in
-# turn: first the one built from the first <rev>, then each later one, then the plugins tree's,
-# each built before anything starts from `git archive <rev> | tar -x`. `touch
-# <evidence>/codex-next` stops Codex as a person quits it (two ^Cs), stops its app server daemon
-# and SIGKILLs any process still carrying its Codex home 15 s later, then installs and trusts the
-# next plugin and leaves Codex stopped, so the plugin state directory can be changed between two
-# plugins. `touch <evidence>/codex-resume` then runs `codex resume <thread>` in a new tmux server
-# on the same socket, done at `Codex restart complete:`, which says whether the plugin registered
-# the thread again within 90 s; one that has not registers it when Codex next runs the plugin's
-# SessionStart hook, at the thread's next prompt.
-#
-# --no-session-persistence, which only --serve takes, starts Claude Code with its own
-# --no-session-persistence, so Claude Code writes no transcript and claude-envoy's transcript
-# follower keeps looking for one that never comes: each row the plugin reports then goes out by a
-# path other than the follower's read of its line. The run refuses to serve if a transcript appears
-# for the session by the end of setup, waits for none, and the banner names none. `kill -USR1`
-# restarts nothing, since Claude Code cannot resume a session it did not save. It is not given with
-# --conversation-fixtures, whose driver reads the Claude Code transcript, nor with a --sessions
-# that names no cc.
-#
 # --issue-topic-form old|new names the form of the issue topic each session is told to follow: old
 # (the default) is notifications.dispatch.issue.<KEY>.>, new is the form that names the key's
 # project first, notifications.dispatch.issue.<PROJECT>.<KEY>.>. Dispatch
@@ -409,13 +303,11 @@
 #                                 Responses-compatible base URL the Codex session's provider calls,
 #                                 its /v1 included
 #   SESSION_DELIVERY_CODEX_MODEL  with --sessions naming codex, required: the model the Codex
-#                                 session runs, which that endpoint must list for the key; with
-#                                 --real-sessions, Codex's model (default gpt-5.5)
+#                                 session runs, which that endpoint must list for the key
 #   SESSION_DELIVERY_OMP          Oh My Pi (default: omp on PATH, else /opt/omp/bin/omp)
 #   SESSION_DELIVERY_MODEL        default claude-haiku-4-5 (Oh My Pi gets anthropic/<model>)
 #   SESSION_DELIVERY_CLAUDE_CODE  the Claude Code version bunx runs (default: the worker image's
-#                                 pin, packages/daemon/docker/claude-code/package.json); with
-#                                 --real-sessions, only that pin
+#                                 pin, packages/daemon/docker/claude-code/package.json)
 #   SESSION_DELIVERY_HEARTBEAT_MS the sessions' ENVOY_HEARTBEAT_MS (default 10000)
 #   SESSION_DELIVERY_SETTLE_S     per-window wait for every marker (default 60)
 #   SESSION_DELIVERY_HOLD_S       wait after that for a repeat (default 15)
@@ -446,17 +338,6 @@
 #   SESSION_DELIVERY_WEB_DIST     --serve only: Dispatch's web app already built, which its caller
 #                                 builds from this checkout (`bun run build:web` in
 #                                 packages/dispatch writes packages/dispatch/web/dist)
-#   SESSION_DELIVERY_MAIN_DISPATCH_BIN, SESSION_DELIVERY_MAIN_WEB_DIST
-#                                 --serve --conversation-fixtures only, together: `main`'s
-#                                 envoy-dispatch and its web app, which serve a second view of the
-#                                 same sessions beside this build's (c-old-clients step 1). It
-#                                 starts first, on the run's one database, NATS and listener, so
-#                                 this build's Dispatch then migrates that database forward, as a
-#                                 rolling release does; conversation.json names its origin
-#                                 (`mainUrl`), its log (`mainDispatchLog`) and both inputs'
-#                                 SHA-256 (`mainDispatchSha256`, `mainWebSha256`), and, with
-#                                 --plugins-from, the full commit that revision resolved to
-#                                 (`pluginsRevision`)
 #
 # Each prebuilt input is optional. A part an input names is used where it is, never copied, and
 # the run does not build it; a part with no input is built here from its tree, and go is

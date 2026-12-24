@@ -199,8 +199,6 @@ export function agentStreamKey(raw: unknown): string | null {
   return readSlot(raw, undefined)?.key ?? null;
 }
 
-/** Oh My Pi's marks of an abort on a reply's `errorMessage` (`tui/src/chat/messages.ts:88`, `:101`,
- *  `:113`) and in its `errorId` (`packages/ai/src/error/flags.ts:39-41`), at the pinned tag. */
 const SILENT_ABORT_MARKER = "__omp.silent_abort__";
 const USER_INTERRUPT_LABEL = "Interrupted by user";
 const GENERIC_ABORT_SENTINEL = "Request was aborted";
@@ -212,7 +210,6 @@ function flagged(errorId: unknown, flag: number): boolean {
   return typeof errorId === "number" && (errorId & flag) !== 0;
 }
 
-/** How Oh My Pi recorded a reply's stop. */
 type ReplyStop = Pick<
   HostMessage,
   "errorDisplayMessage" | "errorId" | "errorMessage" | "stopReason"
@@ -221,21 +218,6 @@ type ReplyStop = Pick<
 const replyStops = new WeakMap<object, ReplyStop>();
 const recordedStops = new WeakMap<object, Partial<ReplyStop>>();
 
-/**
- * A reply's stop, read once per process: an older reply keeps these fields behind accessors that
- * parse its stored record on each read. The first read fixes the value, since the release rewrites
- * a reply's `errorMessage` and `errorId` on the object its entry holds after it appended the entry
- * (`session/turn-recovery.ts:2011-2012` at the retry cap; `:2388`, `:2431` and `:2591` as it
- * classifies a failed reply at the run's end, and `AIError.classifyMessage`,
- * `packages/ai/src/error/flags.ts:1317`, which `session/turn-recovery.ts:2376` and
- * `session/agent-session.ts:7650` reach), which no record of the session's file follows, so a
- * reload reads the reply as appended. The live view fixes it from the copy of the reply the release
- * handed `message_end`, which holds it as appended, where the ring still holds that copy as the
- * journal or a walk of it reaches the reply (`keepHeardStop`). Where it no longer does, past the
- * ring's bound or after a move or a reset cleared the ring, and on a child's page read through the
- * child's binding, the first read of the entry's own object fixes it, a rewrite made before that
- * read included.
- */
 function replyStop(value: object): ReplyStop {
   let stop = replyStops.get(value);
   if (stop === undefined) {
@@ -246,8 +228,6 @@ function replyStop(value: object): ReplyStop {
   return stop;
 }
 
-/** Fixes the stop of the reply `raw` at the one `heard`, the ring's entry of the same reply, holds,
- *  under what a later record says of it (`keepRecordedStop`). */
 export function keepHeardStop(raw: unknown, heard: RingEntry): void {
   const { message } = heard;
   if (typeof raw !== "object" || raw === null || heard.streaming) return;
@@ -256,23 +236,11 @@ export function keepHeardStop(raw: unknown, heard: RingEntry): void {
   }
 }
 
-/** Fixes what a later record of the release says of the stop of `reply`, in place of the reply's
- *  own, whichever copy of the reply its stop is then taken from. */
 export function keepRecordedStop(reply: object, recorded: Partial<ReplyStop>): void {
   recordedStops.set(reply, recorded);
   replyStops.set(reply, { ...replyStop(reply), ...recorded });
 }
 
-/**
- * The line Oh My Pi's terminal draws under a reply for how it ended, or undefined where it draws
- * none (`resolveAssistantErrorPresentation`, `tui/src/chat/transcript-render-helpers.ts:385-408`,
- * drawn at `tui/src/chat/assistant-message.ts:2150-2172`, at the pinned tag): the note of a retry
- * that recovered the attempt; nothing for an attempt a later one superseded, a person's interrupt
- * or a silent abort; another abort's reason, or `Operation aborted` for one with none
- * (`resolveAbortLabel`, `tui/src/chat/messages.ts:129-141`); else `Error: ` and the error as Oh My
- * Pi shows it (`errorDisplayText`, `packages/ai/src/error/error-text.ts:21-23`; `#appendErrorBlock`,
- * `assistant-message.ts:1731-1743`).
- */
 function replyEnding(host: HostMessage, retryRecovery = host.retryRecovery): string | undefined {
   const { errorDisplayMessage, errorId, errorMessage, stopReason } = replyStop(host);
   const recovery =
@@ -281,9 +249,6 @@ function replyEnding(host: HostMessage, retryRecovery = host.retryRecovery): str
       : undefined;
   if (recovery?.status === "superseded") return undefined;
   if (recovery?.status === "recovered") {
-    // The terminal cuts the note to 80 columns (`sanitizeRecoveredRetryNote`,
-    // `transcript-render-helpers.ts:374-377`), which the release's note of at most three short
-    // phrases never reaches (`#retryRecoveryNote`, `session/turn-recovery.ts:1789-1805`).
     const note = typeof recovery.note === "string" ? recovery.note.replace(/\s+/g, " ").trim() : "";
     return note === "" ? "retried" : note;
   }
@@ -306,7 +271,6 @@ function replyEnding(host: HostMessage, retryRecovery = host.retryRecovery): str
   return said === undefined || quiet ? undefined : `Error: ${said}`;
 }
 
-/** A runtime event an adapter hands the publisher, in `AgentStreamEvent`'s shape (`./agent-stream`). */
 export interface FailedReplyEvent {
   readonly role: "event";
   readonly id: string;
@@ -315,26 +279,12 @@ export interface FailedReplyEvent {
   readonly content: string;
 }
 
-/** The id of the notice of how the Oh My Pi reply `raw` ended (`failedReplyEvent`), named after the
- *  reply's own slot (`keyFor`), so the reply's live record, its journal record and a retry's later
- *  stamp of it name one row; undefined for a message that is no timed reply. */
 export function failedReplyEventId(raw: unknown): string | undefined {
   const message = readMessage(raw);
   const key = message?.role === "assistant" ? keyFor(message) : null;
   return key === null ? undefined : `omp:failed:${key.slice(2)}`;
 }
 
-/**
- * The notice of how the Oh My Pi reply `raw` ended, where Oh My Pi's terminal draws a line for that
- * under the reply (`replyEnding`): an `Oh My Pi:` event that says it, at the reply's own time, so
- * it stands right after the reply; undefined for any other message. The reply's words and calls
- * stay in its own row before it. The notice follows a reply with calls too, where the terminal
- * draws the error on each call's card instead (`assistant-message.ts:2155`), since such a call's
- * result holds Oh My Pi's words, not the provider's (`createSyntheticToolResultMessage`,
- * `packages/agent/src/agent-loop.ts:5207-5233`). `retryRecovery`, where given, is a retry saga's
- * stamp of the reply read from the record the saga appends, in place of the reply's own: a reply
- * read from the session's file keeps the stamp in that record alone.
- */
 export function failedReplyEvent(
   raw: unknown,
   retryRecovery?: unknown
@@ -465,7 +415,6 @@ function conversationParts(
   return parts;
 }
 
-/** The ids of the tool calls `content` holds, as `conversationParts` reads them. */
 export function toolCallIds(content: unknown): string[] {
   if (!Array.isArray(content)) return [];
   return content.flatMap((raw) => {
@@ -475,9 +424,6 @@ export function toolCallIds(content: unknown): string[] {
   });
 }
 
-/** What settles a call with no result in a frame (`settledCallStatus`): the place its owner's
- *  newest recorded turn boundary stands at (`AgentStreamPublisher.turnEnded`), undefined for none,
- *  and whether a result among the frames the call goes out with answers it. */
 export interface CallSettling {
   readonly through: number | undefined;
   readonly answered: (toolCallId: string) => boolean;
@@ -561,9 +507,6 @@ function* eventTexts(host: HostMessage): Iterable<string> {
   yield* contentTexts(host.content);
 }
 
-/** Whether the event `message` brings words to `previous`, a settled event of its row that went out
- *  with none: a host can send its own copy of a row, without the words it keeps private, before
- *  the record that holds the row's public words. */
 export function bringsWords(previous: RingEntry | undefined, message: ReadableMessage): boolean {
   if (previous?.message.role !== "event" || message.role !== "event") return false;
   const [had] = contentTexts(previous.message.host.content);
@@ -627,10 +570,6 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
   return true;
 }
 
-/** The frame a ring entry becomes (`frameMaker`): `cleared` is the conversation's clearing frame,
- *  whose `seq` a live frame carries; `replayFrameBytes` the room a replay leaves the row;
- *  `hasHistory` whether the session pages, so the frame carries its tie (`historyTie`); `settling`
- *  what settles a call with no result. */
 export type FrameOf = (
   entry: RingEntry,
   cleared: ConversationCleared | undefined,
@@ -742,10 +681,6 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
               : { ...fields, status };
           }
     );
-    // Oh My Pi's terminal draws a reply that ended in an error or an abort before any word or call
-    // as no row of its own, only the line of its ending where it draws one
-    // (`assistant-message.ts:2150-2172` at the pinned tag), which a notice carries here
-    // (`failedReplyEvent`), so the row names no model to draw a line for.
     const unwritten =
       parts.length === 0 &&
       !entry.streaming &&
@@ -759,8 +694,6 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
         parts,
         role: message.role === "assistant" ? "assistant" : "user",
         streaming: entry.streaming,
-        // A row an adapter says delivered a message it could not read (`readDelivered` refused it)
-        // is no person's own turn, so it carries no tag a viewer would draw a stored message for.
         ...(dispatchMessageId === undefined || message.host.delivered !== undefined
           ? {}
           : { dispatchMessageId }),

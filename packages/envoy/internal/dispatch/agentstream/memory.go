@@ -55,10 +55,6 @@ func (m *Memory) Subscribe(sessionID string, deliver func(Frame)) (func(), error
 	}, nil
 }
 
-// Replay answers as a session would. A session this harness has not given a responder to is one
-// nobody is listening for, which is the state a plugin that cannot stream leaves on the bus. It
-// records the state frames the request names (ReplayFrames) and answers the seeded replay
-// whatever they are, so a test hook can seed what a session that ignores them would send.
 func (m *Memory) Replay(_ context.Context, sessionID string, frames []string) (Frame, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -69,7 +65,6 @@ func (m *Memory) Replay(_ context.Context, sessionID string, frames []string) (F
 	return m.replay[sessionID], nil
 }
 
-// ReplayFrames is the state frames the newest replay request for sessionID named.
 func (m *Memory) ReplayFrames(sessionID string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

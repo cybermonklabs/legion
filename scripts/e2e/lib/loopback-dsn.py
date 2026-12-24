@@ -80,7 +80,6 @@ USAGE = __doc__.split("\n\n", 2)[1]
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
-#: The keywords the --url mode writes into a postgres:// URL; it refuses every other one.
 URL_KEYWORDS = ("dbname", "host", "password", "port", "sslmode", "user")
 
 

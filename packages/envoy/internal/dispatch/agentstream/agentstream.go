@@ -127,7 +127,6 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 	return func() { _ = subscription.Unsubscribe() }, nil
 }
 
-// Replay asks the session for its live transcript, with the state frames the viewer reads.
 func (n *NATS) Replay(ctx context.Context, sessionID string, frames []string) (Frame, error) {
 	body := []byte(controlReplay)
 	if len(frames) > 0 {

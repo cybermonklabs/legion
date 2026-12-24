@@ -195,13 +195,10 @@ export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | u
   return `${body}.${signHistory(secret, body)}`;
 }
 
-/** No conversation cursor's body starts with this mark or `IMAGE_CURSOR_MARK`. */
 const ADAPTER_CURSOR_MARK = "!";
 
 const IMAGE_CURSOR_MARK = "~";
 
-/** The most digits an image cursor's offset can take, so every later piece's cursor fits when the
- *  first does. */
 const IMAGE_OFFSET_ROOM = String(Number.MAX_SAFE_INTEGER);
 
 function signedBody(secret: Uint8Array, before: string): string | undefined {
