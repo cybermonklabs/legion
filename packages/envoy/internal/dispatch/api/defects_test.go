@@ -176,7 +176,9 @@ func TestEnginePostStepRolesReportDefectsUsingTheirProvedAttempt(t *testing.T) {
 			withdrawPath := "/defects/" + defect.DefectID + "/withdraw"
 			withdraw := engineevent.EngineDefectWithdrawRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, Reason: "duplicate"}
 			requireWorkWriterRefused(t, post(withdrawPath, "replacement", withdraw))
-			requireWorkEngineStatus(t, post(withdrawPath, "worker", withdraw), http.StatusOK)
+			requireWorkWriterRefused(t, post(withdrawPath, "worker", withdraw))
+			withdraw.RequestID, withdraw.AuthorityEpoch = uuid.NewString(), new(int64(1))
+			requireWorkEngineStatus(t, post(withdrawPath, "architect", withdraw), http.StatusOK)
 			next := uuid.NewString()
 			requireWorkEngineStatus(t, receipt("daemon", "replacement", next, "starting"), http.StatusOK)
 			requireWorkEngineStatus(t, receipt("daemon", "replacement", next, "running"), http.StatusOK)

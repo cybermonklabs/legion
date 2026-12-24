@@ -58,15 +58,13 @@ func (s *server) postDefect(w http.ResponseWriter, r *http.Request) {
 			reporter = engineevent.DefectReporter{Session: &actor.ID, AgentKey: &actor.ID}
 			return "", nil
 		}
-		if in.SessionRequestID == nil || issue.Mode != "a2" {
-			return "writer_not_permitted", nil
-		}
 		var assignedTask, agent string
 		err := tx.QueryRow(ctx, `select r.task_id, coalesce(nullif(r.agent_key,''), r.session_id)
 			from work_session_requests r
-			where r.issue_key=$1 and r.request_id=$2 and r.session_id=$3 and r.run_epoch=$4 and r.mode_epoch=$5
-			and r.state in ('wanted','reported') and r.current_attempt is not null`,
-			issue.Key, *in.SessionRequestID, actor.ID, issue.RunEpoch, issue.ModeEpoch).Scan(&assignedTask, &agent)
+			where r.issue_key=$1 and ($2::uuid is null or r.request_id=$2) and r.session_id=$3 and r.run_epoch=$4 and r.mode_epoch=$5
+			and r.state in ('wanted','reported') and r.current_attempt is not null
+			order by r.request_id limit 1`,
+			issue.Key, in.SessionRequestID, actor.ID, issue.RunEpoch, issue.ModeEpoch).Scan(&assignedTask, &agent)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "writer_not_permitted", nil
 		}
@@ -75,14 +73,6 @@ func (s *server) postDefect(w http.ResponseWriter, r *http.Request) {
 		}
 		if task == nil {
 			task = &assignedTask
-		} else if *task != assignedTask {
-			var held bool
-			if err := tx.QueryRow(ctx, `select exists(select from work_tasks where issue_key=$1 and task_id=$2)`, issue.Key, *task).Scan(&held); err != nil {
-				return "", err
-			}
-			if !held {
-				return "writer_not_permitted", nil
-			}
 		}
 		reporter = engineevent.DefectReporter{Session: &actor.ID, AgentKey: &agent}
 		return "", nil
@@ -111,14 +101,13 @@ func (s *server) postDefectWithdraw(w http.ResponseWriter, r *http.Request) {
 	defect.ID = id
 	req := engineRequest{ID: in.RequestID, Kind: defectWithdrawKind, RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision, DefectID: id}
 	s.commitEngineRequest(w, r, r.PathValue("key"), req, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
-		if !defectPerson(actor) && !defectSession(issue, actor) {
+		if !defectPerson(actor) && (!defectSession(issue, actor) || actor.ID != issue.Custodian) {
 			return "writer_not_permitted", nil
 		}
 		err := tx.QueryRow(ctx, `select task_id, check_id, reporter, summary, evidence_link, state
 			from issue_defects where defect_id=$1 and issue_key=$2`, id, issue.Key).
 			Scan(&defect.Task, &defect.Check, &defect.Reporter, &defect.Summary, &defect.EvidenceLink, &defect.State)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && !defectPerson(actor) && actor.ID != issue.Custodian &&
-			(defect.Reporter.Session == nil || *defect.Reporter.Session != actor.ID) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return "writer_not_permitted", nil
 		}
 		return "", err
