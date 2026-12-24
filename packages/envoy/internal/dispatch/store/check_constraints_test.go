@@ -404,7 +404,7 @@ var checkKinds = map[string]checkClass{
 	"pull_request_closes.pull_request_closes_check2":                                    rowInvariant,
 	"pull_request_reads_owed.pull_request_reads_owed_reason_check":                      onlySQL("the reconciliation statements write their own reason literals"),
 	"pull_request_reviews.pull_request_reviews_state_check":                             onlySQL("the intake maps GitHub review events and states; it has no separate Go closed set for the stored states"),
-	"push_subscriptions.push_subscriptions_device_label_check":                          onlySQL("api.postPushSubscription refuses a device label past contracts.PushDeviceLabelMaxRunes characters inline before it writes; no standalone Go predicate checks the stored label"),
+	"push_subscriptions.push_subscriptions_device_label_check":                          onlySQL("api.postPushSubscription refuses a label past contracts.PushDeviceLabelMaxRunes characters inline before it writes; no standalone Go predicate checks the stored length"),
 	"question_owner_revisions.question_owner_revisions_one_owner":                       rowInvariant,
 	"refs_decisions_forms_owed.refs_decisions_forms_owed_kind_check":                    sourceQueueKinds,
 	"refs_decisions_forms_seed_owed.refs_decisions_forms_seed_owed_kind_check":          onlySQL("the seed migration supplies the kinds. Go drains the queue"),
