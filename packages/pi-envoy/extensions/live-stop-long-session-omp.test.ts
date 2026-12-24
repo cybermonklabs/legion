@@ -80,9 +80,9 @@ const LoopBlock = z.object({ at: z.number(), ms: z.number() });
 const TURN_END_MS = 400;
 
 const fullWindow = process.env.LEGION_LIVE_STOP_FULL_WINDOW === "1";
-const LONG_SESSION_STEPS = fullWindow ? 52_606 : 26_303;
-const SEND_WINDOW_MS = fullWindow ? 90_000 : 3_500;
-const SEND_INTERVAL_MS = fullWindow ? 4_000 : 100;
+const LONG_SESSION_STEPS = 52_606;
+const SEND_WINDOW_MS = fullWindow ? 90_000 : 2_000;
+const SEND_INTERVAL_MS = fullWindow ? 4_000 : 25;
 const STOP_WATCH_MS = fullWindow ? 10_000 : 2_000;
 const MIN_SENDS = 20;
 

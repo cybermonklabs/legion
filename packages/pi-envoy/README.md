@@ -525,9 +525,9 @@ old form). It resolves a bare command name on the caller's PATH, or a relative p
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
 `--timeout 50000` and the row-deadline preload.
-The short test resumes a 26,303-step transcript, sends through 3.5 s after the turn, and watches
-the event loop for 2 s after the stopped turn ends. `bun run test:omp-long` uses the 52,606-step
-transcript and the full acceptance windows: 90 s after the turn and 10 s after the stopped turn ends.
+The short test resumes a 52,606-step transcript, sends through 2 s after the turn, and watches
+the event loop for 2 s after the stopped turn ends. It sends at least 20 messages.
+`bun run test:omp-long` keeps the full acceptance windows: 90 s after the turn and 10 s after Stop.
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
