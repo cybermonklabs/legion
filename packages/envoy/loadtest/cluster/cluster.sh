@@ -2117,22 +2117,18 @@ kube_for() {
 }
 
 kube_read() {
-  local out err rc try
-  out=$(mktemp "${TMPDIR:-/tmp}/cluster-read.XXXXXX") || return 1
-  err=$(mktemp "${TMPDIR:-/tmp}/cluster-read.XXXXXX") || {
-    rm -f -- "$out"
-    return 1
-  }
+  local dir rc try
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/cluster-read.XXXXXX") || return 1
   for try in 1 2; do
     rc=0
-    kube "$@" >"$out" 2>"$err" || rc=$?
-    if ((rc == 0 || try == 2)) || ! grep -qE -- "$TRANSIENT_RE" "$err"; then break; fi
-    note "kubectl $1 failed on a transient API server error ($(grep -m1 -E -- "$TRANSIENT_RE" "$err")); retrying once in $TRANSIENT_RETRY_SECONDS s"
+    kube "$@" >"$dir/out" 2>"$dir/err" || rc=$?
+    if ((rc == 0 || try == 2)) || ! grep -qE -- "$TRANSIENT_RE" "$dir/err"; then break; fi
+    note "kubectl $1 failed on a transient API server error ($(grep -m1 -E -- "$TRANSIENT_RE" "$dir/err")); retrying once in $TRANSIENT_RETRY_SECONDS s"
     sleep "$TRANSIENT_RETRY_SECONDS"
   done
-  cat -- "$out"
-  cat -- "$err" >&2
-  rm -f -- "$out" "$err"
+  [ ! -s "$dir/out" ] || cat -- "$dir/out"
+  [ ! -s "$dir/err" ] || cat -- "$dir/err" >&2
+  rm -rf -- "$dir"
   return "$rc"
 }
 
@@ -2432,11 +2428,14 @@ manifest_markers_ok() {
 }
 
 render_manifest() {
-  local file=$1 kv key value kind script="" out left mode=incluster fake_latency="" embed=""
+  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" values
   shift
-  [ ! -f "${STATE:-}" ] || mode=$(jq -r '.database // "incluster"' "$STATE") || die "render: reading the run's database from state.json failed"
-  [ ! -f "${STATE:-}" ] || fake_latency=$(jq -r '.github_fake // empty | .latency' "$STATE") || die "render: reading the GitHub fake from state.json failed"
-  [ ! -f "${STATE:-}" ] || embed=$(jq -c '.stub_embed // empty' "$STATE") || die "render: reading the stub embedder from state.json failed"
+  if [ -f "${STATE:-}" ]; then
+    values=$(jq -r '(.database // "incluster"), (if .github_fake then .github_fake.latency else "" end),
+      (if .stub_embed then .stub_embed | tojson else "" end)' "$STATE") ||
+      die "render: reading the run's database, GitHub fake and stub embedder from state.json failed"
+    { IFS= read -r mode && IFS= read -r fake_latency && IFS= read -r embed; } <<<"$values"
+  fi
   manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
@@ -2464,7 +2463,7 @@ render_manifest() {
   done
   script+="s|__P__|${P}|g"$'\n'
   out=$(sed -f - "$file" <<<"$script") || die "render: filling $file's placeholders failed"
-  left=$(grep -o '__[A-Z][A-Z0-9_]*__' <<<"$out" | sort -u | tr '\n' ' ' || true)
+  [[ $out != *__[A-Z]*__* ]] || left=$(grep -o '__[A-Z][A-Z0-9_]*__' <<<"$out" | sort -u | tr '\n' ' ' || true)
   [ -z "$left" ] || die "render: $file still holds ${left% } once filled"
   printf '%s\n' "$out"
 }
@@ -2735,7 +2734,7 @@ credentials() {
 }
 
 replay_api_tokens() {
-  state .secrets.dispatch_token && state .secrets.listener_token
+  jq -r '.secrets.dispatch_token, .secrets.listener_token' "$STATE"
 }
 
 RUNNER_SECRETS=/work/secrets
@@ -2765,10 +2764,10 @@ kube_lock_get() {
 }
 
 copy_is_ours() {
-  local lock try rc err ans=2 errs
-  errs=$(mktemp "${TMPDIR:-/tmp}/lock-read.XXXXXX" 2>/dev/null) || errs=/dev/null
+  local lock try rc err ans=2 errs=/dev/null
   for ((try = 1; try <= LOCK_READ_TRIES; try++)); do
     rc=0
+    ((try < LOCK_READ_TRIES)) || errs=$(mktemp "${TMPDIR:-/tmp}/lock-read.XXXXXX" 2>/dev/null) || errs=/dev/null
     lock=$(kube_lock_get 2>"$errs") || rc=$?
     if ((rc == 0)); then
       ans=0

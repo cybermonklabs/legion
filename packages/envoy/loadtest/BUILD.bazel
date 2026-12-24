@@ -1475,7 +1475,25 @@ tool_harness_test(
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
     parts = "--parts=cloudsql",
-    shard_count = 32,
+    shard_count = 33,
+    tags = ["x86_64"],
+    tools = [
+        "helm",
+        "tar",
+    ],
+)
+
+# If this test fails because it is brittle, delete it.
+# keep
+tool_harness_test(
+    name = "cluster_shape_test",
+    size = "small",
+    src = "cluster/cluster.test.sh",
+    data = [":cluster_harness_data"],
+    deadline = 60,
+    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+    parts = "--parts=shape",
+    shard_count = 26,
     tags = ["x86_64"],
     tools = [
         "helm",
