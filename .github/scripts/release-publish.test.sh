@@ -245,6 +245,83 @@ def plugin_pair():
         assert result.returncode and all(value in result.stderr for value in (name, want, "9.9.9")), result
     subprocess.run(["bash", "-e", "-c", pair["run"]], env=env, check=True)
 
+def worker_publication():
+    jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
+    root_steps = jobs["publish"]["steps"]
+    root_ids = [step.get("id") for step in root_steps]
+    assert root_ids.index("pi_envoy") < root_ids.index("worker")
+    assert root_ids.index("pi_legion") < root_ids.index("worker")
+    assert "worker_publish" not in jobs["publish"]["needs"]
+
+    steps = publish_steps("worker-image.yaml")
+    gate = next((step for step in steps if step.get("id") == "public_plugins"), None)
+    assert gate is not None, "the worker signer can publish without checking the embedded npm versions"
+    before = steps[:steps.index(gate)]
+    assert not any(step.get("uses", "").startswith(("docker/login-action@", "actions/attest-build-provenance@")) for step in before)
+    assert not any("skopeo" in step.get("run", "") or "imagetools create" in step.get("run", "") for step in before)
+    writes = [step for step in steps if step.get("uses", "").startswith("actions/attest-build-provenance@")
+              or "skopeo copy" in step.get("run", "") or "imagetools create" in step.get("run", "")]
+    # These conditions keep GitHub's implicit success() check. A gate failure must block all writes.
+    assert len(writes) == 3 and all(step["if"] == "steps.held.outputs.present != 'true'" for step in writes)
+    assert set(jobs["worker_publish"]["needs"]) == {"worker_image", "pi_envoy_build", "pi_legion_build"}
+    assert "if" not in jobs["worker_publish"], "worker publication must not depend on a changed package version"
+    for name in ("pi_envoy", "pi_legion"):
+        job = jobs[f"{name}_build"]
+        assert not job.get("if"), "the version planner must run even when the package does not change"
+        assert job["outputs"]["resolved_version"] == "${{ steps.version.outputs.version || steps.version.outputs.previous }}"
+        assert jobs["worker_publish"]["with"][name.replace("_", "-")] == "${{ needs." + name + "_build.outputs.resolved_version }}"
+        assert jobs["worker_publish"]["with"]["worker-" + name.replace("_", "-")] == (
+            "${{ needs.worker_image.outputs." + name + "_version }}")
+
+    bin_dir = work / "npm-bin"
+    bin_dir.mkdir()
+    curl = bin_dir / "curl"
+    curl.write_text("""#!/bin/bash
+set -eu
+[[ $1 == --silent && $2 == --show-error && $3 == --max-time && $4 -gt 0 && $4 -le 300 ]]
+echo "$9" >> "$HTTP_REQUESTS"
+case "$9" in
+  'https://registry.npmjs.org/@sjawhar%2fpi-envoy/1.0.1')
+    printf '%s' '{"name":"@sjawhar/pi-envoy","version":"1.0.1"}' > "$6" ;;
+  'https://registry.npmjs.org/@sjawhar%2fpi-legion/2.0.1')
+    if [[ $MODE == missing || ( $MODE == delayed && ! -e "$HTTP_REQUESTS.waited" ) ]]; then
+      printf 404; exit
+    fi
+    if [[ $MODE == wrong ]]; then
+      printf '%s' '{"name":"@sjawhar/pi-legion","version":"2.0.2"}' > "$6"
+    else
+      printf '%s' '{"name":"@sjawhar/pi-legion","version":"2.0.1"}' > "$6"
+    fi ;;
+  *) exit 2 ;;
+esac
+printf 200
+""")
+    curl.chmod(0o755)
+    bash_env = work / "simulate-registry-wait"
+    bash_env.write_text('sleep() { touch "$HTTP_REQUESTS.waited"; (( SECONDS += $1 )); }\n')
+    calls = work / "npm-http-requests"
+    env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"], BASH_ENV=str(bash_env),
+               HTTP_REQUESTS=str(calls), PI_ENVOY="1.0.1", PI_LEGION="2.0.1",
+               WORKER_PI_ENVOY="1.0.1", WORKER_PI_LEGION="2.0.1")
+    def run(mode, **overrides):
+        calls.write_text("")
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", gate["run"]],
+                              env=env | {"MODE": mode} | overrides, capture_output=True, text=True)
+
+    mismatch = run("public", WORKER_PI_ENVOY="1.0.2")
+    assert mismatch.returncode == 1 and "1.0.2" in mismatch.stderr and "1.0.1" in mismatch.stderr
+    assert not calls.read_text(), "a mismatched worker must not reach the registry"
+    missing = run("missing")
+    assert missing.returncode == 1 and "Timed out waiting for @sjawhar/pi-legion@2.0.1" in missing.stderr, missing
+    assert "https://registry.npmjs.org/@sjawhar%2fpi-legion/2.0.1" in calls.read_text()
+    wrong = run("wrong")
+    assert wrong.returncode == 1 and "@sjawhar/pi-legion@2.0.1" in wrong.stderr, wrong
+    for mode, reads in (("public", 2), ("delayed", 3)):
+        (work / "npm-http-requests.waited").unlink(missing_ok=True)
+        result = run(mode)
+        assert result.returncode == 0 and len(calls.read_text().splitlines()) == reads, (result, calls.read_text())
+
+
 
 def latest_tag():
     steps = publish_steps("release-envoy-listener.yaml")
@@ -296,11 +373,11 @@ esac
 
 
 errors = []
-for check in (plugin_pair, latest_tag):
+for check in (plugin_pair, worker_publication, latest_tag):
     try:
         check()
     except (AssertionError, ValueError) as error:
         errors.append((check.__name__, str(error)))
 assert not errors, errors
-print("PASS: a mismatched plugin stamp or an older Listener release cannot publish the wrong artifact")
+print("PASS: the worker requires the public plugin pair, and an older Listener release cannot move latest")
 PY

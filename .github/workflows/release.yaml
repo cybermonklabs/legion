@@ -519,7 +519,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   worker_publish:
-    needs: worker_image
+    needs: [worker_image, pi_envoy_build, pi_legion_build]
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: read
@@ -529,6 +529,10 @@ jobs:
     with:
       image: ${{ needs.worker_image.outputs.image }}
       digest: ${{ needs.worker_image.outputs.digest }}
+      pi-envoy: ${{ needs.pi_envoy_build.outputs.resolved_version }}
+      pi-legion: ${{ needs.pi_legion_build.outputs.resolved_version }}
+      worker-pi-envoy: ${{ needs.worker_image.outputs.pi_envoy_version }}
+      worker-pi-legion: ${{ needs.worker_image.outputs.pi_legion_version }}
 
   envoy_image_build:
     name: Listener binary and image (${{ matrix.arch }})

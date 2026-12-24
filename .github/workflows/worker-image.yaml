@@ -8,6 +8,18 @@ on:
       digest:
         required: true
         type: string
+      pi-envoy:
+        required: true
+        type: string
+      pi-legion:
+        required: true
+        type: string
+      worker-pi-envoy:
+        required: true
+        type: string
+      worker-pi-legion:
+        required: true
+        type: string
 
 permissions: {}
 
@@ -33,6 +45,61 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+      - name: Check that the worker uses the public plugin versions
+        id: public_plugins
+        env:
+          PI_ENVOY: ${{ inputs.pi-envoy }}
+          PI_LEGION: ${{ inputs.pi-legion }}
+          WORKER_PI_ENVOY: ${{ inputs.worker-pi-envoy }}
+          WORKER_PI_LEGION: ${{ inputs.worker-pi-legion }}
+        run: |
+          version='^[0-9]+\.[0-9]+\.[0-9]+$'
+          if [[ ! $PI_ENVOY =~ $version || ! $PI_LEGION =~ $version ||
+            $WORKER_PI_ENVOY != "$PI_ENVOY" || $WORKER_PI_LEGION != "$PI_LEGION" ]]; then
+            printf '::error::Worker linked Pi Envoy %s and Pi Legion %s; package builds resolved Pi Envoy %s and Pi Legion %s. Not publishing the worker.\n' \
+              "${WORKER_PI_ENVOY:-none}" "${WORKER_PI_LEGION:-none}" "${PI_ENVOY:-none}" "${PI_LEGION:-none}" >&2
+            exit 1
+          fi
+
+          # Both reads share a deadline. The root publisher publishes npm before waiting for this job.
+          deadline=$((SECONDS + 300))
+          metadata=$(mktemp)
+          trap 'rm -f -- "$metadata"' EXIT
+          wait_for_npm() {
+            local name=$1 version=$2 remaining code status
+            while (( (remaining = deadline - SECONDS) > 0 )); do
+              status=0
+              code=$(curl --silent --show-error --max-time "$remaining" --output "$metadata" \
+                --write-out '%{http_code}' "https://registry.npmjs.org/@sjawhar%2f$name/$version") || status=$?
+              if [ "$status" = 28 ]; then
+                break
+              fi
+              if [ "$status" != 0 ]; then
+                printf '::error::Could not check @sjawhar/%s@%s on npm (curl exit %s).\n' "$name" "$version" "$status" >&2
+                return 1
+              fi
+              case "$code" in
+                200)
+                  if jq -e --arg name "@sjawhar/$name" --arg version "$version" \
+                    '.name == $name and .version == $version' "$metadata" >/dev/null; then
+                    return 0
+                  fi
+                  printf '::error::npm did not return metadata for @sjawhar/%s@%s.\n' "$name" "$version" >&2
+                  return 1 ;;
+                404)
+                  if (( (remaining = deadline - SECONDS) > 0 )); then
+                    sleep "$((remaining < 5 ? remaining : 5))"
+                  fi ;;
+                *)
+                  printf '::error::Could not check @sjawhar/%s@%s on npm (HTTP %s).\n' "$name" "$version" "$code" >&2
+                  return 1 ;;
+              esac
+            done
+            printf '::error::Timed out waiting for @sjawhar/%s@%s to become public on npm.\n' "$name" "$version" >&2
+            return 1
+          }
+          wait_for_npm pi-envoy "$PI_ENVOY"
+          wait_for_npm pi-legion "$PI_LEGION"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
