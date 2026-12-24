@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxy/trailer_test.go
-//
-// The leftover scan over a request's trailers. A trailer is a header field a chunked request
-// sends after its body, so it reaches the proxy only where the proxy has already read that body
-// to its end - an AWS call it signs with the body's hash, a Limited name's post it reads to find
-// the channel. On those paths a placeholder in a trailer would otherwise go to the service with
-// the request, which is the hole this file holds shut.
 package proxy
 
 import (

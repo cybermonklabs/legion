@@ -175,8 +175,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Comment")).toBe(1);
-    expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Threads")).toBe(2);
 
     await selectRow(page, replyRowId(seeded.reply));
     const control = page.locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`);
@@ -198,8 +197,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expectSidebarInboxCount(page, 2);
 
     expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Comment")).toBe(0);
-    expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Threads")).toBe(1);
 
     await expect.poll(async () => dismissedThreads()).toBe(1);
     expect(await inboxThreads()).toBe(1);
@@ -409,8 +407,6 @@ test("Select all dismisses every row of the group in one request that names each
     await expect(rows).toHaveCount(GROUP_PAGE);
     expect(await bandHeadings(page)).toEqual([`P2 (${THREADS})`]);
 
-    // One row ticked, then **Select all**: the band holds every row, drawn or not. The count
-    // above waited for the `GROUP_PAGE` rows the band draws, so the read takes each drawn row.
     const drawn = await rows.evaluateAll((nodes) =>
       nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
     );

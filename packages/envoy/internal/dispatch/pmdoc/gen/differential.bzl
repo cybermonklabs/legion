@@ -46,10 +46,6 @@ def _sdk_inputs(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     return sdk.go, depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
 
-# One build of pmdoc's test compiles the standard library packages and modules it imports from an
-# empty build cache. Its processes held 916 MB at most at once (the summed RSS of the build's
-# process tree, sampled every 0.2 s, on a 60-CPU node: 874 MB with GOMAXPROCS=7, 891 and 916 MB with
-# it unset); reserve that with a tenth more, rounded up to 100 MB.
 def _build_resources(_os, _inputs_size):
     return {"cpu": 1, "memory": 1100}
 
@@ -60,7 +56,6 @@ def _run(ctx, output, arguments, inputs, mnemonic):
         inputs = inputs,
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
-        # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
         mnemonic = mnemonic,
         progress_message = "Building pmdoc's test binary for %{label}",
@@ -83,7 +78,6 @@ def _pmdoc_differential_head_impl(ctx):
     _, base = _base_parts(ctx.attr.base)
     go, sdk = _sdk_inputs(ctx)
 
-    # The tree: a line `<file>\t<path in packages/envoy>` for each of srcs.
     manifest = ctx.actions.declare_file(ctx.label.name + ".manifest")
     ctx.actions.write(manifest, "".join(lines))
     output = ctx.actions.declare_file(ctx.label.name)
@@ -116,8 +110,6 @@ def _pmdoc_base_module_files_impl(ctx):
         if src == None:
             continue
 
-        # Hand the workspace-only module proxy two declared local files. Their bytes still
-        # come from the change base, never from the checkout at the head.
         out = ctx.actions.declare_file(ctx.label.name + "/" + name)
         ctx.actions.run_shell(
             inputs = [src],
@@ -143,7 +135,6 @@ def _pmdoc_differential_base_impl(ctx):
     arguments = ["base", go.path, "-", "-", output.path, state.path, ctx.file.reading.path]
     inputs = [state, ctx.file.reading]
     if archive:
-        # Only a base with files builds, and only then are the base's modules downloaded.
         arguments[2] = ctx.file.proxy.path
         arguments[3] = archive.path
         inputs += [ctx.file.proxy, archive]

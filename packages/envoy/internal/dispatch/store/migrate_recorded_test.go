@@ -10,8 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// countingStatements counts, on every connection of a pool, the queries whose text is one of its
-// own.
 type countingStatements struct {
 	text  string
 	count atomic.Int64
@@ -26,28 +24,10 @@ func (c *countingStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (c *countingStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countingPool is openIsolatedStoreWithPool's configure for a pool whose connections count the
-// queries of one text.
 func countingPool(counter *countingStatements) func(*pgxpool.Config) {
 	return func(config *pgxpool.Config) { config.ConnConfig.Tracer = counter }
 }
 
-// A boot judges and applies what its prepare did not read as recorded, and nothing else. The
-// prepare reads every row of schema_migrations and judges each against the whole set, in one
-// transaction under the runner's advisory key (prepareVersionTable, pgmigrate.ReconcileRecorded);
-// a migration that judgment read as recorded is applied, so the runner takes no locked
-// transaction or connection of its own for it. Before this, a boot of an already-migrated
-// database took one for every migration of the set, on every boot of every process, and 339
-// times over in cmd/dispatch's memory suite (dispatch_memory_test), which starts a server per
-// measured window.
-//
-// The three migrates below are the three cases: an empty database, where every migration is
-// applied and judged; the same set again, where nothing is; and a set with one migration more,
-// where that one alone is applied and judged, so the skip cannot be a boot that does nothing.
-//
-// Control: take the `recorded[migration.Version]` skip out of migrateThrough and the second
-// migrate judges all five again (5, not 0), and the third all six (6, not 1), and this fails on
-// the first of them.
 func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -105,7 +85,6 @@ func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T
 	}
 }
 
-// recordedVersionCount is how many versions schema_migrations records.
 func recordedVersionCount(t *testing.T, store *Store) int {
 	t.Helper()
 	var rows int

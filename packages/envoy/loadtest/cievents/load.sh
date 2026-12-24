@@ -6,16 +6,23 @@ ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
 SMOKE=0
 LISTENER_BIN=
+RETENTION=interest
 RATES=$HERE/rates-e1-intake.json
+USAGE="usage: load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --smoke) SMOKE=1 ;;
     --listener-bin)
-      [ "$#" -ge 2 ] || { echo "usage: load.sh [--smoke] [--listener-bin PATH] [rates.json]" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
       LISTENER_BIN=$2
       shift
       ;;
-    -*) echo "usage: load.sh [--smoke] [--listener-bin PATH] [rates.json]" >&2; exit 2 ;;
+    --retention)
+      [ "$#" -ge 2 ] && { [ "$2" = interest ] || [ "$2" = limits ]; } || { echo "$USAGE" >&2; exit 2; }
+      RETENTION=$2
+      shift
+      ;;
+    -*) echo "$USAGE" >&2; exit 2 ;;
     *) RATES=$1 ;;
   esac
   shift
@@ -66,6 +73,7 @@ else
   STREAM_MAX_BYTES=42949672960
   FILE_STORE=51539607552
 fi
+FILE_STORE=$((FILE_STORE + 2 * STREAM_MAX_BYTES))
 
 curl -fsSL -o "$DATA/tools/nats-server.tgz" https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
 printf '%s  %s\n' f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85 "$DATA/tools/nats-server.tgz" | sha256sum -c -
@@ -80,7 +88,7 @@ chmod +x "$NATSCLI"
 nats() { "$NATSCLI" --server "$NATS_URL" "$@"; }
 
 (cd "$ENVOY" && go build -o "$DATA/bin/replay" ./loadtest/cmd/ci-webhook-replay && go build -o "$DATA/bin/corpus" ./loadtest/cmd/webhook-corpus &&
-  go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
+  go build -o "$DATA/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets && go build -o "$DATA/bin/dispatch" ./cmd/dispatch)
 git -C "$ROOT" rev-parse HEAD > "$OUT/dispatch-revision.txt"
 if [ -n "$LISTENER_BIN" ]; then
   [ -f "$LISTENER_BIN" ] || unknown "--listener-bin $LISTENER_BIN is not a file"
@@ -123,16 +131,18 @@ for i in 0 1 2; do
     if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz" > /dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
-  [ "$ready" = 1 ] || unknown "nats-server $i did not become ready; see $OUT/nats-$i.log"
+  [ "$ready" = 1 ] || unknown "nats-server $i did not become healthy; see $OUT/nats-$i.log"
 done
 "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
+"$DATA/bin/fixturebuckets" -url "$NATS_URL" -replicas 3 -ci-evidence -ci-evidence-max-bytes "$STREAM_MAX_BYTES" > "$OUT/ci-evidence.log" 2>&1 ||
+  unknown "fixturebuckets could not provision the CI streams; see $OUT/ci-evidence.log"
 
 LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 AGENT_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 env -i PATH="$PATH" HOME="$DATA/home" PORT=19020 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=ci-events-rig NATS_URLS="$NATS_URLS" \
   ENVOY_API_TOKEN="$LISTENER_KEY" ENVOY_ALLOW_REMOTE_NATS=1 ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$SECRET" \
   ENVOY_REVIEWER_APP_ID=1 ENVOY_NATS_REPLICAS=3 ENVOY_STREAM_MAX_BYTES="$STREAM_MAX_BYTES" ENVOY_GITHUB_CI_COPIES=on \
-  ENVOY_NOTIFICATIONS_RETENTION=interest \
+  ENVOY_NOTIFICATIONS_RETENTION="$RETENTION" \
   "$DATA/bin/listener" > "$OUT/listener.log" 2>&1 &
 LPID=$!
 PIDS+=("$LPID")
@@ -147,7 +157,9 @@ done
 stream_holds() {
   local file=$1 generation keeper
   nats stream info ENVOY_NOTIFICATIONS --json > "$file" 2> /dev/null || return 1
-  jq -e --argjson bytes "$STREAM_MAX_BYTES" '.config.retention == "interest" and .config.num_replicas == 3 and .config.max_bytes == $bytes' "$file" > /dev/null || return 1
+  jq -e --argjson bytes "$STREAM_MAX_BYTES" --arg retention "$RETENTION" \
+    '.config.retention == $retention and .config.num_replicas == 3 and .config.max_bytes == $bytes' "$file" > /dev/null || return 1
+  [ "$RETENTION" = interest ] || return 0
   generation=$(jq -r '.config.metadata["dispatch.stream-generation"] // empty' "$file")
   for keeper in "keep-to-max-age-g$generation" keep-to-max-age; do
     if nats consumer info ENVOY_NOTIFICATIONS "$keeper" --json > "$file.keeper" 2> /dev/null; then
@@ -163,7 +175,8 @@ for _ in $(seq 1 300); do
   kill -0 "$LPID" 2> /dev/null || break
   sleep 1
 done
-[ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on interest retention with a keeper that leaves out the CI copies, three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*): the listener build does not meet the contract in README.md"
+[ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on $RETENTION retention (with the required keeper, on interest retention), three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*)"
+echo "retention: $RETENTION" > "$OUT/retention.txt"
 
 DBNAME=ci_events_$$
 DATABASE=$(python3 -c 'import sys, urllib.parse as u; p = u.urlsplit(sys.argv[1]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[2], p.query, p.fragment)))' \
@@ -180,7 +193,7 @@ start_dispatch() {
   local ok=0
   for _ in $(seq 1 600); do
     if curl -fsS --max-time 5 "$DISPATCH_URL/healthz" > /dev/null 2>&1 &&
-      nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$DATA/dispatch-ci.json" 2> /dev/null; then
+      nats consumer info ENVOY_CI_COPIES dispatch-ci --json > "$DATA/dispatch-ci.json" 2> /dev/null; then
       ok=1
       break
     fi
@@ -212,8 +225,8 @@ sample() {
   local phase=$1 ts metrics consumer stream live=null
   ts=$(date -u +%FT%T.%NZ)
   metrics=$(curl -fsS --max-time 10 "$DISPATCH_URL/metrics") || return 1
-  consumer=$(nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json) || return 1
-  stream=$(nats stream info ENVOY_NOTIFICATIONS --json | jq -c '.state | {messages, bytes, first_seq, last_seq, consumer_count}') || return 1
+  consumer=$(nats consumer info ENVOY_CI_COPIES dispatch-ci --json) || return 1
+  stream=$(nats stream info ENVOY_CI_COPIES --json | jq -c '.state | {messages, bytes, first_seq, last_seq, consumer_count}') || return 1
   if [ "$phase" = live ] && [ -s "$OUT/live-sent.jsonl" ]; then
     python3 - "$OUT/live-sent.jsonl" "$DATA/live.tsv" << 'PY'
 import json, sys, uuid
@@ -235,7 +248,7 @@ SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NO
   'oldest_seconds', coalesce(extract(epoch FROM transaction_timestamp() - min(sent_at) FILTER (WHERE NOT done)), 0))
 FROM (
   SELECT l.*, EXISTS (SELECT 1 FROM applied_deliveries a WHERE a.delivery_id = l.delivery
-      AND a.effect = CASE l.kind WHEN 'workflow_job' THEN 'ci_job_ack' WHEN 'check_run' THEN 'ci_check_run' END
+      AND a.effect = CASE l.kind WHEN 'workflow_job' THEN 'ci_workflow_job' WHEN 'check_run' THEN 'ci_check_run' END
       AND NOT EXISTS (SELECT 1 FROM ci_event_held h WHERE h.delivery_id = a.delivery_id AND h.effect = a.effect))
     OR EXISTS (SELECT 1 FROM ci_event_parked p WHERE p.delivery = l.delivery) AS done
   FROM live_sends l
@@ -397,7 +410,7 @@ mark live end
 drained=0
 for _ in $(seq 1 120); do
   kill -0 "$SAMPLER" 2> /dev/null || unknown "the sampler stopped; see $OUT/sampler.log"
-  if nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$DATA/dispatch-ci-end.json" &&
+  if nats consumer info ENVOY_CI_COPIES dispatch-ci --json > "$DATA/dispatch-ci-end.json" &&
     jq -e '.num_pending == 0 and .num_ack_pending == 0' "$DATA/dispatch-ci-end.json" > /dev/null; then
     drained=1
     break

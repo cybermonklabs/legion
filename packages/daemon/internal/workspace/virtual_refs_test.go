@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The virtual clone takes its refs as an issue pod's checkout takes them (fetchIssuePod), so the
-// release's reads answer the same of the same work: the default branch GitHub's HEAD names when
-// the recorded one is gone, every branch of the issue's family with its tasks' branches, and no
-// ref of a family branch GitHub deleted. Each case holds a virtual provision of the issue to the
-// answer an ordinary checkout of the same refs gives, which is its control.
-
-// readsIn is the release's read run in dir, as the shim runs it.
 func readsIn(dir string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
 		command := exec.Command(args[0], args[1:]...)
@@ -35,8 +28,6 @@ func readsIn(dir string) func(args ...string) (string, error) {
 	}
 }
 
-// readableVirtual makes the virtual workspace's clone readable where the layout derives it from
-// the rig's temporary workspace root (TestUnpushedWorkCheckOnVirtualWorkspace says why).
 func readableVirtual(t *testing.T, working Workspace) {
 	t.Helper()
 	derived, err := layoutWorkspace(working.Dir)
@@ -51,8 +42,6 @@ func readableVirtual(t *testing.T, working Workspace) {
 	}
 }
 
-// checkoutOf is an ordinary checkout of the rig's issue from the remote as it stands, on the
-// issue volume at state, reading no cache (virtualRig.checkoutSource).
 func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
 	t.Helper()
 	request := r.request
@@ -65,9 +54,6 @@ func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
 	return working
 }
 
-// A default branch renamed since the issue was admitted, its recorded name deleted from GitHub
-// and GitHub's HEAD on the new name, is followed: the issue's branch, which GitHub still has, is
-// provisioned against it, and the read finds no work.
 func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
@@ -95,9 +81,6 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	}
 }
 
-// A task's commit pushed to the task's branch, which another clone then moved on, is work GitHub
-// holds: the virtual clone takes the issue's task branches, and both reads, of the workspace and
-// of all its heads, leave it out, as the checkout's do.
 func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -142,8 +125,6 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 	}
 }
 
-// An issue branch GitHub deleted is no ref of the virtual clone's after the next provision: the
-// read of all the workspace's heads finds the branch's commit as work, as the checkout's does.
 func TestAVirtualProvisionDropsADeletedIssueBranch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

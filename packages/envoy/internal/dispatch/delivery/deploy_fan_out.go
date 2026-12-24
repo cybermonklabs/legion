@@ -13,18 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// DeployFanOutBatch is how many issues one fan-out transaction announces a deploy on, and so how
-// many owner locks it holds at once: a writer of one of those issues waits for at most one
-// batch's appends.
 const DeployFanOutBatch = 50
 
-// DeployFanOutScan is how often a worker looks for a deploy that owes events with no wake. A wake
-// comes at the commit of each deploy write (DeployFanOutChannel); the scan repairs a wake lost
-// while the process listened on nothing.
 const DeployFanOutScan = time.Minute
 
-// RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) once at start,
-// at each wake and at each DeployFanOutScan, until ctx ends.
 func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broker, wake <-chan struct{}) {
 	scan := time.NewTicker(DeployFanOutScan)
 	defer scan.Stop()
@@ -45,9 +37,6 @@ func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broke
 	}
 }
 
-// FanOutDeploys appends the deploy.recorded events of every deploy that owes them, one batch of at
-// most DeployFanOutBatch issues per transaction, oldest deploy first, and answers how many it
-// appended. A deploy another worker is fanning out is skipped, not waited on.
 func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker) (int, error) {
 	total := 0
 	for {

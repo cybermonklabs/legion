@@ -40,7 +40,6 @@ test("a reader whose default font is 20 px or 12 px is drawn a way to the naviga
       [16, 1100],
     ] as const) {
       const { at } = await loadAtFont(page, cdp, fontSize, width);
-      // One read is safe: AppShell draws main and its navigation in one commit, after the font.
       const ways = await page.evaluate(() => {
         const shown = (selector: string) =>
           [...document.querySelectorAll<HTMLElement>(selector)].some(
@@ -75,7 +74,6 @@ interface Edges {
 }
 
 async function edgesOf(locator: Locator, what: string): Promise<Edges> {
-  // One read is safe: each caller has already waited to see this box drawn.
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`${what} is not drawn`);
   return { bottom: box.y + box.height, left: box.x, right: box.x + box.width, top: box.y };

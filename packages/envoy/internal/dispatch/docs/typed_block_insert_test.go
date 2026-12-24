@@ -20,12 +20,6 @@ const typedInsertFixture = ":::requirement{#r1}\nThe read succeeds.\n:::\n\n" +
 	":::callout{#c1 kind=\"note\"}\n- one\n- two\n:::\n\n" +
 	"After.\n"
 
-// An insert anchored on a block inside a typed block lands beside that block, inside the typed
-// block, whether the anchor names the block or quotes its text, after it or before it: the
-// typed block's children are where the anchor names. A list item is such a parent too, so a
-// paragraph anchored on the text of an item of a list in a callout lands in that item, beside its
-// text; list content anchored on an ask's option joins the options. An anchor at the document's own
-// level, or on a typed block's own block, lands beside that block, among the document's blocks.
 func TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -124,11 +118,6 @@ func TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 	}
 }
 
-// An insert anchored inside a typed block whose content rule cannot hold its markdown there is
-// refused, naming the anchor, the typed block, its rule and what breaks it, and the anchor that
-// writes the markdown beside the typed block instead. A paragraph after an ask's options is
-// anchored on the options list's own block: one anchored on an option's text lands in that
-// option's item, beside its text (TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor).
 // If this test fails because it is brittle, delete it.
 func TestAnInsertATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
@@ -242,33 +231,6 @@ func readingAnswer(tree *pmdoc.Node, err error) string {
 
 var namedAnchor = regexp.MustCompile(`\((after|before): "block:([^"]*)"\)`)
 
-// The readings a decision or an ask closes with are no part of its content rule
-// (pmdoc.TypedContent), so a write into such a block is weighed by that rule over the content
-// before them. In the decision, whose rule holds any block, a paragraph or a moved block lands
-// ahead of the readings, and one that would stand after a reading, between the readings or after
-// the last, is refused naming the first reading, before which it fits, and the decision itself; a
-// heading inserted or moved inside a reading is refused naming the decision, since an anchor on
-// the reading's own block lands among the readings. A reading inserted beside one of the
-// decision's readings, or after its paragraph, lands among the readings it closes with; markdown
-// holding a reading that the rule cannot hold where it lands is refused naming no anchor outside
-// the decision, where a reading stands nowhere. In the ask, whose rule holds no paragraph and no
-// second list after its options, such a write is refused before its reading and after it alike,
-// naming the rule, what breaks it and the ask itself; in an ask with no options, whose rule holds
-// a paragraph ahead of its readings, a paragraph after its last reading is refused naming its
-// first reading and the ask itself, as in the decision, and one the ask's length limit cannot
-// hold ahead of its readings, inserted or moved there, is refused naming the ask alone. Each
-// anchor a refusal names is followed: the edit sent again with its last op on that anchor is
-// taken, by the batch and by the ask check the route runs over the tree the batch writes
-// (validateEditedAskBlocks), and the row says where that op lands. A delete of a reading keeping
-// a paragraph an earlier insert wrote into it is taken where the paragraph then stands ahead of
-// the decision's other reading, and refused where it would stand after a reading or after the
-// ask's options; a delete of the decision keeping a reading an earlier insert wrote into it is
-// refused advising that reading's own delete alone; a move of a reading is refused naming the
-// block holding it. Markdown naming an id the document carries is refused for that id, naming no
-// anchor, where the same markdown under an id of its own is refused naming anchors that take it;
-// and a reading lands among the children of the decision its anchor's reading stands in, though
-// a decision enclosing that one carries its id. Each row says main's answer, and why the edit's
-// answer differs where it does.
 // If this test fails because it is brittle, delete it.
 func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T) {
 	t.Parallel()
@@ -707,13 +669,6 @@ func listIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 
 const listAndQuoteFixture = "- one\n- two\n\n> Quoted.\n\nAfter.\n"
 
-// An insert goes next to the block its anchor names, inside that block's own parent, and a list
-// item and a blockquote are parents as a typed block is: a paragraph anchored on an item's text
-// lands in that item, beside its text, and one anchored on a quote's paragraph lands in the quote.
-// An item holding a second block is written with a blank line inside it, which reads back as a
-// spread item, and the write stores it so. List content anchored on an item's text still joins that
-// item's list, as a sibling of the item; anchored on a quote's paragraph, it lands in the quote, as
-// a paragraph does.
 func TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -773,11 +728,6 @@ func TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 	}
 }
 
-// An insert anchored on a list item's text that would put a block other than a paragraph ahead
-// of that text is refused: a list item's content rule, paragraph block*, opens with the item's
-// text, so a heading before it cannot stand there. The refusal names the list item, its rule and
-// what breaks it, and the anchor on the list item itself, which writes the markdown before the
-// whole list.
 // If this test fails because it is brittle, delete it.
 func TestAnInsertAListItemCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
@@ -804,12 +754,6 @@ func TestAnInsertAListItemCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-// An insert anchored on a list item's text lands inside that item, after its text, as a paragraph
-// does (TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor). A block other than a
-// paragraph lands there too and nothing else is written: the item holds its text and then that
-// block, with no empty paragraph between them. An empty paragraph renders as a line of
-// indentation alone, which a read of the stored markdown drops, so the stored text and the tree
-// it came from would disagree.
 func TestABlockInsertedAfterAListItemsTextWritesNoEmptyParagraph(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -876,14 +820,6 @@ const insertParentsFixture = ":::callout{#c1 kind=\"note\"}\nFirst.\n\nSecond.\n
 	"> Quoted.\n>\n> Again.\n\n" +
 	"After.\n"
 
-// An insert anchored on a child of a block that holds blocks - a typed block, a list item, a
-// blockquote - writes the blocks its markdown holds and nothing else, before the first child,
-// after it or after a later one: that block's children grow by exactly the blocks the markdown
-// holds, in the place the anchor names; no empty paragraph stands anywhere; and the stored
-// markdown holds no line of indentation alone and reads back as itself. A block the parent's
-// content rule cannot hold there is refused: anything but a paragraph in a
-// requirement, whose rule is paragraph+, and anything but a paragraph ahead of a list item's
-// text, whose rule is paragraph block*.
 func TestAnInsertIntoATypedBlockAListItemOrAQuoteWritesOnlyItsBlocks(t *testing.T) {
 	t.Parallel()
 	parents := []struct {
@@ -1045,10 +981,6 @@ func anchorAs(anchor string) func(*testing.T, *pmdoc.Node) string {
 	return func(*testing.T, *pmdoc.Node) string { return anchor }
 }
 
-// A move lands where an insert anchored on the same block lands: beside that block, inside the
-// typed block holding it, whether the anchor names the block or quotes its text, after it or
-// before it, in a requirement and in a plan task. A move anchored on a block at the document's own
-// level, or on a typed block's own block, lands beside that block among the document's blocks.
 func TestAMoveLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1132,12 +1064,6 @@ func TestAMoveLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 
 const refusedMoveFixture = "## Latency\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\n- one\n- two\n"
 
-// A moved block the content rule of the block it lands in cannot hold there is refused as an
-// insert of it there is, with ErrInsertDoesNotFit naming the move, its anchor, the block it lands
-// in, that block's rule and what breaks it, and the anchor on that block itself, which lands the
-// moved block outside it: a heading beside a requirement's paragraph, by its block or by a quote of
-// it, after it or before it, and a heading before a list item's text, where the anchor on the item
-// lands it before the whole list. The refusal is the batch's, which writes nothing.
 // If this test fails because it is brittle, delete it.
 func TestAMovedBlockATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
@@ -1209,11 +1135,6 @@ func TestAMovedBlockATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-// A move anchored on a list item's text lands in that item, beside its text, and one anchored on a
-// quote's paragraph lands in the quote, as an insert there does
-// (TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor). The item holding a second block is
-// written with a blank line inside it, which reads back as a spread item, and the move stores it
-// so: what it writes reads back as itself.
 func TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1260,12 +1181,6 @@ func TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor(t *testing.T) {
 	}
 }
 
-// A move out of a list item stores what its markdown reads back as: an item that gives up the
-// paragraph beside its text is written tight, and so is its list once no item of it is spread,
-// and a spread list that gives up an item of one paragraph and keeps one is written tight too. So
-// both are stored tight, whether the block lands beside a requirement's paragraph, inside the
-// requirement, or among the document's blocks. A list item moved from one list into another
-// leaves each list stored as its markdown reads back, the one it left and the one it joined.
 func TestAMoveOutOfASpreadListItemStoresWhatItsMarkdownReadsBack(t *testing.T) {
 	t.Parallel()
 	const spreadItem = "- one\n\n  two\n- three\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\nAfter.\n"
@@ -1314,10 +1229,6 @@ func TestAMoveOutOfASpreadListItemStoresWhatItsMarkdownReadsBack(t *testing.T) {
 	}
 }
 
-// A move that empties the quote it is anchored on is refused, and writes nothing: a nested quote's
-// only paragraph, moved beside that quote, takes both quotes with it, the one an insert anchored
-// there joins included, so nothing is left to land beside. That is so at the document's level and
-// in a callout that keeps another block, after the quote and before it.
 func TestAMoveThatEmptiesTheQuoteItIsAnchoredOnIsRefused(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1369,10 +1280,6 @@ const listMoveFixture = "- alpha\n  - xray\n  - yankee\n- bravo\n\n" +
 	":::callout{#c1 kind=\"note\"}\n- one\n- two\n:::\n\n" +
 	"After.\n"
 
-// A move of a list item, written against the paragraph a listing shows it as, moves the item among
-// the items of the innermost list holding its anchor, beside the item the anchor stands in,
-// whether the anchor names that item's text by its block or quotes it, and whether that list
-// stands in another list or in a typed block: a list item stands in a list alone.
 func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1427,9 +1334,6 @@ func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 	}
 }
 
-// A delete of a typed block keeps a block an earlier move of the same edit landed inside it, as it
-// keeps the blocks an earlier insert wrote there (TestADeleteKeepsTheBlocksAnEarlierMoveWroteInsideIt):
-// a paragraph moved into a requirement that the edit then deletes stays where the requirement stood.
 func TestADeleteKeepsABlockAnEarlierMoveLandedInsideItsTypedBlock(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(typedMoveFixture)

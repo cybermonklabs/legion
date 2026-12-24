@@ -22,13 +22,6 @@ func roundReportServed(t *testing.T, body []byte) (carried map[string]int, views
 	return carried, views
 }
 
-// A credential shapes no answer, so it knows a plugin by the pod the request came from, and a
-// caller that states its own contract is placed by what it states. A caller below
-// shapedAnswersContract is served neither part this contract added: no `lowestPluginContract` on
-// the body, and no claim view carrying `updateState` or `wake`. That caller's plugin reads the
-// state with a schema that names none of the three keys and refuses the whole body for one of
-// them. A caller at this daemon's own contract, a pod whose claims record no contract, and a
-// caller the daemon cannot place in a pod are served both.
 func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
@@ -82,9 +75,6 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The body a pod below the contract is served is a copy: the next caller of the same daemon, at
-// this contract, is served the state as the source answered it, the round report and the fleet's
-// lowest contract and all.
 func TestTheStateServedBelowThisContractLeavesTheNextCallersStateWhole(t *testing.T) {
 	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(shapedAnswersContract-1))

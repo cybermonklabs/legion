@@ -20,56 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// What the two rows here prove together is Acceptance A1 of dispatch://INFRA-1530: a fact held
-// well past its acknowledgement window is delivered once and prepared once at the two-second
-// window these rows keep, because consumeMessage reports it in progress while its handler runs
-// (keepInProgress; the delivery mechanism: ConsumerSpec.HandlerLimit's comment in consume.go).
-// That is why the first row's window is sized above the delays measured for those signals, and
-// why its count is sound at two seconds and was not at consumerSpec's 200 ms (the window comment
-// inside that row).
-//
-// The first row is that claim, on the daemon's own consumers, and it makes three assertions of one
-// held backlog. The signal itself is the one that fails every run when the keeper is gone: the row
-// counts the progress signals the daemon's client put on the wire (watchProgressSignals) between
-// one acknowledgement window after the hold began and the moment the hold was freed, and asks for
-// at least one. Nothing but the keeper publishes a signal there, so an empty window is a keeper
-// that did not report the held fact, whatever JetStream went on to do about it.
-//
-// The other two assertions are what that signal buys, and they are what A1 is worth having: every
-// event of the backlog is prepared exactly once, and the consumer's delivered count equals the
-// backlog, so a redelivered copy shows even when the daemon dropped it as a duplicate and no
-// second preparation did. Neither of them fails reliably when the keeper is gone, and the reason
-// is the daemon's own client. It asks for one message at a time (jetstream.PullMaxMessages with
-// consumerFetchBatch in consumeConsumer) and nats.go calls the handler inline, sending the next
-// pull request only after the handler returns (nats.go v1.55.0's (*pullConsumer).Consume,
-// jetstream/pull.go:291-295, whose internal handler calls the handler and only then checkPending, which sends the next
-// request), so no request of the daemon's is open while the fact is held. A redelivery can only
-// reach the daemon through the request that follows the handler, and that request races the
-// acknowledgement the handler's end sent — the server works the two on separate queues,
-// o.ackMsgs and o.nextMsgReqs — and either side can win it. A reconnect, which pulls again, is
-// the one exception. A backlog does not settle that race for the held message: measured with the
-// keeper removed, the redelivery won 12 runs of 20, which is where those two assertions caught
-// it, and the signal assertion caught it in 20.
-//
-// The second row is the control, and it is what says the hold is long enough for the server to
-// redeliver at all: the same backlog, the same window and the same hold, on a consumer that
-// reports nothing in progress, and JetStream delivers the held message again. It is deterministic
-// where the first row's delivered count is not, and the one way its client differs from the
-// daemon's is why: it asks for one message more than the backlog holds
-// (jetstream.PullMaxMessages(heldBacklog+1)), so a request of its own is still open when the
-// window expires and the redelivery lands in it the moment the server makes it.
-//
-// Both rows hold the first of a backlog of three events rather than one message alone, because a
-// backlog is what the daemon pays the cost on in production as well (dispatch://INFRA-456), and it
-// lets the first row assert what A1 asks of every event rather than of one.
-
-// heldBacklog is how many Dispatch issue events each row publishes, each under a key of its own.
 const heldBacklog = 3
 
-// heldOnce holds the first delivery that reaches it until the test releases it, and lets every
-// later one straight through. Both rows hold their first delivery this way, so both rows put the
-// same hold on the same window. It also keeps the two instants that bound the hold, which is the
-// span a row that watches the wire asks its question over.
 type heldOnce struct {
 	once    sync.Once
 	entered chan struct{}
@@ -84,9 +36,6 @@ func newHeldOnce() *heldOnce {
 	return &heldOnce{entered: make(chan struct{}), release: make(chan struct{})}
 }
 
-// hold blocks the first delivery to reach it until releaseAfter frees it, and returns at once for
-// every delivery after that. It gives up on a context that ends, so a handling the daemon cuts —
-// its limit, or the test's own stop — does not wedge the row in a channel nothing will close.
 func (h *heldOnce) hold(ctx context.Context) {
 	first := false
 	h.once.Do(func() {
@@ -105,11 +54,6 @@ func (h *heldOnce) hold(ctx context.Context) {
 	}
 }
 
-// releaseAfter frees the held delivery once it has been held for wait, counted from the moment it
-// was held rather than from the publish, so the hold outlasts the acknowledgement window however
-// long the delivery took to arrive. The test owns the timer and the handler only ever waits on it:
-// a sleep inside the handler would make the row's timing the machine's business, and a poll of the
-// clock would make it the scheduler's.
 func (h *heldOnce) releaseAfter(t *testing.T, wait time.Duration) {
 	t.Helper()
 	testwait.Receive(t, "the first delivery to reach the hold", h.entered)
@@ -122,17 +66,12 @@ func (h *heldOnce) releaseAfter(t *testing.T, wait time.Duration) {
 	t.Cleanup(func() { timer.Stop() })
 }
 
-// window is when the first delivery was held and when releaseAfter freed it: from is zero until a
-// delivery has been held, and until is zero until the timer has fired.
 func (h *heldOnce) window() (from, until time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.from, h.until
 }
 
-// publishHeldBacklog publishes the rows' backlog on the Dispatch durable's subject: heldBacklog
-// issue events, each naming an issue of its own, so a second preparation of any of them shows as
-// that issue's own second preparation. feed stores each event before it is published.
 func publishHeldBacklog(t *testing.T, js jetstream.JetStream, feed *dispatchFeed) {
 	t.Helper()
 	for i := range heldBacklog {
@@ -140,10 +79,6 @@ func publishHeldBacklog(t *testing.T, js jetstream.JetStream, feed *dispatchFeed
 	}
 }
 
-// publishIssueEvent publishes Dispatch's issue event id of issue key on the Dispatch durable's
-// subject, under the event id `dispatch-<id>`, once feed stores it: the backlog's events one at a
-// time, and the one event a row that drives a single message through the daemon needs. A row whose
-// consumer is the daemon's reads the event back from feed (dispatchFeed.read).
 func publishIssueEvent(t *testing.T, js jetstream.JetStream, feed *dispatchFeed, key string, id int) {
 	t.Helper()
 	publish(t, js, "notifications.dispatch.issue."+key+".issue.updated", feed.published(t,
@@ -151,9 +86,6 @@ func publishIssueEvent(t *testing.T, js jetstream.JetStream, feed *dispatchFeed,
 			`"payload":{"key":%q,"status":"backlog","title":"a held event","parent":null,"rank":"A","labels":[],"resolved_repo":"sjawhar/legion"}}`, id, key, key)))
 }
 
-// issueConsumer is a durable of the row's own on the subject the Dispatch events above are
-// published to: the two rows that work a message outside the daemon's own consumers need one, and
-// they differ only in their name and the window they give a delivery.
 func issueConsumer(t *testing.T, stream jetstream.Stream, durable string, ackWait time.Duration) jetstream.Consumer {
 	t.Helper()
 	consumer, err := stream.CreateOrUpdateConsumer(testwait.Context(t), jetstream.ConsumerConfig{
@@ -168,81 +100,19 @@ func issueConsumer(t *testing.T, stream jetstream.Stream, durable string, ackWai
 	return consumer
 }
 
-// The fix: the first fact of a backlog is held for three acknowledgement windows, the daemon
-// reports it in progress for as long as it holds, and JetStream still delivers every event of
-// that backlog once and has every one of them prepared once.
-//
 //nolint:paralleltest // its counts hold only while the keeper's ticks, a third of its 2 s window apart, land inside that window: a margin the load of tests beside it can eat.
 func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	// Watched before the daemon opens, so no signal of the held fact's can be made before the
-	// subscription that counts it exists.
 	progress := watchProgressSignals(t, js)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	// The fake Dispatch the backlog's events are read back from.
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
-	// The window is this row's own, in place of consumerSpec's 200 ms, and it is what makes the
-	// delivered count below sound: a row whose subject is the broker's own delivery behaviour
-	// must count deliveries, and such a count needs a window above the measured distribution of
-	// the progress keeper's first report (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md, "A test asserts no count of work a
-	// broker may repeat"). Until the keeper has reported once, the window alone stands between
-	// the held fact and the server making it due again (the delivery mechanism:
-	// ConsumerSpec.HandlerLimit's comment in consume.go). consumeMessage takes the keeper's
-	// period as a third of the window (spec.AckWait/3 in consume.go), so at two seconds the
-	// period is 667 ms and 1333 ms of the window are left after the first report is due.
-	//
-	// What that has to cover is measured. The campaign of dispatch://INFRA-1113 measured, at a
-	// 200 ms window: the largest trip of an acknowledgement to the server 516.8 ms, the largest
-	// lateness of the keeper's own report 337 ms, and the largest trip of a progress report
-	// 158.6 ms. A late first report costs both of the last two, because the report is made late
-	// and then travels: its worst case is the sum, 495.6 ms. A reader at another period composes
-	// each path from end to end and never takes the larger of its parts, because taking the
-	// larger undersizes the window.
-	//
-	// The criterion is this: the window is the smallest half-second whose every path, composed
-	// end to end, leaves at least 1.9 times that path's own largest delay. At two seconds the
-	// report path spends the keeper's lateness and then a report's trip, and the 1333 ms left
-	// after the first report is due is 2.69 times that path's own 495.6 ms. The acknowledgement
-	// path adds its parts up instead of competing: one period, plus the report's lateness, plus
-	// the acknowledgement's trip, which at this window is 667 + 337 + 516.8, so the
-	// acknowledgement lands 1520.8 ms into the 2000 ms window, 479.2 ms spare, and its trip of
-	// 516.8 ms has 996 ms available, which is 1.93 times. The acknowledgement path is the
-	// binding one, and two seconds is the smallest half-second both paths pass. A second and a
-	// half is rejected on the acknowledgement path alone: the report path would leave 1000 ms,
-	// which is 2.02 times its 495.6 ms and passes, while the acknowledgement path, whose period
-	// is 500 ms there, would leave 1500 - 500 - 337 = 663 ms for a trip of 516.8 ms, which is
-	// 1.28 times.
-	//
-	// The 1.9 is a choice and not a measurement: any threshold above 1.283 and at most 1.927
-	// selects this same window. What would resize the window is a later measurement that puts
-	// any path's largest delay above that path's budget divided by 1.9.
-	//
-	// Those delays are wall-clock and not a fraction of the period, because the mechanism is a
-	// goroutine and a socket that are not scheduled: a starved goroutine is late by the time it
-	// waits, whatever interval it was waiting for. The keeper's clock starts at the entry of the
-	// callback consumeConsumer passes to Consume: from that entry to the keeper's start —
-	// lagWatch.observe and decodeMessage — was at most 1.544 ms, measured in this pod under 16
-	// busy loops on 2 CPUs over 3 runs of 200 deliveries, whose worst values were 372 µs,
-	// 1.544 ms and 264 µs. The library's own dispatch into that callback (nats.go v1.55.0 calls
-	// it from jetstream/pull.go's Consume handler) and the server-to-client hop before it are outside that figure
-	// and are unmeasured. At consumerSpec's 200 ms this row is not sound: measured in this pod at
-	// the base commit, under 16 busy loops on 2 CPUs, it failed 11 of 300 runs, each failure a
-	// delivery too many with one event prepared twice, while the control below passed 300 of 300.
-	//
-	// The hold below is three windows, so six seconds, and the limit on the next line is far
-	// above it.
 	spec.AckWait = 2 * time.Second
-	// The hold must cost the handling nothing but time: this row is the progress signal's, and the
-	// limit that cuts a handler which never ends is R2's.
 	spec.HandlerLimit = time.Minute
 	var mu sync.Mutex
 	prepared := map[string]int{}
-	// The preparations are counted here and the fact is held in the handler instead, because
-	// prepareRepository bounds this call at AckWait: a hold here would be cut and its message
-	// naked, which is a nak's story, not this row's.
 	spec.PrepareRepository = func(_ context.Context, issue DispatchIssue) (DispatchIssue, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -269,13 +139,6 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	})
 	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
 
-	// The signal itself, which is the assertion that fails every run when the keeper is gone. The
-	// window opens one acknowledgement window after the hold began, so nothing made before the
-	// held message could have expired is counted, and closes when the hold was freed. The keeper
-	// ticks every third of AckWait and the window is the hold's last two of them, so about six
-	// ticks fall inside it; the row asks for one, because one signal in that window is the whole
-	// claim — the daemon reported a fact whose window had passed — and a loaded runner that delays
-	// the other five says nothing about the fix.
 	from, until := held.window()
 	if until.IsZero() {
 		t.Fatalf("the row's hold was never freed, so it has no window to count the daemon's progress signals in")
@@ -287,8 +150,6 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 
 	const heldFactLine = "an intake fact outlived its acknowledgement window and was held in progress while it ran"
 	written := logs.String()
-	// The keeper holds the first event publishHeldBacklog sends. Other events can also
-	// take longer than the window on a loaded machine.
 	const heldEvent = "dispatch-1"
 	var heldLine string
 	count := 0
@@ -317,10 +178,6 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 			t.Errorf("%s prepared %d times, want once: its event was delivered again while the daemon was still working on the backlog", key, count)
 		}
 	}
-	// Every delivery counts here, including a redelivered copy the consumer has not reached yet,
-	// so a copy JetStream made and the daemon dropped as a duplicate would show even though no
-	// second preparation did. The two-second window set above is what makes this exact count
-	// sound, and the comment on it says what sized it.
 	read := testwait.Context(t)
 	item, err := stream.Consumer(read, dispatchConsumerName(spec.Project))
 	if err != nil {
@@ -336,18 +193,6 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	}
 }
 
-// The control: the same backlog, the same window and the same hold, on a consumer of the test's
-// own that reports nothing in progress, and JetStream delivers the held message again. These are
-// the two facts the row above denies.
-//
-// Its window is the row above's two seconds, so the pair stays a pair: the same backlog, the same
-// window and the same hold of three windows. What sized that window is the window comment in the
-// row above: a third of it, 667 ms, is when that row's keeper owes its first report, 495.6 ms is
-// the largest delay on the report path, 516.8 ms is the acknowledgement's own trip, and the
-// acknowledgement path's composition, 667 + 337 + 516.8 = 1520.8 ms, is what binds. The campaign
-// of dispatch://INFRA-1113 measured those delays. This consumer reports nothing in progress, by
-// design, so here the window alone says when the server makes the held message due again, and
-// this consumer's own open request takes it the moment the server does.
 func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSignal(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
@@ -381,9 +226,6 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSign
 	if err != nil {
 		t.Fatalf("consume the control consumer: %v", err)
 	}
-	// The consumer is stopped and waited out before the test ends, so no delivery reaches a
-	// handler that would report into a test already over; the hold is freed first, since Stop
-	// waits for the handler holding a message to return.
 	defer func() {
 		consuming.Stop()
 		testwait.Receive(t, "the control consumer to close", consuming.Closed())
@@ -413,22 +255,8 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSign
 	}
 }
 
-// What the three rows below prove together is Acceptance A2 of dispatch://INFRA-1530: the progress
-// signal stops the moment the handler it was reporting for ends, it stops before the message's one
-// terminal call so a nak keeps the retry it asked for, and a handler that never ends is cut at
-// HandlerLimit with its message naked and delivered again.
-
-// progressEvery is the keeper's interval in the row that drives it directly. It is short because
-// that row waits out three of them and nothing else: the interval the daemon uses is a third of
-// AckWait, which is the one caller's business, not this function's.
 const progressEvery = 20 * time.Millisecond
 
-// countedProgress is a delivery that counts the progress signals made for it and passes each one
-// to the message it wraps, so a row can tell a tick the keeper made before stop() returned from
-// one it made after. It holds every signal inside InProgress until blocks is closed, which is how
-// its one row puts a tick in flight and keeps it there for as long as it has questions to ask
-// about one. Every countedProgress is made with a blocks channel, so a row that wants none closes
-// it before the keeper starts.
 type countedProgress struct {
 	jetstream.Msg
 	mu      sync.Mutex
@@ -440,8 +268,6 @@ func (c *countedProgress) InProgress() error {
 	c.mu.Lock()
 	c.signals++
 	c.mu.Unlock()
-	// The signal is counted before the wait, so a row watching reported() sees the tick it is
-	// holding while it still holds it.
 	<-c.blocks
 	return c.Msg.InProgress()
 }
@@ -452,20 +278,10 @@ func (c *countedProgress) reported() int {
 	return c.signals
 }
 
-// The first claim, on keepInProgress itself: stop() returns only once the keeper's goroutine has
-// ended, so once it has returned no tick is in flight. The row drives the keeper directly rather
-// than through a consumer loop, since that is all the function needs — a delivery, an interval
-// and the stop it hands back. The delivery is real, and fetched rather than consumed, so each
-// signal countedProgress passes on has a reply subject to go to. The keeper runs in a bubble of
-// fake time (testing/synctest): its ticker and the row's waits of three intervals take no real
-// time, and synctest.Wait is the fact each of those waits stands on, that every goroutine of the
-// bubble is blocked.
 func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
 	publishIssueEvent(t, js, newDispatchFeed(), "CAPTURE-310", 1)
-	// A window far longer than the row runs: a redelivery would hand the row a second message and
-	// say nothing about the keeper.
 	consumer := issueConsumer(t, stream, "progress-stop", time.Minute)
 	message, err := consumer.Next()
 	if err != nil {
@@ -473,15 +289,9 @@ func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		// The keeper's first tick is held inside InProgress until the row frees it, so the row asks
-		// its question of a stop() that has a tick in flight for certain rather than of one that
-		// happens to have caught a tick.
 		counted := &countedProgress{Msg: message, blocks: make(chan struct{})}
 		stop := keepInProgress(context.Background(), counted, progressEvery, slog.New(slog.NewTextHandler(&lockedBuffer{}, nil)))
 		free := sync.OnceFunc(func() { close(counted.blocks) })
-		// A wait that fails leaves the keeper running on a tick nothing freed, so the row frees the
-		// tick first and ends the keeper after it: stop() waits for the goroutine that tick holds,
-		// and the defers run in that order.
 		defer stop()
 		defer free()
 		time.Sleep(progressEvery)
@@ -490,15 +300,11 @@ func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 			t.Fatalf("the keeper has not reported the message in progress one interval after it started")
 		}
 
-		// stop() runs in a goroutine because what the row asks of it first is that it does not
-		// return.
 		returned := make(chan struct{})
 		go func() {
 			stop()
 			close(returned)
 		}()
-		// Three intervals: a stop() that waited for nothing would have returned many times over
-		// by now, and the tick it would be leaving behind is still inside InProgress.
 		select {
 		case <-returned:
 			t.Fatalf("stop() returned while a progress signal was still in flight, want it to wait for it: it returns only once the keeper's goroutine has ended, which is what lets its caller nak the message after it")
@@ -514,8 +320,6 @@ func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 		}
 
 		stopped := counted.reported()
-		// Three intervals again: a keeper still running would have ticked three times over by
-		// now, and one tick is enough to fail the row.
 		time.Sleep(3 * progressEvery)
 		synctest.Wait()
 		if after := counted.reported(); after != stopped {
@@ -525,17 +329,8 @@ func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 	})
 }
 
-// progressSignal is the acknowledgement-protocol payload a progress signal carries, the
-// ackProgress of nats.go v1.55.0.
 const progressSignal = "+WPI"
 
-// watchProgressSignals answers how many messages the daemon's client reported in progress within a
-// span, by watching the subject every acknowledgement of this server is published on. The wire is
-// the only place a tick shows: nothing in the daemon's log says one was made, the consumer's info
-// keeps no count of them, and the message's own state is the same either way. Every consumer of
-// the server shares the subject, so what this counts is the daemon's client whole; that costs the
-// two rows using it nothing, because each asks over a span in which the daemon has one message of
-// the row's in hand and nothing else to work.
 func watchProgressSignals(t *testing.T, js jetstream.JetStream) func(from, until time.Time) int {
 	t.Helper()
 	var mu sync.Mutex
@@ -551,8 +346,6 @@ func watchProgressSignals(t *testing.T, js jetstream.JetStream) func(from, until
 	if err != nil {
 		t.Fatalf("watch the acknowledgement subject: %v", err)
 	}
-	// The connection this subscription is on is the test server's, which testJetStream closes when
-	// the test ends, so a failure to unsubscribe here is that close and not the row's business.
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	return func(from, until time.Time) int {
 		mu.Lock()
@@ -567,28 +360,19 @@ func watchProgressSignals(t *testing.T, js jetstream.JetStream) func(from, until
 	}
 }
 
-// nakFailure is the line nakResolve writes at warn just before it naks a message whose handler
-// returned an error (handleMessage's "retryable intake processing failure").
 const nakFailure = "retryable intake processing failure"
 
-// heldNak is the daemon's log with that one line held, which is how the row below widens the
-// window between a handler's end and its message's nak. In the daemon that window is microseconds
-// wide, so a keeper that outlived its handler would have to be caught inside it by luck; held for
-// longer than the keeper's own interval, the window holds a tick of such a keeper with certainty,
-// and holds none of a keeper stopped before the terminal call. It holds the nak named by holdsNak
-// and no other, so the row's other retry measures the delay the nak asked for with nothing of the
-// row's own added to it.
 type heldNak struct {
 	buffer lockedBuffer
 	hold   time.Duration
 
 	mu    sync.Mutex
 	naks  int
+	first time.Time
 	from  time.Time
 	until time.Time
 }
 
-// holdsNak is which of the row's naks is held: the second, so the first retry is the one measured.
 const holdsNak = 2
 
 func (h *heldNak) Write(p []byte) (int, error) {
@@ -598,6 +382,9 @@ func (h *heldNak) Write(p []byte) (int, error) {
 	}
 	h.mu.Lock()
 	h.naks++
+	if h.naks == 1 {
+		h.first = time.Now()
+	}
 	holding := h.naks == holdsNak
 	if holding {
 		h.from = time.Now()
@@ -613,41 +400,22 @@ func (h *heldNak) Write(p []byte) (int, error) {
 	return written, err
 }
 
-// window is when the held nak's line was held from and until; both are zero until it has been.
-func (h *heldNak) window() (time.Time, time.Time) {
+func (h *heldNak) window() (first, from, until time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.from, h.until
+	return h.first, h.from, h.until
 }
 
-// The second claim, end to end: the keeper stops before the message's one terminal call, so the
-// nak keeps the delay it asked for. A tick that landed after a nak would reset the server's
-// redelivery timer — nats-server's processNak keeps the entry in o.pending with a timestamp that
-// expires after the nak's delay, and progressUpdate resets it to now — and the retry the nak asked
-// for would become a whole AckWait.
-//
-// So the row measures that retry. It also watches the signals themselves, because the retry alone
-// would not catch the fault this row is here for: a stop() left to a defer after the terminal
-// call. nats.go marks a message acknowledged for a nak and refuses every later signal for it
-// (ErrMsgAlreadyAckd, nats.go v1.55.0's `(*jetStreamMsg).ackReply`), so a keeper that outlives the
-// nak publishes nothing and the retry stands anyway — on that client. What such a keeper does do
-// is report the message in progress between its handler's end and the nak, which is where the row
-// looks, and the one thing between the two the row can hold is the line nakResolve writes there
-// (heldNak).
-//
 //nolint:paralleltest // it bounds the retry at a quarter of its 2 s window, 500 ms, a wall-clock bound the load of tests beside it can cross.
 func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	progress := watchProgressSignals(t, js)
 
-	// The keeper ticks every third of AckWait, so a hold of a third and a bit covers a whole
-	// interval whenever it starts.
 	spec := consumerSpec(&lockedBuffer{})
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
 	spec.AckWait, spec.NakDelay = 2*time.Second, 50*time.Millisecond
-	// The row is the nak's, not the limit's: no handler here runs long enough to be cut.
 	spec.HandlerLimit = time.Minute
 	held := &heldNak{hold: spec.AckWait/3 + 100*time.Millisecond}
 	spec.Logger = slog.New(slog.NewTextHandler(held, nil))
@@ -659,8 +427,6 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 
 	var mu sync.Mutex
 	var entered []time.Time
-	// The fact fails its first two deliveries and applies on the third, so the row ends on an
-	// acknowledgement rather than retrying for ever.
 	defer runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, _ Fact) (Result, error) {
 		mu.Lock()
 		entered = append(entered, time.Now())
@@ -679,18 +445,20 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	})
 	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
 
+	// The warning is written immediately before sending the NAK, after the
+	// failure transaction has completed. The handler's entry includes that
+	// transaction and does not measure how the broker honored the NAK.
+	firstNak, from, until := held.window()
+	if firstNak.IsZero() {
+		t.Fatal("the row has no first NAK")
+	}
 	mu.Lock()
-	retry := entered[1].Sub(entered[0])
+	retry := entered[1].Sub(firstNak)
 	mu.Unlock()
-	// The margin: the delay the nak asked for is a fortieth of AckWait, 50 ms of 2 seconds, and a
-	// late tick would make this retry a whole AckWait. The guard is a quarter of AckWait, 500 ms,
-	// which is ten times the delay, so a loaded runner's scheduling does not cross it, and a
-	// quarter of the 2 seconds a late tick would cost.
-	if retry > spec.AckWait/4 {
+	if retry < 0 || retry > spec.AckWait/4 {
 		t.Errorf("the naked fact was delivered again after %s, want nearer its %s nak delay than its %s acknowledgement window: a progress signal after the nak reset the server's redelivery timer",
 			retry, spec.NakDelay, spec.AckWait)
 	}
-	from, until := held.window()
 	if from.IsZero() || until.IsZero() {
 		t.Fatalf("the row held no nak line, so nothing widened the window a keeper that outlived its handler would tick in")
 	}
@@ -700,14 +468,6 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	}
 }
 
-// The third claim: a handler that never ends is cut at HandlerLimit, its message naked and
-// delivered again. The cut is what keeps a message reported in progress from being held for good,
-// and it is all this row proves. While the handler holds the message the daemon has no pull
-// request open (the comment above the first row of this file), so even a daemon that reported
-// nothing in progress would not have this message delivered again before the cut: what the row
-// measures is the cut itself, the redelivery that follows it, and the attributes of the warn line
-// that names the cut. It says nothing about the keeper.
-//
 //nolint:paralleltest // it bounds the cut at twice its 600 ms limit, a wall-clock bound the load of tests beside it can cross.
 func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	pool := migratedPool(t)
@@ -716,9 +476,6 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	spec := consumerSpec(logs)
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
-	// Three times the acknowledgement window, so the redelivery this row measures cannot be read
-	// as the window's own, and a small fraction of the row's patience (testwait.Eventually), so a
-	// limit that never cuts fails the row instead of holding it.
 	spec.HandlerLimit = 600 * time.Millisecond
 	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
@@ -737,9 +494,6 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 		entered = append(entered, time.Now())
 		first := len(entered) == 1
 		mu.Unlock()
-		// The first delivery waits on the context consumeMessage passes and nothing releases it,
-		// so it ends when and only when the limit cuts it; a handler sleeping on the clock would
-		// ignore the cut and prove nothing. Every delivery after it returns at once.
 		held.hold(ctx)
 		if first {
 			mu.Lock()
@@ -755,32 +509,19 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 		defer mu.Unlock()
 		return len(entered) >= 2
 	})
-	// The consumers stop on the second delivery, so the row ends there rather than working the
-	// fact again.
 	stop()
 
 	mu.Lock()
 	cut, sincePublish, again, by := cutAt.Sub(entered[0]), cutAt.Sub(beforePublish), entered[1].Sub(cutAt), cutBy
 	mu.Unlock()
-	// The cut is timed to the first handling's context end, which the limit alone brings. A bound
-	// on the redelivery also held what comes after the cut: the failure's record, written to
-	// Postgres, and the redelivery's own way back to the handler. A slow store crossed it, 1.227 s
-	// against 1.2 s (Job legion-ci-intakepar-ab-xnw6n, run poolfix-r2), so the redelivery is held
-	// from below alone.
 	if !errors.Is(by, context.DeadlineExceeded) || cut > 2*spec.HandlerLimit {
 		t.Errorf("the handler that never ends was cut %s after its first delivery began, by %v, want its %s handler limit's deadline within that limit: the limit is the only thing that ends this handling",
 			cut, by, spec.HandlerLimit)
 	}
-	// The limit starts before the handler is entered, ahead of the fact's read and transaction
-	// (consumeMessage's work), so a slow step there leaves the handler less than the limit: the cut
-	// is bounded from below by the publish, which comes before the limit can start.
 	if sincePublish < spec.HandlerLimit {
 		t.Errorf("the handler that never ends was cut %s after its message's publish began, want no sooner than its %s handler limit, which starts only once the message is delivered",
 			sincePublish, spec.HandlerLimit)
 	}
-	// A message that fell due while its handling ran is delivered again in a race with the nak
-	// after the cut, which either side can win (ConsumerSpec.HandlerLimit's comment), so the cut
-	// promises the redelivery no delay beyond itself.
 	if again < 0 {
 		t.Errorf("the cut fact was delivered again %s before its handling was cut, want no sooner than that cut", -again)
 	}

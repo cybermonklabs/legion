@@ -194,8 +194,6 @@ async function expectFormAtFoot(page: Page, when: string): Promise<void> {
 
 async function expectFormOnOutline(page: Page, when: string): Promise<void> {
   const box = await formBox(page, when);
-  // The outline is measured once, at the instant the form above was, because the row compares
-  // where the two stand now and both are laid out in the same frame.
   const outline = await tree(page).boundingBox();
   expect(outline, `the page draws no outline ${when}`).not.toBeNull();
   expect(
@@ -331,8 +329,6 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     const folds = nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold });
-    // The outline's rows were drawn with their fold controls in one render (the wait above), and
-    // each press redraws before the next count, so a count of none means every fold is open.
     for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
       await folds.first().click();
     }
@@ -1134,8 +1130,6 @@ test("the box stays at the foot, grows as it is typed and writes both kinds @pho
       else await expectFormOnOutline(page, at);
 
       const field = composerField(page);
-      // The line at rest is measured once, at the instant the form above was measured on the
-      // outline, because the row reads the height it rests at.
       const rest = await field.boundingBox();
       expect(
         Math.abs((rest?.height ?? 0) - LINE_AT_REST),
@@ -1187,8 +1181,6 @@ test("the box stays at the foot, grows as it is typed and writes both kinds @pho
         .toBe(true);
 
       for (let pressed = 0; pressed < 30; pressed += 1) {
-        // A press of Tab moves the focus before it returns, so the focus read here is where the
-        // last press put it.
         const inBox = await composer(page).evaluate((section) =>
           section.contains(document.activeElement)
         );
@@ -1940,8 +1932,6 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
     const docked = page.getByRole("form", { name: "Comment composer" });
     await expect(docked, "today's Conversation tab draws no docked composer").toBeVisible();
     const bottomOf = async () => {
-      // The composer was seen drawn by the wait above, and each try of the loop below reads its
-      // box where the last resize left it.
       const box = await docked.boundingBox();
       return box === null ? Number.NaN : Math.round(box.y + box.height);
     };
@@ -2024,7 +2014,6 @@ test("the outline marks the current point of the conversation on one row, and th
         exact: true,
         name: CONTROL_LABELS.unfold,
       });
-      // Each press redraws before the next count, so a count of none means every fold is open.
       for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
         await folds.first().click();
       }
@@ -2209,7 +2198,6 @@ test("a key of the reader's that drops the focused row from the view hands the f
           ),
         };
       });
-    // One read is enough: focusRow above waited until the fourth level's row held the focus.
     const before = await drawn();
     const place = before.focused === null ? -1 : before.keys.indexOf(before.focused);
     expect(place, "the thread's fourth level does not hold the focus").not.toBe(-1);

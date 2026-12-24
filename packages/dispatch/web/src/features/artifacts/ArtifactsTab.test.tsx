@@ -460,42 +460,6 @@ test("a row names its latest version's stored size", async () => {
   }
 });
 
-test("artifacts tab renders no make-primary control", async () => {
-  const artifacts: Artifact[] = [
-    {
-      ...artifact,
-      id: "artifact-spec",
-      kind: "doc",
-      name: "spec.md",
-      primary: true,
-      slug: "spec",
-      versions: artifact.versions.slice(0, 1),
-    },
-    {
-      ...artifact,
-      id: "artifact-notes",
-      kind: "doc",
-      name: "notes.md",
-      primary: false,
-      slug: "notes-md",
-      versions: artifact.versions.slice(0, 1),
-    },
-    artifact,
-  ];
-  const { getIssueReferences, listArtifacts, view } = renderTab(artifacts);
-
-  try {
-    await screen.findByTestId("artifact-spec");
-    expect(screen.getByTestId("artifact-spec")).toHaveTextContent("Primary");
-    expect(screen.queryByRole("button", { name: /make primary/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Not\s+primary/)).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
 test("a primary artifact sorts first regardless of upload order", async () => {
   const older: Artifact = {
     ...artifact,

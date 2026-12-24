@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/kinds_test.go
-//
-// The rows of the airlock's rules read from kinds, on the rig's fake grants: the call line names
-// the way the name's credential went in, an exchange writes the one line of the token it got and
-// never the token, the proxy removes Cipher-Repository from what it forwards whatever way the
-// call takes, a path that two readers would resolve differently is refused, and a profile's own
-// allow narrows its kind's. The rows of a real broker behind the proxy, the anthropic kind's, are
-// anthropic_kind_test.go's.
 package proxy
 
 import (

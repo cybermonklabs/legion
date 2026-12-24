@@ -4,7 +4,7 @@ import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 import { sql } from "../psql";
 import { updateOf, type WireFrame } from "./doc-wire";
 
-const FRAGMENT = "prosemirror";
+export const FRAGMENT = "prosemirror";
 
 const hashedMarkName = /(.*)(--[a-zA-Z0-9+/=]{8})$/u;
 
@@ -102,8 +102,6 @@ function changeOf(item: Y.Item): ElementChange {
   if (content instanceof Y.ContentType) {
     const { type } = content;
     if (type instanceof Y.XmlElement) {
-      // A Yjs element held in this process's memory, not a page, is read here:
-      // its attribute cannot change between this read and the branch that uses it.
       const blockId = type.getAttribute("blockId");
       return {
         element: type.nodeName,

@@ -1,9 +1,3 @@
-// The two reads of a project's work after a walk of three issues, through the whole daemon over
-// the real Dispatch of this package's tests (ownerStepsRig, owner_steps_rig_test.go): the read of
-// each issue's steps, GET /api/v1/issues/{key}/steps, and the read of the project's finished
-// issues, GET /api/v1/projects/{key}/plans. A retro's rating is optional: each completion is taken,
-// with a rating or without one, and the reads hold the rating of each retro that gave one and no
-// other.
 package daemon
 
 import (
@@ -23,31 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Check v-records of the Verification document (version 104): three issues of one project run to
-// done with one merge each, two on a plan their owner gives and one on the project's default
-// steps (vRecordsRows). The retro of one owner's plan gives no rating; each other retro gives a
-// rating with a reason, and the tester's completion of the other owner's plan, which is no retro,
-// carries a rating and a reason of the right form too. The default steps' issue walks one review
-// that requests changes, so its count of failed steps and its attempts after the first are read.
-// Each completion is taken: the walk fails at the first one the daemon refuses, naming its row and
-// its step, so bringing back either old refusal of a rating (PLAN_RATING_REQUIRED for a retro with
-// none, PLAN_RATING_UNEXPECTED for a rating on another completion) fails the walk there. Then the
-// read of each issue lists its plan's one task and each step that ran, with its role, type, agent,
-// model, attempt, start, end and result, the pull request it ran on and the generation of its plan,
-// and the retro's rating and reason where the retro gave one and on no other record; the read of
-// the project lists the three, newest close first, each with its plan, its time, its count of
-// failed steps and the rating of the retro that gave one, on that retro's record (vRecordsHold).
-// Every run but the planner's ran on its issue's pull request, which the implementer opens at its
-// completion, so the planner's record names none.
-//
-// The check runs one more case where the build carries several merges (p-several-merges): an owner
-// plan with two merges, one of whose retros gives no rating. It is one more row of vRecordsRows once
-// a plan can carry it; today plan.Supported refuses a plan with more than one task that no task
-// needs, or more than one task that merges.
-//
-// The control deletes the record of one step that ran, the rated tester's, from Dispatch's store,
-// its node and its tuples, and the same assertion must then fail on that issue's read, naming the
-// missing record.
 func TestTheTwoReadsHoldEachStepAndEachGivenRating(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), len(vRecordsRows), config.Project{})
@@ -80,12 +49,6 @@ func TestTheTwoReadsHoldEachStepAndEachGivenRating(t *testing.T) {
 	})
 }
 
-// vRecordsRow is one issue of TestTheTwoReadsHoldEachStepAndEachGivenRating: the steps of the plan
-// its owner gives, one task a (nil for none: the issue then runs the project's default steps,
-// ownerStepsDefault, as the task default); the step whose first run fails ("" for none: a review
-// that requests changes, which returns the task to its implementer); the step whose completion
-// carries rated, a rating of the right form, though it is no retro ("" for none); and the rating
-// its retro gives (nil for none).
 type vRecordsRow struct {
 	name      string
 	steps     []string
@@ -95,9 +58,6 @@ type vRecordsRow struct {
 	retro     *record.PlanRating
 }
 
-// vRecordsRows are the three issues of the walk, walked in this order, so the read of the project
-// lists them in the reverse order, newest close first. Row B's tester rates the plan otherwise
-// than its retro does, so a read that kept the tester's rating lists the wrong one.
 var vRecordsRows = []vRecordsRow{
 	{name: "A", steps: []string{"implementer", "reviewer"}},
 	{name: "B", steps: []string{"implementer", "tester"}, ratedStep: "tester",
@@ -106,8 +66,6 @@ var vRecordsRows = []vRecordsRow{
 	{name: "C", fails: "reviewer", retro: &record.PlanRating{Rating: 3, Reason: "The plan fit the work; the review sent it back once."}},
 }
 
-// vRecordsRun is one run of a step of a row's walk: its word, its place in the task from 1, its
-// attempt, and whether it failed, returning the task to the place returnedTo.
 type vRecordsRun struct {
 	word       string
 	place      int
@@ -116,8 +74,6 @@ type vRecordsRun struct {
 	returnedTo int
 }
 
-// vRecordsRuns is each run of the steps of a task, in the order they run: each step once, and where
-// the first run of fails fails, the steps again from the implementer's.
 func vRecordsRuns(steps []string, fails string) []vRecordsRun {
 	var runs []vRecordsRun
 	attempts := make([]int, len(steps))
@@ -133,9 +89,6 @@ func vRecordsRuns(steps []string, fails string) []vRecordsRun {
 	return runs
 }
 
-// vRecordsWalk is one row walked to done: its issue, the task its records are of, the document of
-// its owner's plan ("" for the default steps), the generation of its run and of its plan, its runs,
-// and the records the read of its steps must hold.
 type vRecordsWalk struct {
 	vRecordsRow
 	walkIssue
@@ -146,11 +99,6 @@ type vRecordsWalk struct {
 	records    []stepWant
 }
 
-// walkVRecords walks the walk's issue as row says, to done, and answers what the two reads must
-// hold of it. The owner gives its plan, or none, and opens its gate; each run of its steps then
-// ends as runStep ends it, but the one whose completion carries row's rating (ratedCompletion), and
-// the implementer does the retro beside the merge (retroOf). The merge then ends the walk, which
-// waits for the issue's close to reach Dispatch, so the next row closes after it there.
 func (r *ownerStepsRig) walkVRecords(row vRecordsRow) vRecordsWalk {
 	t := r.t
 	t.Helper()
@@ -193,9 +141,6 @@ func (r *ownerStepsRig) walkVRecords(row vRecordsRow) vRecordsWalk {
 	return w
 }
 
-// ratedCompletion is the run of row's rated step on the walk's issue, whose agent's completion
-// carries row's rating and its reason beside what runStep's completion of that step carries, and
-// must be taken; the issue then reaches next.
 func (r *ownerStepsRig) ratedCompletion(row vRecordsRow, next phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -216,10 +161,6 @@ func (r *ownerStepsRig) ratedCompletion(row vRecordsRow, next phase.Phase) {
 	r.waitPhase(next)
 }
 
-// vRecordsCompletion is the role whose agent completes a run of step, the word of the handoff it
-// writes, and its passing completion, as runStep sends it. A review ends at its decision and an
-// acceptance at its sign-off, with no completion, so neither can carry a rating: the step fails the
-// test.
 func vRecordsCompletion(t *testing.T, step string) (claim.Role, string, api.HandoffCompleteRequest) {
 	t.Helper()
 	switch step {
@@ -234,8 +175,6 @@ func vRecordsCompletion(t *testing.T, step string) (claim.Role, string, api.Hand
 	return "", "", api.HandoffCompleteRequest{}
 }
 
-// retroOf is the implementer's retro beside the merge of the walk's issue, whose completion gives
-// row's retro rating with its reason, or none, and must be taken; the issue stays in merging.
 func (r *ownerStepsRig) retroOf(row vRecordsRow) {
 	t := r.t
 	t.Helper()
@@ -252,10 +191,6 @@ func (r *ownerStepsRig) retroOf(row vRecordsRow) {
 	r.waitPhase(phase.Merging)
 }
 
-// vRecordsWant is each record the read of w's steps must hold: one for each run of its steps, then
-// the merge and the retro, each naming its owner exactly: the claim of the role that ran it, that
-// claim's session and the model that answered it, and for the merge the merger's claim, whose pane
-// never registers, with no session and no model.
 func (r *ownerStepsRig) vRecordsWant(w vRecordsWalk) []stepWant {
 	t := r.t
 	t.Helper()
@@ -280,7 +215,6 @@ func (r *ownerStepsRig) vRecordsWant(w vRecordsWalk) []stepWant {
 		stepWant{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed", owner: own(claim.RoleImplementer)})
 }
 
-// vRecordsRole is the claim that runs step, and the role and the type its record names.
 func vRecordsRole(t *testing.T, step string) (claim.Role, string, string) {
 	t.Helper()
 	switch step {
@@ -299,9 +233,6 @@ func vRecordsRole(t *testing.T, step string) (claim.Role, string, string) {
 	return "", "", ""
 }
 
-// vRecordsHold says whether the two reads hold the walks: the read of each walk's steps holds its
-// records (recordsHold), and the read of the project holds the walks (vRecordsPlansHold), its time
-// from that read of the walk's steps. The error names the first issue and what of it does not hold.
 func (r *ownerStepsRig) vRecordsHold(walks []vRecordsWalk) error {
 	reads := map[string]stepRecordsRead{}
 	for _, w := range walks {
@@ -321,11 +252,6 @@ func (r *ownerStepsRig) vRecordsHold(walks []vRecordsWalk) error {
 	return vRecordsPlansHold(plans, walks, reads)
 }
 
-// recordsHold says whether read, the read of w's steps, lists one task, w's, and in it exactly the
-// records of w.records as taskStepsHold says, each also of the generation of w's plan, ended no
-// earlier than it started, naming w's pull request (none for the planner's), and, on the retro
-// alone, with the rating and reason w's retro gave (none where it gave none). The error names w's
-// issue and the first record that is missing or wrong.
 func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 	if len(read.Tasks) != 1 || read.Tasks[0].Task != w.task {
 		var tasks []string
@@ -364,8 +290,6 @@ func (w vRecordsWalk) recordsHold(read stepRecordsRead) error {
 	return nil
 }
 
-// pullRequestName is the pull request step names, `<repo>#<number>`, or none where it names
-// neither; a record that names one member alone reads with the other empty or 0.
 func (step stepRecordRead) pullRequestName() string {
 	if step.Repo == nil && step.PullRequest == nil {
 		return "none"
@@ -380,11 +304,6 @@ func (step stepRecordRead) pullRequestName() string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }
 
-// vRecordsPlansHold says whether read, the read of the project, lists exactly the walks' issues as
-// finishedHold says, newest close first, which is the reverse of the walks' order: the rating of
-// each walk's retro, or none where it gave none (and so none from a completion that is no retro),
-// its count of failed runs, and its time from steps, its read of the walk's steps; and each with its
-// own plan (planHolds). The error names the first issue that is missing or wrong.
 func vRecordsPlansHold(read projectPlansRead, walks []vRecordsWalk, steps map[string]stepRecordsRead) error {
 	want := make([]ratedWant, len(walks))
 	for place, w := range walks {
@@ -407,10 +326,6 @@ func vRecordsPlansHold(read projectPlansRead, walks []vRecordsWalk, steps map[st
 	return nil
 }
 
-// planHolds says whether got, w's issue as the read of the project lists it, lists w's own plan:
-// the plan of w's run at w's generation (workflow.PlanID), from the owner's document at version 1
-// with the one task a of w's steps, or the default steps, from no document, as the one task
-// default.
 func (w vRecordsWalk) planHolds(got finishedIssueRead) error {
 	plan := got.Plan
 	switch {

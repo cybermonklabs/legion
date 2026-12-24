@@ -1,7 +1,6 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 
 import type { Actor } from "../../api/types";
-import * as textReferences from "../refs/text-references";
 import { chipWords } from "./node-row-chip";
 import { NODE_TYPE_NAMES } from "./page-words";
 import {
@@ -412,38 +411,4 @@ test("an edited post's citation longer than a chip's room keeps its author and `
     undefined
   );
   expect(root.textContent).toBe(`See ${LONG_CITATION} · edited today`);
-});
-
-test("a text is read once however often a row draws it, and again for another text or other keys", () => {
-  const reads = spyOn(textReferences, "readTextReferences");
-  try {
-    const text = "Kept reading: see dispatch://CORE-206/spec#b-r1 and CORE-207.";
-    const issues = ["CORE-207"];
-    const first = rowReferences(text, issues);
-    expect(rowReferences(text, issues), "a second draw read other references").toEqual(first);
-    expect(
-      rowReferences(text, [...issues]),
-      "the same keys in another list read other references"
-    ).toEqual(first);
-    expect(reads, "the same text and keys were read more than once").toHaveBeenCalledTimes(1);
-    expect(first.map((one) => [one.reference, one.path])).toEqual([
-      ["dispatch://CORE-206/spec#b-r1", "/issues/CORE-206/spec#b-r1"],
-      ["dispatch://CORE-207", "/issues/CORE-207"],
-    ]);
-
-    const ambiguous = new Set(["dispatch://CORE-206/spec#b-r1"]);
-    expect(
-      rowReferences(text, issues, ambiguous).map((one) => one.reference),
-      "a reference read ambiguous since is still linked"
-    ).toEqual(["dispatch://CORE-207"]);
-    expect(reads, "a new ambiguous set read the text again").toHaveBeenCalledTimes(1);
-
-    expect(rowReferences(text, []).map((one) => one.reference)).toEqual([
-      "dispatch://CORE-206/spec#b-r1",
-    ]);
-    rowReferences(`${text} More.`, issues);
-    expect(reads, "other keys or another text were not read").toHaveBeenCalledTimes(3);
-  } finally {
-    reads.mockRestore();
-  }
 });

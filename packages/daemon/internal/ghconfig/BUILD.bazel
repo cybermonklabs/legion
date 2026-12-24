@@ -23,7 +23,7 @@ go_test(
         "bundle_test.go",
         "ghconfig_test.go",
     ],
-    deadline = 900,  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghconfig/ghconfig_test.tsv",
     embed = [":ghconfig"],
     tags = ["x86_64"],
     tools = ["gh"],  # keep

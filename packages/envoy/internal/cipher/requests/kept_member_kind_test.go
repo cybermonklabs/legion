@@ -1,9 +1,3 @@
-// kept_member_kind_test.go holds the request machine's half of the rule that while Dispatch cannot
-// be asked a person last answered a full member is served as one: the machine reads its person's
-// member kind through a client that keeps each answer in the machine's own store
-// (projectaccess.Client.Keep), as the broker's does, and each read below is made by a client of a
-// broker process restarted since Dispatch went down, so the kept row, and nothing in memory,
-// decides it.
 package requests
 
 import (
@@ -133,7 +127,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 	}
 	granted := func(t *testing.T, s session, name string) string {
 		t.Helper()
-		req, err := m.Create(ctx, s.id, signRequest(t, m, s.key, "needs "+name, name), "")
+		req, err := m.Create(ctx, fixturePrincipal(t, m, s.id), signRequest(t, m, s.key, "needs "+name, name), "")
 		if err != nil || req.State != "granted" || req.GrantID == nil {
 			t.Fatalf("Create(%s) = %+v, %v; want it granted at once", name, req, err)
 		}
@@ -158,7 +152,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	released(t, ines, inesGrant, "SHARED_TOKEN", "shared-token-v1", "while Dispatch answers")
-	if req, err := m.Create(ctx, outside.id, signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), ""); err != nil || req.State != "denied" {
+	if req, err := m.Create(ctx, fixturePrincipal(t, m, outside.id), signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), ""); err != nil || req.State != "denied" {
 		t.Fatalf("Create(SHARED_FRESH) under %s while Dispatch answers = %+v, %v; want it denied, a restricted member's", outsider, req, err)
 	}
 
@@ -193,7 +187,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 			if len(release.Values) != 0 {
 				t.Fatalf("the refused release under %s released %v; want nothing", refused.person, release.Values)
 			}
-			_, err = m.Create(ctx, refused.s.id, signRequest(t, m, refused.s.key, "needs it while Dispatch is down", "SHARED_OTHER"), "")
+			_, err = m.Create(ctx, fixturePrincipal(t, m, refused.s.id), signRequest(t, m, refused.s.key, "needs it while Dispatch is down", "SHARED_OTHER"), "")
 			requireUncheckable(t, "Create(SHARED_OTHER) under "+refused.person, err, refused.person)
 			if n := requests(refused.s); n != before {
 				t.Fatalf("the refused ask under %s left %d requests, want %d", refused.person, n, before)

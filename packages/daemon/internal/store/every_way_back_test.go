@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// Each embedded migration's way back (migrations.WayBack) is SQL that PostgreSQL runs: on a store
-// that holds every migration, the chain of every way back, newest first as a rollback runs them
-// (runTheWaysBack), runs with no error, a block that names <PROJECT> once for the one project. A
-// header whose last paragraph holds prose as well as its block gives that prose to PostgreSQL, which
-// refuses the whole block before it runs any statement of it.
-//
-// The control is the newest way back with a line of prose before it, as such a header gives it:
-// PostgreSQL refuses it with a syntax error (SQLSTATE 42601), so a block that holds prose fails this
-// test where its turn in the chain comes.
 func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -44,8 +35,6 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 	runTheWaysBack(t, conn, 0, 0, "ACME")
 }
 
-// attestationBlockIdentityRelease names the release whose way back the header of
-// 20261222161400_attestation_block_identity carries, as a failure to read that block names it.
 const attestationBlockIdentityRelease = "the release that binds attestations to the registered plan"
 
 func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
@@ -64,11 +53,7 @@ func TestAttestationIdentityMigrationRollsBackAndReapplies(t *testing.T) {
 		 ('LEGION-1', 1, 'c', 'step', 1, 1, 'legion-legion-legion-1-tester', now(), 'ended', '{"id": "3f0c7d1e-5b2a-4c8d-9e6f-1a2b3c4d5e6f"}', 2, 'legion/LEGION-1', 'tester'),
 		 ('LEGION-1', 1, 'c', 'step', 2, 1, 'legion-legion-legion-1-tester', now(), 'ended', '{"id": "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"}', 5, 'legion/LEGION-1', 'tester'),
 		 ('LEGION-1', 1, 'c', 'step', 2, 2, 'legion-legion-legion-1-reviewer', now(), 'ended', '{"id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a"}', 5, 'legion/LEGION-1', 'reviewer')`)
-	// The upgrade and the roll forward apply this migration alone (applyVersion), so the test does
-	// not depend on how many later migrations the binary embeds.
 	applyVersion(t, st, version)
-	// The verdict at place 1 has one run of its place and entry; the one at place 2 has two, a
-	// tester's and a reviewer's, so the migration names no run for it.
 	if got := rowsAsText(t, st, `select position || ':' || step_id from task_attestations order by position`); !slices.Equal(got, []string{"1:3f0c7d1e-5b2a-4c8d-9e6f-1a2b3c4d5e6f", "2:"}) {
 		t.Fatalf("the upgrade named the steps %v, want the one run of place 1 and none for place 2", got)
 	}

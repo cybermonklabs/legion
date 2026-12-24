@@ -1,19 +1,3 @@
-// Package kvpublish writes the entries of a NATS KV bucket by a publish to each key's subject,
-// $KV.<bucket>.<key>, which the caller builds and passes, on a NATS connection, as a request, and
-// reads the JetStream publish acknowledgement the bucket's stream answers it with. It opens no
-// bucket handle and sends no $JS.API subject, so a connection that may publish the key's subject
-// and subscribe its reply inbox is all a write needs: one in an account without JetStream that
-// imports the bucket's key subjects as a service from the account that holds the bucket writes the
-// same way, and the same bytes, as one in that account.
-//
-// A write carries no Nats-Msg-Id: a key-value write takes no publication id, which only a stream
-// publish carries. The stream would answer a second publish of one id within its duplicate window
-// as a duplicate and store nothing, so a key written A, then B, then A again would keep B.
-//
-// A write fails as an outage, which asking again can clear (IsOutage), or as a refusal, which
-// asking again cannot. Among the refusals, a conditional write whose revision is not the key's is
-// a conflict, for which errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds. A write whose
-// context carries no deadline ends within nats.go's JetStream default timeout (defaultTimeout).
 package kvpublish
 
 import (
@@ -37,25 +21,14 @@ const (
 
 const defaultTimeout = 5 * time.Second
 
-// Put publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
-// whatever the key holds, and returns the revision the bucket's stream stored it at.
 func Put(ctx context.Context, conn *nats.Conn, subject string, value []byte) (uint64, error) {
 	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value})
 }
 
-// Update publishes value as the entry of the key whose subject is subject, $KV.<bucket>.<key>,
-// only while the key's last revision is revision, 0 for a key whose subject holds nothing, and
-// returns the revision the bucket's stream stored it at. The publish carries revision as its
-// Nats-Expected-Last-Subject-Sequence, which the stream compares with the last sequence of the
-// key's subject.
 func Update(ctx context.Context, conn *nats.Conn, subject string, value []byte, revision uint64) (uint64, error) {
 	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
 }
 
-// Delete publishes a delete marker of the key whose subject is subject, $KV.<bucket>.<key>, a
-// header-only message under KV-Operation: DEL, only while the key's last revision is revision. A
-// revision of 0 is refused before anything is sent: a delete names a revision the key held, and 0
-// would name a key whose subject holds nothing.
 func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint64) error {
 	if revision == 0 {
 		return fmt.Errorf("delete %s at revision 0: a delete names the revision the caller read", subject)
@@ -121,18 +94,10 @@ func wrongLastSequence(code jetstream.ErrorCode) bool {
 
 var unavailable = []uint16{10004, 10008, 10009, 10023, 10077, 10118, 10119, 10163, 10194, 10195}
 
-// Unavailable reports whether code, a JetStream error code, is a server's that cannot answer the
-// request now and can later. Every other code is the server's refusal of the request.
 func Unavailable(code uint16) bool {
 	return slices.Contains(unavailable, code)
 }
 
-// GrantRefusal is the permissions violation the server sent conn since before, the asynchronous
-// error conn held when the operation began, when it names a publish to one of subjects, each a
-// subject the operation sent a request to: the server's answer to a request conn's grant does not
-// cover, which it drops unanswered. A violation of any other subject is another request's, made
-// on the same connection, and says nothing of the operation's. It is nil when conn is nil or holds
-// no such violation.
 func GrantRefusal(conn *nats.Conn, before error, subjects ...string) error {
 	if conn == nil {
 		return nil
@@ -154,12 +119,6 @@ func (e *outage) Error() string { return e.err.Error() }
 
 func (e *outage) Unwrap() error { return e.err }
 
-// IsOutage reports whether err, the failure of a write of this package, is one asking again can
-// clear: a request no reply answered with no permissions violation of its subject - no
-// responders, the end of its context or of defaultTimeout, the connection closed - or a stream's
-// refusal whose code is Unavailable. Every other failure is a refusal: a publish the connection's
-// grant does not cover, every other code a stream refuses with, a conflict among them, a reply
-// that is no acknowledgement, and a write refused before it was sent.
 func IsOutage(err error) bool {
 	var o *outage
 	return errors.As(err, &o)

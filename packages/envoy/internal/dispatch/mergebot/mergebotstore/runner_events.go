@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// ApplyRunnerEvent applies one message of the stream whose identity (bus.StreamIDMetadataKey) is
-// streamID, under the durable's position lock. The handler's writes, the event's identity and the
-// position commit together; an event at or below the position, or one already applied, changes
-// nothing. A position that names another stream counts as 0 (lockRunnerPosition).
 func (s *Store) ApplyRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error) {
 	if streamID == "" || sequence == 0 || sequence > math.MaxInt64 || runID == "" || event == "" || apply == nil {
 		return false, fmt.Errorf("apply runner event: invalid stream, sequence, identity or handler")
@@ -38,7 +34,6 @@ func (s *Store) ApplyRunnerEvent(ctx context.Context, streamID string, sequence 
 		return false, err
 	}
 	if inserted.RowsAffected() == 0 {
-		// A repeat changes nothing; a set back is kept, so it is logged once.
 		if position.setBack {
 			return false, position.commit(ctx, tx, streamID)
 		}
@@ -56,10 +51,6 @@ func (s *Store) ApplyRunnerEvent(ctx context.Context, streamID string, sequence 
 	return true, nil
 }
 
-// CountRunnerEventFailure counts one failed apply, in its decode or a handler, of the message at
-// sequence of the stream streamID, and answers its count. Every reader of the durable, on every
-// Dispatch replica, counts in the durable's one row, so they share the poison bound. With one message
-// in flight (MaxAckPending 1) one row is enough: another sequence or stream starts the count again.
 func (s *Store) CountRunnerEventFailure(ctx context.Context, streamID string, sequence uint64) (int, error) {
 	if streamID == "" || sequence == 0 || sequence > math.MaxInt64 {
 		return 0, fmt.Errorf("count runner event failure: invalid stream or sequence")
@@ -75,10 +66,6 @@ func (s *Store) CountRunnerEventFailure(ctx context.Context, streamID string, se
 	return failures, err
 }
 
-// ParkRunnerEvent records a message of the stream streamID whose apply failed, with its subject, its
-// payload, its delivery count and its last error, and moves the durable's position to it, in one
-// transaction: the events behind it are read on, and a redelivery of it is at or below the
-// position. A message at or below the position is parked already or applied, and records nothing.
 func (s *Store) ParkRunnerEvent(ctx context.Context, streamID string, sequence uint64, subject string, payload []byte, lastError string, deliveries uint64) error {
 	if streamID == "" || sequence == 0 || sequence > math.MaxInt64 || subject == "" || lastError == "" || deliveries == 0 || deliveries > math.MaxInt64 {
 		return fmt.Errorf("park runner event: invalid stream, sequence, subject, error or deliveries")
@@ -105,8 +92,6 @@ func (s *Store) ParkRunnerEvent(ctx context.Context, streamID string, sequence u
 	return position.commit(ctx, tx, streamID)
 }
 
-// ParkedRunnerEvent answers the subject and payload of the message parked at sequence of the stream
-// streamID.
 func (s *Store) ParkedRunnerEvent(ctx context.Context, streamID string, sequence uint64) (string, []byte, error) {
 	if streamID == "" || sequence == 0 || sequence > math.MaxInt64 {
 		return "", nil, fmt.Errorf("read parked runner event: invalid stream or sequence")
@@ -121,10 +106,6 @@ func (s *Store) ParkedRunnerEvent(ctx context.Context, streamID string, sequence
 	return subject, payload, err
 }
 
-// ReplayParkedRunnerEvent applies the message parked at sequence of the stream streamID, whose
-// identity is (runID, event), in one transaction: it removes the parked row, which a concurrent
-// replay then finds gone, writes the identity row, and runs apply. A failed apply leaves the row
-// parked. An identity applied already writes nothing but the row's removal, and answers false.
 func (s *Store) ReplayParkedRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error) {
 	if streamID == "" || sequence == 0 || sequence > math.MaxInt64 || runID == "" || event == "" || apply == nil {
 		return false, fmt.Errorf("replay parked runner event: invalid stream, sequence, identity or handler")
@@ -157,8 +138,6 @@ func (s *Store) ReplayParkedRunnerEvent(ctx context.Context, streamID string, se
 	return true, nil
 }
 
-// runnerPosition is the durable's position as a transaction locked it: its sequence in the stream
-// the transaction applies, and, when the row named another stream, that stream and its sequence.
 type runnerPosition struct {
 	sequence    int64
 	setBack     bool
@@ -166,12 +145,6 @@ type runnerPosition struct {
 	oldStream   string
 }
 
-// lockRunnerPosition locks the durable's position in tx, creating it at 0 in the stream streamID
-// when it has none. The position counts in one stream. A stream created again numbers its messages
-// from 1, below a position of the stream before it, where a compare with that position would
-// acknowledge each of its messages unapplied and say nothing. So a position that names another
-// stream counts as 0 and is rewritten with streamID in tx, and commit logs one Error line, as the
-// outbox's expiry notices' cursor does (outbox keptExpiryStart).
 func lockRunnerPosition(ctx context.Context, tx pgx.Tx, streamID string) (runnerPosition, error) {
 	if _, err := tx.Exec(ctx, `insert into merge_bot_runner_event_positions (durable, stream_sequence, stream_id)
 		values ($1, 0, $2) on conflict (durable) do nothing`, bus.DispatchMergeBotRunnerDurable, streamID); err != nil {
@@ -193,14 +166,12 @@ func lockRunnerPosition(ctx context.Context, tx pgx.Tx, streamID string) (runner
 	return runnerPosition{setBack: true, oldSequence: p.sequence, oldStream: stream}, nil
 }
 
-// move sets the position to sequence in tx.
 func (p runnerPosition) move(ctx context.Context, tx pgx.Tx, sequence uint64) error {
 	_, err := tx.Exec(ctx, `update merge_bot_runner_event_positions set stream_sequence = $2 where durable = $1`,
 		bus.DispatchMergeBotRunnerDurable, int64(sequence))
 	return err
 }
 
-// commit commits tx, and then logs a set back of the position to the stream streamID.
 func (p runnerPosition) commit(ctx context.Context, tx pgx.Tx, streamID string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err

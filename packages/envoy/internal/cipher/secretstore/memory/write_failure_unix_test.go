@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestMemoryWriteFailureAfterReplacement: a set, delete, restore, tag set or tag removal whose
-// directory sync or read of the file back fails after its rename put the new file in place
-// answers an error that secretstore.Unknown reads and DefiniteRefusal does not, since the file
-// may hold the write, and a fresh reader of the file reads the write's result. Each row makes the
-// real call fail: AfterReplace moves the file's directory aside, so the sync's open of it finds
-// nothing, or moves the file aside, so the read back finds nothing; the row moves it back after
-// the call.
 // If this test fails because it is brittle, delete it.
 func TestMemoryWriteFailureAfterReplacement(t *testing.T) {
 	t.Parallel()
@@ -39,11 +32,9 @@ func TestMemoryWriteFailureAfterReplacement(t *testing.T) {
 		return held
 	}
 	ops := []struct {
-		name string
-		// deleted is whether the seeded secret is scheduled for deletion, as a restore needs.
-		deleted bool
-		write   func(t *testing.T, w *memory.Writer) error
-		// value, deletedAfter and tags are what the file holds once the write landed.
+		name         string
+		deleted      bool
+		write        func(t *testing.T, w *memory.Writer) error
 		value        string
 		deletedAfter bool
 		tags         map[string]string
@@ -66,10 +57,8 @@ func TestMemoryWriteFailureAfterReplacement(t *testing.T) {
 		}, "v1", false, map[string]string{"owner": "ada@example.com", "tier": "agent"}},
 	}
 	faults := []struct {
-		name string
-		// cause is how the failing call's error begins.
+		name  string
 		cause string
-		// aside is what AfterReplace moves out of the way, and where to.
 		aside func(path string) (from, to string)
 	}{
 		{"the directory's sync", "sync the directory of ", func(path string) (string, string) {
@@ -141,11 +130,6 @@ func TestMemoryWriteFailureAfterReplacement(t *testing.T) {
 	}
 }
 
-// TestMemoryWriteFailureBeforeReplacement: a write that fails inside edit before it replaces the
-// file, here at the open of its lock (a directory stands at the lock's path, which no open for
-// writing takes, root's included), wrote nothing, so its error is a plain one that
-// secretstore.Unknown does not read, the file holds the bytes it held, and no rename replaced it:
-// AfterReplace never ran and the path names the same file.
 func TestMemoryWriteFailureBeforeReplacement(t *testing.T) {
 	t.Parallel()
 	id := prefix + "held"

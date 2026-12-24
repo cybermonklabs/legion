@@ -19,31 +19,20 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// Subscribers answers which pull requests have a session subscribed to their topics: an interest
-// row, of a live session or one not yet reaped, whose pattern names the pull request's number and
-// matches its merge-state topic (NamesPullRequest). A session subscribed to every pull request
-// (notifications.github.> or pr.>) is a monitor, not a pull request's owner, and reading every open
-// pull request for it would spend GitHub's budget on no owner, so it does not count.
 type Subscribers interface {
 	Sessions(p PullRequest) []string
 	Subscriptions() ([]Subscription, error)
 }
 
-// Subscription is a pull request and the sessions subscribed to its topics by its number.
 type Subscription struct {
 	PullRequest
 	Sessions []string
 }
 
-// Publisher publishes an envelope on the bus: the listener's publisher, the one user that may
-// publish on the GitHub lane.
 type Publisher interface {
 	Publish(contracts.Envelope) error
 }
 
-// Listener is the webhook listener's half: it owes reads on the deliveries of a pull request with a
-// subscriber and on finding a subscriber with no record, and publishes the events Dispatch's reader
-// decided.
 type Listener struct {
 	Bucket      Bucket
 	Subscribers Subscribers
@@ -54,8 +43,6 @@ type Listener struct {
 	retired     map[PullRequest]bool
 }
 
-// PublishInterval is how often the listener looks for decided events, and ScanInterval how often
-// it looks for a subscriber with no record.
 const (
 	PublishInterval = 5 * time.Second
 	ScanInterval    = 30 * time.Second
@@ -98,7 +85,6 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
-// Observe records a tracked delivery when the merge-state store is ready.
 func (l *Listener) Observe(ctx context.Context, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
@@ -177,8 +163,6 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	return errors.Join(errs...)
 }
 
-// RefreshSubscribed owes a fresh read of each retained canonical record with a subscriber. Startup calls it
-// before publishing, because webhooks may have arrived while the merge-state store was unavailable.
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -202,9 +186,6 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Scan gives each pull request with a subscriber and no record a record that owes a read (a
-// session that subscribed after its pull request's last delivery), and sends each subscribed
-// session that a standing conflict's event never reached a copy of it (copyOne).
 func (l *Listener) Scan() error {
 	subscriptions, err := l.Subscribers.Subscriptions()
 	if err != nil {
@@ -357,7 +338,6 @@ func (l *Listener) scanOne(p PullRequest) error {
 	return err
 }
 
-// PublishPending publishes each decided event no listener has published yet.
 func (l *Listener) PublishPending(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -429,8 +409,6 @@ func (l *Listener) publishQueued(r Record) error {
 	return nil
 }
 
-// Run publishes decided events every PublishInterval and scans for new subscribers every
-// ScanInterval until ctx ends.
 func (l *Listener) Run(ctx context.Context) {
 	publish, scan := time.NewTicker(PublishInterval), time.NewTicker(ScanInterval)
 	defer publish.Stop()
@@ -465,14 +443,10 @@ func (l *Listener) now() time.Time {
 	return time.Now()
 }
 
-// Topic is the merge-state topic of p, under pr.<n> so that a session subscribed to pr.<n>.>
-// receives it.
 func Topic(p PullRequest) string {
 	return contracts.GithubSubject(p.Owner, p.Repo, "pr."+p.Number+"."+TopicKind)
 }
 
-// Copy is the event of a standing conflict as a direct message to one session, on its own topic
-// (contracts.AgentSendEnvelope), under a key that names the session, the pull request and the head.
 func Copy(p PullRequest, e Event, session string) contracts.Envelope {
 	env := Envelope(p, e)
 	if e.Identity != nil {
@@ -485,8 +459,6 @@ func Copy(p PullRequest, e Event, session string) contracts.Envelope {
 	return env
 }
 
-// Payload is the event's payload: the pull request, its conflicting head and base, and GitHub's
-// answer.
 type Payload struct {
 	Kind        string `json:"kind"`
 	Repo        string `json:"repo"`
@@ -498,9 +470,6 @@ type Payload struct {
 	ConfirmedAt int64  `json:"confirmed_at"`
 }
 
-// Envelope is the event of a confirmed conflict of e.Head with e.Base. Its dedupe key names the
-// pull request and the head (contracts.DedupeKeyNamesTheUpstreamEvent), so the stream stores one
-// copy of it however often a listener publishes it within its duplicate window.
 func Envelope(p PullRequest, e Event) contracts.Envelope {
 	source := TopicKind + "." + p.Owner + "/" + p.Repo + ".pr." + p.Number + "." + e.Head
 	payload, _ := json.Marshal(Payload{
@@ -529,10 +498,6 @@ func short(sha string) string {
 	return sha
 }
 
-// NamesPullRequest reports the pull request a subscription pattern names by its number, whose
-// merge-state topic the pattern matches: notifications.github.<owner>.<repo>.pr.<n> followed by >,
-// * or merge_state. owner and repo are the pattern's segments, which a subject writes sanitized
-// (contracts.SanitizeSubjectSegment).
 func NamesPullRequest(pattern string) (PullRequest, bool) {
 	tokens := strings.Split(pattern, ".")
 	if len(tokens) != 7 || tokens[0] != "notifications" || tokens[1] != "github" || tokens[4] != "pr" {

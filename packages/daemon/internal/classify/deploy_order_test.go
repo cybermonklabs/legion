@@ -14,37 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// This release judges these histories, every arrival naming no move, to these digests: the run's
-// own fuzz (randomHistory, with pushes lost, delivered twice and in random order, settlements and
-// reopens) and the fuzz of moves made again (movesMadeAgain, in the reference order and in one
-// random or bounded order each). A digest is the SHA-256 of one line per history: its index,
-// whether a head run is open, and its judgement (judgementOf) less the moves made.
-// LEGION_PRINT_RELEASE_DIGESTS prints this tree's digests (printDigests), which is how these were
-// made.
-//
-// They are not the digests of the release before, and cannot be: that release's judgement carried
-// the fix-attempt accounting a CI result moved an issue by, which moves nothing now
-// (dispatch://INFRA-714/spec R1), and its histories carried reads of what the base branch
-// requires, which this release has no fact for. Every digest of both fuzzes moved again when each
-// run of the fence gained the head GitHub reported it on and what it concluded
-// (record.AttemptRun), which the judgement carries: both fuzzes settle heads, so every judgement
-// with a check run in it reads differently, and a settlement that is newer for some names and
-// older for others is applied per name now rather than dropped whole (ClassifySettlement), which
-// moves what the fences of the run fuzz's several heads come to. The run fuzz's run-1 digest moved
-// once more with the fence the pull request remembers for each settled head (SettledHeads,
-// SettlementFor): in two of its histories a head's fence was reset - the branch left the head and
-// came back, or a reopen - and a settlement of that head with an older run of ci than one applied
-// before was delivered after, which that memory finds stale where the release before applied it.
-// Weighing such a settlement against the head's whole remembered fence, rather than its runs alone,
-// moved no digest: the fuzz's settlements then each named one check and no commit status. The run
-// fuzz's digests moved again when its settlements came to report one to three checks, each run
-// numbered by GitHub apart from the generation, from listener records that number afresh and lower,
-// and delivered again. On those histories the release before dropped, while a head run was open, a
-// settlement delivered again after a settlement of its head that a renumbered record sent, where
-// this release applies it as it does with no run open (redundantSettlement); on the histories the
-// run fuzz drew before, this release judges as that one did.
-// What they fence is this release against itself: a daemon running ahead of its listener judges
-// as recorded here, so a later change that moves that judgement is seen rather than deployed.
 var noMoveNamedDigests = map[string]string{
 	"run-1":          "f9d99ed8be4da9cb94dae98c3986a78412c85a960bd70a22a744a0ba0e1d0609",
 	"run-7":          "88063befd6e7a4f5c78b3b0706415f36cf14124a5fa00c7d42069919abc17ada",
@@ -54,10 +23,6 @@ var noMoveNamedDigests = map[string]string{
 	"move-7-bounded": "ea6c805dc3e6c01642afed7cc4dcad7dd5fddee3bca1f9f88c79c87740a5c83f",
 }
 
-// The same histories, every arrival naming its before but no sender, judge to these digests, made
-// as noMoveNamedDigests were. The run fuzz's are the no-move ones - its synchronizes name no
-// sender either way - and the move fuzz's are not: there the sender is what tells two pushes of
-// the same two heads apart.
 var noSenderNamedDigests = map[string]string{
 	"run-1":          "f9d99ed8be4da9cb94dae98c3986a78412c85a960bd70a22a744a0ba0e1d0609",
 	"run-7":          "88063befd6e7a4f5c78b3b0706415f36cf14124a5fa00c7d42069919abc17ada",
@@ -67,10 +32,8 @@ var noSenderNamedDigests = map[string]string{
 	"move-7-bounded": "59205c380ed8d18029751ed247a843272057f04f983bebb5374089917e44d1c2",
 }
 
-// A daemon of this release behind a listener that sends a synchronize's before but not its sender
-// judges every history of both fuzzes as recorded: an arrival that names no sender takes no push
-// by it and names no move late (NameMove), so the sender is what changes the judgement.
 func TestAnArrivalThatNamesNoSenderIsJudgedAsRecorded(t *testing.T) {
+	t.Parallel()
 	got := fuzzDigests(t, 2000, func(f runFact) runFact {
 		f.sender = ""
 		return f
@@ -83,11 +46,8 @@ func TestAnArrivalThatNamesNoSenderIsJudgedAsRecorded(t *testing.T) {
 	}
 }
 
-// A daemon of this release behind a listener that does not yet send a synchronize's before - an
-// arrival that names no move, everywhere - judges every history of both fuzzes as recorded, and
-// leaves the same head runs open: the daemon may deploy before the listener. Its behaviour
-// changes only once a listener that sends before is deployed.
 func TestAnArrivalThatNamesNoMoveIsJudgedAsRecorded(t *testing.T) {
+	t.Parallel()
 	got := noMoveDigests(t, 2000)
 	printDigests(t, got)
 	for kind, want := range noMoveNamedDigests {
@@ -97,8 +57,6 @@ func TestAnArrivalThatNamesNoMoveIsJudgedAsRecorded(t *testing.T) {
 	}
 }
 
-// printDigests prints digests under LEGION_PRINT_RELEASE_DIGESTS, which is how the maps above are
-// made.
 func printDigests(t *testing.T, digests map[string]string) {
 	if os.Getenv("LEGION_PRINT_RELEASE_DIGESTS") == "" {
 		return
@@ -108,12 +66,10 @@ func printDigests(t *testing.T, digests map[string]string) {
 	}
 }
 
-// noMoveDigests judges each fuzz's first iters histories with every arrival naming no move.
 func noMoveDigests(t *testing.T, iters int) map[string]string {
 	return fuzzDigests(t, iters, namingNoMove)
 }
 
-// fuzzDigests judges each fuzz's first iters histories with every fact as arrive makes it.
 func fuzzDigests(t *testing.T, iters int, arrive func(runFact) runFact) map[string]string {
 	digests := map[string]string{}
 	judge := func(kind string, histories func(it int) (record.PullRequest, []runFact)) {
@@ -179,17 +135,11 @@ func fuzzDigests(t *testing.T, iters int, arrive func(runFact) runFact) map[stri
 	return digests
 }
 
-// namingNoMove is f as a listener that sends neither a synchronize's before nor its sender
-// delivers it.
 func namingNoMove(f runFact) runFact {
 	f.before, f.sender = "", ""
 	return f
 }
 
-// One change this release makes to the run with no move named, on purpose: a head run that a
-// lost push opened closes at its bound (TestARunOneLostPushOpenedClosesAtItsBound), where the
-// release before held it open for good once more heads than its bound on waiting pushes followed
-// with no other steps between them. Neither fuzz above reaches that bound.
 func TestARunALostPushOpenedClosesAtItsBoundWithNoMoveNamed(t *testing.T) {
 	pr := delivered(t, redAtH0(), arrives("h1"))
 	prev, closedAt := "h1", 0
@@ -206,9 +156,6 @@ func TestARunALostPushOpenedClosesAtItsBoundWithNoMoveNamed(t *testing.T) {
 	}
 }
 
-// The bound on pushes waiting for a link counts their pairs of heads, each once, as the release
-// before kept one push of each two heads: sixteen pairs waiting, each pushed twice, are all kept,
-// and a seventeenth pair lets go every push of the pair whose newest push is oldest.
 func TestTheBoundCountsEachTwoHeadsOnce(t *testing.T) {
 	pr := redAtH0()
 	for round := range 2 {

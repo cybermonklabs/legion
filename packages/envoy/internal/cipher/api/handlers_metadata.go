@@ -1,10 +1,3 @@
-// handlers_metadata.go: GET /.well-known/oauth-authorization-server — the broker's RFC 8414
-// authorization server metadata, the one document a client reads before it holds any credential
-// to learn where this broker's endpoints are and which grants it serves. It is public for that
-// reason, and it describes only this broker as it is configured: a deployment that serves no
-// device grant (BROKER_MACHINE_LOGIN_URL unset) names neither the device code nor the device
-// authorization endpoint, and one told about no Google issuer names no Google subject token
-// type.
 package api
 
 import "net/http"

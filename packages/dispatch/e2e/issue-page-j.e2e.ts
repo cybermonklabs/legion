@@ -389,7 +389,6 @@ test("a Contents entry draws a node's first line, cut at a word", async ({ brows
       contentsPane(page).locator(`[data-contents-entry="${seeded.comments.threads[0]}"]`),
       "the reader's own thread is no entry of the list"
     ).toHaveCount(1);
-    // Both entries the list waits on are drawn now, so one read of its rows is the list.
     const drawn = await entries.evaluateAll((rows) =>
       rows.map((row) => ({
         id: row.getAttribute("data-contents-entry") ?? "",
@@ -1023,7 +1022,6 @@ test("a spec node shows the decisions that shaped it at every version", async ({
 
     await expectQueriesSettled(page, traffic, () => expect(body).toBeVisible());
     const before = await body.innerText();
-    // The page has stopped reading, so the cells drawn now are every cell the view draws.
     for (const cell of await issuePage(page).locator("[data-spec-cell]").all()) await cell.hover();
     expect(await body.innerText(), "the body changed under the pointer").toBe(before);
 
@@ -1399,13 +1397,9 @@ test("the Spec view draws statements alone, each parent once, and no check once"
     );
     await keyedRow.focus();
     await expect(keyedRow).toBeFocused();
-    // `f` steps through the row's links and controls in turn, so it is pressed until it reaches
-    // the count, at most once for each of them.
     const stops = await keyedRow.locator("a[href], button").count();
     for (let step = 0; step < stops; step += 1) {
       await page.keyboard.press("f");
-      // The keymap moves the focus inside its keydown listener (`useTreeKeymap.ts`'s
-      // `tree-link`), which has run once the press resolves, so one read is where `f` left it.
       if (await keyedCount.evaluate((count) => count === document.activeElement)) break;
     }
     await expect(keyedCount, "f does not reach a statement's count of checks").toBeFocused();
@@ -1519,7 +1513,6 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
       .toBeGreaterThan(0);
 
     if (phone) {
-      // The poll above saw the decisions drawn, so one read of the runs is the whole view.
       const runs = await specRuns(page);
       expect(runs.length, `the Spec view draws no run of statements at ${at}`).toBeGreaterThan(0);
       for (const { cell, first } of runs) {
@@ -1584,7 +1577,6 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
       `the page's own words on Spec at ${at} hold words the page does not declare`
     ).toEqual([]);
 
-    // A statement's chips stand after its last word (`rowGroups`).
     const row = (await rowGroups(page)).find((one) => one.id === cites);
     for (const chip of row?.chips ?? []) {
       expect(
@@ -1645,7 +1637,6 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
         { message: "t s does not put the focus on a statement of the Spec view" }
       )
       .toBe(true);
-    // The poll above saw a statement take the focus, so one read names that statement.
     const focused = (await focusedNodeId(page)) ?? "";
     await expect
       .poll(() => onScreen(nodeRow(page, focused)), {

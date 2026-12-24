@@ -1,6 +1,3 @@
-// session_release_test.go drives POST /v1/oauth/exchange/pod-sessions/release on the real broker
-// api_test.go mounts: a daemon releasing the session names it registered stops its pods' trades
-// under them, while each name stays bound to it, and touches no other daemon's registration.
 package api_test
 
 import (
@@ -17,16 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// releasePodSessions posts body to POST /v1/oauth/exchange/pod-sessions/release with bearer as the
-// calling service's own ServiceAccount token.
 func (ts *testServer) releasePodSessions(t *testing.T, bearer string, body any) (int, []byte) {
 	t.Helper()
 	return ts.req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions/release", map[string]string{"Authorization": "Bearer " + bearer}, body)
 }
 
-// releases reports, without stopping the test, unless the registrar whose login token bearer is,
-// releasing sessions, is answered 200 with exactly {"sessions": sessionCount, "released":
-// released}; what names the release.
 func (ts *testServer) releases(t *testing.T, what, bearer string, sessions []string, sessionCount, released int) {
 	t.Helper()
 	status, body := ts.releasePodSessions(t, bearer, map[string]any{"sessions": sessions})
@@ -37,14 +29,6 @@ func (ts *testServer) releases(t *testing.T, what, bearer string, sessions []str
 	}
 }
 
-// TestAReleasedNameIsNotHonoured: daemon A registers pod P for session S, bound to the key k of
-// S's role, and P trades under S proved with k. A releases S at the route and is answered 200
-// with released: 1. The row stays in oauth_pod_sessions, marked released, and P's trade under S,
-// proved with k, is refused invalid_grant naming S, with a description that does not begin
-// pod_session_not_registered:, which both clients retry: the release is final for that
-// registration. S stays bound to A after the release, as it does for good from A's first
-// registration of it, so daemon B, listed for the same pod account, is still refused S. A's next
-// write of P and S takes the row back, and P trades again.
 // If this test fails because it is brittle, delete it.
 func TestAReleasedNameIsNotHonoured(t *testing.T) {
 	t.Parallel()
@@ -96,22 +80,6 @@ func TestAReleasedNameIsNotHonoured(t *testing.T) {
 	}
 }
 
-// TestTheReleaseRouteReleasesOnlyTheCallersRegistrations: daemon A holds S1, registered for two
-// pods, and S2; daemon B holds S3. A release the route refuses releases nothing: 0 names, 4097
-// (one name sent 4097 times, since the bound counts entries as sent), a missing sessions, a null
-// one and a body of null are each 400 SESSIONS_INVALID naming the count, an unknown field is 400
-// INVALID_REQUEST, a list of one null and B's list of its own S3 and a null are each 400
-// INVALID_REQUEST naming the null's index, since a null is no name, an entry that is a number
-// and a body that is a string are each 400 INVALID_REQUEST with encoding/json's whole text, which
-// names podSessionReleaseBody, and for the number its sessions field too, and an account
-// BROKER_SERVICE_LOGINS does not list is 403 ACCOUNT_NOT_LISTED; 4096 entries of a name B holds
-// no registration of are admitted and release nothing. B releasing [S1, S3, S3] is answered
-// {sessions: 2, released: 1}: its own S3, and none of A's rows of S1, whose pods still trade. A,
-// once the list no longer names it, releasing [S2, S1, "has space", "", "\u0000"] is answered
-// {sessions: 5, released: 3}, and the same again, which leaves each release mark where the first
-// call put it: a release is not gated by BROKER_POD_REGISTRARS, and a name no registration could
-// have taken is released with nothing to release, a NUL byte, which Postgres refuses in text,
-// included. No row's expires_at moved.
 // If this test fails because it is brittle, delete it.
 func TestTheReleaseRouteReleasesOnlyTheCallersRegistrations(t *testing.T) {
 	t.Parallel()
@@ -152,7 +120,7 @@ func TestTheReleaseRouteReleasesOnlyTheCallersRegistrations(t *testing.T) {
 		body   any
 		status int
 		code   string
-		names  string // what the refusal's error must name, "" for nothing
+		names  string
 	}{
 		{"no names", daemonB, map[string]any{"sessions": []string{}}, http.StatusBadRequest, "SESSIONS_INVALID", "holds 0 names"},
 		{"4097 entries of one name", daemonB, map[string]any{"sessions": slices.Repeat([]string{s3}, 4097)}, http.StatusBadRequest, "SESSIONS_INVALID", "holds 4097 names"},
@@ -209,7 +177,7 @@ func TestTheReleaseRouteReleasesOnlyTheCallersRegistrations(t *testing.T) {
 	}
 	status, body := ts.registerPodSession(t, daemonA, ts.rolesPodToken(t, p2), s2)
 	refusedNotListed(t, daemonAccount+" registering once the list no longer names it", status, body, daemonAccount, ciphertest.ExchangeRolesAccount)
-	const nul = "\x00" // a NUL byte, which JSON carries as "\u0000"
+	const nul = "\x00"
 	ts.releases(t, "A's release of ["+s2+", "+s1+", \"has space\", \"\", \"\\u0000\"], once the list no longer names it", daemonA, []string{s2, s1, "has space", "", nul}, 5, 3)
 	released := ts.column(t, `select pod_uid || ' released ' || (released_at is not null)::text from oauth_pod_sessions order by pod_uid`)
 	if want := []string{p1 + " released true", p1Sibling + " released true", p2 + " released true", p3 + " released true"}; !slices.Equal(released, want) {

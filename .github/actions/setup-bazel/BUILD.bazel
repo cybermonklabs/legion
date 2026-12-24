@@ -17,23 +17,6 @@ tool_harness_test(
     tools = ["go"],
 )
 
-# Job test-arm64: the test Docker of a requires-docker test (test-docker.sh), started and stopped as
-# this sandboxed test runs it, with stand-ins for sudo, iptables, ip, unshare, mount, docker and the
-# daemons alone on PATH beside the plain tools the script runs: the rules of the closed network, by
-# their exact arguments over this machine's cgroup and local port range, the containers' own cgroup
-# among them; the daemons' own configuration, sockets and cgroup, in one mount namespace that
-# covers the job Docker's socket and /run/containerd; a second start that adds nothing; the stop
-# that undoes it all, of a dockerd that ends at once and of one that runs on after its TERM; and a
-# runner without dockerd. The stand-ins run the host's python3.
-harness_test(
-    name = "test_docker_test",
-    src = "test-docker.test.sh",
-    data = [
-        "test-docker.sh",
-        "//.github/scripts:test-lib.sh",
-    ],
-)
-
 # Job test-arm64: setup-bazel's host go, from a stand-in bazel and a stand-in Go SDK that exists
 # only once fetched, with no command that analyses a target and no startup option of its own on
 # any, GOROOT as the SDK repository's path also where it links into a repository contents cache,
@@ -60,6 +43,7 @@ harness_test(
     name = "downloader_config_test",
     src = "downloader-config.test.sh",
     data = [
+        "downloader.cfg",
         "home-rc.sh",
         "testdata/downloader-config_test.go",
         "//bazel/tools:bazel",
@@ -109,6 +93,7 @@ with_tools_test(
 filegroup(
     name = "home_rc",
     srcs = [
+        "downloader.cfg",
         "home-rc.sh",
         "sandbox.bazelrc",
         "sandbox-rc.sh",
@@ -153,5 +138,5 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# This package's context_files and go_files, and its aggregates (bazel/go/defs.bzl, all_files).
+# This package's go_files, and its aggregates (bazel/go/defs.bzl, all_files).
 all_files()

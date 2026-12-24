@@ -1,0 +1,109 @@
+package workflow
+
+import (
+	"slices"
+	"testing"
+)
+
+func acceptTesterLine() []LineStep {
+	return []LineStep{
+		{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},
+		{Phase: Accepting, Role: Architect, Claim: owner, Owner: true},
+		{Phase: Testing, Role: Tester, Claim: cTester},
+	}
+}
+
+func testedPastAcceptance() State {
+	implemented := implementedRow()
+	implemented.Place = 1
+	return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, MovedAt: 160,
+		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"},
+		Tasks:       []Task{{ID: "a", Line: acceptTesterLine(), At: 3, State: TaskRunning}},
+		Runs:        []Run{run(1, Implementer, cImplementer, 1), {Task: "a", Place: 2, Role: Architect, Claim: owner}, run(3, Tester, cTester, 1)},
+		Rows:        []Row{implemented, {Task: "a", Place: 2, Role: Architect, Completed: 150}},
+	}
+}
+
+func returnedToAcceptance(t *testing.T) (State, []Effect) {
+	t.Helper()
+	start := testedPastAcceptance()
+	if rowAt(start.Rows, "a", 2, Architect).Completed == 0 || SignedOff(start, start.Tasks[0]) {
+		t.Fatalf("the start holds no completed acceptance row of the earlier visit, or stands signed off at the tester: this case proves nothing")
+	}
+	fail := testerReport(func(r *Report) {
+		r.Key = "tester-fail-to-acceptance"
+		r.Verdict, r.Summary, r.Body, r.ReturnTo = VerdictFail, "tests fail", failBody, 2
+	})
+	return Step(start, NewReport(200, fail))
+}
+
+func endsAcceptance(effects []Effect, task string, place int64) bool {
+	return slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectEndStep && e.Step.Task == task && e.Step.Place == place && e.Step.Role == Architect
+	})
+}
+
+func TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere(t *testing.T) {
+	t.Parallel()
+	next, effects := returnedToAcceptance(t)
+	if a := next.Tasks[0]; a.At != 2 || a.State != TaskRunning || a.Wait != "" {
+		t.Fatalf("the tester's fail to the acceptance left task a at %d (%s, wait %q), want it running at its acceptance, 2, with no wait: the earlier visit's sign-off moved it on\n%s",
+			a.At, a.State, a.Wait, encoded(effects))
+	}
+	if endsAcceptance(effects, "a", 2) {
+		t.Errorf("the tester's fail to the acceptance ended the acceptance's run: %s; want no end of it, as no sign-off of this visit came", encoded(effects))
+	}
+	if row := rowAt(next.Rows, "a", 2, Architect); row.Completed != 0 {
+		t.Errorf("the acceptance's row after the return = %+v, want its completion cleared: the entry starts a visit no sign-off has completed", row)
+	}
+}
+
+func TestAFreshSignOffMovesATaskReturnedIntoItsAcceptance(t *testing.T) {
+	t.Parallel()
+	returned, _ := returnedToAcceptance(t)
+	if a := returned.Tasks[0]; a.At != 2 || a.Wait != "" {
+		t.Fatalf("the return left task a at %d, wait %q, not waiting at its acceptance, 2: this control proves nothing", a.At, a.Wait)
+	}
+	signed, effects := Step(returned, NewSignOff(300, ""))
+	if a := signed.Tasks[0]; a.At != 3 || !endsAcceptance(effects, "a", 2) {
+		t.Errorf("the sign-off after the return left task a at %d and answered %s, want it at its tester, 3, its acceptance's run ended",
+			a.At, encoded(effects))
+	}
+}
+
+// When its input passes at a new head, a non-implementing task returns to its acceptance with
+// the new input pinned. A sign-off from the earlier visit cannot move it on; a fresh one can.
+func TestARejoinedAcceptanceWaitsForAFreshSignOff(t *testing.T) {
+	t.Parallel()
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
+	accept := LineStep{Phase: Accepting, Role: Architect, Claim: owner, Owner: true}
+	start := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,
+		Tasks: []Task{
+			{ID: "a", Line: []LineStep{impl}, At: 1, State: TaskPassed, Pass: 1, PassedHead: "a2", JoinedHead: "a2",
+				JoinedInputs: []Input{{Key: "head:a", Head: "a2"}}},
+			{ID: "c", Line: []LineStep{accept}, At: 1, State: TaskPassed, Needs: []string{"a"}, PassedHead: "a1", JoinedHead: "a1",
+				JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1},
+		},
+		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 2, Given: true},
+			{Task: "c", Place: 1, Role: Architect, Claim: owner}},
+		Rows: []Row{{Task: "c", Place: 1, Role: Architect, Completed: 150}},
+	}
+	rejoined, effects := Step(start, NewSettle(200))
+	if c := rejoined.Tasks[1]; c.At != 1 || c.State != TaskRunning || c.Wait != "" || c.JoinAttempt != 2 ||
+		c.JoinedHead != "" || headOf(c.JoinedInputs, "a") != "a2" || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectStartCarriedTask && e.CarriedTask == "c"
+	}) {
+		t.Fatalf("the settle left c at %+v with %v, want acceptance at attempt 2 with a2 pinned and a start owed",
+			c, kindsOf(effects))
+	}
+	settled, effects := Step(rejoined, NewSettle(300))
+	if c := settled.Tasks[1]; c.At != 1 || c.State != TaskRunning || c.Wait != "" || endsAcceptance(effects, "c", 1) {
+		t.Errorf("the settle left c at %d (%s, wait %q) and answered %s, want it running at acceptance without a sign-off of this visit",
+			c.At, c.State, c.Wait, encoded(effects))
+	}
+	signed, effects := Step(settled, NewSignOff(310, "c"))
+	if c := signed.Tasks[1]; !stepsPassed(c) || !endsAcceptance(effects, "c", 1) {
+		t.Errorf("control: the fresh sign-off left c %s at %d and answered %s, want it passed and its acceptance run ended",
+			c.State, c.At, encoded(effects))
+	}
+}

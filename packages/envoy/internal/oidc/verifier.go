@@ -1,11 +1,3 @@
-// Package oidc verifies OIDC tokens — a Kubernetes pod's projected service-account
-// token among them — against one issuer and one or more audiences (Verifier,
-// LazyVerifier), as the Dispatch server and the Envoy listener do. An IssuerSet
-// reads the key sets of several named issuers, each in the background, and answers
-// each issuer's keys (IssuerSet.Key), which a Verifier of that issuer checks its
-// tokens against, as the secrets broker does for the clusters it trusts. It also
-// signs a person in to Dispatch with the authorization code flow against its
-// sign-in issuer (CodeFlow).
 package oidc
 
 import (
@@ -22,12 +14,9 @@ import (
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
-// The class of every Verify failure. A caller logs the class and answers 401;
-// no error carries the token. ErrNotYetValid is IAPVerifier's alone: an
-// assertion issued further ahead of this process's clock than the skew allows.
 var (
 	ErrMalformed   = errors.New("oidc: malformed token")
 	ErrIssuer      = errors.New("oidc: token from another issuer")
@@ -38,22 +27,6 @@ var (
 	ErrSignature   = errors.New("oidc: token signature not verified")
 )
 
-// Reason names the class of a Verify failure in one word, for the log line and
-// the error a caller returns. It never repeats any part of the token.
-//
-// An error carrying no sentinel is reported as a signature failure, because
-// classify leaves that class as the residue. Two neighbours of that class are
-// named rather than left in it. A request whose context has ended is
-// ErrCancelled, so the alarming word is not spent on a caller that hung up;
-// an issuer whose key set could not be read — the issuer down, its JWKS
-// 500ing, TLS refused — is ErrIssuerUnavailable, reported as unavailable,
-// because the key source's own ErrKeySet reaches classify (keyset.go) where
-// go-oidc flattened it with %v. What stays in the signature class is a token
-// the issuer never signed, a token naming a key id it publishes nothing under
-// among them. The trade runs the other way too: classify reads the context
-// before the error, so a genuinely bad token presented on an ended request
-// reads cancelled. Both of the named classes mean "no verdict is
-// trustworthy", not "the token was sound".
 func Reason(err error) string {
 	switch {
 	case errors.Is(err, ErrMalformed):
@@ -75,16 +48,6 @@ func Reason(err error) string {
 	}
 }
 
-// Claims are the verified claims of a token. For a projected service-account
-// token Subject is the Kubernetes subject, "system:serviceaccount:<namespace>:<name>".
-// For a Cognito ID token, Username is `cognito:username` (for a person federated
-// from an identity provider, `<provider>_<id>`), Groups is `cognito:groups`,
-// Providers names the providers of its `identities`, and Nonce is the sign-in's
-// nonce; a token that carries none of them leaves them empty. Name is the `name` claim a CodeFlow
-// session reads from a verified ID token. For a Google ID token a domain-mode CodeFlow reads,
-// Email is `email`, EmailVerified is `email_verified` (true only for the JSON true or the string
-// "true"), and HostedDomain is `hd`, the account's Workspace domain; Verify never reads Name or
-// these three, so it leaves them empty.
 type Claims struct {
 	Subject       string
 	Issuer        string
@@ -109,7 +72,6 @@ type cognitoClaims struct {
 	} `json:"identities"`
 }
 
-// Verifier verifies bearer tokens issued by one issuer to one or more audiences.
 type Verifier struct {
 	byAudience []audienceVerifier
 	issuer     string
@@ -129,18 +91,10 @@ type audienceVerifier struct {
 	verifier *gooidc.IDTokenVerifier
 }
 
-// New reads the issuer's OIDC discovery document now and returns a verifier for
-// tokens issued to audience, over a key cache of its own (NewKeys). ctx bounds
-// discovery only: no key is fetched here, the first Verify reads the key set,
-// and that set refreshes on whatever context the verification runs on, so a
-// boot context cancelling later never disables key rotation.
 func New(ctx context.Context, issuer, audience string) (*Verifier, error) {
 	return NewOn(ctx, issuer, audience, nil)
 }
 
-// NewOn is New judging a token's exp against c's present, as NewWithKeysOn does: nil is the real
-// clock, as New's, and a test's clocktest.Fake names the moment a token is judged at, so a row
-// whose issuer stamps its tokens on that fake (oidctest.NewOn) verifies them on it too.
 func NewOn(ctx context.Context, issuer, audience string, c clock.Clock) (*Verifier, error) {
 	keys, err := NewKeys(ctx, issuer)
 	if err != nil {
@@ -149,50 +103,22 @@ func NewOn(ctx context.Context, issuer, audience string, c clock.Clock) (*Verifi
 	return NewWithKeysOn(issuer, audience, keys, c), nil
 }
 
-// KeySource answers the public key a token naming kid and signed with alg is checked against. A
-// *Keys is one, reading the issuer's published set. So is one issuer of an IssuerSet read through
-// the set (IssuerSet.Key), whose error matches ErrIssuerUnavailable while that issuer cannot be
-// read.
 type KeySource interface {
 	Key(ctx context.Context, kid, alg string) (crypto.PublicKey, error)
 }
 
-// NewWithKeys returns a verifier for tokens issuer issued to audience, checking
-// every signature against keys. It exists so that one key cache serves a
-// process's whole use of an issuer: the broker reads Google's set both to
-// verify a listed caller's Google identity token and, for the RFC 8693
-// exchange, to hand the key itself to the OAuth provider (Keys), and building
-// both from one *Keys makes one discovery read at boot, keeps one set in
-// memory, and bounds the reads a token naming an unpublished key id prompts at
-// one per MinRefresh while reads succeed, and one per FailureSpacing while they
-// fail, across both of them. Over one issuer of an IssuerSet read through the set
-// (IssuerSet.Key), it reads that issuer's discovery document and key set only as
-// the set reads them.
 func NewWithKeys(issuer, audience string, keys KeySource) *Verifier {
 	return NewWithKeysOn(issuer, audience, keys, nil)
 }
 
-// NewWithKeysOn is NewWithKeys judging a token's exp against c's present: nil is the real clock,
-// as NewWithKeys's, and a test's clocktest.Fake names the moment a token is judged at, so a row
-// moves it past a token's exp rather than waiting for the wall clock to pass it.
 func NewWithKeysOn(issuer, audience string, keys KeySource, c clock.Clock) *Verifier {
 	return newWithKeys(issuer, []string{audience}, keys, c)
 }
 
-// NewWithKeysFor is NewWithKeys for tokens issuer issued to any of audiences, all checked against
-// the one keys: a *Keys, or one issuer of an IssuerSet read through the set (IssuerSet.Key). The
-// caller passes one or more audiences and none of them twice; config.Load holds that for the
-// broker's BROKER_K8S_OIDC_AUDIENCE. An empty list is refused with an error here, where the
-// verifier is built, since a verifier of no audience could take no token. The verifier keeps no
-// reference to audiences.
 func NewWithKeysFor(issuer string, audiences []string, keys KeySource) (*Verifier, error) {
 	return NewWithKeysForOn(issuer, audiences, keys, nil)
 }
 
-// NewWithKeysForOn is NewWithKeysFor judging a token's exp against c's present, as NewWithKeysOn
-// is NewWithKeys: nil is the real clock, as NewWithKeysFor's, and a test's clocktest.Fake names the
-// moment a token is judged at, so a row whose issuer stamps its tokens on that fake verifies them
-// on it too.
 func NewWithKeysForOn(issuer string, audiences []string, keys KeySource, c clock.Clock) (*Verifier, error) {
 	if len(audiences) == 0 {
 		return nil, errors.New("oidc: a verifier needs one or more audiences")
@@ -223,12 +149,6 @@ func supportedSigningAlgs() []string {
 	return algs
 }
 
-// UnverifiedIssuer is raw's iss claim, read without verifying anything, from raw with every space
-// removed (stripSpaces) as Verify reads it. A raw that is not three dot-separated segments whose
-// middle one is a base64url claim set answers an empty iss and the reason. A caller that trusts
-// several issuers picks with it the one verifier a token is for, as LazyVerifier.Issues, the
-// broker's Kubernetes provider, its NATS audiences and natscallout's PlatformTokens do; no claim
-// anyone is admitted on comes from it.
 func UnverifiedIssuer(raw string) (string, error) {
 	claims, err := decodeUnverifiedClaims(stripSpaces(raw))
 	if err != nil {
@@ -237,19 +157,11 @@ func UnverifiedIssuer(raw string) (string, error) {
 	return claims.Issuer, nil
 }
 
-// Verify checks raw against the issuer's published keys, a listed audience
-// (newWithKeys), and the token's expiry. Every error wraps exactly one of
-// ErrMalformed, ErrIssuer, ErrAudience, ErrExpired, ErrCancelled,
-// ErrIssuerUnavailable, and ErrSignature.
 func (v *Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	_, claims, err := v.verify(ctx, raw)
 	return claims, err
 }
 
-// VerifyClaims is Verify that also unmarshals the verified token's payload into each of into: the
-// one way a caller reads a claim Claims does not carry, a private claim or iat. The payload is the
-// one the signature covers, never the token's text read again, so no claim a caller acts on can
-// differ from what the issuer signed. A payload a target cannot hold is ErrMalformed.
 func (v *Verifier) VerifyClaims(ctx context.Context, raw string, into ...any) (Claims, error) {
 	token, claims, err := v.verify(ctx, raw)
 	if err != nil {
@@ -342,9 +254,6 @@ func (v *Verifier) lists(audience string) bool {
 	return slices.ContainsFunc(v.byAudience, func(listed audienceVerifier) bool { return listed.audience == audience })
 }
 
-// LooksLikeJWT reports whether s is three dot-separated non-empty segments. It
-// is the callers' cheap discriminator between a JWT and the other bearer shapes
-// they accept, none of which contain a dot.
 func LooksLikeJWT(s string) bool {
 	header := strings.IndexByte(s, '.')
 	if header <= 0 {

@@ -48,11 +48,8 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 	return h, token
 }
 
-// The operator's retry of a failed claim of a role the issue's plan defines, whose issue stands at
-// that role's step, starts the step again through the workflow (intake.RestartPhase), as it does a
-// phase of Legion's, and answers 202 with the claim as it is until that start runs, asking the
-// runtime nothing itself.
 func TestTheOperatorRetriesAPlanRolesClaim(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h, token := failedChecker(t, facts)
 	calls := len(h.runtime.Calls())
@@ -71,11 +68,8 @@ func TestTheOperatorRetriesAPlanRolesClaim(t *testing.T) {
 	}
 }
 
-// A fresh session of a claim of a role the issue's plan defines that owes no task, whose issue
-// stands at that role's step, starts the step again (intake.RestartPhase), so the claim does not
-// come back in a new session with nothing to do; the controller's fresh_session answers it with no
-// phase it could not restart.
 func TestAFreshSessionOfAPlanRolesClaimRestartsItsStep(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{

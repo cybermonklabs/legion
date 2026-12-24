@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestANamedTradeMintsUncheckedOnlyForAnEmptyList: while Dispatch cannot be asked, an operator
-// entry's token naming a project is refused temporarily_unavailable, as a person's list naming one
-// is, so every key a token names was one Dispatch said its person sees at the trade. Only an entry
-// naming no project mints through the same failure, and logs that it did. Each way Dispatch can
-// fail to answer is a row, run against the real Dispatch client.
-// Only the half that reads the log changes the default logger, so the refusals run beside each
-// other once the test's own body has returned.
 // If this test fails because it is brittle, delete it.
 func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 	// Not parallel: logtest.SetDefault
@@ -89,11 +82,6 @@ func TestANamedTradeMintsUncheckedOnlyForAnEmptyList(t *testing.T) {
 	})
 }
 
-// TestAnUnreadableAccessTokenFileRefusesTheTrade: BROKER_PROJECT_ACCESS_TOKEN_FILE missing, empty
-// or failing to read is the broker's own credential broken, not Dispatch out of reach: the client
-// answers ErrBrokerRefused naming the file and asks Dispatch nothing, and every trade that would
-// ask, an entry's naming a project or none and a person's naming none, is refused server_error,
-// never minted unchecked.
 // If this test fails because it is brittle, delete it.
 func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 	t.Parallel()
@@ -158,11 +146,6 @@ func TestAnUnreadableAccessTokenFileRefusesTheTrade(t *testing.T) {
 	}
 }
 
-// TestAnUnknownMemberKindRefusesTheTrade: Dispatch answering a member kind that is none of full,
-// restricted and none is ErrUnknownMemberKind naming the value, never read as a full member and
-// never a failure to ask that an empty list mints through: an entry naming no project and a
-// person's trade naming none are refused server_error. The rule holds whichever Access answered
-// the kind, the real client's or another's.
 // If this test fails because it is brittle, delete it.
 func TestAnUnknownMemberKindRefusesTheTrade(t *testing.T) {
 	t.Parallel()

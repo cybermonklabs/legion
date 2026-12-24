@@ -20,65 +20,27 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// The variables every program that holds one of these identities reads, so `agent-secrets`, its
-// helper and `legion controller start` are told the same things the same way, and a deployment
-// writes one set of values.
 const (
-	// BrokerURLVar names the secrets broker, as it does for every other form of agent-secrets.
-	BrokerURLVar = "AGENT_SECRETS_URL"
-	// IdentityVar selects a machine exchange identity or a runtime-issued token file.
-	IdentityVar = "AGENT_SECRETS_MACHINE_IDENTITY"
-	// TokenFileVar names the default token written by the session runtime.
-	TokenFileVar = "CIPHER_TOKEN_FILE"
-	// IdentityTokenFile selects an access token issued outside this client, not an exchange subject.
-	IdentityTokenFile = "token-file"
-	// MachineTokenFileVar is the projected Kubernetes service-account token file, which
-	// IdentityKubernetes reads and IdentityPool federates, and the file an
-	// IdentityGitHubActions job with no runner endpoint reads its run's token from.
-	MachineTokenFileVar = "AGENT_SECRETS_MACHINE_TOKEN_FILE"
-	// MachineAudienceVar is the audience of this machine's identity token: the metadata server
-	// mints it for that audience, a pool mint names it as the minted token's own, and GitHub
-	// mints a GitHub Actions run's for it.
-	MachineAudienceVar = "AGENT_SECRETS_MACHINE_AUDIENCE"
-	// PoolAudienceVar is the workload identity pool provider an external credential is traded
-	// at, the full //iam.googleapis.com/projects/… resource name.
-	PoolAudienceVar = "AGENT_SECRETS_POOL_AUDIENCE"
-	// PoolAccountVar is the managed identity generateIdToken is called on.
-	PoolAccountVar = "AGENT_SECRETS_POOL_ACCOUNT"
-	// ActionsIDTokenRequestURLVar and ActionsIDTokenRequestTokenVar are where a GitHub Actions
-	// job asks GitHub for its OIDC token, and the bearer it asks with, which GitHub sets in a job
-	// that holds `id-token: write` (IdentityGitHubActions).
+	BrokerURLVar                  = "AGENT_SECRETS_URL"
+	IdentityVar                   = "AGENT_SECRETS_MACHINE_IDENTITY"
+	TokenFileVar                  = "CIPHER_TOKEN_FILE"
+	IdentityTokenFile             = "token-file"
+	MachineTokenFileVar           = "AGENT_SECRETS_MACHINE_TOKEN_FILE"
+	MachineAudienceVar            = "AGENT_SECRETS_MACHINE_AUDIENCE"
+	PoolAudienceVar               = "AGENT_SECRETS_POOL_AUDIENCE"
+	PoolAccountVar                = "AGENT_SECRETS_POOL_ACCOUNT"
 	ActionsIDTokenRequestURLVar   = "ACTIONS_ID_TOKEN_REQUEST_URL"
 	ActionsIDTokenRequestTokenVar = "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
-	// SessionVar is the session a trade writes under for a caller that acts as no session of
-	// its own, which a daemon, a command and this helper are (TradeSession).
-	SessionVar = "AGENT_SECRETS_SESSION"
-	// KeyDirVar is the directory a session's agent-secrets identity lives in: in a pod, the
-	// role's own, where `agent-secrets keygen` wrote RoleKeyFile before the role's first hello.
-	// MachineKey reads it beside IdentityVar.
-	KeyDirVar = "AGENT_SECRETS_KEY_DIR"
-	// RoleKeyFile is the key in KeyDirVar's directory: the PKCS#8 P-256 PEM `agent-secrets
-	// keygen` writes and `enroll --pod` keeps.
-	RoleKeyFile = "key.pem"
-	// ProjectsVar is the projects a session works on, project keys separated by white space,
-	// which a trade that acts as its person may ask the broker to name in its token
-	// (TradeProjects). The broker names only projects the person may see, and a restricted
-	// member's token must name at least one. The TypeScript sign-in client sends it, and so do
-	// natsprobe's trade and `agent-secrets register`, `enroll --helper` and `enroll --pod`.
-	ProjectsVar = "AGENT_SECRETS_PROJECTS"
-	// SignInIssuerVar is the OpenID provider a person signs in at, Google's unless a dev stack
-	// says otherwise.
-	SignInIssuerVar = "AGENT_SECRETS_SIGNIN_ISSUER"
-	// SignInClientIDVar and SignInClientSecretFileVar are the device-flow client
-	// `agent-secrets login` runs the sign-in as. The secret is in a file, never in a variable:
-	// a variable is read by every child of the shell that set it.
-	SignInClientIDVar         = "AGENT_SECRETS_SIGNIN_CLIENT_ID"
-	SignInClientSecretFileVar = "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE"
+	SessionVar                    = "AGENT_SECRETS_SESSION"
+	KeyDirVar                     = "AGENT_SECRETS_KEY_DIR"
+	RoleKeyFile                   = "key.pem"
+	ProjectsVar                   = "AGENT_SECRETS_PROJECTS"
+	SignInIssuerVar               = "AGENT_SECRETS_SIGNIN_ISSUER"
+	SignInClientIDVar             = "AGENT_SECRETS_SIGNIN_CLIENT_ID"
+	SignInClientSecretFileVar     = "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE"
 
-	// DefaultSignInIssuer is where every real person signs in.
 	DefaultSignInIssuer = "https://accounts.google.com"
 
-	// The values IdentityVar takes.
 	IdentityKubernetes    = "kubernetes"
 	IdentityMetadata      = "metadata"
 	IdentityPool          = "pool"
@@ -91,13 +53,6 @@ var callTimeout, tradeTimeout = 30 * time.Second, 30 * time.Second
 
 var clientTransport atomic.Pointer[http.RoundTripper]
 
-// SetTransport makes every client HTTPClient answers from then on send over rt, nil for
-// http.DefaultTransport, which is what a process that never calls it gets. agent-secrets' main
-// sets it once, to http.DefaultTransport with a record of each TLS handshake timeout it meets
-// (cmd/cipher's recordTLSTimeouts), and `legion` sets it the same way, through the public
-// forwarder, in its two processes that trade at the broker, the daemon and `legion controller
-// start` (packages/daemon's daemon.RecordBrokerTLSTimeouts); every other process keeps the
-// default. It is safe for concurrent use: HTTPClient reads it once for each client it makes.
 func SetTransport(rt http.RoundTripper) {
 	if rt == nil {
 		clientTransport.Store(nil)
@@ -106,8 +61,6 @@ func SetTransport(rt http.RoundTripper) {
 	clientTransport.Store(&rt)
 }
 
-// HTTPClient is the client every caller of this package uses unless it has one of its own: a
-// timeout on each call, and the transport SetTransport set, else the default transport.
 func HTTPClient() *http.Client {
 	client := &http.Client{Timeout: callTimeout}
 	if rt := clientTransport.Load(); rt != nil {
@@ -116,18 +69,6 @@ func HTTPClient() *http.Client {
 	return client
 }
 
-// TradeSession is the session a trade writes under, which the broker records the minted token
-// against: own, the session the caller is acting as, where it acts as one, and otherwise
-// AGENT_SECRETS_SESSION. The TypeScript client reads the same rule out of the same two places
-// (packages/cipher-client/src/environment.ts, tradeSession).
-//
-// The caller's own session comes first because a token names one session and the Envoy listener
-// holds every write that acts as a session to the session its token names (cmd/listener/
-// brokerauth.go, sessionNotBound): a token minted under some other name is one its own holder
-// cannot spend, so a deployment's variable winning here would turn a refused trade, which says
-// which name the entry fixes, into a 403 on every subscribe, unsubscribe, role claim and send.
-// AGENT_SECRETS_SESSION is therefore the name for a caller that acts as no session of its own,
-// and the only name such a caller has.
 func TradeSession(getenv func(string) string, own string) string {
 	if acting := strings.TrimSpace(own); acting != "" {
 		return acting
@@ -135,18 +76,10 @@ func TradeSession(getenv func(string) string, own string) string {
 	return strings.TrimSpace(getenv(SessionVar))
 }
 
-// TradeProjects is the projects a trade acting as its person asks for: ProjectsVar, read by
-// ParseProjectsSetting. It is the declaration a Go trade naming its projects reads them through:
-// `agent-secrets register` and `enroll` with no --projects, and natsprobe. The TypeScript client
-// reads the same variable the same way (packages/cipher-client/src/environment.ts,
-// tradeProjects).
 func TradeProjects(getenv func(string) string) ([]string, error) {
 	return ParseProjectsSetting(ProjectsVar, getenv(ProjectsVar))
 }
 
-// ParseProjectsSetting is the projects raw names, in the grammar the broker reads
-// (oauthwire.ParseProjects), sorted and each once; nil when it is blank. setting is where raw came
-// from (ProjectsVar, or a flag such as --projects), which a refusal names (ProjectsRefusal).
 func ParseProjectsSetting(setting, raw string) ([]string, error) {
 	projects, err := oauthwire.ParseProjects(raw)
 	if err != nil {
@@ -155,31 +88,16 @@ func ParseProjectsSetting(setting, raw string) ([]string, error) {
 	return projects, nil
 }
 
-// ProjectsSpaced and ProjectsListed say how a projects setting holds its keys, which
-// ProjectsRefusal names: a variable or a flag separates them by white space
-// (ParseProjectsSetting), and a register's JSON list holds one key in each element, never split
-// (the helper's sessionProjects).
 const (
 	ProjectsSpaced = "separated by white space"
 	ProjectsListed = "one in each element of the list"
 )
 
-// ProjectsRefusal is the error for a projects setting that is no list: it names the setting, how
-// it holds its keys (held, ProjectsSpaced or ProjectsListed) and the rule, never the value, and is
-// never a list quietly cut short. A value the setting cannot hold is where a credential pasted into
-// the wrong place shows up, and oauthwire's own errors quote the key they refuse. The helper's
-// check of a register's projects says the same words, with its own way of holding them.
 func ProjectsRefusal(setting, held string) error {
 	return fmt.Errorf("%s is not a list of project keys: at most %d keys, %s, each named once and each %s",
 		setting, oauthwire.MaxProjects, held, contracts.ProjectKeyRule)
 }
 
-// MachineIdentity is the identity IdentityVar names, or nil when it names none, which is a
-// machine that trades nothing and is no error. A named identity whose own variables are missing
-// is an error naming each of them, since a deployment that asked for one and gave it nothing has
-// a mistake in it. A kind it does not know is an error naming the variable and the kinds it
-// takes, and not the value, which is where a credential pasted into the wrong variable shows up;
-// device-login, which only the TypeScript client trades, is refused by name.
 func MachineIdentity(getenv func(string) string) (Source, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	switch kind {
@@ -246,10 +164,6 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	}
 }
 
-// MachineKey returns the bound key for a token-file session or a registered pod role.
-// A pod without a key directory and other machine trades make their own process key.
-// The file must hold a PKCS#8 P-256 key; a new key could not prove the session's existing token.
-// Refusals name KeyDirVar, not the directory path or the private key.
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	dir := strings.TrimSpace(getenv(KeyDirVar))
@@ -278,11 +192,6 @@ func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
-// SignInFlow is the device-flow client a person signs in with, or nil when the deployment
-// configures none. The client secret is read from its file here, so a refusal names the file
-// rather than failing at the first sign-in; it names the file by its variable, with the system's
-// reason alone (redact.File), and never its path, which for a person who pasted the secret itself
-// into the variable is the secret.
 func SignInFlow(getenv func(string) string) (*DeviceFlow, error) {
 	clientID := strings.TrimSpace(getenv(SignInClientIDVar))
 	secretFile := strings.TrimSpace(getenv(SignInClientSecretFileVar))

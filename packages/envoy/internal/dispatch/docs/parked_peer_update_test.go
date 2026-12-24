@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows the store keeps for a room fold to the room's own document when a peer's update parks in
-// the room: a keystroke sent before the keystroke it was typed after waits in the room's pending
-// queue, which the update the room hands its store leaves out, and the room integrates it once the
-// earlier keystroke arrives. A load of the stored rows - the fold a room load and a compaction make -
-// reads the document the room holds, both while the keystroke waits and once it has landed.
 func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

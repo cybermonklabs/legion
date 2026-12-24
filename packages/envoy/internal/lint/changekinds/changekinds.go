@@ -1,27 +1,3 @@
-// Package changekinds holds the Go half of the change log's census of kinds
-// (TestEveryChangeKindIsAdmittedByTheChangeLog, internal/dispatch/delivery/change_outbox_test.go):
-// changeKinds, the census of that file, names every constant of a non-test file of package
-// internal/dispatch/delivery whose name starts ChangeKind (changes.go), each by its identifier,
-// and each such constant is declared with a string literal of its own.
-//
-// Each kind of change is a value a writer logs in delivery_changes, and the table's check
-// constraint admits only the kinds it lists. The test reads the constraint from Postgres and
-// holds what it admits to the census and the reserved kinds, so a kind the census leaves out is
-// one a writer may log and the constraint refuse with no test failing first. A kind declared with
-// no value of its own (one that repeats the expression above it) or with an expression the
-// reader must work out is a kind whose value the census does not spell where the constant is
-// declared. The rule reports:
-//
-//   - each such constant the census does not name, at its declaration;
-//   - each such constant declared with no value of its own or with a value that is no string
-//     literal, at its declaration;
-//   - each entry of the census that is no identifier of such a constant, at the entry;
-//   - a test pass whose files declare no census, and a census that is no composite literal.
-//
-// The constants are those of the package's top-level const declarations in its non-test files.
-// The census is a test file's, so the rule is judged in the pass of package delivery whose files
-// hold its test files; the package's plain pass reports nothing. The Postgres half of the test,
-// which reads the constraint, stays a test.
 package changekinds
 
 import (
@@ -37,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each ChangeKind constant of package delivery that changeKinds does not name or
-// that is declared with no string literal of its own, and each entry of changeKinds that is no
-// such constant.
 var Analyzer = &analysis.Analyzer{
 	Name: "changekinds",
 	Doc:  "reports, in internal/dispatch/delivery, a constant of a non-test file whose name starts ChangeKind that changeKinds (change_outbox_test.go) does not name or that is declared with no string literal of its own, and an entry of changeKinds that is no identifier of such a constant",

@@ -94,16 +94,6 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// Each of the four goes through the door fresh_session and compact share: a grant that is not
-// the controller's is refused, the role `controller` names no claim, and a claim the daemon does
-// not supervise is answered 404 (a role of an issue's plan with no supervised claim, `checker`,
-// among them).
-//
-// The 404 is also the whole of the refusal of another project's claim. The door builds the token
-// from the daemon's own project (claim.NewToken(s.project, …)), so a request can name an issue
-// and a role and never a project: another project's claim reaches this daemon only as an issue it
-// supervises no claim for, which is what LEGION-777's tester is here. That is the only form such
-// a claim can take, so NO_CLAIM is the only answer it can get.
 func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsProject(t *testing.T) {
 	t.Parallel()
 	for _, op := range agentActionRoutes {
@@ -143,9 +133,6 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 	}
 }
 
-// The controller's suspend runs the operator's effect and records the suspension as its own:
-// the agent's process stops, its session is kept, and the answer and the store name the
-// controller. Its own resume lifts it, and starts the agent again in that session.
 func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
@@ -170,8 +157,6 @@ func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 	}
 }
 
-// A suspension that reaches an agent in a turn is held for that turn's end, as the operator's is,
-// and answered 202 with the hold named as the controller's.
 func TestTheControllersSuspensionOfAnAgentInATurnIsHeldForTheTurn(t *testing.T) {
 	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
@@ -188,9 +173,6 @@ func TestTheControllersSuspensionOfAnAgentInATurnIsHeldForTheTurn(t *testing.T) 
 	}
 }
 
-// The controller's stop runs the operator's: the agent is stopped, and its claim released and
-// retired. The controller's plain retry then starts a stopped phase worker through its issue's
-// phase, as the operator's retry does, and asks for no fresh session.
 func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
@@ -219,9 +201,6 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	}
 }
 
-// The retry and the resume reach no agent in a turn, and each refuses it in the code both
-// recoveries give a claim stored working, the retry before anything is asked and the resume from
-// the machine's own refusal, with nothing of the claim changed.
 func TestTheControllersRetryAndResumeRefuseAnAgentInATurn(t *testing.T) {
 	t.Parallel()
 	for _, op := range []struct {
@@ -266,11 +245,6 @@ func operatorHeldCompactionRefusal(token claim.Token) string {
 		operatorLifts(token)
 }
 
-// The operator's own suspension is the operator's decision, and only the operator undoes it: the
-// controller's resume would lift it, its suspend would take it over, its stop would retire the
-// agent for its retry to relaunch, its retry would start it, and its fresh session would resume
-// it. Each of the five is refused SUSPENDED_BY_OPERATOR with nothing of the claim changed, and the
-// operator's own resume then lifts the suspension as before.
 func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
 	t.Parallel()
 	for _, op := range controllerHoldActions {
@@ -300,13 +274,6 @@ func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
 	}
 }
 
-// The operator's suspension waiting for the turn's end is the operator's decision already, so the
-// controller's door refuses it as it refuses the landed one: each of the five is refused
-// SUSPENDED_BY_OPERATOR in the same words, and the claim is left working under the hold with the
-// session it had. Left to each operation, the hold would take the code of the claim's state at
-// three of them — the resume's and the retry's CLAIM_IN_A_TURN, and the fresh session's held
-// suspension — so the controller would read an agent it may ask again for where only the operator
-// can act (agentDoor).
 func TestTheControllerCannotGetPastTheOperatorsHeldSuspension(t *testing.T) {
 	t.Parallel()
 	for _, op := range controllerHoldActions {
@@ -333,17 +300,6 @@ func TestTheControllerCannotGetPastTheOperatorsHeldSuspension(t *testing.T) {
 	}
 }
 
-// The controller's compaction is the one operation of its door the operator's suspension does not
-// refuse (compactOp.controllerPassesHold): a compaction stops, takes over and lifts nothing, so the
-// compaction of an agent that suspension holds is answered in its own words with nothing of the
-// claim changed — under a landed suspension the agent runs no session to compact, and under a held
-// one the answer is the held suspension's refusal. What either names as starting the agent is the
-// operator's resume, since the controller's fresh_session of that agent is refused
-// SUSPENDED_BY_OPERATOR at the door: the answer sends the controller to the operator rather than to
-// a door that refuses it (api's holdSentences).
-//
-// The negative control is refuseState with no hold read (a nil hold for refuseNotRunning and
-// refuseHeldSuspension): both rows then name fresh_session as what starts the agent again.
 func TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension(t *testing.T) {
 	t.Parallel()
 	t.Run("landed", func(t *testing.T) {
@@ -382,9 +338,6 @@ func TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension(t *testing.T
 	})
 }
 
-// The operator's door is the operator's, and lifts a suspension of either: the operator's
-// retry --fresh-session of an agent the operator suspended starts it in a new session, and the
-// operator's resume lifts the controller's suspension.
 func TestTheOperatorLiftsItsOwnSuspensionAndTheControllers(t *testing.T) {
 	t.Parallel()
 	t.Run("the operator's fresh session of its own suspension", func(t *testing.T) {
@@ -411,8 +364,6 @@ func TestTheOperatorLiftsItsOwnSuspensionAndTheControllers(t *testing.T) {
 	})
 }
 
-// The controller's fresh session of an agent it suspended itself runs: the suspension is its own,
-// and so is the resume that starts the agent in a new session.
 func TestTheControllersFreshSessionLiftsItsOwnSuspension(t *testing.T) {
 	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
@@ -455,16 +406,6 @@ func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue 
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: architect.grant(t), Issue: issue, Role: string(role)}, nil)
 }
 
-// An architect's grant opens none of the six agent actions — stop, retry, suspend, resume_agent,
-// compact and fresh_session — not even on an agent of an issue it owns: each refuses it 403
-// CONTROLLER_REQUIRED, in the words its door gives every grant that is not the controller's,
-// before the claim is looked up, and nothing of the claim changes and nothing reaches the
-// runtime. Each row starts from an agent its action would change if the architect were served:
-// the stop, the suspension, the compaction and the fresh session from a ready worker, the retry
-// from one the operator stopped, and the resume from one the controller suspended.
-//
-// The negative control is agentDoor taking an architect's grant for an agent of an issue it owns,
-// as it did at 5205ab53: each row is then served, and the claim changes.
 func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 	t.Parallel()
 	stopped := func(t *testing.T, h *harness) claim.Token {

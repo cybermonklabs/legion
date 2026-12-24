@@ -1,7 +1,3 @@
-// Package testsocks5 is the in-process SOCKS5 server Envoy's tests reach NATS through, as testnats
-// is the NATS they reach: one implementation of the proxy side of RFC 1928 (no authentication,
-// CONNECT only) for every suite that tests ENVOY_NATS_SOCKS5_PROXY, so the bus's proof and the
-// Dispatch settings table's agree on the protocol. It listens on loopback only and resolves nothing.
 package testsocks5
 
 import (
@@ -21,19 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// Request is one CONNECT a Server received: its address type (0x01 an IPv4 address, 0x03 a domain
-// name, 0x04 an IPv6 address) and the address it named, as host:port.
 type Request struct {
 	AddressType byte
 	Address     string
 }
 
-// Server is a SOCKS5 server on a loopback port. Started with Start, it serves every request from
-// one target, whatever address the request names, so a name that resolves nowhere is served; started
-// with StartRefusing, it answers every request with one reply code and relays nothing; started with
-// StartClosed, it refuses every dial until Open, then serves as Start's does. A server that serves
-// answers as StartRefusing's does from Refuse until Relay. However it started, it records each
-// request (Requests) and counts every connection it accepts (Accepted).
 type Server struct {
 	Addr string
 
@@ -48,25 +36,16 @@ type Server struct {
 	relayed  []net.Conn
 }
 
-// Start serves until the test ends, relaying every request to target (host:port).
 func Start(t testing.TB, target string) *Server {
 	t.Helper()
 	return start(t, &Server{target: target})
 }
 
-// StartRefusing serves until the test ends, answering every request with reply, RFC 1928's reply
-// field (0x04 host unreachable, 0x05 connection refused), and relaying nothing.
 func StartRefusing(t testing.TB, reply byte) *Server {
 	t.Helper()
 	return start(t, &Server{reply: reply})
 }
 
-// StartClosed is a server that is down until Open: its Addr is a loopback address whose port the
-// server holds bound and never listening, so every dial to it is refused (syscall.ECONNREFUSED),
-// as a dial to a proxy that is down is. No other program can bind that port meanwhile, with or
-// without SO_REUSEADDR or SO_REUSEPORT, because the held socket sets neither (testport.Refused).
-// Open listens on that same socket and relays every request to target (host:port) as Start's
-// server does, so the port is never free between the refused dials and the served ones.
 func StartClosed(t testing.TB, target string) *Server {
 	t.Helper()
 	syscall.ForkLock.RLock()
@@ -104,9 +83,6 @@ func start(t testing.TB, server *Server) *Server {
 	return server
 }
 
-// Open listens on the socket StartClosed holds and serves it as Start's server serves, so dials to
-// Addr, refused until then, are served from then on, and the port is held throughout. It fails the
-// test on any other server: one already opened or closed, or one Start or StartRefusing made.
 func (s *Server) Open(t testing.TB) {
 	t.Helper()
 	s.mu.Lock()
@@ -127,36 +103,28 @@ func (s *Server) Open(t testing.TB) {
 	go s.serve(listener)
 }
 
-// Refuse answers every request from then on with reply, as StartRefusing's server does, until
-// Relay. The server goes on listening on its port, so the dials it refuses and the ones it relays
-// after Relay reach the same server, and no other program can take the port between them.
 func (s *Server) Refuse(reply byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reply = reply
 }
 
-// Relay relays every request from then on to target, as Start's server does, after Refuse.
 func (s *Server) Relay() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reply = 0
 }
 
-// Requests returns every request the server has received, oldest first.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.requests)
 }
 
-// Accepted is how many connections the server has accepted, whether or not each spoke SOCKS5.
 func (s *Server) Accepted() int64 {
 	return s.accepted.Load()
 }
 
-// DropAll closes every connection the server relays, so a client's connection through it ends as
-// a lost link does (nats.go then reconnects in place).
 func (s *Server) DropAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,8 +134,6 @@ func (s *Server) DropAll() {
 	s.relayed = nil
 }
 
-// Close stops the server: it accepts nothing more, a StartClosed server not yet opened lets its
-// port go, and every connection it relays is closed.
 func (s *Server) Close() {
 	s.mu.Lock()
 	if s.listener != nil {

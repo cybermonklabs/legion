@@ -16,38 +16,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// decisionCensusKinds are the decision tie kinds `census --store` prints a line for,
-// each of which the database this file's test seeds holds rows and nodes of.
 var decisionCensusKinds = []string{
 	refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy, graphstore.TupleFollowedBy,
 	"reading_parent", "ask_parent", "ask_anchor", "ask_answer",
 }
 
-// decisionEdgeCensusKinds are graph_edges' answers of those ties, which `census --store` holds to
-// the store as kinds of their own (graphcensus' edgeProjection). The database this file's test
-// seeds holds rows and tuples of each but ask_parent_edge, an ask's owned_by, which only an ask on
-// a document no issue owns states.
 var decisionEdgeCensusKinds = []string{
 	refs.TupleShaped + "_edge", refs.TupleFromAsk + "_edge", graphstore.TupleDecidedBy + "_edge",
 	graphstore.TupleFollowedBy + "_edge", "ask_parent_edge", "ask_anchor_edge",
 }
 
-// decisionCensusSession is the session the shared agent bearer writes this file's decision as,
-// decisionCensusFollower the session that follows the ask, and decisionCensusRole the role the
-// issue is routed to.
 const (
 	decisionCensusSession  = "ses_decision_census_agent"
 	decisionCensusFollower = "ses_decision_census_follower"
 	decisionCensusRole     = "decision-census-reader"
 )
 
-// agentBearer is the header the shared agent bearer's request carries; the body names the session
-// it writes as.
 func agentBearer() http.Header {
 	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
 }
 
-// censusBody encodes body for a request, failing the test on a value that does not encode.
 func censusBody(t *testing.T, body any) string {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -57,8 +45,6 @@ func censusBody(t *testing.T, body any) string {
 	return string(encoded)
 }
 
-// storeCensusOf runs `envoy-dispatch census --store` over databaseURL, in this process, and
-// answers its exit code and what it printed, every line of it logged.
 func storeCensusOf(t *testing.T, databaseURL, when string) (int, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
@@ -67,24 +53,6 @@ func storeCensusOf(t *testing.T, databaseURL, when string) (int, string) {
 	return code, out.String()
 }
 
-// The store census over a database the server wrote holds every decision tie kind to
-// its projection with zero differences, and reads a difference once one shaped tuple reaches the
-// wrong node. The server is this build, serving a database of its own and publishing to a NATS of
-// the test's own, and every row is written through its API, as a deployment's are: a spec of three
-// requirements; an ask a person asks in a document of the issue, shaping the first requirement,
-// which another person answers and a session follows; a reading inside that answered ask; a copy
-// of that ask on another document; an agent's decision shaping the first two requirements,
-// settling the ask (from_ask) and holding a reading of its own; and a note citing the issue. The
-// issue is routed to a role and commented on, as the store's own census run addresses one
-// (addressTheRole), so every kind the store held before holds rows too - the note's mention the
-// block_ref kind's, which holds no decision's shaped - and the census has no empty kind to
-// refuse. `census --store` then
-// prints one line for each of the eight kinds, each with rows and nodes or tuples and no difference
-// in either direction, the store-only lines for copied_from and moved_to, and exits 0. One shaped
-// tuple of the decision is then moved by SQL from the second requirement to the third, which no
-// row of block_refs names: with both sides still counting three, the census names the row of the
-// second that no tuple states and the tuple into the third that no row projects, and nothing of
-// the first, and exits 1.
 func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T) {
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
@@ -112,7 +80,6 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 		if actor != nil {
 			body["actor"] = actor
 		}
-		// The second upload of asks.md replaces its first version, so it names that version's token.
 		if base := process.uploadBase(t, artifacts, name); base != nil {
 			body["precondition"] = base
 		}
@@ -139,8 +106,6 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	upload(agentBearer(), "choices.md", "::::decision{#d1 shaped=\""+pointer("r1")+" "+pointer("r2")+"\" from_ask=\"dispatch://"+issue+"/ask/"+askID+"\"}\n"+
 		"REST for every service this quarter.\n\n:::reading{#g3}\nThe agent reads it so.\n:::\n::::\n",
 		map[string]any{"kind": "session", "id": decisionCensusSession})
-	// A note citing the issue, so the block_ref kind holds a block's mention: a decision's
-	// shaped is held by the shaped kind alone, and no other block of the fixture cites anything.
 	upload(asUser(dispatchTestLogin), "notes.md", "The notes cite dispatch://"+issue+".\n", nil)
 	process.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"route":"role:`+decisionCensusRole+`"}`, http.StatusOK)
 	process.mention(t, issue, "A comment on the routed issue, so the role is a destination.")
@@ -172,11 +137,6 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 		}
 	}
 
-	// The decision's tuple into r2 moves to r3: the rows still name r1 and r2 and the store now
-	// states r1 and r3, so both sides count three, and the census names the row of r2 that no
-	// tuple states and the tuple into r3 that no row projects, and nothing of r1, whose row and
-	// tuple agree (c-census: every reference, triple by triple). graph_edges answers the tuple into
-	// r3 only while a block_refs row of it stands, so shaped_edge names that tuple too.
 	decision := issue + "/choices-md#d1"
 	tag, err := database.Pool.Exec(ctx, `
 		update graph_tuples set to_id = $3
@@ -206,9 +166,6 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	}
 }
 
-// awaitRolePublished waits for the publisher to record the role an issue was routed to: the role's
-// node and its page, which the publisher writes from the events that address the role
-// (outbox.addressedRoles), so the census's role and page kinds hold their rows' nodes.
 func awaitRolePublished(t *testing.T, database *store.Store, role string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -227,10 +184,6 @@ func awaitRolePublished(t *testing.T, database *store.Store, role string) {
 	t.Fatalf("the publisher wrote no node and page of the role %s", role)
 }
 
-// requireCensusLine fails unless the census printed a kind line for name holding rows and nodes or
-// tuples, and, where agrees, no difference in either direction; where it does not, at least one.
-// A kind held triple by triple prints tuples= and its differences as rows without a tuple and
-// tuples without a row, and any other nodes= and rows without a node and nodes without a row.
 func requireCensusLine(t *testing.T, printed, name string, agrees bool) {
 	t.Helper()
 	for _, line := range strings.Split(printed, "\n") {
@@ -259,8 +212,6 @@ func requireCensusLine(t *testing.T, printed, name string, agrees bool) {
 	t.Errorf("the census printed no line for kind %s", name)
 }
 
-// awaitBlockAsk waits for the settlement of the upload that holds blockID to open its ask, and
-// answers the ask's id.
 func awaitBlockAsk(t *testing.T, process *dispatchProcess, issue, blockID string) string {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -283,9 +234,6 @@ func awaitBlockAsk(t *testing.T, process *dispatchProcess, issue, blockID string
 	return ""
 }
 
-// awaitSettledCopy waits for the settlement of the copy's document to state its block's
-// copied_from tuple to the ask it copies, and for every document's block index to stand, so the
-// census reads a database with nothing owed.
 func awaitSettledCopy(t *testing.T, database *store.Store, askID string) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)

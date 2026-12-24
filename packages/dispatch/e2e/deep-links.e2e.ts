@@ -614,7 +614,6 @@ test("a past version's comment link lands on its quote in a document with no dia
     await expect(highlight).toHaveText("quoted words");
     await expect(highlight).toBeInViewport();
     await landingSettled(versionView);
-    // The landing settled above, so the frames recorded up to here are every scroll it made.
     const offsets = (await page.evaluate(() => window.__scrollEachFrame)) ?? [];
     const started = offsets.findIndex((offset) => offset > 0);
     expect(started).toBeGreaterThanOrEqual(0);

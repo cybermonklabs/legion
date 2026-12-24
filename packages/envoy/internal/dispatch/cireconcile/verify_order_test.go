@@ -11,22 +11,16 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// ciHeadOf is the head of pull in the harness's repository as a verify request names it: the
-// owner and name GitHub gives the repository.
 func ciHeadOf(pull fakePull) contracts.CIHead {
 	return contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: strconv.FormatInt(pull.number, 10), SHA: pull.sha}
 }
 
-// askVerify gives each head one finished check run on GitHub and writes a verify request of each
-// in turn, as the listener's summary loop writes one (mustPutVerifyRequest), so their revisions
-// are in the order of pulls. It waits until a listing holds every one of them, and answers their
-// revisions in the same order.
 func (h *harness) askVerify(kv nats.KeyValue, pulls ...fakePull) []uint64 {
 	h.t.Helper()
 	revisions := make([]uint64, len(pulls))
@@ -40,9 +34,6 @@ func (h *harness) askVerify(kv nats.KeyValue, pulls ...fakePull) []uint64 {
 	return revisions
 }
 
-// readOrder is the numbers of the pull requests among pulls in the order GitHub was first asked for
-// each one's check runs since from, a count read before the pass: the order the verify loop read
-// their heads in, since it reads one head whole before it begins the next.
 func (h *harness) readOrder(from int, pulls ...fakePull) []int64 {
 	var order []int64
 	for _, request := range h.github.received()[from:] {
@@ -56,14 +47,6 @@ func (h *harness) readOrder(from int, pulls ...fakePull) []int64 {
 	return order
 }
 
-// A listener that restarts asks about every head of every record it holds, and most of them are
-// heads no one waits on any more, so the verify loop answers the requests of the current heads of
-// open pull requests before the rest, oldest first within each group. The pass lists five
-// requests, oldest first: a head its pull request moved past (the row is open at another commit),
-// a head of a merged pull request, the current head of an open pull request, a head of a closed
-// pull request, and a head Dispatch holds no row of, which counts as open. It reads the open head
-// first and the head with no row second, then the other three oldest first; and it reads each of
-// the five whole, once, and answers it.
 func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -78,7 +61,6 @@ func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 
 	h.verifyPass()
 
-	// What the pass did is read here, on the test's own goroutine, and judged in the subtests.
 	order := h.readOrder(before, pulls...)
 	type answered struct {
 		runs, suites int
@@ -119,9 +101,6 @@ func TestVerifyAnswersOpenHeadsFirst(t *testing.T) {
 	})
 }
 
-// answerHook is the CI writer a verify pass binds, with during run as the pass writes its answer to
-// head's request (MarkVerified), before that write: a moment within the pass's answer to that
-// request, after its GitHub read.
 type answerHook struct {
 	Writer
 	head   contracts.CIHead
@@ -135,12 +114,6 @@ func (w answerHook) MarkVerified(ctx context.Context, head contracts.CIHead, rev
 	return w.Writer.MarkVerified(ctx, head, revision, stream)
 }
 
-// A request of an open head written while the verify pass answers the requests of heads that are
-// not open is answered before the rest of those: before each GitHub read of that group the pass
-// lists the requests again, and answers first the requests of open heads it has not taken up. The
-// pass lists the requests of two merged pull requests' heads; the request of an open pull request's
-// head is written while the pass answers the first of them, and a listing holds it before that
-// answer is written. The pass reads the first merged head, then the open one, then the second.
 func TestAnOpenHeadAskedWhileTheVerifyPassAnswersTheOthersIsAnsweredBeforeTheRestOfThem(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -260,8 +233,6 @@ func TestVerifyPassLeavesReplenishedRequestsForItsSuccessor(t *testing.T) {
 	}
 }
 
-// A stalled reply for the oldest open head must not make every pass cut short
-// before reaching the healthy head behind it.
 func TestVerifyDeadlineOnFirstRequestLetsNextPassAnswerOtherHeads(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)

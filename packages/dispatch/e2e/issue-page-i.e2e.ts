@@ -208,8 +208,6 @@ async function visibleIds(page: Page): Promise<string[]> {
 }
 
 async function focusedRow(page: Page): Promise<string | null> {
-  // Where the keys left the reader at this instant is what this answers, by the focus or else
-  // by the row the tree names: a caller that waits for a row polls this whole function.
   return (await focusedNodeId(page)) ?? (await treeActiveDescendant(page));
 }
 
@@ -615,7 +613,6 @@ function rowsByKind(rows: readonly DrawnRow[]): Record<string, number> {
 }
 
 // SLOW(>=2s): the whole issue seeded and read back through seven API reads, one load waited out
-// If this test fails because it is brittle, delete it.
 test("with no filter the page is the conversation, each node edited once, folded to the frontier", async ({
   browser,
 }) => {
@@ -650,8 +647,6 @@ test("with no filter the page is the conversation, each node edited once, folded
       `the tree is not centred in the stage: ${place?.left} px at its left, ${place?.right} px at its right`
     ).toBeLessThanOrEqual(1);
 
-    // No document, file or handoff is a row, folded or not: the spec is drawn nowhere
-    // in the outline.
     const folded = await drawnRows(page);
     expectNoIssueNodeRows(folded, outline.slugs, "the page as it opens");
     expect(
@@ -698,8 +693,6 @@ test("with no filter the page is the conversation, each node edited once, folded
     ).toBe("false");
 
     await unfoldEveryBranch(page);
-    // Every fold was pressed open above, and the ids read here are held to every node of the
-    // conversation below, so a read short of a row fails there before the loop at the foot.
     const whole = await drawnRows(page);
     expectNoIssueNodeRows(whole, outline.slugs, "the page with every branch open");
     expect(idsOf(whole), "the memo callout is drawn as a row of the outline").not.toContain(
@@ -799,8 +792,6 @@ function branchMoreIndent(width: number): { readonly inset: number; readonly ste
 }
 
 async function expectPhoneBulletGaps(page: Page, spec: string, where: string): Promise<void> {
-  // Its one caller waited for every read of the load to settle and for the rows to draw, so the
-  // rows' layout is read as it stands now; the two counts at the foot fail a reading of no row.
   const layouts = await rowLayouts(page, spec);
   const bullets = await bulletBoxes(page);
   expect(
@@ -836,7 +827,6 @@ async function expectPhoneBulletGaps(page: Page, spec: string, where: string): P
 }
 
 // SLOW(>=2s): the whole issue seeded, then five cold loads at five widths, each read row by row
-// If this test fails because it is brittle, delete it.
 test("a folded branch's line is its first line, cut at a word @phone @phone-only", async ({
   browser,
 }) => {
@@ -902,17 +892,12 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
         })
         .toBeGreaterThan(0);
       const { inset, step } = branchMoreIndent(width);
-      // The poll above waited until the opened branch drew its deeper lines, so this read walks
-      // at least one of them.
       for (const line of await branchMoreIndents(page)) {
         expect(
           line.padding,
           `a deeper branch's line at depth ${line.depth} is indented ${line.padding} px at ${width} px`
         ).toBe(line.depth * step + inset);
       }
-      // The count and its words are one line of words, the space between them drawn: below
-      // 1280 px the line's button is a flex box (`styles.css`), and on a long issue the line
-      // read "21more rows below".
       for (const line of await branchMoreRows(page).evaluateAll((lines) =>
         lines.map((one) => ({
           drawn: (one as HTMLElement).innerText.trim(),
@@ -943,7 +928,6 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
 });
 
 // SLOW(>=2s): three seeds, each loaded cold with its branches unfolded control by control, and
-// If this test fails because it is brittle, delete it.
 test("each node sits under the parent the model stores", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedSpineCases, async (page, seeded) => {
@@ -1121,8 +1105,6 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
     const folds = nodeRows(page).getByRole("button", { exact: true, name: CONTROL_LABELS.unfold });
-    // The load went quiet above, so the first count reads the folds the page settled on, and
-    // each press draws the branch it opens before its click resolves.
     for (let pressed = 0; pressed < 20 && (await folds.count()) > 0; pressed += 1) {
       await folds.first().click();
     }
@@ -1168,7 +1150,6 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
 });
 
 // SLOW(>=2s): forty comments and a question written, then nine cold loads at three sizes, of this
-// If this test fails because it is brittle, delete it.
 test("an open question is unfolded and on the first screen @phone", async ({ browser }) => {
   test.setTimeout(240_000);
   const inView = (page: Page, id: string): Promise<boolean> =>
@@ -1314,7 +1295,6 @@ test("an open question is unfolded and on the first screen @phone", async ({ bro
 });
 
 // SLOW(>=2s): a whole seeded issue, then at two sizes a load from the Inbox and one from the
-// If this test fails because it is brittle, delete it.
 test("an issue opened by a link lands on Dashboard with its question waiting, and Conversation opens with the focus on it, or on its first row where none waits", async ({
   browser,
 }) => {
@@ -1416,7 +1396,6 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
 });
 
 // SLOW(>=2s): the project and a long document of its own, a load waited on until the statement
-// If this test fails because it is brittle, delete it.
 test("the caret Enter puts in a statement deep in its document stays on screen while the reader writes", async ({
   browser,
 }) => {
@@ -1482,7 +1461,6 @@ test("the caret Enter puts in a statement deep in its document stays on screen w
 });
 
 // SLOW(>=2s): the project and two long specs of its own, a load of each waited on until the
-// If this test fails because it is brittle, delete it.
 test("a row that edits a statement is no taller than the window, and the page around it stays put", async ({
   browser,
 }) => {
@@ -1578,7 +1556,6 @@ test("a row that edits a statement is no taller than the window, and the page ar
 });
 
 // SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
-// If this test fails because it is brittle, delete it.
 test("a row's editor on a phone does not scroll sideways, and its words wrap @phone @phone-only", async ({
   browser,
 }) => {
@@ -1640,7 +1617,6 @@ test("a row's editor on a phone does not scroll sideways, and its words wrap @ph
 });
 
 // SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
-// If this test fails because it is brittle, delete it.
 test("a table a row's editor holds scrolls sideways inside itself, and the box around it does not @phone @phone-only", async ({
   browser,
 }) => {
@@ -1760,7 +1736,6 @@ test("a table a row's editor holds scrolls sideways inside itself, and the box a
 });
 
 // SLOW(>=2s): a seeded issue and a spec, two readers' pages each loaded and waited on until its
-// If this test fails because it is brittle, delete it.
 test("a collaborator's caret label near a line's end hangs back inside the row's editor box", async ({
   browser,
 }) => {
@@ -1922,7 +1897,6 @@ function caretAgainstFirstLine(
   }, words);
 }
 
-// If this test fails because it is brittle, delete it.
 test("End pressed before the editor's check of a caret just placed, its move not yet reported, takes the caret to the line's end", async ({
   browser,
 }) => {
@@ -2058,7 +2032,6 @@ async function runHandBacks(page: Page, count: number): Promise<void> {
 }
 
 // SLOW(>=2s): a seeded issue and a spec, two readers' pages each loaded and waited on until its
-// If this test fails because it is brittle, delete it.
 test("End pressed on a caret that a collaborator's caret shares as the editor installs collaborators' carets takes the caret to the line's end", async ({
   browser,
 }) => {
@@ -2130,7 +2103,6 @@ test("End pressed on a caret that a collaborator's caret shares as the editor in
 });
 
 // SLOW(>=2s): a whole seeded issue and forty comments, a load waited on until the focus lands,
-// If this test fails because it is brittle, delete it.
 test("zooming back out of a top-level row keeps that row on screen", async ({ browser }) => {
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     for (let older = 1; older <= 40; older += 1) {
@@ -2159,7 +2131,6 @@ test("zooming back out of a top-level row keeps that row on screen", async ({ br
 });
 
 // SLOW(>=2s): the project, sixty documents of another project written and renamed and a
-// If this test fails because it is brittle, delete it.
 test("the caret Enter puts in a statement stays on screen while the editor draws the names its document cites", async ({
   browser,
 }) => {
@@ -2229,7 +2200,6 @@ test("the caret Enter puts in a statement stays on screen while the editor draws
 });
 
 // SLOW(>=2s): the project, sixty documents of another project written and renamed and a
-// If this test fails because it is brittle, delete it.
 test("the words the caret Enter puts in a statement stand still while the editor draws the names above them", async ({
   browser,
 }) => {
@@ -2341,7 +2311,6 @@ test("the words the caret Enter puts in a statement stand still while the editor
 });
 
 // SLOW(>=2s): two seeds and twenty-three cold loads - each view's address at two sizes, each waited
-// If this test fails because it is brittle, delete it.
 test("the children are one group of rows of the outline @phone", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
@@ -2515,7 +2484,6 @@ test("the children are one group of rows of the outline @phone", async ({ browse
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, then four views turned on and off, the outline
-// If this test fails because it is brittle, delete it.
 test("a view replaces the outline, and the outline comes back", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
@@ -2569,7 +2537,6 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
 });
 
 // SLOW(>=2s): a seeded thread and a reply, the Inbox polled, a load settled and left folded for
-// If this test fails because it is brittle, delete it.
 test("a thread read on the outline is read in the Inbox", async ({ browser }) => {
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     const answer = await createComment(
@@ -2611,7 +2578,6 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
 });
 
 // SLOW(>=2s): a seeded issue loaded cold at three widths, each waited on until its words draw and
-// If this test fails because it is brittle, delete it.
 test("a statement whose words hold an unbroken run keeps the outline inside its viewport @phone", async ({
   browser,
 }) => {
@@ -2634,7 +2600,6 @@ test("a statement whose words hold an unbroken run keeps the outline inside its 
 });
 
 // SLOW(>=2s): a seeded issue and its child, loaded cold at three widths, each waited on until the
-// If this test fails because it is brittle, delete it.
 test("a child whose title holds an unbroken run keeps the page inside its viewport @phone", async ({
   browser,
 }) => {
@@ -2704,7 +2669,6 @@ async function expectCrumbTargets(page: Page, where: string): Promise<void> {
 }
 
 // SLOW(>=2s): the whole issue seeded and loaded at a phone's size on a reply's address, waited on
-// If this test fails because it is brittle, delete it.
 test("a crumb draws its node's first line, cut at a word @phone @phone-only", async ({
   browser,
 }) => {
@@ -2737,8 +2701,6 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
         .toBeGreaterThan(1);
     };
     await zoomIntoReply({ height: PHONE.height, width: PHONE.width }, "");
-    // The poll above waited until the zoom drew more than one crumb, so this read holds the
-    // thread's crumb and the loop below walks at least it.
     const texts = (await crumbs.allInnerTexts()).map((crumb) => crumb.trim());
     expect(texts[0], "the issue's crumb repeats its title").toBe(seeded.key);
     expect(texts[1], "the thread's crumb is not its stored first line").toBe(
@@ -2763,11 +2725,6 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
       ),
       "a crumb is cut by its box, which cuts inside a word"
     ).toBe(0);
-    // A crumb is a word in a line of text and not a control box (`IssueTree.tsx`): below 1280 px
-    // the floor of `styles.css` made each crumb a box at least 44 by 44 px and the line 44 px
-    // tall, around a line of words 16 px tall. Its padding keeps it no shorter than WCAG 2.2's
-    // 24 px target (2.5.8). The two crumbs and the "/" after them fit on one line at 390 px, and
-    // that line is as tall as one line of a crumb's words and its padding.
     const drawn = await crumbs.evaluateAll((all) => {
       const [first] = all;
       const line = first?.parentElement?.getBoundingClientRect();
@@ -2853,7 +2810,6 @@ async function expectRowLetGo(page: Page, after: string): Promise<void> {
 }
 
 // SLOW(>=2s): the whole issue seeded and loaded, every row and every link rested on past the
-// If this test fails because it is brittle, delete it.
 test("a body opens on focus and nothing opens on hover", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
@@ -2969,8 +2925,6 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     };
     const before = await treeText(page);
     const rows = nodeRows(page);
-    // Every read the page made went quiet above, after Conversation drew the outline again, so
-    // this count is every row the outline draws.
     const count = await rows.count();
     for (let index = 0; index < count; index += 1) {
       await rows.nth(index).hover();
@@ -3001,8 +2955,6 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     const links = issuePage(page).locator(
       "a[href]:visible, [data-dispatch-ref]:visible, [data-dispatch-href]:visible"
     );
-    // The page's reads went quiet before the walk over the rows, and the poll above saw the
-    // pinned decision draw the links in its words, so one count holds every link drawn.
     const linkCount = await links.count();
     for (let index = 0; index < linkCount; index += 1) {
       await links.nth(index).hover();
@@ -3036,8 +2988,6 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     await page.emulateMedia({ forcedColors: "active" });
     const forced = await drawnRows(page);
     expectRowVocabulary(forced, await rowTags(page));
-    // The rows were drawn and read just above with the colours forced, and the assertion below
-    // holds this read to those rows before the loop walks them.
     const painted = await shapesPainted(page);
     expect(
       painted.map((row) => row.id),
@@ -3065,7 +3015,6 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded in a context of its own, then some twenty keys
-// If this test fails because it is brittle, delete it.
 test("the tree's keys move, fold, zoom and open the focused node", async ({ browser }) => {
   const { context, page, seeded } = await openTree(browser);
   try {
@@ -3318,10 +3267,6 @@ test("Tab enters and leaves the tree at one stop and every move keeps the row on
     await page.keyboard.press(".");
     await expectZoomPlaced(page, traffic, ". at 390x664");
     await expectFocusedRowOnScreen(page, ". at 390x664", "left the focused row off the screen");
-    // Right on the row the zoom is rooted at, which is drawn open over what it holds, moves to
-    // its first child, and where nothing is under it says so at the row, as every key with
-    // nowhere to go does. At 390 by 664 it zoomed into the row it was on: nothing moved and
-    // nothing was said.
     const [zoomRoot, under] = await drawnRows(page);
     expect(zoomRoot?.id, ". left the focus on another row than the zoom's own").toBe(
       await focusedRow(page)
@@ -3394,7 +3339,6 @@ function focusAgainstRow(row: Locator): Promise<string> {
 }
 
 // SLOW(>=2s): an issue of two comments seeded and loaded at the first one's address, its code
-// If this test fails because it is brittle, delete it.
 test("Tab from the focused row stops on its code block and its table, then leaves the tree, and a row with neither leaves at once", async ({
   browser,
 }) => {
@@ -3560,7 +3504,6 @@ test("Tab from the focused row stops on its code block and its table, then leave
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded in a context of its own, for one read of its rows.
-// If this test fails because it is brittle, delete it.
 test("the tree answers the WAI-ARIA tree pattern's roles and properties", async ({ browser }) => {
   const { context, page } = await openTree(browser);
   try {
@@ -3597,8 +3540,6 @@ test("the tree answers the WAI-ARIA tree pattern's roles and properties", async 
     ).toEqual([]);
 
     const tabbable = rows.filter((row) => row.tabIndex === 0);
-    // One state is the claim, the one the rows above were read in with no key pressed since, and
-    // the ternaries below only spell this answer for the assertion.
     const named = await treeActiveDescendant(page);
     expect(
       `${tabbable.length}/${named === null ? "none" : "named"}`,
@@ -3610,7 +3551,6 @@ test("the tree answers the WAI-ARIA tree pattern's roles and properties", async 
 });
 
 // SLOW(>=2s): the whole issue seeded, loaded until its reads settle and unfolded press by press,
-// If this test fails because it is brittle, delete it.
 test("the chain is reachable and only gaps that tell a node apart are drawn", async ({
   browser,
 }) => {
@@ -3645,8 +3585,8 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
       (one) => one.block_id === seeded.checks.uncontrolled
     );
     expect(
-      uncontrolled?.results?.[0]?.negative_control,
-      "the seed's uncontrolled check's latest result records a negative control"
+      uncontrolled?.negative_control,
+      "the seed's uncontrolled check names a negative control"
     ).toBe("");
     await expect
       .poll(
@@ -3708,7 +3648,6 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
 });
 
 // SLOW(>=2s): a seeded thread loaded cold and one of its rows focused, for nine keys pressed,
-// If this test fails because it is brittle, delete it.
 test("a key with nowhere to go says so at its row, and the next move lets it go", async ({
   browser,
 }) => {
@@ -3809,7 +3748,6 @@ test("a key with nowhere to go says so at its row, and the next move lets it go"
 });
 
 // SLOW(>=2s): a seeded thread and two comments more, loaded cold, a thread zoomed into and a link
-// If this test fails because it is brittle, delete it.
 test("a comment's address followed from a link while the reader is zoomed elsewhere lands on the comment's row", async ({
   browser,
 }) => {
@@ -3855,7 +3793,6 @@ test("a comment's address followed from a link while the reader is zoomed elsewh
 });
 
 // SLOW(>=2s): two issues and a comment written, one load of the comment's address under the
-// If this test fails because it is brittle, delete it.
 test("a comment's address under another issue's key lands on the comment's row in the issue that owns it", async ({
   browser,
 }) => {
@@ -3896,7 +3833,6 @@ test("a comment's address under another issue's key lands on the comment's row i
 });
 
 // SLOW(>=2s): two issues written, one load of an item's address with the item's read held open
-// If this test fails because it is brittle, delete it.
 test("a line drawn in the outline's place after a live update took away the row the reader was on leaves the focus on the body", async ({
   browser,
 }) => {
@@ -3950,7 +3886,6 @@ test("a line drawn in the outline's place after a live update took away the row 
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, a second reader's context loading it too, both
-// If this test fails because it is brittle, delete it.
 test("Enter puts the caret in a node, and Escape gives the row back", async ({ browser }) => {
   test.setTimeout(120_000);
   const { context, page, seeded } = await openTree(browser);
@@ -4032,8 +3967,6 @@ test("Enter puts the caret in a node, and Escape gives the row back", async ({ b
       const until = Date.now() + 30_000;
       for (let inBlock = 0; inBlock < 3 && Date.now() < until; ) {
         await page.keyboard.press("Delete");
-        // The instant is the claim: each Delete goes out without waiting, and this read counts
-        // the presses that found the caret standing in the statement.
         if (await caretInRowBlock(page, requirementBlockId(2))) inBlock += 1;
       }
     } finally {
@@ -4134,7 +4067,6 @@ async function openWithNoRowFocused(page: Page, key: string): Promise<void> {
 }
 
 // SLOW(>=2s): the whole issue seeded and loaded, Enter waited on until the statement's editor
-// If this test fails because it is brittle, delete it.
 test("an editable row shows it takes typing under the pointer and at focus, and a comment row and a closed issue's block show neither", async ({
   browser,
 }) => {
@@ -4236,7 +4168,6 @@ test("an editable row shows it takes typing under the pointer and at focus, and 
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, then Enter waited on until the statement's editor
-// If this test fails because it is brittle, delete it.
 test("a statement of a document the server admits read-only shows no cue that it takes typing", async ({
   browser,
 }) => {
@@ -4276,7 +4207,6 @@ test("a statement of a document the server admits read-only shows no cue that it
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, then waited on until the read after the event
-// If this test fails because it is brittle, delete it.
 test("a read that drops the focused row with no act of the reader's leaves the focus on the page's body and scrolls nothing", async ({
   browser,
 }) => {
@@ -4341,7 +4271,6 @@ function changeIn(before: string, after: string): string {
 }
 
 // SLOW(>=2s): the whole issue seeded and loaded, then seven edits made through the row, each read
-// If this test fails because it is brittle, delete it.
 test("the keys of a row's editor move its caret and edit inside the node's own block alone", async ({
   browser,
 }) => {
@@ -4521,7 +4450,6 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, then the row's editor opened twice, each waited
-// If this test fails because it is brittle, delete it.
 test("Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
   browser,
 }) => {
@@ -4600,7 +4528,6 @@ test("Tab from a row's editor passes over the controls of an ask another block d
 });
 
 // SLOW(>=2s): the whole issue seeded with two more anchored comments and loaded, then the row's
-// If this test fails because it is brittle, delete it.
 test("Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
   browser,
 }) => {
@@ -4678,7 +4605,6 @@ const TABBABLE =
   'a[href], area[href], button, input, select, textarea, iframe, summary, [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
 
 // SLOW(>=2s): opening a row's staged document editor on a tall spec, walking every Tab stop on
-// If this test fails because it is brittle, delete it.
 test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedNoChildren, async (page) => {
@@ -4787,7 +4713,6 @@ test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ b
 });
 
 // SLOW(>=2s): seeding a spec, closing the issue and opening a row's read-only document.
-// If this test fails because it is brittle, delete it.
 test("Down on a link in a read-only staged document that fits its box moves to the next row", async ({
   browser,
 }) => {
@@ -4850,7 +4775,6 @@ test("Down on a link in a read-only staged document that fits its box moves to t
 });
 
 // SLOW(>=2s): a view chord is held across a parent-link removal delivered by the live feed.
-// If this test fails because it is brittle, delete it.
 test("a held Conversation chord yields after the reader moves to a parent link that a live update removes @webkit", async ({
   browser,
 }) => {

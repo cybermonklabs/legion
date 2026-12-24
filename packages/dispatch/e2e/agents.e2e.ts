@@ -152,9 +152,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await expect(shownTitles).toHaveText(["Planner", "Reviewer", "Silent", "Archivist"]);
     await expect(idleToggle).toBeVisible();
     await expect(quietToggle).toBeVisible();
-    // The waits above drew both headings, and a drawn element has a box, so each has one.
     const idleBox = await idleToggle.boundingBox();
-    // The Quiet heading was waited for above too, so its box is there as the Idle one's is.
     const quietBox = await quietToggle.boundingBox();
     if (idleBox === null || quietBox === null) throw new Error("group headings not laid out");
     expect(quietBox.y).toBeGreaterThanOrEqual(idleBox.y + idleBox.height);
@@ -649,7 +647,6 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
     ];
     const tops: number[] = [];
     for (const count of counts) {
-      // The wait above drew the bar, and each count is drawn with it.
       const box = await count.boundingBox();
       if (box === null) throw new Error("a count of the top bar has no box");
       tops.push(Math.round(box.y));
@@ -901,7 +898,6 @@ function planners(count: number, capable: number): FakeSession[] {
 async function fillUntilStable(textarea: Locator): Promise<void> {
   const height = async (lines: number) => {
     await textarea.fill(Array.from({ length: lines }, (_, line) => `Line ${line + 1}`).join("\n"));
-    // The fill above waited for the box to be visible and editable, so the box is drawn.
     const box = await textarea.boundingBox();
     if (box === null) throw new Error("the message box is not on screen to measure");
     return box.height;
@@ -1454,7 +1450,6 @@ test("a second click on one Retry while the first is sending never retries the r
     await expect(sends.getByRole("listitem").first()).toContainText("Never retried.");
     const retry = row("Retried once.").getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
-    // The wait above drew Retry, and a drawn element has a box, so the box is there.
     const box = await retry.boundingBox();
     if (box === null) throw new Error("Retry has no box to click");
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };

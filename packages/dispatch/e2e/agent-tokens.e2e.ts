@@ -689,7 +689,6 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     "Create issues",
   ]);
   const cell = await labels.locator("xpath=ancestor::td[1]").boundingBox();
-  // The assertion above waited for every label, so this read holds every one.
   for (const label of await labels.getByRole("listitem").all()) {
     const each = await label.boundingBox();
     expect(
@@ -798,8 +797,6 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   await expect(tokenRow(page, "Revoked before the read")).toHaveCount(0);
   await ended.click();
   await expect(ended).toHaveAttribute("aria-expanded", "true");
-  // The toggle's `aria-expanded` above is set in the render that draws the ended rows, so one
-  // read holds every row of the table.
   const names = await table
     .getByRole("row")
     .evaluateAll((rows) =>
@@ -904,8 +901,6 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await expect(tokenCard(page, "A year's token")).toHaveCount(1);
   await page.getByRole("button", { name: "Ended tokens (6)" }).click();
   await expect(tokenCard(page, "Revoked before the read")).toHaveCount(1);
-  // The live card and an ended card are awaited above, and the toggle draws every ended card in
-  // one render, so one read holds every card's third line.
   const thirdLines = await page
     .locator("li")
     .filter({ has: page.locator(":scope > p") })
@@ -976,13 +971,10 @@ test("c-c-token-layout (1): at 1440 px in an 896 px column each token is a card 
     const name = await nameDrawn(card, token);
     expect(name.lines, `the lines of ${token.name}'s name`).toBe(1);
     expect(name.whole || name.ellipsis, `${token.name} cut only with an ellipsis`).toBe(true);
-    // The name's line holds Edit and Revoke: each stands at its middle, above the second line.
     const first = await card.getByRole("button", { exact: true, name: token.name }).boundingBox();
-    // The card's second line is drawn in the same render as its name, which is awaited above.
     const second = await card.locator(":scope > div").nth(1).boundingBox();
     if (first === null || second === null) throw new Error(`${token.name}'s lines are not drawn`);
     for (const label of [`Edit ${token.name}`, `Revoke ${token.name}`]) {
-      // A live card draws Edit and Revoke in the render that drew its name, so each has its box.
       const at = await card.getByRole("button", { exact: true, name: label }).boundingBox();
       if (at === null) throw new Error(`${label} is not drawn`);
       expect(
@@ -1153,15 +1145,12 @@ test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps
   await expect(card).toHaveCount(1);
   await card.scrollIntoViewIfNeeded();
   const nameButton = card.getByRole("button", { exact: true, name: NAME_103 });
-  // The card awaited and scrolled into view above is drawn, so its name's button has its box.
   const first = await nameButton.boundingBox();
-  // The card's second line is drawn in the same render as its name, read on the line above.
   const second = await card.locator(":scope > div").nth(1).boundingBox();
   if (first === null || second === null) throw new Error("the card's lines are not drawn");
   for (const label of [`Edit ${NAME_103}`, `Revoke ${NAME_103}`]) {
     const button = card.getByRole("button", { exact: true, name: label });
     await expect(button).toBeInViewport({ ratio: 1 });
-    // The assertion above waited for the button wholly in view, so it has its box now.
     const at = await button.boundingBox();
     if (at === null) throw new Error(`${label} is not drawn`);
     const what = label.split(" ")[0];
@@ -1217,9 +1206,7 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   expect(ring?.[1], `the panel's focus ring (box-shadow ${shadow})`).toBeDefined();
   expect(ring?.[1], "the ring's colour").not.toBe("rgba(0, 0, 0, 0)");
   await expect(value, "the one-time value in the viewport").toBeInViewport({ ratio: 1 });
-  // The value awaited in the viewport above stands inside the panel, so the panel has its box.
   const panelBox = await panel.boundingBox();
-  // The list was drawn before the dialog opened and stays drawn, so it has its box as well.
   const listBox = await tokenList(page).boundingBox();
   if (panelBox === null || listBox === null) throw new Error("the panel or the list is not drawn");
   expect(panelBox.y + panelBox.height, "the panel above the token list").toBeLessThanOrEqual(

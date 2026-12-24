@@ -13,16 +13,6 @@ import (
 
 const unbounded = time.Duration(1 << 60)
 
-// Remaining is how long a wait that begins now in t may last when it must leave its test spare
-// before the test binary's deadline, the one go test's -timeout sets, to fail in and run its
-// cleanups: that deadline less spare, less now; under -timeout 0, a span no wait reaches. A wait
-// bounded by it ends on its fact or gives up with spare left, never at a fixed span. With spare or
-// less left there is no span to wait, and Remaining fails t at once on the one line Left gives,
-// written to stderr first, as a wait that gives up writes its line (gaveUp). After that line comes
-// the one a wait begun past its end prints (shared.Fail): that its give-up is collateral,
-// and the longest completed testwait wait recorded so far, or that none is recorded yet, then the
-// goroutine stacks where no give-up of the binary has printed them yet.
-// Callers not yet on testwait.go's waits still use this. Remove it with its last caller.
 func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	t.Helper()
 	left, err := leftOf(t, spare, "Remaining")
@@ -36,13 +26,6 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	return left
 }
 
-// Left is Remaining for a caller that must not end its goroutine, such as a helper a hook calls on
-// a goroutine other than the test's, where t.Fatal would end the hook rather than the test: with
-// spare or less of the deadline left it fails nothing and returns, as an error, the line Remaining
-// fails with, "testwait: <test>: " and the cause (spent). Otherwise the span it gives ends at the
-// deadline less spare, which is watched (shared.Watch): where a test fails after its wait gave up
-// there, the watch's cleanup reads and prints the goroutine stacks.
-// Callers not yet on testwait.go's waits still use this. Remove it with its last caller.
 func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
 	return leftOf(t, spare, "Left")
 }

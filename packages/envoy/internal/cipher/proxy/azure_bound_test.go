@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/azure_bound_test.go
-//
-// The bound on the exchange way: the federated token is the broker pod's own, and
-// Entra takes it as the assertion of every application whose federated credential trusts the
-// broker, so the proxy exchanges it only at the token authority, only as the application and
-// only in the tenant the grant's own secret document names, in a form of its own, and sends it
-// in nothing but that exchange. Every row counts what reached the stand-in token endpoint,
-// because a refusal that still made the exchange would be no bound at all.
 package proxy
 
 import (

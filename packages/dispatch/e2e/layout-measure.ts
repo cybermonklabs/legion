@@ -39,11 +39,8 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
 
   const label = (el: Element): string => {
     const id = el.id === "" ? "" : `#${el.id}`;
-    // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const testId = el.getAttribute("data-testid");
-    // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const name = el.getAttribute("aria-label");
-    // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const group = el.getAttribute("data-layout-group");
     return (
       el.tagName.toLowerCase() +
@@ -75,7 +72,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
     const named = el.closest(attributes.map((attribute) => `[${attribute}]`).join(", "));
     if (named !== null && named !== el && named.matches(REGION)) return path(el);
     for (const attribute of attributes) {
-      // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
       const value = named?.getAttribute(attribute);
       if (value !== null && value !== undefined) return `[${attribute}=${JSON.stringify(value)}]`;
     }
@@ -381,7 +377,6 @@ export function measureLayout({ column }: LayoutReadOptions): LayoutReading {
       (child) => shown(child) && !child.hasAttribute("data-layout-more")
     ).length;
     if (entries > 0) groups.add(group.getAttribute("data-layout-group") ?? "");
-    // The DOM's own attribute, read in the page by `page.evaluate` after the row settled.
     const declared = group.getAttribute("data-layout-max");
     const max = declared === null ? 10 : Number(declared);
     if (declared !== null && !(/^\d+$/.test(declared) && max >= 1 && max <= 10)) {

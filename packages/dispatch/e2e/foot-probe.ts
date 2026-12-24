@@ -123,8 +123,6 @@ export async function readFootEnds(names: FootNames): Promise<FootEnds> {
     if (computed.overflowY !== "auto" && computed.overflowY !== "scroll") return false;
     const { height, top } = element.getBoundingClientRect();
     if (height === 0) return false;
-    // In the page, where this function runs: the DOM's own read of the mark at the instant of
-    // this reading, which only says which room to leave out and waits for nothing.
     const way = element.getAttribute(names.mark);
     const room =
       way === "after" ? Number.parseFloat(element.style.getPropertyValue(names.clearance)) || 0 : 0;
@@ -310,8 +308,6 @@ export async function readFootEnds(names: FootNames): Promise<FootEnds> {
               scroller.style.getPropertyValue(names.clearance) || scroller.style.paddingBottom
             }`
           : "";
-      // In the page, where this function runs: the DOM's own read of the scroller's label at the
-      // instant of this reading, which only names the scroller in a problem and waits for nothing.
       const label = scroller.getAttribute("aria-label");
       const testid = isDocument ? null : (scroller.dataset.testid ?? null);
       const name = isDocument
@@ -591,8 +587,6 @@ export function watchRoomHeld(names: FootNames): void {
     if (floatShown) {
       held.clear();
       for (const element of document.querySelectorAll<HTMLElement>(`[${names.mark}]`)) {
-        // In the page, where this function runs: the DOM's own read of the mark in this frame,
-        // which only says where the room is written and waits for nothing.
         const way = element.getAttribute(names.mark);
         const room =
           way === "after"
@@ -624,8 +618,6 @@ export async function readKeptRoom(names: FootNames): Promise<KeptRoom> {
       const name = `${element.tagName}${element.id ? `#${element.id}` : ""}${
         element.dataset.testid ? `(${element.dataset.testid})` : ""
       }`;
-      // In the page, where this function runs: the DOM's own read of the mark at the instant of
-      // this reading, which only says where the room is written and waits for nothing.
       const way = element.getAttribute(names.mark);
       const room =
         Number.parseFloat(

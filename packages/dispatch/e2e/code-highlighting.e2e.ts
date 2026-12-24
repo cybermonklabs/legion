@@ -1,7 +1,4 @@
-/** These rows read real code colours, the caret, keyboard focus and clipboard text, document-room
- * updates, indexed search hits and streamed agent turns. A stub cannot prove these
- * browser/process effects.
- * @stack real the document room's updates, the search index's hits and the agent stream's
+/** @stack real the document room's updates, the search index's hits and the agent stream's
  * turns, each drawn with its code coloured */
 import { setLiveSessions } from "./agents";
 import {
@@ -270,7 +267,6 @@ async function watchPlainWrites(root: Locator, selector: string): Promise<void> 
 }
 
 async function plainWrites(page: Page): Promise<CodeWatch> {
-  // The watch is installed before edits; absence means missing instrumentation, not unsettled UI.
   const watched = await page.evaluate(() => window.codeWatch);
   if (watched === undefined) throw new Error("no write watch was started on this page");
   return watched;
@@ -582,6 +578,51 @@ test("every known block is coloured when the highlighter's first load is slow", 
   }
 });
 
+test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it", async ({
+  page,
+  context,
+}) => {
+  const wasm = /\/assets\/wasm-[A-Za-z0-9_-]{8}\.js$/;
+  const engineRequests: URL[] = [];
+  context.on("request", (request) => {
+    const url = new URL(request.url());
+    if (wasm.test(url.pathname)) engineRequests.push(url);
+  });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Lazy highlighting engines" });
+  const javascript = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```javascript\nconst row = { name: 'Table' };\nconsole.log(row.name);\n```"
+  );
+  await expect
+    .poll(() => tokenColourCount(javascript.locator('pre[data-language="javascript"] > code')))
+    .toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(0);
+
+  const sql = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```sql\nselect title, count(*) from issues group by title;\n```"
+  );
+  await expect
+    .poll(() => tokenColourCount(sql.locator('pre[data-language="sql"] > code')))
+    .toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(0);
+
+  const go = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```go\npackage demo\nfunc f() { F[A[A[A[A[A[int]]]]]](0) }\n```"
+  );
+  const nested = go.locator('pre[data-language="go"] > code');
+  await expect.poll(() => tokenColourCount(nested)).toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(1);
+});
+
 const wideCode = `widths = [${Array.from({ length: 120 }, (_, index) => index).join(", ")}]`;
 const wideMarkdown = [
   ...Array.from({ length: 60 }, (_, index) => `Line ${index + 1}.`),
@@ -747,7 +788,6 @@ for (const surface of ["comment", "message"] as const) {
       await expect(code).toHaveText(wideCode);
       await expect(code.locator(".proof-code-token")).toHaveCount(0);
       await code.scrollIntoViewIfNeeded();
-      // The code is attached, visible and scrolled into view above, so its box reads once.
       const box = await code.boundingBox();
       if (box === null) throw new Error("the code block has no box");
       await page.mouse.move(box.x + 2, box.y + box.height / 2);

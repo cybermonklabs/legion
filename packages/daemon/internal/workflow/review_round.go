@@ -150,8 +150,6 @@ func reviewHistoryRows(ctx context.Context, tx pgx.Tx, store record.Store, issue
 	return nil
 }
 
-// PrepareCarriedReviewHistory resolves legacy provenance before an orphan's generation changes,
-// while its historical runs can still prove the review's owner and original entry.
 func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil
@@ -324,11 +322,6 @@ func stepTypeOf(stored *record.StoredPlan, row record.PhaseRow) plan.Type {
 	return step.Type
 }
 
-// NamesTheRound says whether namingTheReviewRound can add a sentence to a task of role: the
-// reviewer's, and a role of the issue's plan, whose review step names its
-// commit. So a stored task of such a role is marked as named (record.SuperviseRequest.RoundNamed),
-// the queue names the others (queuedRow), and the daemon's start executor names such a start queued
-// for news alone (its newsForStart).
 func NamesTheRound(role claim.Role) bool {
 	return role == claim.RoleReviewer || claim.IsPlanRoleName(role)
 }

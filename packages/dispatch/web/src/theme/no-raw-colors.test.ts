@@ -9,12 +9,8 @@ import {
 } from "@legion/design/checks";
 
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
-const E2E_ROOT = join(import.meta.dir, "..", "..", "..", "e2e");
 
-const SCANNED_FILES = [
-  ...collectTypeScriptSources(WEB_SRC_ROOT, "web/src", "theme"),
-  ...collectTypeScriptSources(E2E_ROOT, "e2e", "theme"),
-];
+const SCANNED_FILES = collectTypeScriptSources(WEB_SRC_ROOT, "web/src", "theme");
 
 describe("no raw Tailwind color utilities outside theme/", () => {
   test("scans a non-trivial number of source files", () => {

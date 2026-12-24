@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 import { collectClassTokens, linkedStylesheets, rootTokenNames } from "@legion/design/checks";
 
+import { DISPATCH_CLASS_MODULES } from "./class-strings";
 import * as classes from "./classes";
-import { DISPATCH_CLASS_MODULES } from "./classes-in-build-css";
 
 const fixture = (name: string) => readFileSync(join(import.meta.dir, "fixtures", name), "utf8");
 const BUILT_INDEX = fixture("built-index.html");

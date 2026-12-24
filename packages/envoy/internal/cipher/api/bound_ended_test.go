@@ -10,25 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// testRequestBound stands in for cmd/cipherd's requestDeadline (wire.RequestDeadline, 45 s), armed
-// on a clocktest.Fake so the test moves the request past its bound once it has reached its stall.
 const testRequestBound = time.Second
 
-// boundedURL serves ts's handler behind a bound on each request's own context, armed on fake, as
-// cmd/cipherd's withRequestDeadline wraps answer.Middleware: the handler's context ends with
-// context.DeadlineExceeded when the bound passes on fake, while the caller still waits for the
-// answer.
 func (ts *testServer) boundedURL(t *testing.T, fake *clocktest.Fake, bound time.Duration) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,7 +39,6 @@ type boundAnswer struct {
 	err    error
 }
 
-// outcomesCounted is every outcome broker_answers_total counts for callerClass, with its count.
 func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[string]string {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -65,26 +58,15 @@ func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[stri
 	return got
 }
 
-// TestARequestThatPassesTheBrokersBoundIsAFailure: a request whose
-// own bound passed while the store or the upstream had not answered ended with
-// context.DeadlineExceeded, which is a store or an upstream too slow to answer, not a caller that
-// went away. It keeps its failure line at ERROR and is counted failed, never cancelled: a store
-// that stalls on every request must leave a line for each. TestAReleaseWhoseRequestEndedIsNoFailure
-// and TestAPendingListWhoseRequestEndedIsNoFailure hold the other ending, a caller that went away
-// (context.Canceled), to no line and cancelled.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// line is a word of the failure line the row must write once.
+		name        string
 		line        string
 		callerClass string
-		// prepare sets ts up so the row's request waits until its context ends and returns the
-		// goroutine-safe send function plus a non-blocking stall probe.
-		prepare func(t *testing.T, ts *testServer, bounded string) (send func(ctx context.Context) (int, error), stalled func() bool)
+		prepare     func(t *testing.T, ts *testServer, bounded string) (send func(ctx context.Context) (int, error), stalled func() bool)
 	}{
 		{"a release whose read of the stored value outlasts the bound", "read grant values", "session", func(t *testing.T, ts *testServer, bounded string) (func(context.Context) (int, error), func() bool) {
 			enrollmentID, key, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
@@ -99,12 +81,12 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 			}
 			enrollmentID, key, grantID := ts.automaticGrant(t, "HELD_LOGIN")
 			probe := newStallProbe()
-			ts.machine.Minters = map[string]requests.Minter{
-				policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+			ts.machine.Minters = map[string]requests.TypeMinter{
+				policy.TypeGoogleLogin: {Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 					probe.entered <- struct{}{}
 					<-ctx.Done()
 					return secrets.Minted{}, fmt.Errorf("%w: Google did not answer before the request's bound", secrets.ErrMintUpstream)
-				},
+				}},
 			}
 			return boundRelease(t, ts, bounded, key, enrollmentID, grantID), probe.stalled
 		}},
@@ -178,9 +160,6 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 	}
 }
 
-// boundRelease prepares the session's POST /v1/grants/{grantID}/values through bounded, its proof
-// signed on the test goroutine for ts's own URL, which the broker reads as its public URL, and
-// returns a goroutine-safe sender.
 func boundRelease(t *testing.T, ts *testServer, bounded string, key *ecdsa.PrivateKey, enrollmentID, grantID string) func(context.Context) (int, error) {
 	t.Helper()
 	path := "/v1/grants/" + grantID + "/values"

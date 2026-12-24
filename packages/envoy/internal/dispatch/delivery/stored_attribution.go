@@ -14,62 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// AttributePullRequests judges again, from the database alone, the issue of up to limit stored
-// pull requests whose inputs have been read, those checked longest ago first: an issue that links
-// a pull request, or one of the GitHub issues it cites, credits it here; one that no longer does,
-// and one that has moved to another repository, uncredits it. Every row it reads is marked checked
-// now, so the next pass takes the rows after it. Answers how many delivery rows' issue it changed.
-//
-// A pull request's issue is its head row's (pull_request_heads.issue_key): the row the issue page
-// and the results read, and the one every issue.pull_request_attribution_changed is written from.
-// The delivery row follows it. Each change of a pull request's issue this pass makes appends that
-// event on the issue the pull request left and on the issue it reached, in the transaction that
-// makes it, as a head write does (UpsertPullRequestHead), through broker; a nil broker writes the
-// rows and appends nothing, as it does there. A pass that changes no issue appends nothing, and a
-// move is appended once, on each issue it left and reached, however many rows of the pull request
-// it writes. Of a stored row
-// whose inputs are read (attributionInputsUnread: no read owed after an edit, and the trailer keys
-// and the head repository stored):
-//
-//   - with a merged head row, its owner row moves the head row and itself to the verdict
-//     (attributedTo, the verdict a head write gives) where the head row holds another issue,
-//     whatever write left it, and the pull request's other rows take the head row's issue with no
-//     event. An open pull request's head row is judged by its own events. The verdict holds
-//     a fork's head to nobody by the stored head repository, as a read of GitHub does, so the two
-//     never move one pull request back and forth;
-//   - with any other head row a read of every source decided (attribution_complete), the delivery
-//     row takes the head row's issue: the delivery row is the copy that fell behind, and the
-//     pull request's issue does not change, so no event;
-//   - with no head row (one stored before pull_request_heads existed, or one of a pull request
-//     none of whose events reached Dispatch), the pull request's owner row (ownerRowJoin) is its
-//     only record: the pass moves it to the verdict and appends the move, and the pull request's
-//     other rows, which hold its repository in another spelling, take its issue with no event.
-//     When a head row is written later, its move is from that issue (attributionBefore);
-//   - with an open head row an incomplete write left, nothing: the head row keeps an issue no read
-//     of every source chose, and its next complete read, or a move of this pass once it is merged,
-//     decides it.
-//
-// Of a row whose inputs wait for a read, the pass writes nothing but its checked stamp. While an
-// edit's re-read is owed the stored text is the old one, and the edit's own head write has judged
-// the new one. A row stored before 20261215043907 holds no head repository, so the pass cannot
-// tell a fork's head; the backfill reads it again (reconcileAttributionInputs), and the pass after
-// that read judges it.
-//
-// One statement judges the batch (attributionBatchQuery): the candidates of every row are
-// collected first, then one repository walk resolves all of their issues together
-// (refs.IssueRepoTerms over the batch's whole candidate list), then each row takes its own best
-// held candidate. Resolving inside the lateral instead would pay for a recursive walk per row —
-// AttributionResolveBatch of them a pass. Then, for each row the pass may write and every row of
-// the same pull request, it takes the pull request's advisory lock (refs.PullRequestHeadLockKeyOf,
-// which a head write takes first), locks the head rows in key order, and reads the delivery rows again,
-// with whether each follows a head row now; a delivery row written since the judgement read it
-// (its updated_at moved: an edit's stale mark, a head write's copy, a re-read of its inputs), and
-// one judged with no head row that follows one now, is judged at a later pass instead. Then it
-// locks the owners of the moves' events (events.Broker.LockOwners), then the delivery rows it
-// writes, which it reads once more, appends the events, moves the head rows, and writes the
-// delivery rows in its last statement, whose change trigger takes the change log's lock
-// (lockChangesStatement). A head write takes the advisory lock, its head row, the owners and then
-// its delivery row in that order too, and RecordDeployedEvents its owner and then its delivery row.
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -252,11 +196,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(repos) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
-			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers); err != nil {
+	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
 	}
 	heads := map[pullRequestKey]followedHead{}
@@ -507,26 +447,34 @@ const writeStoredRows = `
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
-func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
+func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
+		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, pr.Repo, pr.Number); err != nil {
-		return fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
+	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
-		return err
+		return false, err
 	}
-	var headed bool
+	orderedAt := mergeEventAt
+	if orderedAt == nil {
+		orderedAt = pr.MergedAt
+	}
+	var headed, reopened bool
 	var headIssue, ownerIssue *string
 	if err := tx.QueryRow(ctx, `
-		select h.repo is not null, h.issue_key, r.issue_key
+		select h.repo is not null, h.issue_key, r.issue_key,
+			coalesce(h.reopen_event_at > $3::timestamptz, false)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+ownerRowJoin("pr"), pr.Repo, pr.Number).Scan(&headed, &headIssue, &ownerIssue); err != nil {
-		return fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
+		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened); err != nil {
+		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
+	}
+	if reopened {
+		return false, nil
 	}
 	stale := false
 	pr.IssueKey = ownerIssue
@@ -534,7 +482,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		pr.IssueKey = headIssue
 		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, *pr.Attribution)
 		if err != nil {
-			return err
+			return false, err
 		}
 		var picked *attributionCandidate
 		if i := firstHeldCandidate(candidates); i >= 0 {
@@ -547,10 +495,13 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		verdict, _ := attributedTo(pr.Repo, headRepo, picked)
 		stale = !sameText(verdict, headIssue)
 	}
-	if err := upsertPullRequestRow(ctx, tx, pr, stale); err != nil {
-		return err
+	if err := upsertPullRequestRow(ctx, tx, pr, stale, mergeEventAt); err != nil {
+		return false, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, number int) (string, error) {
@@ -565,4 +516,12 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 		return "", nil
 	}
 	return repo, nil
+}
+
+func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	return store.ExecLockWait(ctx, tx, `
+		select pg_advisory_xact_lock(key)
+		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
+			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
+		repos, numbers)
 }

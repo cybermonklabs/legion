@@ -322,12 +322,6 @@ test.describe("inbox selection", () => {
       await expect(bar).not.toContainText("0 selected");
 
       await expect.poll(() => snoozeEvents.length).toBeGreaterThan(0);
-      // That read waits for the pick, since Dispatch has not decided the held ask and the read
-      // would put its row back with no moment, so no request is sent and none can be waited for.
-      // The window is where one would be sent: the feed asks an event's reads `BATCH_WINDOW_MS`
-      // after the event, the read of a query fetched in the second before then waits until a
-      // second after that fetch began (`MIN_REFETCH_INTERVAL_MS`), and 200 ms more lets a request
-      // the page sends reach Playwright's counter, in Node, where the page's clock cannot skip it.
       await sleep(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 200);
       expect(inboxReads, "reads of the Inbox sent while the pick is out").toEqual([]);
       await expect(rows).toHaveCount(0);
@@ -553,7 +547,6 @@ test("j, k and the arrows step through thread rows, o opens them, y copies only 
     await page.locator("body").focus();
     test.skip(!hasReadingPane(page), "the selection the keys move is the reading column's");
     const rows = page.locator("[data-inbox-row]");
-    // The count above waited for all three rows, so the order read here is the whole list.
     const order = await rows.evaluateAll((nodes) =>
       nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
     );
@@ -641,7 +634,6 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
     const body = inboxPane(page).getByRole("region", { name: "Question body" });
     await expect(body).toHaveCount(1);
     await expect(body).toBeFocused();
-    // The waits above found the region drawn and focused, so the handle taken is of that region.
     const drawn = await body.elementHandle();
     if (drawn === null) {
       throw new Error("the pane drew no Question body region");

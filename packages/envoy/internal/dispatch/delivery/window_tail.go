@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// WindowTail is the one removal of the tail of a repository's merge queue that comes when a queue
-// cap first applies to it (mergewindow.TailRemovals), as ReadWindowTail reads it: what the plan
-// was made from and when, and the entries it lists. `envoy-dispatch merge-window-tail` prints it
-// and GET /api/v1/merge-window/repos/{owner}/{name}/tail answers it.
 type WindowTail struct {
 	Repo         string      `json:"repo"`
 	QueueReadAt  *time.Time  `json:"queue_read_at"`
@@ -24,8 +20,6 @@ type WindowTail struct {
 	Remove       []TailEntry `json:"remove"`
 }
 
-// TailEntry is one entry of a WindowTail's lists: its place in the queue, 1 at the front, and the
-// entry as the queue read recorded it.
 type TailEntry struct {
 	Place       int    `json:"place"`
 	Number      int    `json:"number"`
@@ -35,12 +29,6 @@ type TailEntry struct {
 	AgainstHeld bool   `json:"against_held"`
 }
 
-// ReadWindowTail plans the one removal of repo's queue tail (mergewindow.TailRemovals) at now,
-// with repo's effective cap from caps and its recorded base-branch required checks (QueueCaps.Apply),
-// from the window's facts ReadWindow reads in one read-only REPEATABLE READ transaction, as
-// LoadWindowSnapshot reads them: one snapshot of the database for every statement of the read.
-// With no configured cap, or without the exact name merge-window in those required checks, the
-// effective cap is 0 and the plan lists no removal. It writes nothing and dequeues nothing.
 func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
 	tx, err := db.BeginTx(ctx, windowSnapshotTx)
 	if err != nil {

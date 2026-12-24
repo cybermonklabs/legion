@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/may_see_answer_test.go
-// The deep review's round 3 on cybermonklabs/legion#4779: once a list's clock has ended, an answer
-// the list or the client already holds is still answered (R3-1), and a project no read answered
-// never shows a row.
 package requests
 
 import (

@@ -11,48 +11,33 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The lines the budget writes.
 const (
 	heldLine    = "onepassword requests held"
 	resumedLine = "onepassword requests resumed"
 )
 
-// budgetRig is a vault every replica of a deployment reads, one Postgres count they share, and
-// one fake clock, at a daily budget of limit.
 type budgetRig struct {
-	clock *clocktest.Fake
-	fake  *onepasswordtest.Fake
-	// db is the broker's database as cipherd hands it to a store, and pool the test's own reads
-	// of the count beside it.
-	db   secretstore.Database
-	pool *pgxpool.Pool
-	// st is the broker's store on that database, whose policy head every replica's policy binds
-	// to (policy.Loader.Revisions).
-	st    *store.Store
-	log   *logtest.Buffer
-	limit int
-	// titles and ids are the vault's items under testPrefix, in one order.
+	clock       *clocktest.Fake
+	fake        *onepasswordtest.Fake
+	db          secretstore.Database
+	pool        *pgxpool.Pool
+	st          *store.Store
+	log         *logtest.Buffer
+	limit       int
 	titles, ids []string
 }
 
-// measuredList and measuredGet are the requests one List and one Get spent of the account's daily
-// limit, measured against the test vault with `op service-account ratelimit` before and after
-// each call (budget.go). The fake spends these, written here rather than taken from budget.go's
-// ListRequests and GetRequests, so a cost there that drifts from what 1Password spends makes the
-// count differ from the fake's requests, which TestOneDayStaysInTheBudget checks.
 const measuredList, measuredGet = 1, 1
 
-// newBudgetRig holds ten owned items under testPrefix and one outside it, each call of the fake
-// spending what was measured (measuredList, measuredGet).
 func newBudgetRig(t *testing.T, limit int) *budgetRig {
 	t.Helper()
 	at := clocktest.New(time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC))
@@ -72,13 +57,11 @@ func newBudgetRig(t *testing.T, limit int) *budgetRig {
 	return r
 }
 
-// replica is one broker replica's store: its own kept items, the rig's budget, vault and clock.
 func (r *budgetRig) replica() *onepassword.Store {
 	budget := onepassword.NewBudget(r.db, r.limit, r.clock.Now, slog.New(slog.NewTextHandler(r.log, nil)))
 	return onepassword.New(r.fake, testVault, budget, r.clock.Now)
 }
 
-// count is the requests the shared count holds.
 func (r *budgetRig) count(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -88,7 +71,6 @@ func (r *budgetRig) count(t *testing.T) int {
 	return n
 }
 
-// setCount makes the shared count n, all of it in the clock's hour.
 func (r *budgetRig) setCount(t *testing.T, n int) {
 	t.Helper()
 	ctx := context.Background()
@@ -100,9 +82,6 @@ func (r *budgetRig) setCount(t *testing.T, n int) {
 	}
 }
 
-// archive moves the item of id to the vault's Archive, as a person revoking it in the 1Password app
-// does, through the fake's own Archive: the item stays, archived, its Version and UpdatedAt as they
-// were, and the store's budget spends nothing for it.
 func (r *budgetRig) archive(t *testing.T, id string) {
 	t.Helper()
 	if err := r.fake.Archive(context.Background(), id); err != nil {
@@ -110,8 +89,6 @@ func (r *budgetRig) archive(t *testing.T, id string) {
 	}
 }
 
-// dayStep is one call of runDay: what it was, and how it went. spent is the requests of 1Password
-// the call made, which runDay counts for a session's ask alone.
 type dayStep struct {
 	what     string
 	listings []secretstore.Listing
@@ -121,28 +98,14 @@ type dayStep struct {
 	spent    int
 }
 
-// The names sessions ask for all day without being served (runDay's enrollments): one no item
-// holds, one an item holds with no value yet, and one an item takes at noon (noonAt).
 const (
 	absentTitle  = testPrefix + "absent-key"
 	pendingTitle = testPrefix + "pending-key"
 	noonTitle    = testPrefix + "noon-key"
 )
 
-// noonAt is when in runDay's day an item takes noonTitle, off the 30-second steps of the day's
-// other events: 12:00:10.
 const noonAt = 12*60*60 + 10
 
-// runDay runs one day from the rig's clock, in 10-second steps, on two replicas: each reloads (a
-// List under testPrefix) every 5 minutes, the two 150 s apart, 288 times each; an item changes
-// every 2 hours, 12 times; every hour each replica rereads a name (a Describe), as every replica
-// does for one accepted reread, 24 rereads; and every 30 minutes one of them reads a value, 48
-// reads. With enrollments above zero, the vault also holds pendingTitle with no value, an item
-// takes noonTitle at noonAt, and each of enrollments sessions asks every 10 seconds, all day,
-// for absentTitle, pendingTitle and noonTitle, enrollment e on replica e%2 once that replica has
-// made its first load, as a broker serves no session before it: each ask is the miss path's
-// reread, a Describe with FromLastList (policy.Current.RefreshUnserved), and its step counts
-// the requests it made. check sees each call.
 func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, enrollments int, check func(dayStep)) {
 	t.Helper()
 	ctx := context.Background()
@@ -194,16 +157,6 @@ func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, enrollm
 	}
 }
 
-// TestOneDayStaysInTheBudget: two replicas over one vault and one count, at a budget of 900, run
-// a day of reloads every 5 minutes each, with item changes, rereads and value reads, and with
-// sessions of no enrollment, of 1 and of 20 asking every 10 seconds, all day, for names the
-// broker does not serve (runDay): every call answers, every value read answers the item's
-// current credential, no call holds (the test fails at the first that does), the day ends with
-// the count under 900, and the count is every request the replicas made of 1Password. Each ask
-// answers absentTitle as absent and pendingTitle with no value, makes no request, and from
-// ReadLag after noonAt on answers noonTitle with its value: the miss path spends nothing past the
-// reloads, however many enrollments ask, and a name created mid-day is served within the
-// store's read lag.
 // If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudget(t *testing.T) {
 	for _, enrollments := range []int{0, 1, 20} {
@@ -260,10 +213,6 @@ func TestOneDayStaysInTheBudget(t *testing.T) {
 	}
 }
 
-// TestOneDayStaysInTheBudgetWithALowLimit: at a budget of 300 the same day holds: the hold is
-// logged once per kind on each replica; List and Describe answer their last results all the same,
-// never empty; every value read gets the item's current credential; the count never passes 300.
-// Once the window has room again, a List calls 1Password and logs the end of its hold.
 // If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetWithALowLimit(t *testing.T) {
 	r := newBudgetRig(t, 300)
@@ -306,15 +255,6 @@ func TestOneDayStaysInTheBudgetWithALowLimit(t *testing.T) {
 	}
 }
 
-// TestTheOldestPartlyOverlappingHourStaysInTheWindow: the count is by the hour, so the oldest
-// hourly row is partly outside the day. It stays in the sum, because dropping it at the top of
-// the hour would drop the requests spent late in it before they are a day old: at a budget of
-// 900, 720 spent late in one hour and 720 spent at the start of that hour the next day are
-// 1,440 in a rolling day, which 1Password's hard account limit does not forgive. The clock here
-// starts mid-hour, which the day-long cases do not do, so the partly overlapping row is real.
-//
-// Against a window that counts only the 24 newer rows (`hour > $1`) this case fails, the List
-// spending past the 720 because the window dropped them early.
 func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	r := newBudgetRig(t, 900)
 	r.clock.Set(time.Date(2026, 11, 23, 9, 50, 0, 0, time.UTC))
@@ -348,10 +288,6 @@ func TestTheOldestPartlyOverlappingHourStaysInTheWindow(t *testing.T) {
 	}
 }
 
-// TestAnArchiveUnderAHeldBudgetIsStillServed pins the split between an old
-// listing and an expired value. Reloads keep the last listing during a metadata
-// hold. A cached value expires at ReadLag even when the full budget is spent:
-// the read then returns ErrBudgetSpent rather than extend the old value's life.
 // If this test fails because it is brittle, delete it.
 func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	r := newBudgetRig(t, 900)
@@ -449,11 +385,6 @@ func TestAnArchiveUnderAHeldBudgetIsStillServed(t *testing.T) {
 	}
 }
 
-// TestAHeldListWithNoEarlierResultSpendsFromTheReserve: a replica that starts during a hold, and
-// so holds no earlier result, spends its first List and its read of the items from the reserve and
-// answers the vault's secrets. With the whole budget spent, a new replica's List and Describe
-// answer ErrBudgetSpent, never an empty successful answer, as does a warm replica's List.
-// A miss-path Describe still answers the warm replica's kept listing without a request.
 func TestAHeldListWithNoEarlierResultSpendsFromTheReserve(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	ctx := context.Background()
@@ -489,7 +420,6 @@ func TestAHeldListWithNoEarlierResultSpendsFromTheReserve(t *testing.T) {
 	}
 }
 
-// Value reads can spend the reserve, but never pass the deployment's ceiling.
 func TestValueReadsAtTheCeilingAreRefusedAndNotCounted(t *testing.T) {
 	r := newBudgetRig(t, 300)
 	ctx := context.Background()

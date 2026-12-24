@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// This release's task opens with the working copy line and ends that line with a line break,
-// before the continue line (taskOpening). A send writes the line again from byte 0 up to that line
-// break (workingCopyLine), whatever the directory holds: a full stop followed by a space, the words
-// of a continue line, or a full stop of its own right before the line's. A send whose runtime
-// places the workspace elsewhere than the composing's runtime did, or names a directory where the
-// composing named the branch alone, writes its own line whole. Every other byte is sent as
-// composed, a line break after the line included, and a second send of what the first sent changes
-// nothing. A task that opens with the line but holds no line break is sent as it was kept.
-//
-// A task an earlier release composed holds the line after its continue line and a space, and only
-// the directory's own end, the one `/<issue key>.` on the line, marks where such a line ends. A
-// send writes it again whole, a directory that holds a full stop followed by a space included.
 func TestASendWritesTheWorkingCopyLineUpToItsLineBreak(t *testing.T) {
 	t.Parallel()
 	const (

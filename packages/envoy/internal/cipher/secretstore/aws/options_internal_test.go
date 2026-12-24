@@ -9,13 +9,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 )
 
-// TestTheEndpointCredentialRetryerIsTheSDKsOwnUnlessSet: the load options of loadClients, which
-// sets no retryer (sdkLoadOptions with none), give the SDK neither options for its
-// container-credentials endpoint client nor a retryer, so that client keeps the SDK's own retryer
-// and every other client keeps AWS_MAX_ATTEMPTS. Beside TestTheZeroOptionsReachTheSDKsOwnLoading,
-// which holds that the zero Options reach loadClients, this holds that loadClients keeps the SDK's
-// retryer. Control: with a retryer set, the options give that client, and it alone, the one the
-// retryer answers.
 // If this test fails because it is brittle, delete it.
 func TestTheEndpointCredentialRetryerIsTheSDKsOwnUnlessSet(t *testing.T) {
 	t.Parallel()

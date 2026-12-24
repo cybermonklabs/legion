@@ -52,6 +52,13 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_commit_ts": struct(
+        label = "//bazel/postgres:server_commit_ts",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_commit_ts",
+        },
+        data = [],
+    ),
     "nats": struct(
         label = "//bazel/nats:server",
         env = {
@@ -114,6 +121,24 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_migrated": struct(
+        label = "//bazel/clickhouse:server_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_starting_state": struct(
+        label = "//bazel/clickhouse:server_before_starting_state",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
+        },
+        data = [],
+    ),
     "seaweedfs": struct(
         label = "//bazel/seaweedfs:server",
         env = {
@@ -157,6 +182,13 @@ JOB_URLS = [
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
+
+def go_program_inherit(target, env_inherit):
+    """Refuse explicit job service inputs for Go steps that do not inherit them."""
+    for key in env_inherit:
+        if key in JOB_URLS:
+            fail("%s: env_inherit names %s; use services for a Go test that needs a server" % (target, key))
+    return env_inherit
 
 def external_job_env_inherit(env_inherit, fixed_env):
     """Job URLs fill only the variables the external test does not set itself."""

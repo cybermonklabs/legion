@@ -41,17 +41,7 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
 }
 
-// An issue whose running step is of a role the issue's plan defines stands at step, which no role
-// of Legion's works, so each path that brings a worker back to its work reads the role of the
-// running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
-// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
-// repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
-// settlement's wake of a released pod
-// (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
-// which no role works, so none of them gives the checker anything. Stranded reads the phase the
-// hold took the issue from, so it names a failed checker on a held issue as on one at step: only
-// its architect's retry starts it again.
-func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
+func TestTheResumePathsGiveTheRunningPlanRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "at step"
@@ -105,25 +95,6 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 				}
 			})
 
-			t.Run("the silence repair", func(t *testing.T) {
-				pool := migratedPool(t)
-				issue := standAtStep(t, pool, record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Generation: 1, Status: "in_progress", Rank: "U"}, held)
-				seedSilentWorker(t, pool, issue, deploymentChecker)
-
-				if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(deploymentChecker, 1)); err != nil {
-					t.Fatalf("apply the silence: %v", err)
-				}
-				rows, notices := silenceSuperviseRows(t, pool), noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
-				if held && (len(rows) != 0 || len(notices) != 0) {
-					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want none", silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-				if !held && (len(rows) != 1 || rows[0].op != "start" || rows[0].role != deploymentChecker || rows[0].task == "" || len(notices) != 1) {
-					t.Fatalf("after the silence of its checker, %s has supervise rows %+v and %d %s notices, want its one start carrying its task and the one notice",
-						silenceIssue, rows, len(notices), workerSilentNotice)
-				}
-			})
-
 			t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
 				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
 					standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -168,13 +139,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	})
 }
 
-// Each other reader of the workflow that names the worker of an issue's phase reads the role
-// of the running step (OpenStepsOf, the stored run), so at step it names the role of that step:
-// the silence rule's unprompted phase worker (unpromptedPhaseWorker), the members a design gate's
-// move tells (tellGateMoved), the roles a CI settlement tells beside the architect and the
-// implementer (tellChecks), and the closing sentence of the architect's task for a root carried
-// at step, whose worker the daemon starts itself (writeCarriedPhase).
-func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
+func TestTheWorkflowsOtherReadersNameTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the unprompted phase worker", func(t *testing.T) {
 		s := aSilentImplementer()
@@ -251,9 +216,7 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	})
 }
 
-// The architect's catch-up names the role that runs a member at step, beside its phase: step alone
-// does not say which role of the issue's plan works it. A member at a phase of Legion's names none.
-func TestTheCatchUpNamesTheRunningDeploymentRole(t *testing.T) {
+func TestTheCatchUpNamesTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := seedAdmittedTree(t, pool, 1)

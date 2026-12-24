@@ -103,34 +103,6 @@ func newestVersionNumber(t *testing.T, database *store.Store, artifactID string)
 	return newest
 }
 
-// TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent walks each pass that parses a
-// stored version with each variant of what the version holds and declares (backgroundVariants). A
-// version that declares the schema version after this build's and holds known elements alone gets
-// the outcome of unknown content: the block index's window pass (closedVersionBlocks) leaves the
-// document owed and logs; a settlement whose carry reads it (approvedVersion) writes no version and
-// leaves the document owed; the reopen's follow, which the ask repair runs after a reopen
-// (followVersion), refuses it as newer content, writing nothing; the edit notices
-// (serverStateOnly), over the earlier version of the two or the later one, send the notice of two
-// versions that differ in server-owned attributes alone, with its raw diff, since such a version is
-// not judged; the stored-order check
-// (judgeRespelledVersions) keeps the version's mismatch in its report; the block index's dating of
-// a block's text across the versions one pass covers (refs' textSince) dates no text to it; the
-// decisions step's conversion (issueRestore.keptAcrossRenderers) carries no Keep of a section
-// across a renderer change at it; the decisions step's restore of an answered ask whose block left
-// the spec (readSpecRemoval), and its settlement of a retired decisions document's rollback edits,
-// whose version moves an approval request that names it (SettleVersion, changesAskAttributesAlone),
-// each fail the issue in the step's pass, writing nothing of it; the decisions census
-// (ReadDecisionsCensus) counts it as one unconverted section; the block index's owed-document pass
-// (indexOwedDocument), comparing the version another renderer version stored with the live
-// rendering (holdsRendering), leaves the document owed; the excerpt reconciliation's record
-// (recordReconciledExcerpts), comparing that version with its cut, answers a read mismatch and
-// records nothing; and the settlement's repair of a check's ci_check (reconcileCICheckBlocks), whose
-// baseline is the newest version written before ci-ok stopped proving checks (ciOKBaseline), leaves
-// a browser's ci-ok ci_check as it is, emits no block.invalid and logs that the baseline does not
-// read back. Each differs from what the same known elements get declaring nothing or this build's
-// version, which each row asserts too, so a row fails where the admission is taken out; an unknown
-// element gets the same outcome by its parse. The routes' branches are api's
-// TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
 func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []struct {

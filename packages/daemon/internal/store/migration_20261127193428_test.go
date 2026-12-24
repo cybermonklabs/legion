@@ -6,23 +6,10 @@ import (
 	"testing"
 )
 
-// claimLeftVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const claimLeftVersion = 20261127193428
 
-// claimLeftRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const claimLeftRelease = "the release that releases a left session's claim"
 
-// 20261127193428 adds issues.claim_left, the entry of the newest claim release that left the
-// issue's Dispatch claim (record.Issue.ClaimLeft), null on every issue the table holds: no release
-// before this one recorded one. The negative control is the store before the migration, whose
-// table holds no such column. Its way back, the last paragraph of the migration's header
-// (migrations.WayBack), deletes each queued claim_release row that names a session, which this
-// release queues (store's putClaim) and the release before refuses (DisallowUnknownFields), and
-// keeps a move's row, which names none, and a row of another kind that carries the same key. It
-// drops the column and deletes the migration's version row, so the roll-forward's Migrate applies
-// the file again and adds the column again, null on every issue.
 func TestTheClaimLeftComesNullAndItsWayBackDeletesTheRowsTheReleaseBeforeRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

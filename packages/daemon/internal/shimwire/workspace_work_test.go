@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// The workspace read crosses the shim's lane with no chunk sequence, so its largest answer — the
-// most commits it lists and a long refusal — and its largest request — the most merged heads it
-// carries — have to fit one line, and both frames have to decode back to what was sent: the daemon
-// reads the work it names on the issue off the result as it arrives.
 func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 	commits := commitIDs(MaxWorkspaceWorkCommits)
 	mergedHeads := commitIDs(MaxWorkspaceWorkMergedHeads)
@@ -61,7 +57,6 @@ func commitIDs(n int) []string {
 	return ids
 }
 
-// olderWorkspaceWork is WorkspaceWork as a shim and a launcher built before MergedHeads decode it.
 type olderWorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
@@ -71,11 +66,6 @@ type olderWorkspaceWork struct {
 
 func (olderWorkspaceWork) FrameType() string { return TypeWorkspaceWork }
 
-// No rollout updates the daemon and every pod's shim and launcher at once, so the merged heads
-// cross both ways. A request that carries them decodes, through the frame decoder's own body, into
-// the frame a shim or launcher built before the field reads, whole but for the heads; a request
-// with none puts nothing new on the wire. A line from a daemon built before the field decodes into
-// the frame with no head, which validates.
 func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *testing.T) {
 	sent := WorkspaceWork{ID: "read-1", Issue: "INFRA-945", TimeoutMs: 30_000, AllHeads: true, MergedHeads: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}}
 	line, err := json.Marshal(sent)
@@ -111,8 +101,6 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 	}
 }
 
-// A new reader may answer an old daemon, whose JSON decoder ignores fields it does not know. The
-// new daemon must distinguish an old reader's absent affirmation from a new reader's affirmation.
 func TestAWorkspaceWorkAnswerCrossesOldAndNewReaders(t *testing.T) {
 	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
 	type oldAnswer struct {
@@ -140,14 +128,6 @@ func TestAWorkspaceWorkAnswerCrossesOldAndNewReaders(t *testing.T) {
 	}
 }
 
-// The daemon is the request's only sender and the shim the answer's, so a frame either end could
-// not act on is refused by name: a request with no id, no issue key or no budget, or that carries
-// more merged heads than the wire carries or a merged head that is no commit id, which the read
-// would put into a jj revset and a git command line; and an answer that answers no request,
-// refuses with no reason, names no working copy, lists more commits than the wire carries or
-// counts fewer than it lists, or names a head or a commit that is no commit id: the ids come from
-// the pod's jj, which its agent controls, and reach a hold record every issue pod's agent reads
-// and a message to the role.
 func TestAWorkspaceWorkFrameNeitherEndCanActOnIsRefused(t *testing.T) {
 	head := strings.Repeat("c", 40)
 	tooMany := commitIDs(MaxWorkspaceWorkCommits + 1)

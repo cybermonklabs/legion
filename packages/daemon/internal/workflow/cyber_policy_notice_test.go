@@ -19,13 +19,6 @@ import (
 
 const cyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
-// The daemon restarts a claim that failed on OpenAI's cyber-policy refusal the same way it
-// restarts a claim that failed for any other cause. A child's architect starts again at its
-// child's next phase start. A worker outside the issue's phase holds nothing and starts again
-// when its own phase next starts. A worker in the issue's phase also holds nothing: worker_lost
-// owes its entry again, and the worker-died notice adds no promise. An ordinary claim failure
-// is the control: each notice is the same for both causes.
-// The checking role's notice is covered by TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt.
 func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -81,10 +74,6 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 	}
 }
 
-// A child's own architect that fails in a tree that lingers tells nobody, whatever failed it: the
-// tree is finished, and nothing of it waits on that architect (claimFailed's guard of a live issue).
-// The control is the same failure in a live tree, which tells the architect above
-// (TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises).
 func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -111,11 +100,6 @@ func TestAChildsArchitectThatFailsInALingeringTreeTellsNobody(t *testing.T) {
 	}
 }
 
-// The checking role of a production check is started again by the look after a failed one, a
-// start of the daemon's own, so its worker-died names that look (checkRoleFailedReason), for a
-// checking role that failed on OpenAI's cyber-policy refusal as for one a provider error that
-// cannot clear failed. The daemon before retried the first by no look, and its worker-died said
-// that the role does not start again by itself.
 func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseProviderError} {

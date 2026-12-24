@@ -142,6 +142,12 @@ export function useMarginSheet(
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
+  const [reachedIssue, setReachedIssue] = useState<string>();
+  const reach = useCallback(() => {
+    if (issueKey !== undefined && !newPage && reachedIssue !== issueKey) {
+      setReachedIssue(issueKey);
+    }
+  }, [issueKey, newPage, reachedIssue]);
   const readerClosed = useRef({ review: false, thread: false });
   const openReview = useCallback((ownerId: string) => {
     readerClosed.current.review = false;
@@ -184,6 +190,14 @@ export function useMarginSheet(
         ? primarySpec(issue.data)
         : artifactAtAddress(issue.data?.artifacts, routeArtifactSlug)
       : documentArtifact.data;
+  const asksRead = useMemo(
+    () => ({
+      everyAskAtOnce: newPage,
+      issueRead: !issue.isPending,
+      reached: issueKey !== undefined && reachedIssue === issueKey,
+    }),
+    [issue.isPending, issueKey, newPage, reachedIssue]
+  );
   const visibleArtifactId = visibleArtifact?.id;
   const documentCompose =
     visibleArtifactId === undefined ? undefined : composes.get(visibleArtifactId);
@@ -256,6 +270,7 @@ export function useMarginSheet(
     retryItem,
     threads,
   } = useMarginItems(owner, tab, visibleArtifact, markPlacements, blockPlacements, blockFilterId, {
+    asksRead,
     documentShown: placementsPublished,
     held: heldReplyKeys,
     // kept for one release: compat-objects
@@ -388,6 +403,7 @@ export function useMarginSheet(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
       readerClosed.current.review = !nextExpanded;
+      if (nextExpanded) reach();
       if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
         grantComposeFocus(visibleArtifactId);
       }
@@ -396,7 +412,7 @@ export function useMarginSheet(
         closeThread();
       }
     },
-    [closeThread, grantComposeFocus, ownerId, sheetExpanded, visibleArtifactId]
+    [closeThread, grantComposeFocus, ownerId, reach, sheetExpanded, visibleArtifactId]
   );
   const closeComposer = useCallback(
     (composer: MarginComposer) => {
@@ -699,6 +715,7 @@ export function useMarginSheet(
       closedByReader: (dialog) => readerClosed.current[dialog],
       closeThread,
       expanded: sheetExpanded,
+      reach,
       replySending: sheetReplySending,
       thread: sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey),
       toggle: toggleSheet,

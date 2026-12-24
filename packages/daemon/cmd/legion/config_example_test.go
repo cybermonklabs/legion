@@ -10,14 +10,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
 // If this test fails because it is brittle, delete it.
-// The legion.yaml example the repository ships (deploy/kubernetes/daemon/legion.yaml.example, the
-// docs site's configuration reference) passes `legion config check` once the files it
-// names exist, as its header says: a loader change that would refuse it fails here rather than on
-// an operator's first check. The example names no Postgres; the environment does, as its comment
-// offers.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplePassesCheckConfig(t *testing.T) {
@@ -25,10 +21,6 @@ func TestShippedLegionYAMLExamplePassesCheckConfig(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// `legion config check` reads back the models a role of an owner's plan may name
-// (config.Config.ListedModels), on one line right after the project lines: the file's `models`,
-// in the file's order, the list the owner is told and register_plan judges a plan by. It says
-// `none` where the file lists none.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestCheckConfigPrintsTheListedModels(t *testing.T) {
@@ -39,7 +31,7 @@ func TestCheckConfigPrintsTheListedModels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config := stageShippedExample(t, func(example string) string { return example + "\n" + tc.key })
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 			want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, tc.line, 1)
 			if code != 0 || out.String() != want {
 				t.Fatalf("legion config check with %q = %d, stdout %q, stderr %q; want 0 and %q", tc.key, code, out.String(), errb.String(), want)
@@ -50,7 +42,7 @@ func TestCheckConfigPrintsTheListedModels(t *testing.T) {
 
 func stageShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
-	legionState(t)
+	legiontest.LegionState(t)
 	t.Setenv("LEGION_POSTGRES_DSN", "postgres://legion:legion@127.0.0.1:1/legion")
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
@@ -95,7 +87,7 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 	config := stageShippedExample(t, edit)
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	t.Logf("legion config check exited %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errb.String())
 
 	if code != 0 || out.String() != shippedExampleCheckOK {
@@ -104,11 +96,6 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 	return config
 }
 
-// A model is any word to the loader, so the check's models line shows it as written only where
-// it holds no token's run, and names its entry, `models entry <n>`, in its place otherwise
-// (config.Config.ModelsShown): neither stream holds an 8-character piece of a token pasted there.
-// The token is made up, and joined so that no scanner of this file reads one.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestCheckConfigNamesATokenShapedModelByItsEntry(t *testing.T) {
 	pasted := "sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0"
@@ -117,7 +104,7 @@ func TestCheckConfigNamesATokenShapedModelByItsEntry(t *testing.T) {
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, "models: m-one, models entry 2\n", 1)
 	if code != 0 || out.String() != want {

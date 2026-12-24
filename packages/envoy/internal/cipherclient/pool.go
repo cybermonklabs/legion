@@ -18,28 +18,13 @@ import (
 )
 
 const (
-	// DefaultSecurityTokenServiceURL is Google's own security token service, where an external
-	// credential is traded for a federated access token (RFC 8693 again, Google's spelling of
-	// it: a JSON body with camelCase members rather than a form).
 	DefaultSecurityTokenServiceURL = "https://sts.googleapis.com/v1/token"
-	// DefaultIAMCredentialsURL is Google's own IAM Credentials service, whose generateIdToken
-	// mints the identity token the broker reads.
-	DefaultIAMCredentialsURL = "https://iamcredentials.googleapis.com"
-	poolRequestedTokenType   = oauthwire.SubjectTokenTypeAccessToken
-	poolScope                = "https://www.googleapis.com/auth/cloud-platform"
-	poolTimeout              = 20 * time.Second
+	DefaultIAMCredentialsURL       = "https://iamcredentials.googleapis.com"
+	poolRequestedTokenType         = oauthwire.SubjectTokenTypeAccessToken
+	poolScope                      = "https://www.googleapis.com/auth/cloud-platform"
+	poolTimeout                    = 20 * time.Second
 )
 
-// PoolIdentity is the identity of a machine with no Google service account of its own: an
-// external credential — the subject this deployment already holds, a projected Kubernetes token
-// among them — traded at Google's security token service for a federated access token, which
-// IAM Credentials' generateIdToken then spends to mint the Google identity token the broker
-// reads. includeEmail is set on that mint, because the broker looks a machine up by the token's
-// `email` claim and a token minted without it names no account at all.
-//
-// A token minted this way carries no google.compute_engine claims: it was minted off an
-// instance. An exchange entry that pins a project or an instance name refuses it, and one that
-// pins neither takes it, which is what the broker's own settings say.
 type PoolIdentity struct {
 	Subject                 Source
 	Audience                string
@@ -50,13 +35,6 @@ type PoolIdentity struct {
 	HTTP                    *http.Client
 }
 
-// Describe names the identity in every trade log line and error, by what its settings are where
-// they are plainly that, and by the variable that names them otherwise: the token audience as
-// internal/redact's allow-list prints a URL, beside MachineAudienceVar; the pool audience whole
-// where it is a workload identity pool provider's resource name (poolProvider), else by
-// PoolAudienceVar alone, since it is no http URL the allow-list could print; and the account where
-// it is a service account's email or unique id (ServiceAccountWords), else by PoolAccountVar. A
-// setting is where a person who pasted a credential in the wrong place puts it.
 func (p *PoolIdentity) Describe() string {
 	pool := "that " + PoolAudienceVar + " names"
 	if poolProvider.MatchString(p.Audience) {
@@ -72,18 +50,10 @@ var (
 	serviceAccountID    = regexp.MustCompile(`^[0-9]{1,32}$`)
 )
 
-// ServiceAccountShaped reports whether account has the shape of a Google service account's email
-// or unique id: lower-case letters, digits and dashes in Google's own forms, no control character
-// and nothing a pasted credential's text could pass as. A message prints an account Google or a
-// setting named only where it is so shaped, agent-secrets' using line and userinfo refusal among
-// them.
 func ServiceAccountShaped(account string) bool {
 	return serviceAccountEmail.MatchString(account) || serviceAccountID.MatchString(account)
 }
 
-// ServiceAccountWords is account as a message names it: whole where it has a service account's
-// shape (ServiceAccountShaped), else as the service account setting names, which is not printed.
-// agent-secrets names a credentials file's account by it too.
 func ServiceAccountWords(account, setting string) string {
 	if ServiceAccountShaped(account) {
 		return account
@@ -91,9 +61,6 @@ func ServiceAccountWords(account, setting string) string {
 	return "the service account " + setting + " names (not printed: it has neither the shape of a service account's email nor of its unique id)"
 }
 
-// Token trades the external credential for a federated access token and spends it on one
-// generateIdToken, answering the identity token that mint produced. Every error names the call
-// that failed and never a token.
 func (p *PoolIdentity) Token(ctx context.Context) (string, string, error) {
 	subject, subjectType, err := p.Subject.Token(ctx)
 	if err != nil {

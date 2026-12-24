@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/github_variables_test.go
-//
-// The rows about which of a GraphQL request's variables name anything: the ones its document uses
-// alone. GitHub runs a document with the variables it declares and ignores the rest of the
-// request's variables, so a name in a variable the document never uses names nothing GitHub acts
-// on, and the chooser reads none.
 package proxy
 
 import (

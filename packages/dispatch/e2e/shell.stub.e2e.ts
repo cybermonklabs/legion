@@ -101,9 +101,6 @@ test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_R
   const shown = refused;
   expect(shown).toBeLessThanOrEqual(3);
   await page.clock.fastForward(60_000);
-  // The margin that paragraph names: a fourth ask would leave the page inside the jump above,
-  // and this window in Node is for it to reach the route that counts it; an ask the policy never
-  // makes marks nothing else to wait on, so the window is the check.
   await sleep(100);
   expect(refused).toBe(shown);
 });
@@ -146,9 +143,6 @@ test("a page whose entry chunk is missing on every load reloads three times and 
 
   await page.goto("/", { waitUntil: "commit" });
   await expect.poll(() => counts.entryRequests).toBe(4);
-  // The recovery's reload starts from the failed-asset handler of the load that just counted
-  // that request, so a fifth document request would already be out; this margin is four frames
-  // for it.
   await sleep(250);
   expect(counts).toEqual({ documents: 4, entryRequests: 4 });
   await expect(page.locator("#root")).toBeEmpty();
@@ -199,8 +193,6 @@ test("an entry chunk's reloads and a page chunk's share the tab's three", async 
   await expect(page.getByTestId("error-boundary")).toContainText(
     "Failed to fetch dynamically imported module"
   );
-  // The recovery's reload starts from the failed-asset handler of the load whose boundary is
-  // drawn above, so a fifth document request would already be out; four frames of margin.
   await sleep(250);
   expect(counts).toEqual({ documents: 4, entryRequests: 4 });
 });
@@ -250,8 +242,6 @@ test("a page whose entry chunk fails while the browser is offline does not reloa
 
   await page.goto("/", { waitUntil: "commit" });
   await expect.poll(() => counts.entryRequests).toBeGreaterThan(0);
-  // The miss is counted as the request is routed and answered 404 at once, so a reload it
-  // started would already be out; four frames of margin for it.
   await sleep(250);
   expect(counts).toEqual({ documents: 1, entryRequests: 1 });
 });
@@ -277,8 +267,6 @@ test("a script from another origin that fails under an /assets/ path leaves the 
         })
     )
     .catch(() => undefined);
-  // The script's own error event is awaited above, so a reload the failure started would
-  // already be out; four frames of margin for it.
   await sleep(250);
   expect(counts).toEqual({ documents: 1, entryRequests: 1 });
   expect(await tabReloads(page)).toBeNull();

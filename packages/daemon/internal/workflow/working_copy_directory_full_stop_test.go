@@ -8,19 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The working copy line names a directory the deployment chose. Under tmux it stands under the
-// operator's state directory (tmux.WorkspaceDir, workspace.Location), and that path is any path
-// the operator's disk holds: it may hold a full stop followed by a space, as
-// `/srv/legion v2. state` does. A send finds the kept line to write it again (workingCopyLine), and
-// it must find the whole of a line whose directory holds those two bytes. A send that takes the
-// line to end at them writes the new line and leaves the rest of the composed directory after it,
-// so the worker is told a directory followed by a stray path. It does so at every send, a send
-// with no correction included, and each send of the same task adds the stray path once more.
-//
-// A task of this release's shape, which opens with the line, is written whole. A task an earlier
-// release composed holds the line after its continue line, with nothing after it but a space: its
-// directory ends at its one `/<issue key>.`, where every workspace directory ends, so it is written
-// whole too.
 func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testing.T) {
 	t.Parallel()
 	const (

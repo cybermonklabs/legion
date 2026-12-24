@@ -1,20 +1,3 @@
-// handlers_ui_records.go: POST /v1/credential-requests/{record}/approve and .../deny, the two
-// routes that decide a machine login; .../dismiss, which takes an expired record of either kind
-// off every list; and the record shape POST /v1/machine-logins/lookup answers. A machine login
-// is decided on the caller's word by a listed service calling with its own Kubernetes
-// ServiceAccount token: the token proves which service is calling, and the service names the
-// deciding person in the body's approver field, who must be one the record's rule admits
-// (record.MayDecide) and must type the login's code.
-// Each such decision, and each dismissal, is logged with the caller that relayed it and the
-// approver it named. A secret request is never decided here, by any caller: it is decided only
-// on the broker's own approval page (internal/cipher/approval), by a person signed in to the
-// broker, and the two decide routes refuse it naming that page once the caller is authenticated,
-// to a person the record's project lets see it. No record is read for a caller the broker has not
-// authenticated, so such a caller learns nothing of which record ids exist, and a person a private
-// project hides a record from reads of it what they read of an id no record has. A service's
-// machine login, which only a broker before token logins opened, may only be denied: approving it
-// is 400 SERVICE_LOGS_IN_WITH_TOKEN.
-// A box-approve request uses these same decision routes, but only with the relayed browser flag.
 package api
 
 import (
@@ -28,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -249,6 +233,7 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 	}
 	_, credentialID, err := s.deps.MachineLogin.ApplyDecision(r.Context(), recordID, approve, body.Approver, *body.Code, account, body.ApproverSessionGeneration, body.Scopes)
 	var refusal *oauth.Refusal
+	var unreadableRing *oauthstore.IssuerUnavailableError
 	switch {
 	case errors.Is(err, machine.ErrNotFound):
 		writeNoSuchRecord(w)
@@ -290,6 +275,9 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 		writeError(w, http.StatusBadRequest, "SERVICE_LOGS_IN_WITH_TOKEN", err.Error())
 		return
 	case writeMemberKindUncheckable(w, "the machine login's denial", err):
+		return
+	case errors.As(err, &unreadableRing):
+		writeUnavailable(w, "DATABASE_UNAVAILABLE", "decide machine login", err)
 		return
 	case err != nil:
 		writeInternal(w, "decide machine login", err)

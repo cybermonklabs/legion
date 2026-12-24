@@ -31,17 +31,6 @@ func loggingGhWrapper(t *testing.T) (dir, log string) {
 	return dir, log
 }
 
-// A guarded call, run as a pane runs it, through its `gh` wrapper, starts `legion gh` once: the
-// call itself. The guard of that `legion gh` runs its own visibility read of the call's repository
-// with the real gh itself, routed as `legion gh` routes the read (ghVisibilityReadChild), and not
-// `gh` from PATH, the wrapper, since a second `legion gh` would cost a loaded pod about 0.6 s
-// before its real gh started. For a private repository of an owner the bundle holds, with no kept
-// answer, the stand-in real gh runs gh's help, the read and then the call. For a repository of an
-// owner the bundle holds no directory for, a read that writes nothing and that `legion gh` runs
-// with GH_CONFIG_DIR, the read is refused before any gh runs and the guard reads the visibility
-// with git's ls-remote instead, once: the real gh runs gh's help and the call alone. The stand-in
-// check is no copy of the one the read rule was proven against and the deployment names a rule
-// file (the fixture's), so the guard runs whole and reads the visibility of both.
 func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -93,8 +82,6 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 	}
 }
 
-// CI skips this regression because no job supplies LEGION_TEST_SHARED_GH_CHECK.
-// The off-box proof runs it with the installed checker.
 func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	check := os.Getenv("LEGION_TEST_SHARED_GH_CHECK")
 	if check == "" {
@@ -165,12 +152,6 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	}
 }
 
-// The shared check's own visibility read, which the check makes through `gh` on PATH, the pane's
-// wrapper, starts `legion gh` once: the read itself, which `legion gh` answers by the guard's rule
-// (answerVisibilityRead). The guard of that answer runs its REST read with the real gh itself, as
-// the guard of a guarded call does (ghGuardRead), and not `gh` from PATH, the wrapper, since a
-// second `legion gh` would cost a loaded pod about 0.6 s before its real gh started. The stand-in
-// real gh runs that REST read and nothing else, and `legion gh` prints the visibility it answered.
 func TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -198,25 +179,6 @@ func TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh(t *testing.T) {
 	}
 }
 
-// The real gh that runs a visibility read of the guard's is handed one environment, whichever of
-// the three callers of ghVisibilityReadChild makes the read: the guard over a guarded call and the
-// guard that answers the shared check's own visibility read (answerVisibilityRead), which both run
-// it through ghGuardRead, and runGh's ghVisibilityCall mode, which runs the read a guard that runs
-// `gh` from PATH, such as one a `legion` of another build runs, sends to `legion gh`. The stand-in
-// real gh writes its whole environment for the guard's REST read of the repository, and three
-// runs of `legion gh` make that read, under one environment of theirs and in one working
-// directory: a guarded call on that repository; the shared check's own visibility read of it,
-// whose call names PUBLIC_LEAK_CHECK_VISIBILITY_READ; and the guard's REST read itself
-// (leakguard.VisibilityReadWithHeadersArgs), with the names a guard puts on top of its own
-// environment for that read, as it starts `gh` from PATH (leakguard's Guard.env and ghReadEnv:
-// GIT_TERMINAL_PROMPT=0, GIT_ASKPASS, SSH_ASKPASS and SSH_ASKPASS_REQUIRE=force, an empty
-// LEGION_GH_RUN_BY_REAL_GH, PUBLIC_LEAK_CHECK_VISIBILITY_READ, GH_HOST=github.com, NO_COLOR=1 and
-// CLICOLOR_FORCE=0). The last two hand the real gh what the first does. Read off the code, that
-// is the gh directory the repository routes to (ghroute.DirFor), the `to` owner's for a
-// repository a configured rename moved and the owner's own for its sibling; the wrapper as
-// GH_PATH; the real gh as LEGION_GH_RUN_BY_REAL_GH; cat as GH_PAGER; the names the guard gives
-// each read of its own that gh's allowlist keeps (leakguard's ghReadEnv and promptsNothing):
-// NO_COLOR=1, CLICOLOR_FORCE=0 and GIT_TERMINAL_PROMPT=0; and no PUBLIC_LEAK_CHECK_VISIBILITY_READ.
 func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRealGhOneEnvironment(t *testing.T) {
 	t.Parallel()
 	root := pairRoutedBundle(t)

@@ -27,6 +27,7 @@ go_test(
         "jj_test.go",
         "vcs_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/vcs/vcs_test.tsv",
     deadline = 300,  # keep
     embed = [":vcs"],
     tools = ["jj"],  # keep

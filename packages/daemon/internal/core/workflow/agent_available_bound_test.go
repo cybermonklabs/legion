@@ -2,9 +2,6 @@ package workflow
 
 import "testing"
 
-// busyRunAgain is task a of LEG-7 at place 1, its outliner, the step its agent worker works, with
-// the outliner's run of entry 1 there, while task b holds that agent: a fail of a's step runs it
-// again (no implementation step stands before it), and its start waits for the agent.
 func busyRunAgain() State {
 	work := LineStep{Phase: StepPhase, Role: "outliner", Claim: cOutliner, Type: TypePlanning, Agent: "worker"}
 	implement := LineStep{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation}
@@ -16,7 +13,6 @@ func busyRunAgain() State {
 		RunningAgents:      []AgentOccupant{{Task: "b", Agent: "worker", ClaimAgent: cOutliner}}}
 }
 
-// busyRunAgainFails is the outliner's fail of a's step at 200.
 func busyRunAgainFails() Event {
 	return NewReport(200, Report{Key: "fail", Claim: cOutliner, Role: "outliner", Task: "a", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Verdict: VerdictFail, Summary: "retry"})

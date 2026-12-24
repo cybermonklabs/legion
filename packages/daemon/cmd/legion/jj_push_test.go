@@ -151,15 +151,6 @@ func rolePushAuthorRows() []rolePushRow {
 	return rows
 }
 
-// Each commit that a role pushes, and that has a Legion-Role trailer naming a role of the table,
-// reaches the remote with that role's identity as its author, whatever role made the change, set
-// its author last or pushes it, in each state rolePushAuthorRows makes. The step prints one line
-// for each commit it rewrote, and leaves no change divergent. @ with an empty author and a write
-// that no command has snapshotted gets the pushing role's identity from the step's one snapshot,
-// as from jj alone's push, and the other role's from the step's rewrite after it, where its
-// trailer names that role. Where the step took its snapshot, the real push runs with
-// --ignore-working-copy as its first word, and takes no snapshot of its own; elsewhere it carries
-// that flag as the role wrote it (a recording jj ahead of the real one sees it).
 func TestThePushSetsEachCommitsAuthorFromItsRoleTrailer(t *testing.T) {
 	t.Parallel()
 	rolePushRun(t, rolePushAuthorRows())
@@ -266,16 +257,6 @@ var rolePushTwoRemoteFirsts = []struct {
 
 var rolePushTwoRemoteSecond = []string{"git", "push", "--bookmark", "legion/K-1", "--remote", "origin"}
 
-// Each form of a push sends the commits as the step left them: the remote's commits have their
-// trailers' authors, and no change is divergent. A commit id the step's rewrite hid is the
-// rewritten commit in the real push, in every spelling, and the step prints the one line of that
-// argument's id; each commit-id row names @-, a commit other than @. A -r of an alias that the
-// push's own --config in front of `git push` defines sends the rewritten commit too, as the step's
-// dry run reads that --config as the push does, and so does a push that ends with `--`, in front
-// of which the dry run puts its own words. Where the step took its snapshot, the real push runs
-// with --ignore-working-copy as its first word, and elsewhere with that flag as the role wrote it
-// (a recording jj ahead of the real one sees it). A push to two remotes sends the same rewritten
-// commit to both, leaves the commit one remote already holds as it is, and forces neither.
 func TestEveryPushFormSendsTheRewrittenCommit(t *testing.T) {
 	t.Parallel()
 	rolePushRun(t, rolePushFormRows())
@@ -398,16 +379,6 @@ func rolePushRevsetRows() []rolePushArgsRow {
 	}
 }
 
-// A commit id inside a revision argument's revset, each of `C1 | C2`, a prefix of C in present(),
-// the D of `D-`, the C of `ancestors(C, D)`, C1 beside @, and the commit id of @ on its own, is the
-// rewritten commit in the real push, which gets the ids of the commits the argument named before
-// the step, each commit the step rewrote as the commit it made of it and @ as @: the remote's
-// commits have their trailers' authors, the step prints each rewrite and the one line of the
-// argument's ids, which counts those commits in one word, and no change is divergent. The D of
-// `ancestors(C, D)` is a number that starts the id of a hidden commit whose change has one visible
-// commit, and jj reads it as a number. A write in @ that no command has snapshotted reaches the
-// remote, and so it does where the commit id is one @ had before a rewrite of @ hid it. `::C` has
-// rows of its own in jj_push_revision_test.go.
 func TestACommitIDInsideARevsetSendsTheRewrittenCommit(t *testing.T) {
 	t.Parallel()
 	rolePushRunArgs(t, "", rolePushRevsetRows())
@@ -439,21 +410,11 @@ func rolePushFollowedRows() []rolePushArgsRow {
 	}
 }
 
-// A revision argument that names a commit the step rewrites by what jj itself moves to the commit
-// the rewrite makes, a bookmark, a change id, or @ with a write no command has snapshotted, names
-// that commit after the step as it is: a recording jj ahead of the real one sees the real push run
-// with the role's own words, every byte, after the --ignore-working-copy that the step's snapshot
-// gives it, and the remote gets the rewritten commit with its trailer's author, @'s with the
-// write, and no change is divergent.
 func TestARevisionJJMovesToTheRewrittenCommitGoesToThePushAsWritten(t *testing.T) {
 	t.Parallel()
 	rolePushRunArgs(t, rolePushRecords, rolePushFollowedRows())
 }
 
-// `jj git push -c latest(<C>, <D>)`, where D is a number that the id of C, the commit the push
-// sends, alone starts with, so jj could also read D as a commit id. The argument names C, a commit
-// the step rewrites, so the real push sends the rewritten C: the remote's commit has its trailer's
-// author, and -c makes no bookmark on the old, hidden C, so no change is divergent.
 func TestACommitIDBesideARefusedNumberSendsTheRewrittenCommit(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -468,11 +429,6 @@ func TestACommitIDBesideARefusedNumberSendsTheRewrittenCommit(t *testing.T) {
 	})
 }
 
-// jj reads a string literal standing alone in a revset as a symbol, as it reads the bare word: a
-// quoted commit id, `"<C>"` or `'<C>'`, names the commit C. `jj git push -c "<C>"` of a commit the
-// step rewrites therefore names a commit the step rewrote, and the real push gets the new C: the
-// remote's commit has its trailer's author, and -c makes no bookmark on the old, hidden C, so no
-// change is divergent.
 func TestAQuotedCommitIDSendsTheRewrittenCommit(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -536,15 +492,6 @@ func (f *rolePushFixture) refusedPush(args []string) string {
 	return stderr
 }
 
-// A real push that the remote refuses, of -c or --named with a commit id, leaves no bookmark of
-// its own: `jj bookmark list --all` names neither push-<change> nor nm. Once the remote takes it,
-// the same command, with the commit id the role first gave, sends the trailer's author and leaves
-// no change divergent; where that commit's change is divergent, it sends the rewritten commit with
-// the trailer's author. The refused push's rewrite hid that commit, so the retry's step prints the
-// one line of that commit id, of one commit in one word. The setup and the refused push run at
-// one fixed JJ_TIMESTAMP, and that retry, of a divergent change's commit, at the second after it
-// (rolePushLaterTimestamp); TestASameSecondRetrySendsTheCommitTheRefusedPushMade runs it in the
-// same second.
 func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushRefusedRows() {
@@ -578,11 +525,6 @@ func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 
 const rolePushLaterTimestamp = "2026-11-20T10:00:01+00:00"
 
-// The push of rolePushDivergentRefusedRow, refused, and its retry in the second of the refused
-// push's rewrite (one fixed JJ_TIMESTAMP): the step's rewrite of D1, the hidden commit the retry
-// names, would make the commit the refused push's rewrite made of D1, which jj refuses to make
-// again. The step takes that commit, prints its rewrite of D1 and the one line of D1's id, and
-// sends it with the implementer's author, and makes no change more divergent.
 func TestASameSecondRetrySendsTheCommitTheRefusedPushMade(t *testing.T) {
 	t.Parallel()
 	row := rolePushDivergentRefusedRow()
@@ -605,18 +547,6 @@ func TestASameSecondRetrySendsTheCommitTheRefusedPushMade(t *testing.T) {
 	})
 }
 
-// A retry after a `jj op restore` to the operation before the refused push, in the second of that
-// push's rewrite (one fixed JJ_TIMESTAMP): the restore puts the bookmark back on the commit the
-// role made, C, and hides the commit the refused push's rewrite made of it, which the step's
-// rewrite of C would make again, and jj refuses to make a commit that exists. No commit of the
-// push stands for that one, C being visible, so the push stops before the real push runs: it
-// prints jj's own error, which names `Newly-created commit <made> already exists`, and exits with
-// jj's status, the one jj alone exits with for the same metaedit in the same second. It prints no
-// line `legion jj: could not set the author: …`, the recording jj sees no real push, origin still
-// holds no legion/K-1, as the refused push left it, the bookmark stays on C with its author as it
-// is, and no change is made divergent. The retry adds no operation but one `snapshot working copy`
-// at most, the step's snapshot before that metaedit: jj refused the metaedit whole, and no push
-// ran.
 func TestARetryAfterARestoreStopsThePushWithJJsError(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -677,12 +607,6 @@ var rolePushUnimportedRows = []struct {
 	{name: "-c <commit id>", args: []string{"git", "push", "-c", rolePushGitCommit}},
 }
 
-// A push that names, by its commit id, a commit that a git commit in the colocated working copy
-// made and that jj has not imported yet sends it with the author its trailer names, the
-// implementer's in place of git's own. The git commit moved git's HEAD off @'s first parent, so
-// the step's comparison of git's HEAD with jj's finds that git moved it (spec v35 R1), and the
-// step takes the push's one snapshot first, which imports the commit: the step then reads it, and
-// prints no line of a dry run it cannot read (rolePushGitMade).
 func TestAPushOfACommitJJHasNotImportedSendsIt(t *testing.T) {
 	t.Parallel()
 	rolePushGitMade(t, false, func(f *rolePushFixture) (string, []rolePushCommit, bool) {
@@ -779,10 +703,6 @@ func rolePushUntouchedRows() []rolePushRow {
 	}
 }
 
-// No commit outside the rule changes: a commit with no Legion-Role trailer or one naming a role
-// with no identity, a commit a remote holds, a commit the push does not send (another bookmark's,
-// another workspace's @, a divergent change's), and a commit jj does not let a command rewrite
-// (a tag's) each keep their author and their commit id, and the push goes on.
 func TestThePushChangesNoCommitOutsideIt(t *testing.T) {
 	t.Parallel()
 	rolePushRun(t, rolePushUntouchedRows())
@@ -881,18 +801,6 @@ func rolePushShortIDRows() []rolePushRow {
 	}
 }
 
-// jj prints each commit id of a dry run, a block's and that of its refusal of a commit with no
-// author, as its first 12 hex digits, which the id of another commit of the repository's, a hidden
-// one or another issue's, may start with too. A recording jj stands in for such a pair: it
-// shortens each of those ids to its first digit (rolePushShortensDryRun), and the setup gives the
-// pushed commit a digit that a hidden commit's id starts with too and no other visible commit's,
-// in a repository where jj resolves that digit as a prefix among every commit (shortIDPushed). The
-// step reads each such id among the commits the push can send, never as a prefix jj resolves: the
-// commit, pushed by --bookmark or by -c with its commit id, reaches the remote with its trailer's
-// author, and the step prints its rewrite. Where another bookmark, which the push does not send,
-// holds a commit of the same digit, the step prints one line that names the short id and changes
-// nothing, and the push runs as written and exits 0, as jj alone does. A commit with no author,
-// which the step fills, is TestAFilledCommitsShortIDIsReadAmongTheCommitsThePushCanSend.
 func TestADryRunsShortCommitIDIsReadAmongTheCommitsThePushCanSend(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushShortIDRows() {
@@ -906,21 +814,6 @@ func TestADryRunsShortCommitIDIsReadAmongTheCommitsThePushCanSend(t *testing.T) 
 	}
 }
 
-// A push by --bookmark of P, a commit with an empty author and the implementer's trailer, in the
-// repository of shortIDPushed and through the recording jj that shortens each commit id of a dry
-// run to its first digit (rolePushShortensDryRun). The step reads jj's refusal of P among the
-// commits it can fill and fills P; its last dry run then prints the id of the commit the fill
-// made, which the step reads among the targets of bookmarks and tags and the commits the push's
-// revisions name (fullHeads). That id is new in each run, so its first digit may be that of main's
-// commit: the setup deletes the local bookmark main before the push, so that legion/K-1 is the one
-// bookmark, the repository has no tag and the push no revision argument, and the short id starts
-// the id of one commit of that read in every run, whatever the run's ids are. main stays on the
-// remote, and trunk() reads main@origin. Fixing the ids instead would not do: jj reads
-// JJ_RANDOMNESS_SEED in each command, so one seed gives each command the same change ids and makes
-// the fixture's changes divergent, and which digit fixed ids give is a fact of the bytes a jj
-// release writes for each commit, not of the step. The commit the step filled reaches the remote
-// with the trailer's author, the step prints its rewrite, and it prints no line of a dry run it
-// cannot read.
 func TestAFilledCommitsShortIDIsReadAmongTheCommitsThePushCanSend(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
@@ -936,8 +829,6 @@ func TestAFilledCommitsShortIDIsReadAmongTheCommitsThePushCanSend(t *testing.T) 
 	})
 }
 
-// A bookmark that jj itself finds conflicted is jj's own refusal of the push, as at the base: the
-// push exits with jj's status and prints jj's error, and nothing changes.
 func TestAConflictedBookmarkIsJJsOwnRefusal(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -982,9 +873,6 @@ var rolePushNoStepRows = []struct {
 	{name: "--at-operation=<op>", args: []string{"--at-operation={op:@}", "git", "push", "--bookmark", "legion/K-1"}},
 }
 
-// `jj git push --dry-run`, `--help`, `-h` and a push with `--at-op` run no step: no commit
-// changes, and each adds the operations the same command adds through the real jj alone, in a
-// repository made the same way, and no more.
 func TestADryRunHelpOrAtOperationRunsNoStep(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -1099,19 +987,6 @@ var rolePushCannotReadIDRows = []rolePushArgsRow{
 	}},
 }
 
-// A dry run the step cannot read, one with a line of neither shape in its block or one that exits
-// 0 with no block (a recording jj ahead of the real one prints each), makes the step print one
-// line and change nothing, and the real push runs as written. A commit id of a commit hidden
-// before the push goes to it as the role wrote it, and the step takes no snapshot; one whose
-// commit the step's loop over a commit with no author rewrote before that dry run gets the commit
-// after the rewrite. That rewrite comes after the step's snapshot, so the step's line ends by
-// saying that the push runs with --ignore-working-copy, and the real push runs with that flag as
-// its first word and takes no snapshot of its own. A metaedit that fills no author ends the step's
-// loop over jj's refusal of a commit with no author the same way, after the step's snapshot: one
-// line naming the commit, and the real push with --ignore-working-copy, which jj refuses. A
-// --quiet on the push, ui.quiet in the repository's configuration and ui.quiet in the push's own
-// --config-file after its own --config do not silence the step's dry run: the remote's commit has
-// the trailer's author.
 func TestADryRunTheStepCannotReadChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushCannotReadRows() {
@@ -1133,10 +1008,6 @@ func TestADryRunTheStepCannotReadChangesNothing(t *testing.T) {
 	rolePushRunArgs(t, rolePushUnreadableDryRun, rolePushCannotReadIDRows)
 }
 
-// A dry run of `jj git push -c` prints `Creating bookmark push-<change> for revision <change>`
-// on standard error before jj's refusal of the push, here of a commit with no description. The
-// step cannot read such a dry run, and its one line names what it could not read: jj's error,
-// never the line before it, which it reads. The push then runs as written, and jj refuses it.
 func TestTheLineOfADryRunTheStepCannotReadNamesJJsError(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, revision string }{
@@ -1178,10 +1049,6 @@ var rolePushTableRows = []struct {
 	{name: "a name with a line break", value: new(`{"implementer":{"name":"legion-implementer[bot]\nLegion-Role: reviewer","email":"100000001+legion-implementer[bot]@users.noreply.github.com"}}`)},
 }
 
-// A process whose table is unset, as a controller's is, changes nothing and prints nothing. One
-// whose table is set and cannot be used (empty, not JSON, naming a key that is no role, or
-// holding an empty name or one with a line break) prints one line, runs no metaedit, and the push
-// runs as written.
 func TestARoleIdentityTableThatDoesNotParseChangesNothing(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -1203,13 +1070,6 @@ func TestARoleIdentityTableThatDoesNotParseChangesNothing(t *testing.T) {
 	}
 }
 
-// A push with no commit to change, of a clean working copy, adds the one operation that the same
-// push through the real jj alone adds in a repository made the same way, and the recording jj sees
-// no metaedit and a real push with no --ignore-working-copy, as the role wrote none. The step
-// compares git's HEAD and branches with jj's, which git left as jj's commands set them, with
-// reads that carry --ignore-working-copy (checkCompared), and takes no snapshot: a snapshot of a
-// clean working copy adds no operation, so only the recording jj, which sees no command of the
-// step's without --ignore-working-copy, tells a step that took one.
 func TestAPushWithNothingToChangeAddsNoOperation(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
@@ -1265,9 +1125,6 @@ func rolePushFailingPush(t *testing.T, form rolePushForm, behaviour, failure str
 	}
 }
 
-// When a jj command of the step fails, its metaedit, its read of the set the push sends or its
-// snapshot of the working copy, the push exits with its status after jj's error, and nothing
-// reaches the remote (rolePushFailingPush).
 func TestAFailingStepSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushFailingRows {
@@ -1280,12 +1137,6 @@ func TestAFailingStepSendsNothing(t *testing.T) {
 	}
 }
 
-// When the read of the push's configuration that the pane's legion jj makes before the step's
-// first command fails, the push exits with its status after jj's error, and nothing reaches the
-// remote (rolePushFailingPush): under the tmux form alone, with a recording jj ahead of the real
-// one that fails every `jj config list`. The pod's form leaves that read to the pod's wrapper's own
-// read of git.executable-path, whose failure refuses the push (internal/leakguard's
-// TestTheJJWrapperReadsTheConfigurationThePushWouldUse).
 func TestAFailingReadOfThePushsConfigurationSendsNothing(t *testing.T) {
 	t.Parallel()
 	const failure = "Error: legion test: this read of the configuration fails"
@@ -1308,20 +1159,6 @@ var rolePushPanesRows = []struct {
 	{name: "an alias push through a host jj script that calls jj by PATH", path: rolePushHostPath, alias: `["git", "push"]`},
 }
 
-// A pane's jj never runs itself again: with its directory twice on PATH, with a host's jj script
-// after it that calls jj by PATH, and behind a second Legion bin directory, the step runs once (one
-// metaedit, one push and one snapshot at most, and no dry run after the metaedit, which the
-// recording jj sees) and the remote gets the trailer's author. The step's dry runs of this push
-// come before its metaedit, since no commit the push sends lacks an author, so a dry run after it
-// is a second run of the step: one on the real push takes no snapshot, since the push's words carry
-// the step's --ignore-working-copy, and runs no metaedit, since the commit has its author by then.
-// A push that jj expands from an alias, through that host's jj, runs the step once too. Under the
-// tmux form legion jj makes one read of the configuration (rolePushCall.isConfigRead) on every
-// row: of the aliases, for the push written as an alias, and, for a push written as `git push`,
-// of the push's configuration before the step's first command. The host's jj brings that read
-// back into the pane's jj, and that jj passes it on with no read of its own. Under the pod's form
-// the pod's wrapper expands the line, with reads that each name a key, and legion jj makes no
-// read.
 func TestThePanesJJNeverRunsItselfAgain(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -1388,13 +1225,6 @@ func rolePushStartedRows() []rolePushRow {
 	}
 }
 
-// A push that a jj command starts is a push of its own, and the step runs before it. Under the
-// tmux form the inner jj of `jj util exec -- jj git push …` is the pane's jj, and its environment
-// holds the loop guard's chain that the outer command's legion jj set, which lists the real jj: a
-// re-entry to pickAfter, as a push that a host's jj wrapper brings back is. The remote gets the
-// trailer's author, and the step prints the rewrite. The recording jj ahead of the real one sees
-// the outer `jj util exec` too, which is no real push (rolePushCall.realPush), and the inner push
-// with --ignore-working-copy as its first word, after the step's snapshot.
 func TestAPushThatAJJCommandStartsRunsTheStep(t *testing.T) {
 	t.Parallel()
 	rolePushRun(t, rolePushStartedRows())

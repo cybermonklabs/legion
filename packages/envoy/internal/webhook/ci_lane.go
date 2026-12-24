@@ -15,30 +15,24 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// CILane publishes a CI-lane envelope on the hub's CI events stream: *bus.Client's PublishCI.
 type CILane interface {
 	PublishCI(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 }
 
-// GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
-// as any other event it does not record, publishes workflow_run on the GitHub lane alone,
-// publishes no copy of a CI delivery (WithCICopies, WithStatusApp), tells no merge-state
-// observer, and carries no GitHub body on its envelopes (WithBodies).
 type GitHubOption func(*githubOptions)
 
 type githubOptions struct {
-	ciLane     CILane
-	ciCounted  *metrics.Counter
-	ciCopies   bool
-	statusApp  string
-	mergeState MergeStateObserver
-	bodies     bool
+	ciLane             CILane
+	ciCounted          *metrics.Counter
+	ciCopyEpoch        func() int64
+	refreshCICopyEpoch func(context.Context)
+	ciSessionFollowers func(context.Context, string) (bool, error)
+	ciCopySizes        map[string][2]*metrics.HistogramSeries
+	statusApp          string
+	mergeState         MergeStateObserver
+	bodies             bool
 }
 
-// WithCILane has GitHubHandler publish each CI-lane delivery, workflow_job or workflow_run, of
-// every action, on lane, the CI lane, after the GitHub lane's publish, and count each in counted
-// by its event, its action and its result (ciLaneStored and the other results below). A nil lane
-// leaves the route as it is without the option.
 func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciLane = lane

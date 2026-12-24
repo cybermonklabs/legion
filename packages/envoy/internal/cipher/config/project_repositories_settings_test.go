@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// TestProjectRepositoriesSettingsComeTogether pins BROKER_PROJECT_REPOSITORIES_URL and
-// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE: neither set is a broker that reads no project's
-// repositories; both set are read as given, the URL without the slashes it ends in, whether or not
-// BROKER_PROJECT_ACCESS_URL is set, since they name a reader of their own; one alone refuses the
-// start naming the other; and a URL that is no absolute http(s) URL refuses the start naming the
-// setting.
 // If this test fails because it is brittle, delete it.
 func TestProjectRepositoriesSettingsComeTogether(t *testing.T) {
 	cfg, err := Load(env(validEnv()))

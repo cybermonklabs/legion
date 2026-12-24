@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/github_events_test.go
-//
-// The rows about GitHub's Event Streams (gh event): a subscription is created for the pull request
-// its body's resource_url names, under that repository's installation, and the proxy records which
-// secret and installation made it, in the broker's store every pod reads; a later call by the
-// subscription's id - its events, its read, its delete - goes under the same installation, on any
-// pod. A subscription the broker holds no record of, and the list, which names no repository, go
-// to the grant's one installation where it holds one, and are refused by name where it holds more.
-// Every row runs under both protocols (TestMain).
 package proxy
 
 import (

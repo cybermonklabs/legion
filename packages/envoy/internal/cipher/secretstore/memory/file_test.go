@@ -13,7 +13,6 @@ import (
 
 const prefix = "example/agent-secrets/"
 
-// writeFile writes content to a memory secrets file of t's own and answers its path.
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -21,7 +20,6 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// versions is every listed secret's Version under prefix, by ID.
 func versions(t *testing.T, store *memory.Store) map[string]string {
 	t.Helper()
 	listings, err := store.List(context.Background(), prefix, secretstore.ReadOptions{})
@@ -35,8 +33,6 @@ func versions(t *testing.T, store *memory.Store) map[string]string {
 	return byID
 }
 
-// TestOpenFollowsTheFile: an Open store is its file. A rewrite shows in the next List; a rewrite
-// that leaves a value's bytes as they were keeps its Version, and one that changes them moves it.
 func TestOpenFollowsTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
 	const one = `{"secrets": [{"name": "example/agent-secrets/deel-api-key", "tags": {"owner": "shared", "tier": "agent"}, "value": "first"}]}`
@@ -68,11 +64,6 @@ func TestOpenFollowsTheFile(t *testing.T) {
 	}
 }
 
-// TestOpenRefusesKMSKeyID: the file the memory store replaced named each secret's KMS key; a file
-// that still has the field is refused naming the field and what replaces it, never quoting the
-// file, whatever its value, null included.
-//
-// The named revert: decode the field as a pointer, and the null row's file is opened.
 // If this test fails because it is brittle, delete it.
 func TestOpenRefusesKMSKeyID(t *testing.T) {
 	for _, row := range []struct{ name, value string }{
@@ -91,8 +82,6 @@ func TestOpenRefusesKMSKeyID(t *testing.T) {
 	}
 }
 
-// TestOpenNeverQuotesTheFile: a file that does not parse is refused naming the path and where it
-// failed, never its content, which may be a secret's value.
 func TestOpenNeverQuotesTheFile(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{

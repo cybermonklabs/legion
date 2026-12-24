@@ -36,9 +36,6 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
 
-// alterTableTouch reads one ALTER TABLE head. Only a standalone ENABLE ROW LEVEL SECURITY can
-// opt out of recursion: other actions, such as DETACH PARTITION and VALIDATE CONSTRAINT, can
-// reach children despite ONLY.
 func alterTableTouch(sql string, tokens []sqlToken) touch {
 	r := headReader{sql: sql, tokens: tokens}
 	if !r.keyword("alter") || !r.keyword("table") {
@@ -60,8 +57,6 @@ func alterTableTouch(sql string, tokens []sqlToken) touch {
 
 var plainLockNamePart = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
 
-// readLockName reads a dotted relation or index name, keeping the quotes PostgreSQL needs to
-// resolve it. It drops a public qualifier and folds only unquoted parts.
 func readLockName(r *headReader) string {
 	var name strings.Builder
 	first := true
@@ -72,8 +67,6 @@ func readLockName(r *headReader) string {
 		case sqlWord:
 			text = downcaseIdentifier(text)
 		case sqlQuotedIdentifier:
-			// A regular expression can capture only part of a quoted name. Do not pass
-			// such a capture to to_regclass or resolve it as a different, unquoted name.
 			if token.identifier == "" || len(text) != len(token.identifier)+strings.Count(token.identifier, `"`)+2 {
 				return ""
 			}
@@ -105,17 +98,6 @@ var touchedIndexPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
 }
 
-// TouchedTables names, sorted and once each, the tables a migration's statements lock above
-// ACCESS SHARE: the targets of alter table, create index … on, drop table, truncate, create
-// trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into
-// and lock table, and the table a foreign key references. A table a statement only reads (insert
-// … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
-// EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
-// comments, its string literals or the body of a function it defines, and a DO block's body as
-// statements. Simple names are normalized without a public. qualifier or unnecessary quotes;
-// quoted names keep the case and punctuation PostgreSQL needs to resolve them. It reads the
-// forms the repository's migrations use. It is not the runner's first lock, which FirstLockTables
-// answers from the same touches; firstLockNames says what the first lock leaves out and adds.
 func TouchedTables(sql string) []string {
 	_, matches := matchedTouches(sql)
 	var names []string
@@ -169,8 +151,6 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []str
 	return names
 }
 
-// normalizeMatchedName keeps the usual unquoted captures on the fast path. Quoted captures use
-// the same identifier rules as ALTER TABLE so a recursive touch can resolve to the same relation.
 func normalizeMatchedName(raw string) string {
 	if !strings.ContainsRune(raw, '"') {
 		return strings.TrimPrefix(downcaseIdentifier(raw), "public.")
@@ -188,7 +168,6 @@ func normalizeMatchedName(raw string) string {
 	return name
 }
 
-// Querier reads the catalog and a version table through a runner's transaction, connection or pool.
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -250,8 +229,6 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 		case token.kind == sqlOther && text == ";":
 			finishAlter()
 		default:
-			// Top-level ALTER starts a statement. In a DO body it can follow PL/pgSQL
-			// control words such as BEGIN or THEN; only an ALTER TABLE token pair counts.
 			if inBody && len(alter) == 1 && !(token.kind == sqlWord && strings.EqualFold(text, "table")) {
 				alter = alter[:0]
 			}
@@ -287,9 +264,6 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 	return out
 }
 
-// FirstLockTable is one existing table a transactional migration's first lock acquires
-// SHARE UPDATE EXCLUSIVE on before the migration's own statements run (FirstLockTables): its
-// catalog OID, its schema-qualified identifier and whether LOCK TABLE must use ONLY.
 type FirstLockTable struct {
 	OID       uint32
 	Qualified string
@@ -328,20 +302,6 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 	return names, nil
 }
 
-// FirstLockTables returns the existing ordinary or partitioned relations (pg_class.relkind in
-// ('r', 'p')) that Locking.Exec first-locks, sorted lexically by the matched names. It resolves
-// the names with one catalog read under q's search_path, before the migration applies. It
-// reads the catalog's foreign keys only if the migration drops a table, and looks up each
-// dropped or altered index's table (firstLockNames).
-// A name is skipped where it resolves to no ordinary or partitioned table (a table the migration
-// itself creates, or a view), and where q's role holds none of UPDATE, DELETE or TRUNCATE on it,
-// which LOCK TABLE asks for that mode: such a table, which a runner that owns its tables never
-// meets, gets no first lock and waits under the statements' bound. If two names resolve to
-// the same table, the first name in sorted order fixes its position, and either name can require
-// recursion.
-// It is the one reading of the first lock: takeFirstLocks locks what it answers on the migration's
-// own transaction, and pgmigratetest.CheckFirstLocksAgainstLocks holds what it answers to the
-// locks each migration of a store's set takes.
 func FirstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTable, error) {
 	code, matches := matchedTouches(sql)
 	var keys []foreignKey

@@ -230,7 +230,6 @@ async function longTasksFrom(
   page: Page,
   pressedAt: number
 ): Promise<{ duration: number; startTime: number }[]> {
-  // The record is read after the page has run its settle, so every entry has arrived by then.
   const tasks = await page.evaluate(async (settle) => {
     const settled = Promise.withResolvers<void>();
     setTimeout(settled.resolve, settle);

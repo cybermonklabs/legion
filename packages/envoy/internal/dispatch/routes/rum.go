@@ -18,13 +18,9 @@ const (
 	rumForwardPath = "/api/v2/rum/forward"
 	rumIntakePath  = "/api/v2/rum"
 
-	// The uncompressed SDK batch (browser-core/src/transport/{batch,flushController}.ts)
-	// holds an event under 256 Ki UTF-16 code units, possibly with a pending batch under
-	// 16 Ki code units and up to 49 newlines. A UTF-16 code unit costs at most 3 UTF-8 bytes.
 	maxRUMBodyBytes = 3*(256+16)*1024 + 49
 )
 
-// RUMConfig holds the runtime browser settings and the boot-selected intake origin.
 type RUMConfig struct {
 	ApplicationID string  `json:"applicationId"`
 	ClientToken   string  `json:"clientToken"`
@@ -78,25 +74,19 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// A browser disconnect must not interrupt forwarding once Dispatch has read the whole batch.
-	// The intake client's timeout still applies.
 	ctx := context.WithoutCancel(req.Context())
 
-	// Build a fresh request so no browser credentials, headers naming the caller, or
-	// forwarded address can reach Datadog. The SDK sends an uncompressed body.
 	out, err := http.NewRequestWithContext(ctx, http.MethodPost, intake.String(), bytes.NewReader(body))
 	if err == nil {
 		if contentType := req.Header.Get("Content-Type"); contentType != "" {
 			out.Header.Set("Content-Type", contentType)
 		}
 		if response, err := rumClient.Do(out); err == nil {
-			// Only the intake status is forwarded. A close error cannot change it.
 			defer func() { _ = response.Body.Close() }()
 			w.WriteHeader(response.StatusCode)
 			return
 		}
 	}
-	// The transport error can contain the intake URL, including the SDK's token.
 	writeCodeError(w, http.StatusBadGateway, "could not reach RUM intake", "RUM_INTAKE_UNAVAILABLE")
 }
 

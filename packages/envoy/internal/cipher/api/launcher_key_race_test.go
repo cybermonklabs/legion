@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// podLogin is daemonAccount logging its service in with a projected token bound to pod podUID
-// and with key (POST /v1/launcher-credentials/token). It answers the credential's id: the pod's
-// own credential, which only that pod's later logins move, or, for podUID "" (a token bound to no
-// pod, as `kubectl create token` mints), the account's one credential bound to no pod, which every
-// such login of the account moves onto its own key (IssueTokenLoginTx's conflict targets).
 func (ts *testServer) podLogin(t *testing.T, key *ecdsa.PrivateKey, podUID string) string {
 	t.Helper()
 	status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, podUID, time.Hour), ts.daemonRequest(t, key))
@@ -34,20 +29,6 @@ func (ts *testServer) podLogin(t *testing.T, key *ecdsa.PrivateKey, podUID strin
 	return decode[wireTokenLogin](t, body).CredentialID
 }
 
-// TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds closes the race between the two reads
-// of a launcher credential every proof-authenticated request makes: the proof's own lookup of the
-// row's pinned key (proof.Verifier.LookupLauncher, enroll.Service.AuthenticateLauncher), and the
-// read that hands the handler the credential the request acts under. Two launchers that log one
-// ServiceAccount in from tokens bound to no pod share the account's one credential bound to no
-// pod, and each login moves that row's key_thumbprint, so the other launcher logging in between
-// the two reads moves the row the caller's proof was verified against onto a key the caller does
-// not hold. A read by launcher id alone would hand the handler that row anyway, and Revoke would
-// end the enrollment as its enrolling credential's.
-//
-// The other launcher's login runs inside the verifier's lookup, which is where the race lives: the
-// row holds the caller's key when the proof is verified and the other's by the time the credential
-// is read. The request is refused 401 LAUNCHER_INVALID, since the key it proved holds no row, and
-// the enrollment stays live and renews.
 func TestALauncherProofEndsNothingUnderAKeyTheRowNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	var armed atomic.Bool

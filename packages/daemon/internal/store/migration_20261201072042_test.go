@@ -12,25 +12,15 @@ import (
 )
 
 const (
-	// planKeyNamesVersion is the version of the migration this file tests, so the test can migrate
-	// through everything before it whatever lands beside it.
 	planKeyNamesVersion = 20261201072042
-	// planKeyNamesRelease names the release whose way back that migration's header carries, as a
-	// failure to read the block names it.
 	planKeyNamesRelease = "the release that takes keys in plans"
 )
 
-// keyNamesOf is each plan_key_names row of the store, as `<issue> <name> <key> <generation>`,
-// ordered by issue and name: the lasting record of the names keys held, which the migration fills
-// from the named steps and the way back drops.
 func keyNamesOf(t *testing.T, store *Store) []string {
 	t.Helper()
 	return rowsAsText(t, store, `select issue || ' ' || name || ' ' || agent_key || ' ' || generation from plan_key_names order by issue, name`)
 }
 
-// nameKeyedSteps names every plan_steps row of a key as the plan write of this release names it,
-// each key of an issue for the role of its first row, and each other step for its role, the owner's
-// with none: the names 20261128145833 gives the rows it finds, given here to rows seeded after it.
 func nameKeyedSteps(t *testing.T, store *Store) {
 	t.Helper()
 	if _, err := store.Pool().Exec(context.Background(), `update plan_steps s set agent = case when s.agent_key = '' then s.role else
@@ -41,13 +31,6 @@ func nameKeyedSteps(t *testing.T, store *Store) {
 	}
 }
 
-// 20261201072042 creates the lasting record of every name a key's agent held (record.KeyName) and
-// fills it from the plan_steps rows it finds: for each name a row of a key but the owner's holds on
-// an issue, the key and the generation of the latest such row. Key k is named implementer on
-// LEGION-208 at generations 1 and 2, so the record holds it at 2; on LEGION-209 the same key is
-// another agent, named reviewer. A step with no key, the owner's step and a keyed row with no name
-// give none. After the migration the record reads back through record.KeyNames, and the table
-// refuses a row of the owner's key, an empty name and a second row of one name of one issue.
 func TestThePlanKeyNamesMigrationRecordsEveryNameAKeysRowsHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,11 +77,6 @@ func TestThePlanKeyNamesMigrationRecordsEveryNameAKeysRowsHold(t *testing.T) {
 	}
 }
 
-// The way back the header gives, its last paragraph (migrations.WayBack), drops the table and the
-// migration's version row, so the release before boots over a store it knows, and the roll forward
-// then creates the table again and fills it from the steps that stand. A name only the dropped
-// record kept, key j's tester here, whose rows went, is gone after it: the way back's cost, as the
-// header says.
 func TestThePlanKeyNamesWayBackDropsTheTableAndTheRollForwardFillsItAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

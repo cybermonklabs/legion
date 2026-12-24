@@ -1,34 +1,3 @@
-// Package deliveryseed writes one delivery history into a Dispatch database and answers what it
-// wrote. The Delivery measures and Pipeline routes count thousands of pull requests, runs and
-// jobs at once. A check that compares two computations of those measures needs a history of that
-// size. Write is the one writer of that history. Tests in several packages call it through
-// deliverytest.Seed, which only test files may import.
-//
-// Write stores the rows GitHub intake and the reconcile leave behind: the one delivery_settings
-// row, two projects and the issues the pull requests name, the first project's default repository
-// (the deploy repository), the pull requests merged into three repositories, the deploy
-// workflow's push runs on main of the deploy repository, and the PR-checks workflow's pull_request
-// runs of that same repository (the one repository whose runs Dispatch reads), each run with its
-// jobs. Every value comes from one math/rand/v2 PCG source seeded by Spec.Seed and every time from
-// Spec.Now, so one spec writes the same history on every run. Each table is one statement that
-// unnests its columns as arrays. Inserting eighty thousand jobs one statement per row takes
-// minutes against a real Postgres database.
-//
-// Each deploy run's production apply is a deploy, and a pull request of the deploy repository is
-// attributed (pull_request_deploys) to the first deploy whose commit holds its merge. The history
-// writes no commit, head or ancestry row: its main is linear, so the deploy that holds a merge is
-// the earliest-completing successful production job of a deploy run on main that GitHub created
-// after the merge, and the history writes that attribution, as the reconcile's attribution step
-// would store it (linearhistory.ShipLinearly, the one writer of a linear history's attribution,
-// which the fixtures of other histories and legionbench's load call too). Deploy runs are created
-// about twenty times a day, so most merged pull requests ship within an hour or two, and many
-// deploys ship none. In the last outageSpan of the history every production job fails, so the pull
-// requests merged then are still waiting at its end. A pull request of the other two repositories
-// is never tracked by a deploy (ComputeDeployedStatus), as in production, since neither has a
-// deploy.
-//
-// One database holds one such history: delivery_settings is a single row, so a second Write
-// replaces the first one's settings.
 package deliveryseed
 
 import (
@@ -52,9 +21,6 @@ import (
 const (
 	DefaultProject = "DELIV"
 
-	// DefaultDays is how many days of history a Spec that asks for no number writes: more than
-	// the 84 days the widest delivery window reads (api/delivery.go's maxDeliveryWindow), so a
-	// window of any allowed width fits inside the history.
 	DefaultDays = 120
 
 	pcgStream = 0x64656c6976657279
@@ -70,8 +36,6 @@ const (
 	rollupJob       = "checks-complete"
 )
 
-// DefaultNow is the moment a Spec that names none ends its history: a fixed UTC midnight, never
-// the wall clock, so two runs of one Spec write the same rows.
 var DefaultNow = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
 var projectKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
@@ -117,22 +81,6 @@ var checkJobs = []struct {
 
 const smokeTimeout = 30 * time.Minute
 
-// Spec is the history Write stores: the project it belongs to, the moment it ends, how many days
-// it covers, and the seed of every random draw. A zero field takes its default: DefaultProject,
-// DefaultNow, DefaultDays; a zero Seed is a seed like any other.
-//
-// OneProject, off by default, names an issue of the project on every pull request (issue_key,
-// Title and Attribution.TitleKeys): a new issue wherever the history would name one of the second
-// project, and a new plain issue (plainIssue) wherever it would name none. Because Write sets
-// default_repo only on Project (to DeployRepo) and leaves the other two repositories unowned,
-// callers that want issue_key alone to attribute every repository's pull requests to Project
-// clear the stored attribution inputs themselves. OneProject takes the same random draws, so the
-// history is the default one with those issues moved to the project and added to it (and the
-// project's issues numbered to match).
-//
-// IssueOffset, zero by default, is how many of the project's issue numbers another history took
-// already: the project's issues are numbered from IssueOffset+1, so this history can be written
-// beside that one. It takes the same random draws, so only the project's issue keys move.
 type Spec struct {
 	Project     string    `json:"project"`
 	Now         time.Time `json:"now"`
@@ -173,7 +121,6 @@ type Fixture struct {
 	Deployed, Waiting, ShippedNone int
 }
 
-// Summary is one line naming the history and its counts, which deliverytest.Seed logs.
 func (f Fixture) Summary() string {
 	jobs, deployRuns := 0, 0
 	for _, run := range f.Runs {
@@ -630,8 +577,19 @@ func (s *seeding) ship(ctx context.Context, pool *store.Pool) error {
 
 func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	exec := func(what, statement string, args ...any) error {
-		if _, err := pool.Exec(ctx, statement, args...); err != nil {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("begin the write of the %s of %s: %w", what, s.spec.Project, err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+			return fmt.Errorf("lift the statement_timeout of the write of the %s of %s: %w", what, s.spec.Project, err)
+		}
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
 			return fmt.Errorf("write the %s of %s: %w", what, s.spec.Project, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit the write of the %s of %s: %w", what, s.spec.Project, err)
 		}
 		return nil
 	}

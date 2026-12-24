@@ -8,17 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// `git_base_url` and `git_ca_file` settle into one origin: neither key is GitHub, the zero origin
-// every clone reached before the keys existed; a base must be an https URL with a host and nothing
-// that would ride every clone's configuration, its trailing slash dropped; the bundle resolves
-// against the file's directory as every path key does; and a bundle with no base is refused.
 func TestTheGitOriginIsAnHTTPSBaseWithItsOptionalBundle(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, lines string
-		// want is the origin, where the configuration file's directory stands for {dir}.
-		want    workspace.GitOrigin
-		refused string
+		want        workspace.GitOrigin
+		refused     string
 	}{
 		{name: "neither"},
 		{name: "a base alone", lines: "git_base_url: https://git.example.test/\n", want: workspace.GitOrigin{Base: "https://git.example.test"}},

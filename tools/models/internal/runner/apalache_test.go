@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -597,7 +596,7 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 				s, m := searchFixture(t)
 				servers := withFakeServers(t, s)
 				s.env["APALACHE_VERSION"] = "0.62.4"
-				s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+				s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 				options := Options{Depth: "ci", Jobs: 1}
 				if end == "limit" {
 					ci := m.Depths["ci"]
@@ -634,14 +633,14 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 
 func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) {
 	if os.Getenv("MODELS_JAVA") != "1" {
-		t.Skip("needs MODELS_JAVA=1 and the pinned tools in MODELS_TOOLS_DIR")
+		t.Skip("needs MODELS_JAVA=1 and the declared Bazel model tools")
 	}
 	ctx := t.Context()
 	root, err := manifest.Root(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := modeltools.Tools(ctx, root, true, io.Discard)
+	settings, err := modeltools.Tools(true)
 	if err != nil {
 		t.Fatal(err)
 	}

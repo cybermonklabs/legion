@@ -130,16 +130,12 @@ export function detailsClose(page: Page): Locator {
 }
 
 export async function openDetails(page: Page): Promise<void> {
-  // Details opens only on a press and every load draws it closed, and each caller has waited on
-  // a load or on Details itself since its last press, so one read says whether it is open.
   if (await marginShell(page).isVisible()) return;
   await page.keyboard.press("Shift+M");
   await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
 }
 
 export async function closeDetails(page: Page): Promise<void> {
-  // Details closes only on a press or a load, and each caller has waited for it to open since
-  // its last press, so one read says whether it is open.
   if (!(await marginShell(page).isVisible())) return;
   await expect(detailsClose(page), "Details draws no Close").toHaveCount(1);
   await detailsClose(page).click();

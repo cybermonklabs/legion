@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -43,8 +45,6 @@ const (
 	testTLSStampsEnv = "LEGION_CMD_TEST_TLS_STAMPS"
 	testTLSBoundEnv  = "LEGION_CMD_TEST_TLS_BOUND"
 )
-
-const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
@@ -82,20 +82,17 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-curl" {
 		os.Exit(ghRelayCurlStandIn(os.Args[2:]))
 	}
-	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
-		os.Unsetenv(name)
-	}
+	legiontest.Hermetic()
 	leakguardCurl, leakguardLsRemoteOrigin = leakguardtest.NoCurl, leakguardtest.NoGitHub
-	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, tlsTimeoutStamps
 	if os.Getenv(testMainEnv) == "1" {
 		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
 			ghProvenCheckSHA256 = proven
 		}
 		if curl := os.Getenv(testCurlEnv); curl != "" {
-			leakguardCurl, tlsTimeoutCurl = curl, curl
+			leakguardCurl, clicmd.TLSTimeoutCurl = curl, curl
 		}
 		if stamps := os.Getenv(testTLSStampsEnv); stamps != "" {
-			tlsTimeoutStampDir = stamps
+			clicmd.TLSTimeoutStampDir = stamps
 		}
 		if value := os.Getenv(testTLSBoundEnv); value != "" {
 			bound, err := time.ParseDuration(value)
@@ -103,7 +100,7 @@ func TestMain(m *testing.M) {
 				fmt.Fprintf(os.Stderr, "TestMain: %s is %q, which is no duration\n", testTLSBoundEnv, value)
 				os.Exit(2)
 			}
-			tlsTimeoutBound = bound
+			clicmd.TLSTimeoutBound = bound
 		}
 		if value := os.Getenv(testTLSHandshakeEnv); value != "" {
 			handshake, err := time.ParseDuration(value)
@@ -160,7 +157,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	snapshotStartupEnvironment()
 	fixtureenv.MustGuard("LEGION_GH_PATH")
 	if deadline, ok := testwait.BinaryDeadline(); ok {
 		if err := boundByTheDeadline(deadline, testwait.DefaultSpan); err != nil {
@@ -227,28 +223,9 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	return testwait.Run(m)
 }
 
-func legionState(t *testing.T) string {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", home)
-	return registry.Path(nil, home)
-}
-
 func leadPathWithLauncherDir(t *testing.T, stateDir string) {
 	t.Helper()
 	t.Setenv("PATH", workerbin.LauncherDir(stateDir)+string(filepath.ListSeparator)+os.Getenv("PATH"))
-}
-
-func legionConfig(t *testing.T, project string, port int) string {
-	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "legion.yaml")
-	body := fmt.Sprintf("project: %s\nport: %d\npostgres_dsn: postgres://legion:legion@127.0.0.1:1/legion\nstate_dir: %s\n",
-		project, port, filepath.Join(dir, "state"))
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write the config: %v", err)
-	}
-	return path
 }
 
 func runningLegion(t *testing.T) int {
@@ -274,7 +251,7 @@ func runningLegion(t *testing.T) int {
 		_ = probe.Process.Kill()
 		_, _ = probe.Process.Wait()
 	})
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return registry.Alive(probe.Process.Pid) }) {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return registry.Alive(registry.Entry{PID: probe.Process.Pid}) }) {
 		t.Fatalf("the probe at %s never exec'd", path)
 	}
 	return probe.Process.Pid
@@ -316,13 +293,9 @@ func healthzOn(t *testing.T, host string) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// The registry entry is the team's one claim, and a second start must not take it: the first
-// daemon is still serving, and a start that overwrote the entry and then failed to bind would
-// delete it on the way out — leaving the running daemon invisible to stop, status and legions.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment; legion start replaces the default logger.
 func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
-	legions := legionState(t)
+	legions := legiontest.LegionState(t)
 	pid := runningLegion(t)
 	claim(t, legions, registry.Entry{
 		Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: pid, Port: 13370,
@@ -330,7 +303,7 @@ func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
 	})
 
 	var errb bytes.Buffer
-	code := start(context.Background(), legionConfig(t, "LEGION", 13370), &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", legiontest.LegionConfig(t, "LEGION", 13370)}, io.Discard, &errb)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr = %q", code, errb.String())
 	}
@@ -347,14 +320,10 @@ func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
 	}
 }
 
-// Two teams on one state directory would share the worker stream socket and the panes' secret
-// files, so `legion start` refuses the second while the first is live — naming both teams and the
-// directory, the three things the operator changes one of — and records nothing for it.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment; legion start replaces the default logger.
 func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
-	legions := legionState(t)
-	config := legionConfig(t, "LEGION", 13370)
+	legions := legiontest.LegionState(t)
+	config := legiontest.LegionConfig(t, "LEGION", 13370)
 	stateDir := filepath.Join(filepath.Dir(config), "state")
 	claim(t, legions, registry.Entry{
 		Team: "WIDGETS", ConfigPath: "/srv/widgets.yaml", PID: runningLegion(t), Port: 14370,
@@ -362,7 +331,7 @@ func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
 	})
 
 	var errb bytes.Buffer
-	code := start(context.Background(), config, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr = %q", code, errb.String())
 	}
@@ -376,13 +345,7 @@ func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
 	}
 }
 
-// A harness hands `legion start` the socket it holds as LEGION_LISTEN_FD, and legion.yaml's bind
-// and port must name that socket: the registry entry, the default daemon_url and `legion state`
-// dial them. A socket they do not name, or a descriptor that is no listening socket, is refused
-// naming the variable and the setting, before the team is claimed and so before the daemon opens
-// its store or binds anything.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStartRefusesAnInheritedSocketLegionYAMLDoesNotName(t *testing.T) {
 	for _, probe := range []struct {
 		name      string
@@ -409,7 +372,7 @@ func TestStartRefusesAnInheritedSocketLegionYAMLDoesNotName(t *testing.T) {
 		},
 	} {
 		t.Run(probe.name, func(t *testing.T) {
-			legions := legionState(t)
+			legions := legiontest.LegionState(t)
 			descriptor, port := heldSocket(t)
 			if probe.notSocket {
 				var err error
@@ -423,9 +386,9 @@ func TestStartRefusesAnInheritedSocketLegionYAMLDoesNotName(t *testing.T) {
 					configured = port - 1
 				}
 			}
-			config := legionConfig(t, "LEGION", configured)
+			config := legiontest.LegionConfig(t, "LEGION", configured)
 			if probe.bind != "" {
-				appendTo(t, config, "bind: "+probe.bind+"\n")
+				legiontest.AppendTo(t, config, "bind: "+probe.bind+"\n")
 			}
 
 			code, stderr := startOnDescriptor(t, config, descriptor)
@@ -462,8 +425,8 @@ func heldSocket(t *testing.T) (*os.File, int) {
 
 func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, string) {
 	t.Helper()
-	command := exec.Command(legionCopy(t), "start", "--config", config)
-	command.Env = append(os.Environ(), testMainEnv+"=1", "LEGION_LISTEN_FD=3")
+	command := exec.Command(buildLegion(t), "start", "--config", config)
+	command.Env = append(os.Environ(), "LEGION_LISTEN_FD=3")
 	command.ExtraFiles = []*os.File{descriptor}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
@@ -487,34 +450,16 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 	return command.ProcessState.ExitCode(), stderr.String()
 }
 
-func appendTo(t *testing.T, path, text string) {
-	t.Helper()
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
-	}
-	if _, err := file.WriteString(text); err != nil {
-		_ = file.Close()
-		t.Fatalf("write %s: %v", path, err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatalf("close %s: %v", path, err)
-	}
-}
-
-// A daemon that died without cleaning up leaves an entry naming a pid nothing holds. A stop is
-// then the record's own repair, not an error.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopRemovesTheEntryOfADaemonThatIsGone(t *testing.T) {
-	legions := legionState(t)
+	legions := legiontest.LegionState(t)
 	claim(t, legions, registry.Entry{
 		Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: reapedPID(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "stop", "--config", legionConfig(t, "LEGION", 13370)}, &out, &errb)
+	code := run(context.Background(), []string{"legion", "stop", "--config", legiontest.LegionConfig(t, "LEGION", 13370)}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr = %q", code, errb.String())
 	}
@@ -526,10 +471,7 @@ func TestStopRemovesTheEntryOfADaemonThatIsGone(t *testing.T) {
 	}
 }
 
-// `bind` is a shipped key the overlays set, so the address a legion answers on is the one it
-// recorded — not loopback by assumption.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStatusDialsTheAddressTheLegionRecorded(t *testing.T) {
 	for _, probe := range []struct {
 		name   string
@@ -540,7 +482,7 @@ func TestStatusDialsTheAddressTheLegionRecorded(t *testing.T) {
 		{name: "every interface", serve: "127.0.0.1", record: "0.0.0.0"},
 	} {
 		t.Run(probe.name, func(t *testing.T) {
-			legions := legionState(t)
+			legions := legiontest.LegionState(t)
 			port := healthzOn(t, probe.serve)
 			claim(t, legions, registry.Entry{
 				Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: port,
@@ -565,9 +507,6 @@ func usageOf(help string, words ...string) bool {
 	return len(fields) >= 2+len(words) && slices.Equal(fields[:2+len(words)], append([]string{"usage:", "legion"}, words...))
 }
 
-// The worker image links the commit it builds (`-ldflags "-X main.revision=<commit>"`), and
-// `legion version` names it after the module version.
-//
 //nolint:paralleltest // it sets the package variable revision.
 func TestVersionNamesTheLinkedRevision(t *testing.T) {
 	linked := revision
@@ -584,11 +523,6 @@ func TestVersionNamesTheLinkedRevision(t *testing.T) {
 	}
 }
 
-// `legion version` prints a second line naming the linked plugin pair (the release workflow links
-// both beside revision and release) only when both are linked: a build with neither stays one
-// line, and one of the two linked alone counts as neither, so a half-linked build is never read as
-// a release that shipped a pair.
-//
 //nolint:paralleltest // it sets the package variables piEnvoyVersion and piLegionVersion.
 func TestVersionNamesTheLinkedPluginsOnlyWhenBothAreLinked(t *testing.T) {
 	linkedLegion, linkedEnvoy := piLegionVersion, piEnvoyVersion
@@ -619,8 +553,6 @@ func TestVersionNamesTheLinkedPluginsOnlyWhenBothAreLinked(t *testing.T) {
 	}
 }
 
-// Both commands that read a configured bind dial it the same way: `legion state --config` on a
-// daemon bound to every interface reads loopback, as `legion status` does.
 func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -711,41 +643,6 @@ github_apps:
   review: { app_id: "2", private_key: review-test-key }
 `
 
-const kubernetesCheckKeys = `project: DEMO
-postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
-bind: 10.0.0.5
-daemon_url: http://10.0.0.5:13370
-envoy_url: http://envoy-listener.internal.example:9020
-envoy_token_file: ./envoy-token
-operator_token_file: ./operator-token
-dispatch_url: https://dispatch.internal.example
-dispatch_token_broker: true
-nats_urls: [nats://nats.internal.example:4222]
-github_apps:
-  implement: { app_id: "1", private_key_command: "exit 1" }
-  review: { app_id: "2", private_key_command: "exit 1" }
-`
-
-const kubernetesCheckRuntime = `runtime:
-  kubernetes:
-    namespace: legion
-    image: ghcr.io/cybermonklabs/legion-worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-    storage_class: gp2
-    session_store: postgres
-    session_dsn_secret: SESSION_DSN
-    kubeconfig: ./kubeconfig
-    context: legion-daemon
-    agent_secrets: {url: https://secrets.internal.example, token_file: /var/run/legion/agent-secrets-token/token, exchange_audience: legion-broker-exchange}
-`
-
-const checkConfigKubeconfig = `apiVersion: v1
-kind: Config
-clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]
-users: [{name: legion-daemon, user: {token: placeholder}}]
-contexts: [{name: legion-daemon, context: {cluster: example, user: legion-daemon, namespace: legion}}]
-current-context: legion-daemon
-`
-
 func projectsConfig(t *testing.T, projects string) string {
 	t.Helper()
 	omp, err := os.Executable()
@@ -770,41 +667,52 @@ const twoProjectsWithDeploys = "projects:\n" +
 	"  DEMO:\n    deploys:\n      - {repo: acme/infra, workflow: .github/workflows/envoy.yaml, step: Apply}\n" +
 	"  OTHER:\n    deploys: []\n"
 
-// `legion start` logs each of the configuration's warnings once as it boots, before any other
-// work it does with the file: the start below is refused for a team another legion holds, which
-// is read after the lines are logged, so both are in its log.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
-	legions := legionState(t)
-	config := projectsConfig(t, twoProjectsWithDeploys)
+	legions := legiontest.LegionState(t)
 	claim(t, legions, registry.Entry{
 		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})
 
-	var errb bytes.Buffer
-	if code := start(context.Background(), config, &errb); code != 1 {
-		t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
-	}
-	for _, key := range []string{"DEMO", "OTHER"} {
-		line := strings.TrimSuffix(deploysIgnoredLine(key), "\n")
-		if count := strings.Count(errb.String(), line); count != 1 {
-			t.Errorf("the boot log carries %s's warning %d times, want once: %s", key, count, errb.String())
+	for _, retired := range []string{"", "role_prompt_files: {planner: ./planner.md}\n"} {
+		var errb bytes.Buffer
+		config := projectsConfig(t, twoProjectsWithDeploys+retired)
+		if code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb); code != 1 {
+			t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
+		}
+		for _, key := range []string{"DEMO", "OTHER"} {
+			line := strings.TrimSuffix(deploysIgnoredLine(key), "\n")
+			if count := strings.Count(errb.String(), line); count != 1 {
+				t.Errorf("the boot log carries %s's warning %d times, want once: %s", key, count, errb.String())
+			}
+		}
+		var notices []string
+		for line := range strings.Lines(errb.String()) {
+			var record struct{ Level, Msg string }
+			if json.Unmarshal([]byte(line), &record) == nil && record.Level == "WARN" && strings.Contains(record.Msg, "role_prompt_files") {
+				notices = append(notices, record.Msg)
+			}
+		}
+		if retired == "" {
+			if len(notices) != 0 {
+				t.Errorf("the boot of a file without role_prompt_files warned %q, want no warning naming it", notices)
+			}
+			continue
+		}
+		if len(notices) != 1 {
+			t.Fatalf("the boot log carries %d warnings naming role_prompt_files, want one: %s", len(notices), errb.String())
 		}
 	}
 }
 
-// `legion config check` prints one `production_check` line per project, in key order: the word the file
-// writes for the project that turns the check off, and the tester for the one that names no key.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    production_check: off\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
 		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
@@ -814,17 +722,13 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	}
 }
 
-// `legion config check` prints each project's `default_steps` beside its `production_check`, in
-// key order: the steps the file names, and today's serial line up to the owner's acceptance for
-// the project that names none, each list as the file would write it.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, tester]\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	const runs = " — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
@@ -839,7 +743,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 		config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, \""+joined+"\"]\n")
 		out.Reset()
 		errb.Reset()
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		want := "legion config check: projects.OTHER.default_steps: task default runs the steps " + joined +
 			" together, at steps 2 to 3. This release of Legion does not carry it out yet.\n"
 		if code != 1 || out.Len() != 0 || errb.String() != want {
@@ -849,19 +753,14 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	}
 }
 
-// `legion config check` prints a project's `watched_workflows` after its other two lines, each
-// entry with the events it resolved to, `schedule` for the one that names none, and prints no
-// such line for a project that names none, so a file without the key prints what it printed
-// before. The check holds the line's entries, not the words after them.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO:\n    watched_workflows:\n"+
 		"      - acme/widgets/x.yaml@schedule,push\n      - acme/widgets/y.yml\n  OTHER: {}\n")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
 	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
@@ -873,14 +772,10 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	}
 }
 
-// `legion config check` names the owners' plan guidance after the project lines, as the path boot
-// reads, and refuses a guidance file boot would refuse; a file that sets no `plan_guidance` prints
-// no such line, which every other expectation here holds.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	t.Run("a guidance file beside the configuration", func(t *testing.T) {
-		legionState(t)
+		legiontest.LegionState(t)
 		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
 		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
 		if err := os.WriteFile(guidance, []byte("Review on another model family.\n"), 0o600); err != nil {
@@ -888,7 +783,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 		}
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := demoCheckConfigOK +
 			"plan_guidance: " + guidance + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it\n" +
@@ -899,12 +794,12 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	})
 
 	t.Run("a guidance file that does not exist", func(t *testing.T) {
-		legionState(t)
+		legiontest.LegionState(t)
 		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
 		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := "legion config check: plan guidance file " + guidance + " could not be read"
 		if code != 1 || !strings.HasPrefix(errb.String(), want) {
@@ -913,7 +808,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	})
 
 	t.Run("a guidance file over the bound", func(t *testing.T) {
-		legionState(t)
+		legiontest.LegionState(t)
 		config := projectsConfig(t, "projects:\n  DEMO: {}\nplan_guidance: guidance.md\n")
 		guidance := filepath.Join(filepath.Dir(config), "guidance.md")
 		if err := os.WriteFile(guidance, []byte(strings.Repeat("g", configpkg.PlanGuidanceMaxBytes+1)), 0o600); err != nil {
@@ -921,7 +816,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 		}
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		want := "legion config check: plan_guidance names " + guidance + ", which holds more than"
 		if code != 1 || !strings.HasPrefix(errb.String(), want) {
@@ -930,17 +825,13 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	})
 }
 
-// `legion config check` validates the file the way boot does, says so, and exits: no App
-// key command runs, no store is opened (the configured Postgres is unreachable), and no team is
-// taken.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
-	legions := legionState(t)
+	legions := legiontest.LegionState(t)
 	config, marker := workflowConfig(t, 13370, "")
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("legion config check = %d, stderr %q", code, errb.String())
 	}
@@ -955,15 +846,12 @@ func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
 	}
 }
 
-// A file given as an argument is refused rather than ignored, by every command that reads only
-// --config: `legion config check broken.yaml` would otherwise check ./legion.yaml and answer
-// Config OK for a file it never read, and start, stop, state and probe-boot would act on the team
-// ./legion.yaml names.
 func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState); it changes the whole process's working directory.
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState); it changes the whole process's working directory.
+	binary := buildLegion(t)
 	for _, command := range []string{"config check", "start", "stop", "state", "probe-boot"} {
 		t.Run(command, func(t *testing.T) {
-			legionState(t)
+			legiontest.LegionState(t)
 			config, _ := workflowConfig(t, 13370, "")
 			dir := filepath.Dir(config)
 			if err := os.Rename(config, filepath.Join(dir, "legion.yaml")); err != nil {
@@ -976,7 +864,12 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 
 			var out, errb bytes.Buffer
 			argv := append(append([]string{"legion"}, strings.Fields(command)...), "broken.yaml")
-			code := run(context.Background(), argv, &out, &errb)
+			var code int
+			if forwardAtStartup(argv[1:]) != "" {
+				code = runCommandBinary(t, context.Background(), binary, argv[1:], &out, &errb)
+			} else {
+				code = run(context.Background(), argv, &out, &errb)
+			}
 			if code != 2 {
 				t.Fatalf("exit code = %d, want 2; stdout %q stderr %q", code, out.String(), errb.String())
 			}
@@ -992,23 +885,18 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 	}
 }
 
-// max_fix_attempts and controller_only_exchange are the other kind: settings that no longer exist
-// and that the daemon accepts all the same, since nothing reads them and a refusal here would stop
-// a deployment over a word in a file. `legion config check` exits 0 and prints one warning line,
-// naming the key, after Config OK and before the project's production-check line and the
-// capability gaps; the warning's words are the loader's own (config's warnedKeys).
-//
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	for _, key := range []struct{ name, line string }{
 		{"max_fix_attempts", "max_fix_attempts: 3\n"},
 		{"controller_only_exchange", "controller_only_exchange: true\n"},
+		{"role_prompt_files", "role_prompt_files: {planner: ./planner.md}\n"},
 	} {
 		config, marker := workflowConfig(t, 13370, key.line)
 
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 		head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
 		warning, opens := strings.CutPrefix(out.String(), head)
@@ -1023,17 +911,11 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	}
 }
 
-// `legion config check` makes every refusal boot makes from the configuration, the environment and the
-// files they name before boot writes anything (daemon.CheckStart, which boot's prepare shares): the
-// operator bearer's file, the Dispatch bearer's file, the instructions file, the OMP invocation, the
-// real gh every pane's `legion gh` runs, which a script heading PATH (a gh wrapper) is not, and a
-// postgres_dsn pgx cannot parse. Each is refused in boot's words, written through the URL rule boot
-// writes its own refusals through (printRefusal), so the refusal of such a DSN names neither the
-// DSN's user name nor its query. No App key command runs, and no state directory is made.
+// writes its own refusals through (redact.PrintRefusal), so the refusal of such a DSN names neither the
 //
-//nolint:paralleltest // it sets environment variables of the whole process.
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	for _, tc := range []struct {
 		name   string
 		extra  string
@@ -1091,7 +973,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			tc.change(t, dir)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			for _, never := range []string{"legion-reader", "planted-query-token-4193"} {
 				if strings.Contains(errb.String(), never) {
@@ -1146,11 +1028,8 @@ func replaceLine(t *testing.T, path, prefix, line string) {
 	}
 }
 
-// `legion config check` reads the daemon's own seed as boot does, beside the pane seed: a refusal in boot's
-// words, or an OK line naming both users by public key, never either seed.
 func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
-	legionState(t)
+	legiontest.LegionState(t)
 	paneSeed, paneUser := testnkeys.User(t)
 	daemonSeed, daemonUser := testnkeys.User(t)
 	for _, tc := range []struct {
@@ -1185,7 +1064,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 			t.Setenv("NATS_DAEMON_NKEY_SEED", "hunter2")
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if printed := out.String() + errb.String(); strings.Contains(printed, daemonSeed) || strings.Contains(printed, paneSeed) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
@@ -1204,16 +1083,9 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 	}
 }
 
-// `legion config check` reads the daemon's own service token as boot does: with
-// nats_daemon_service_token_file, or NATS_DAEMON_SERVICE_TOKEN_FILE in its place, its OK line names
-// the account the token names (`nats-daemon-service-account=`), beside the pane seed's user, which
-// the pane seed's settings still give beside the token; with nats_daemon_nkey_seed_file beside the
-// key, it refuses naming both settings, in boot's words, whatever either file holds. The token,
-// written as the kubelet writes a projected token (whole, by a rename), is never printed, nor any
-// seed.
 func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState, workflowConfig, t.Setenv).
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState, workflowConfig, t.Setenv).
+	legiontest.LegionState(t)
 	paneSeed, paneUser := testnkeys.User(t)
 	daemonSeed := testnkeys.UserSeed(t)
 	const account = "system:serviceaccount:legion-example:legion-daemon"
@@ -1249,7 +1121,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			printed := out.String() + errb.String()
 			for name, credential := range map[string]string{"the service token": token, "the pane seed": paneSeed, "the daemon seed": daemonSeed} {
@@ -1271,13 +1143,9 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 	}
 }
 
-// Under runtime: kubernetes, `legion config check` also makes boot's refusals of the runtime: an operator
-// pod that collides with Legion's own (a mount at Legion's launcher token projection, refused naming both
-// paths), and a kubeconfig that cannot be read — with no App key command run.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesWhatTheSandboxRuntimeRefuses(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	for _, tc := range []struct {
 		name, runtime string
 		says          func(dir string) string
@@ -1338,7 +1206,7 @@ runtime:
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := tc.says(dir); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1 and stderr starting %q", code, out.String(), errb.String(), want)
@@ -1350,39 +1218,9 @@ runtime:
 	}
 }
 
-func kubernetesCheckConfig(t *testing.T, extra string) string {
-	t.Helper()
-	dir := t.TempDir()
-	body := fmt.Sprintf("state_dir: %s\n%sprojects:\n  DEMO: {}\n%s%s",
-		filepath.Join(dir, "state"), kubernetesCheckKeys, kubernetesCheckRuntime, extra)
-	config := filepath.Join(dir, "legion.yaml")
-	for name, contents := range map[string]string{
-		config: body, "envoy-token": "envoy\n", "operator-token": "operator\n", "dispatch-token": "dispatch\n",
-		"kubeconfig": checkConfigKubeconfig,
-	} {
-		if !filepath.IsAbs(name) {
-			name = filepath.Join(dir, name)
-		}
-		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return config
-}
-
-// After Config OK, `legion config check` prints one line per deployment capability the file alone leaves
-// open (daemon.Deployment: secrets with no broker configured), each in the words boot logs it with
-// and naming the legion.yaml line that records a decision — and exits 0, because a gap is reported,
-// never refused. A decision quiets its row, and a configured broker's secrets row is boot's to
-// measure, so the check says nothing of it. The resource-limits row is never open on a Kubernetes
-// file: the loader fills both pods' reservations from the daemon's defaults, with or without a
-// `resources` block and whatever fields it sets (config.Reservation.Reserved); the tmux cases
-// (tmuxCapabilityGaps) are where it is open. Model fallback is the probe's, and pool capacity the
-// probe's run's, and neither is printed here.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	const issueSet = "    resources:\n      issue: {cpu: \"4\", memory: 24Gi}\n"
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	for _, tc := range []struct{ name, extra, want string }{
@@ -1400,10 +1238,10 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 			"resources: Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, tc.extra)
+			config := legiontest.KubernetesCheckConfig(t, tc.extra)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := demoCheckConfigOK + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -1412,17 +1250,9 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 	}
 }
 
-// `legion config check` names the ServiceAccount the controller's pod runs as when the file names
-// runtime.kubernetes.pod.controller_service_account, beside the one every other pod runs as — the
-// namespace's default where service_account is unset — and, while the repository cache's bucket is
-// set, the one a repository cache's pod runs as, just before the repository cache's line, and exits
-// 0. A file that names no controller account prints no such line
-// (TestConfigCheckReportsTheConfigurationsCapabilityGaps): its controller runs as
-// runtime.kubernetes.pod.service_account.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	const secretsGap = ""
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	for _, tc := range []struct{ name, extra, want string }{
@@ -1434,10 +1264,10 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 			"controller service account: the controller's pod runs as legion-controller (runtime.kubernetes.pod.controller_service_account); every other pod but a repository cache's runs as legion-worker (runtime.kubernetes.pod.service_account); a repository cache's pod runs as legion-cache (runtime.kubernetes.repository_cache.service_account)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, tc.extra)
+			config := legiontest.KubernetesCheckConfig(t, tc.extra)
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if want := demoCheckConfigOK + secretsGap + tc.want + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -1446,18 +1276,9 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 	}
 }
 
-// `legion config check` takes dispatch_token_broker from the configuration file alone.
-// No identity variable used by the daemon's trade needs to be set:
-// AGENT_SECRETS_URL, AGENT_SECRETS_MACHINE_IDENTITY, or AGENT_SECRETS_MACHINE_TOKEN_FILE.
-// A file with dispatch_token_broker and no dispatch_token_file prints Config OK and exits 0.
-// The check reads dispatch_token_transition_file as it reads dispatch_token_file.
-// A readable file passes. An unreadable file is refused with its key and reason, never its path.
-// Adding dispatch_token_file to that configuration is refused with both keys named.
-// The test keeps the name of the command's form before the CLI moved onto cobra, `legion start --check-config`, because a check outside this repository names the test.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState, fixtureenv.Unset).
+//nolint:paralleltest // legiontest.LegionState and fixtureenv.Unset change the process environment.
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
@@ -1478,7 +1299,7 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := kubernetesCheckConfig(t, "")
+			config := legiontest.KubernetesCheckConfig(t, "")
 			dir := filepath.Dir(config)
 			rewrite(t, config, "dispatch_token_broker: true\n", tc.credential)
 			if tc.token {
@@ -1488,7 +1309,7 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 			}
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			wantCode, wantOut, wantErr := tc.want(dir)
 			if code != wantCode || out.String() != wantOut || !strings.HasPrefix(errb.String(), wantErr) || (wantErr == "") != (errb.Len() == 0) {
@@ -1498,47 +1319,42 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	}
 }
 
-// `legion config check`'s plugins line names the pair runtime.kubernetes.plugins sets, "from
-// legion.yaml", or, absent that, this binary's linked pair, "from the binary"; absent both, the
-// gap (TestConfigCheckReportsTheConfigurationsCapabilityGaps's pluginsGap). A source in URL form is
-// printed as the state shows it (api.PluginSourceOf, read from the rule, never written out here),
-// and a made-up user name, password and signature in a private tarball URL's userinfo and query
-// are not printed. When worker_backends runs any role on Claude Code, the line gains one sentence
-// naming those roles, whose plugin is the worker image's and never an install: Legion's phase
-// workers in the order the workflow reaches them.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (legionState); it sets the package variables piEnvoyVersion and piLegionVersion.
 func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
 		"a plugin-contract change for such a role is answered by a new image, not by an install."
 	const claudeRoles = "worker_backends: {implementer: claude, tester: claude}\n"
 	const pluginCredential = "madeUpPluginUser0123:madeUpPluginPassword0123"
 	const pluginSignature = "madeUpSignature0123"
 	const privateURL = "https://" + pluginCredential + "@cache.example/pi-legion.tgz?X-Amz-Signature=" + pluginSignature
-	for _, tc := range []struct{ name, extra, legion, envoy, want string }{
-		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", "", "",
+	for _, tc := range []struct {
+		name, extra string
+		linked      bool
+		want        string
+	}{
+		{"the file's own pair", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n", false,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", "", "",
+		{"a private tarball URL, printed without its credential", "    plugins: {pi_legion: \"" + privateURL + "\", pi_envoy: 9.6.1}\n", false,
 			"plugins: @sjawhar/pi-legion " + api.PluginSourceOf(privateURL) + " @sjawhar/pi-envoy 9.6.1 (from legion.yaml)\n"},
-		{"the binary's linked pair, the file setting none", "", "9.7.0", "9.6.1",
+		{"the binary's linked pair, the file setting none", "", true,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from the binary)\n"},
-		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", "9.7.0", "9.6.1",
+		{"the file's pair wins over the binary's", "    plugins: {pi_legion: 9.7.1, pi_envoy: 9.6.2}\n", true,
 			"plugins: @sjawhar/pi-legion 9.7.1 @sjawhar/pi-envoy 9.6.2 (from legion.yaml)\n"},
-		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, "", "",
+		{"the Claude Code roles' plugin is the image's", "    plugins: {pi_legion: 9.7.0, pi_envoy: 9.6.1}\n" + claudeRoles, false,
 			"plugins: @sjawhar/pi-legion 9.7.0 @sjawhar/pi-envoy 9.6.1 (from legion.yaml)" + claudeSentence + "\n"},
-		{"the Claude Code roles are named beside the gap too", claudeRoles, "", "",
+		{"the Claude Code roles are named beside the gap too", claudeRoles, false,
 			"plugins: none — set runtime.kubernetes.plugins or run a release build; " +
 				"a daemon that knows none relaunches no process on another plugin contract" + claudeSentence + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			linkedLegion, linkedEnvoy := piLegionVersion, piEnvoyVersion
-			t.Cleanup(func() { piLegionVersion, piEnvoyVersion = linkedLegion, linkedEnvoy })
-			piLegionVersion, piEnvoyVersion = tc.legion, tc.envoy
-
-			config := kubernetesCheckConfig(t, tc.extra)
+			config := legiontest.KubernetesCheckConfig(t, tc.extra)
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			binary := filepath.Join(filepath.Dir(buildLegion(t)), "legiond")
+			if tc.linked {
+				binary = fixtureExecutable(t, "LEGION_TEST_FIXTURE_DAEMON_PLUGINS")
+			}
+			code := runCommandBinary(t, context.Background(), binary, []string{"config", "check", "--config", config}, &out, &errb)
 
 			want := demoCheckConfigOK + defaultCacheLine + tc.want
 			if code != 0 || out.String() != want || errb.Len() != 0 {
@@ -1554,21 +1370,15 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 	}
 }
 
-// `legion config check` prints one more plain line, after Config OK and the capability gaps and before
-// the plugins line, only when worker_boot_timeout_seconds pushes the image probe's attempt budget
-// above slow_command_timeout_seconds (daemon.ProbeBudget): a deployment whose
-// worker_boot_timeout_seconds reaches or exceeds slow_command_timeout_seconds prints it naming the
-// derived bound; the defaults, and a tmux configuration (which runs no probe), print nothing.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	secretsGap := ""
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	budgetLine := "image probe: each attempt waits 660s: worker_boot_timeout_seconds (600) + 60s is above slow_command_timeout_seconds (300)\n"
 
 	t.Run("worker_boot_timeout_seconds derives a bound above slow_command_timeout_seconds", func(t *testing.T) {
-		config := kubernetesCheckConfig(t, "")
+		config := legiontest.KubernetesCheckConfig(t, "")
 		body, err := os.ReadFile(config)
 		if err != nil {
 			t.Fatal(err)
@@ -1577,16 +1387,16 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if want := demoCheckConfigOK + secretsGap + budgetLine + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
 
 	t.Run("the defaults derive nothing", func(t *testing.T) {
-		config := kubernetesCheckConfig(t, "")
+		config := legiontest.KubernetesCheckConfig(t, "")
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
@@ -1595,7 +1405,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 	t.Run("tmux runs no probe, and prints nothing", func(t *testing.T) {
 		config, _ := workflowConfig(t, 13370, "")
 		var out, errb bytes.Buffer
-		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 		if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
@@ -1604,61 +1414,48 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 
 const defaultCacheLine = "repository cache: a 20Gi volume for each repository a live record names, fetched from GitHub every 10 minutes, kept 168 hours after no live record names it; its container reserves cpu 1, memory 4Gi, ephemeral storage 1Gi under 2Gi\n"
 
-// `legion config check` names the repository cache each repository a live record names gets, as
-// the file settles it: the defaults, or the file's own members over them, a raised limit alone
-// requested in full and a lower request named under its limit, as a role's.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	secretsGap := ""
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
-	config := kubernetesCheckConfig(t, "    repository_cache: {volume: 50Gi, refresh_minutes: 5, retain_hours: 24, resources: {cpu: \"2\", memory: 8Gi, memory_request: 4Gi}}\n")
+	config := legiontest.KubernetesCheckConfig(t, "    repository_cache: {volume: 50Gi, refresh_minutes: 5, retain_hours: 24, resources: {cpu: \"2\", memory: 8Gi, memory_request: 4Gi}}\n")
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	cache := "repository cache: a 50Gi volume for each repository a live record names, fetched from GitHub every 5 minutes, kept 24 hours after no live record names it; its container reserves cpu 2, memory 4Gi under 8Gi, ephemeral storage 1Gi under 2Gi\n"
 	if want := demoCheckConfigOK + secretsGap + cache + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 }
 
-// `legion config check` prints, right after its OK line, the warning boot logs of an operator pod
-// volume named as the slot volume of an agent an issue's plan can name beside its role's own, and
-// exits 0, since this release takes the volume; a volume no agent of a plan can collide with is
-// taken with no warning, and a volume named as the slot volume of a role is refused, exit 1.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	secretsGap := ""
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	pod := func(name string) string {
 		return "    pod:\n      volumes:\n        - {name: " + name + ", config_map: {name: legion-operator-cache}}\n"
 	}
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("state-implementer-2"))}, &out, &errb)
 	warning := "runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume\n"
 	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + modelsNoneLine + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume of an agent's slot: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
 	errb.Reset()
-	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("gh-cache"))}, &out, &errb)
 	if want := demoCheckConfigOK + secretsGap + defaultCacheLine + pluginsGap; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("a volume no agent can collide with: exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	out.Reset()
 	errb.Reset()
-	code = run(context.Background(), []string{"legion", "config", "check", "--config", kubernetesCheckConfig(t, pod("gh-implementer"))}, &out, &errb)
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", legiontest.KubernetesCheckConfig(t, pod("gh-implementer"))}, &out, &errb)
 	if want := "legion config check: runtime.kubernetes.pod.volumes[0].name gh-implementer is a volume Legion puts in every pod\n"; code != 1 || out.Len() != 0 || errb.String() != want {
 		t.Fatalf("a volume of a role's slot: exit code = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
 	}
 }
 
-// `legion state --config` reads where the file says the daemon answers, and nothing else of it:
-// both GitHub Apps' private_key_command would fail, and the state is read all the same, with
-// neither command run.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (workflowConfig).
 func TestStateConfigRunsNoPrivateKeyCommand(t *testing.T) {
 	served := `{"daemon":{"project":"DEMO","schemaVersion":7,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -1686,12 +1483,9 @@ func TestStateConfigRunsNoPrivateKeyCommand(t *testing.T) {
 	}
 }
 
-// `legion stop` needs the file only for the team it names, so it runs neither App's key command
-// either: the answer is about the registry, never the key command's failure.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
-	legionState(t)
+	legiontest.LegionState(t)
 	config, marker := workflowConfig(t, 13370, "")
 
 	var out, errb bytes.Buffer
@@ -1704,72 +1498,14 @@ func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState and workflowConfig).
-func TestMissingRolePromptFileDoesNotDisableOperatorCommands(t *testing.T) {
-	legions := legionState(t)
-	const served = `{"daemon":{"project":"DEMO"},"issues":{}}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/state" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, served)
-	}))
-	defer server.Close()
-	host, portText, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path, marker := workflowConfig(t, port, "bind: "+host+"\nrole_prompt_files: {planner: planner.md}\n")
-	source := filepath.Join(filepath.Dir(path), "planner.md")
-	if err := os.WriteFile(source, []byte("Plan the next step.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, stderr := legionRun(t, "config", "check", "--config", path); code != 0 {
-		t.Fatalf("config check with the source: exit %d, stderr %q", code, stderr)
-	}
-	if err := os.Remove(source); err != nil {
-		t.Fatal(err)
-	}
-	if code, stdout, stderr := legionRun(t, "state", "--config", path, "--json"); code != 0 || stdout != served {
-		t.Fatalf("state without the source: exit %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-	claim(t, legions, registry.Entry{Team: "DEMO", ConfigPath: path, PID: reapedPID(t), Port: port, Bind: host, StartedAt: time.Now().UTC()})
-	if code, stdout, stderr := legionRun(t, "stop", "--config", path); code != 0 || !strings.Contains(stdout, "not running") {
-		t.Fatalf("stop without the source: exit %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-	if _, found, err := registry.Find(legions, "DEMO"); err != nil || found {
-		t.Fatalf("registry after stop without the source: found %t, error %v, want the stale entry removed", found, err)
-	}
-	for _, args := range [][]string{{"config", "check"}, {"probe-boot"}} {
-		code, stdout, stderr := legionRun(t, append(args, "--config", path)...)
-		if code != 1 || stdout != "" || !strings.Contains(stderr, "role_prompt_files.planner") || !strings.Contains(stderr, "could not be read") {
-			t.Errorf("%v without the source: exit %d, stdout %q, stderr %q", args, code, stdout, stderr)
-		}
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
-	}
-}
-
-// `legion stop` prints the loader's refusal as `legion start` does (printRefusal): a URL pasted
-// where a key goes, made-up user name and password in its userinfo, is refused as an unknown key
-// by its line alone, since a name of no key's shape is no typo of a key. A password holding a "'",
-// which ends a URL for the URL rule, is the case no rule on the text could cut.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 	for name, credential := range map[string]string{
 		"a password and a user name":        "madeUpStopUser0123:madeUpStopPassword0123",
 		"a password holding a single quote": "madeUpStopUser0123:madeUpStop'Password0123",
 	} {
 		t.Run(name, func(t *testing.T) {
-			legionState(t)
+			legiontest.LegionState(t)
 			config, _ := workflowConfig(t, 13370, "\"https://"+credential+"@cache.example\": 1\n")
 
 			var out, errb bytes.Buffer
@@ -1787,16 +1523,7 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` during a Dispatch outage is told how many status writes
-// wait and why the oldest has not landed: the count, the oldest's issue, its attempts, its next
-// attempt and its last error, on one line. With none waiting the line says so.
-//
-// The daemon serves a pending write only beside its issue's record (projection's Project), so the
-// state carries both records, each in the phase whose status its write carries
-// (workflow.PhaseStatus). It carries no admission block: the line reads none, and LEGION-208, at
-// testing, holds a slot (record.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"issues":{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"testing","status":"testing"},` +
 		`"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"retro","status":"retro"}}`
@@ -1837,18 +1564,7 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told how many lifecycle rows wait behind their
-// issues' running ones and which has waited longest: its kind, id, issue, wait and the row it waits
-// on, on one line. With none held the line says so.
-//
-// The daemon lists held rows by next_at and then id (record.Store.HeldRows) and measures each
-// one's wait from its next_at (projection's Project), so no row has waited longer than the one
-// before it. LEGION-208's start waits behind a lifecycle row of its own that is running.
-// LEGION-209's rows are its tree's close (workflow's lingerExpired), which writes each role's
-// tree_close before the issue's workspace_remove, at one moment. The state carries both records
-// and no admission block: the line reads none, and LEGION-208, at implementing, holds a slot.
 func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"issues":{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress"},` +
 		`"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"done","status":"done"}},"pendingStatusWrites":[]`
@@ -1890,14 +1606,7 @@ func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told which agents are in a tool call right now:
-// each by issue and role with the call its stream named and when that call started, read from
-// each claim view's `step`. A call whose end the daemon received is over, so the claim that made
-// it is in none; with no agent in a call the line says so. Only a working claim's agent is in a
-// turn: a retired or suspended claim keeps the step it was last in on its record, on purpose, so
-// a call open there is no agent in a call, and the line names only the working claims.
 func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	open := `"step":{"at":"2026-09-23T01:14:00Z","turnStartedAt":"2026-09-23T01:10:00Z","tool":"bash",` +
@@ -1963,18 +1672,7 @@ func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told how many production checks are open and the
-// oldest: its issue, pull request and merge commit, the role working it, the look it is on with
-// what woke it and when, and when its next look is due — read from each issue record's `check`,
-// which the daemon serves for an open check and leaves out once it closes. The role tells a check
-// opened before this release, which carries the implementer and a wake the daemon no longer reads
-// (LEGION-208's), from one the project's `production_check` opened for the tester (LEGION-209's).
-// `nextWakeAt` is whichever names that look, the time the checking agent asked for (LEGION-209's,
-// inside its bound) or the check's bound where no agent's time stands (LEGION-208's). An agent's
-// time stands only between looks, since a look's start clears it (workflow's startLook), so
-// LEGION-209's look 1 is closed. With none open the line says so.
 func TestPlainStateSummarizesTheOpenProductionChecks(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"pendingStatusWrites":[]`
 	closed := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"done","status":"done"}`
@@ -2022,8 +1720,8 @@ func TestPlainStateSummarizesTheOpenProductionChecks(t *testing.T) {
 }
 
 func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
-	legionState(t)
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
+	legiontest.LegionState(t)
 	first := `{"pullRequest":1301,"mergeCommit":"a1b2c3d4","openedAt":"2026-10-19T09:00:00Z","role":"tester","looks":1}`
 	second := `{"pullRequest":1302,"mergeCommit":"b2c3d4e5","openedAt":"2026-10-19T12:00:00Z","role":"tester","looks":1}`
 	for _, tc := range []struct{ name, list, want string }{
@@ -2046,17 +1744,7 @@ func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
 	}
 }
 
-// Plain `legion state` names the oldest head's merge wait by what its record holds:
-//   - a merge state and a read time -> `GitHub said <state>, read <time>`
-//   - a merge state and no read time -> `GitHub said <state>, read time not recorded`
-//   - a read time and no merge state -> `read <time> with no merge state`
-//   - no merge state and no read time -> `no read recorded for this head`
-//
-// and names the merging task's pull request when its wait matches the issue's, else the pull
-// request of the issue's set whose head the wait is on. It names the repository when that is not
-// the repository of the issue's `pullRequest`, so one pull request's number never names another's head.
 func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	oldest := `"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"reviewing","status":"needs_review",` +
@@ -2177,13 +1865,7 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told which roots wait on a person, how many of them
-// a person answered and the daemon's own published waiting line still names, and each by key with
-// what it waits on: such a root keeps its slot while it waits (record.PhaseKeepsSlot), so `active`
-// alone does not say what it waits for. The state carries no admission block, since the line
-// reads the issues alone and each root here would stand in `active`.
 func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	gate := `"LEGION-210":{"key":"LEGION-210","generation":1,"phase":"awaiting_person","status":"in_progress",` +
@@ -2229,15 +1911,6 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The `roots waiting on a person` line counts the answered roots the daemon's own published
-// waiting line still names (api.WaitingLineView), not every answered one: record.Waiting puts
-// every answered root in that line whatever its design gate says, until the pass that resumes
-// it, so what the count leaves out is a root of another Dispatch project, whose line this
-// daemon does not build, and every root at all against a daemon below contract 58, which
-// serves no place. 0 is the true answer for a caller that cannot see the line.
-//
-// The count distinguishes an answered root that still stands in the admission line from one
-// the line no longer names.
 func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
@@ -2274,19 +1947,7 @@ func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told, for each experiment the deployment declares,
-// how many issues hold each of its arms: one line per experiment, in the order the settings name
-// them, which is the project's file's order, and `none` after the name of an experiment no issue
-// holds. It counts issues rather than trees because the state shows every draw on the issues it
-// applies to: each issue's `assignments` holds its tree's tree-unit rows and its own issue-unit
-// rows (internal/projection's assignmentViews), so one count serves an experiment of either unit.
-// A count of trees would fit a tree experiment alone, and even there it would not count draws: a
-// child handed over as a tree of its own becomes the root of its own tree and carries its old
-// tree's tree-unit rows verbatim (record.Postgres.CarryAssignments), so two trees hold one draw.
-// The lines name no issue: the keys stay in `--json`, where a line per issue would print hundreds
-// on a live deployment.
 func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	settings := func(declared string) string {
@@ -2367,14 +2028,7 @@ func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 	}
 }
 
-// The deployment that writes the `memory` block and declares no `experiments` key counts that
-// block's arms like any other experiment: the block is the experiment named `memory`
-// (config.Project.ExperimentsDeclared), and the settings carry it under `memory` rather than in
-// `experiments`, which stays `[]`. Reading the `experiments` key alone would print
-// `experiments: none` over a deployment whose issues all hold memory assignments.
-// The line counts each arm with its draw's mode, and an empty arm drawn at mode off as `none (off)`.
 func TestPlainStateCountsTheMemoryBlocksArmsWithNoExperimentsKey(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	drawn := func(variant, mode string) string {
@@ -2411,12 +2065,7 @@ func TestPlainStateCountsTheMemoryBlocksArmsWithNoExperimentsKey(t *testing.T) {
 	}
 }
 
-// `legion state` in a pane names the daemon LEGION_DAEMON_URL names without its userinfo, a made-up
-// password holding a "'" included, as the URL rule writes it (redact.URL and redact.RequestError,
-// read from the rule, never written out here), in its first line when the daemon answers and in
-// its refusal when the daemon cannot be reached.
 func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	const credential = "madeUpStateUser0123:madeUpState'Password0123"
 	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"issues":{}}`
@@ -2456,13 +2105,7 @@ func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
 	}
 }
 
-// A LEGION_DAEMON_URL whose password holds a "/" parses as a host with a port that is the
-// password's head, which url.Parse's error quotes (`invalid port ":<head>"`): `legion state` refuses
-// it in plain words, and `legion claims list`, an operator command, names an unreachable daemon
-// through redact.URL (read from the rule, never written out here), holding no part of a made-up
-// token written as the user.
 func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	t.Run("an address that does not parse", func(t *testing.T) {
 		const head = "madeUpStateHead0123"
 		t.Chdir(t.TempDir())
@@ -2557,12 +2200,7 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 	}
 }
 
-// A project with no `memory` block or `experiments` key declares the memory experiment at mode off (config.Project.ExperimentsDeclared).
-// Each tree has a draw with no arm, even though the settings carry neither key.
-// The memory line counts those arms as `none (off)`.
-// Printing `experiments: none` instead would omit these assignments.
 func TestPlainStateCountsTheMemoryArmsOfAProjectThatWritesNoBlock(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	issue := func(key string) string {
@@ -2593,12 +2231,7 @@ func TestPlainStateCountsTheMemoryArmsOfAProjectThatWritesNoBlock(t *testing.T) 
 	}
 }
 
-// The memory line counts only issues whose trees have a draw.
-// A carried child can be settled at no arm when its prior tree has no draw.
-// Its back-filled settled row has empty variant, mode and instant values.
-// These rows must not increase the memory count for deployments with preexisting carried children.
 func TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	drawn := func(key, variant, mode string) string {
@@ -2631,12 +2264,7 @@ func TestPlainStateLeavesAMemoryUnitSettledAtNoArmOutOfTheMemoryLine(t *testing.
 	}
 }
 
-// The documented rollback to an earlier release leaves this `legion` reading a daemon that serves no `assignments` and no `settings.projects.<KEY>.experiments`.
-// Every daemon from contract 49 serves each issue's draw in three memory fields.
-// The memory line counts those fields only when the issue has no `assignments`.
-// An issue with `assignments` must not have its memory fields counted a second time.
 func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAssignments(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	fields := func(key, group, mode string) string {
@@ -2692,25 +2320,7 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 	}
 }
 
-// An operator reading plain `legion state` is told which claims nothing will wake, each by issue
-// and role under the move that brings it back (api.StrandedClaim.Move), on one line however many
-// there are; with none the line says so.
-//
-// The state body names no claim's suspender: every plugin parses it with the schema of its own
-// contract, and a plugin of an earlier contract refuses a key it does not know. So the command
-// reads the suspender from the operator claim list, presenting the token that
-// --operator-token-file names (strandedSuspenders). Without that flag the command presents no
-// bearer: a daemon of this release refuses the state read itself, and a daemon of the release
-// before serves the state and refuses the claim list, so a released claim reads as the suspended
-// worker it is. The stand-in serves the state to every caller, as that earlier daemon does, and
-// the claim list to the operator's bearer alone.
-//
-// Each case serves the record its stranded claims stand in: the daemon names a stranded claim
-// only on an issue it records, and every claim of an issue is on that issue's view (projection's
-// Project). It carries no admission block: the line reads none, and every issue here holds a slot
-// (record.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	type recorded struct{ issue, at, role, state, by string }
@@ -2760,7 +2370,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 	released := `[{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
 		`{"issue":"LEGION-209","role":"tester","state":"suspended"},` +
 		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
-	const workflowStart = "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission"
+	const workflowStart = "failed or retired, needs a workflow start: legion claims retry for the current worker, a transition into the phase, or a tree close and re-admission"
 	for _, tc := range []struct {
 		name, stranded, want string
 		claims               []recorded
@@ -2851,19 +2461,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told which wakes the daemon's pacing is holding,
-// each by claim with its kind and when it is due, on one line however many there are
-// (api.State.WakesWaiting). The line is there only while something waits: outside a restart or a
-// stale-plugin refresh wave the queue is empty, and a line saying so on every read would be
-// noise.
-//
-// The daemon serves a wake beside its claim's view, which names the same wake (api.ClaimWakes),
-// on its issue's record: LEGION-208's new implementer waits for its first launch
-// (supervise.WakeLaunch), and LEGION-210's idle reviewer for the relaunch the stale-plugin lane
-// raises (supervise.WakePluginRefresh). The state carries no admission block: the line reads
-// none, and both issues hold a slot (record.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	waiting := `{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-208",` +
@@ -2912,14 +2510,6 @@ func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told each repository a live record names that
-// Dispatch's GitHub App is not known to be installed on, one line each with why, as the daemon
-// serves the state; with none the one line says so. The body is the one this contract serves:
-// `withoutWebhookApp` lists each such repository with its reason, in contract 152's shape, and is
-// the block's one report of the webhook App, so it is the list the lines are read from. A block
-// with no such list says nothing of the webhook App and gets no line at all. The state carries a
-// record on each repository the block lists (recordsOn).
-//
 //nolint:paralleltest // it sets environment variables of the whole process (plainStateOf); it changes the whole process's working directory (plainStateOf).
 func TestPlainStateNamesEachRepositoryWithoutTheWebhookApp(t *testing.T) {
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -2959,15 +2549,6 @@ func TestPlainStateNamesEachRepositoryWithoutTheWebhookApp(t *testing.T) {
 	}
 }
 
-// An operator whose `legion` is of this contract and whose daemon is of an earlier one, as during
-// a rollout, reads that daemon's state: its `repositories` block has no `live` key, but it writes
-// `withoutWebhookApp`, a key both releases write in one shape, and that list is what this CLI's
-// webhook App lines are read from (webhookAppLines). So the CLI prints the line that daemon's
-// list names, for acme/widgets here, and never says that no repository lacks the webhook App.
-//
-// Reading gaps from `live` instead would give webhookAppLines nothing for this body and omit the required line.
-// The state carries a record for the repository named in withoutWebhookApp (recordsOn).
-//
 //nolint:paralleltest // it sets environment variables of the whole process (plainStateOf); it changes the whole process's working directory (plainStateOf).
 func TestPlainStateDoesNotSayNoWebhookAppIsMissingFromADaemonWithNoLiveBlock(t *testing.T) {
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -2984,18 +2565,6 @@ func TestPlainStateDoesNotSayNoWebhookAppIsMissingFromADaemonWithNoLiveBlock(t *
 	}
 }
 
-// An operator reading plain `legion state` is told each repository a live record names that
-// GitHub's last read did not name or a role App is not installed on, one line each with why — the
-// entry's `readError`, the Apps GitHub answered are not installed on the name it is served under,
-// or both — in the state's order, and the name its pair serves it as where the rename rule serves
-// it under the other name. A repository both Apps are installed on, and one GitHub has not yet
-// answered, have no line.
-//
-// The control is the property put back: the plain state before this contract printed no line
-// for such a repository, only the webhook App lines, and every line this test reads is then gone.
-// The state carries a record on each live repository (recordsOn), under the name the records keep
-// it under: sjawhar/legion for the repository served as cybermonklabs/legion.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (plainStateOf); it changes the whole process's working directory (plainStateOf).
 func TestPlainStateNamesEachLiveRepositoryGitHubDidNotReadOrAnAppIsMissingFrom(t *testing.T) {
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -3024,10 +2593,6 @@ func TestPlainStateNamesEachLiveRepositoryGitHubDidNotReadOrAnAppIsMissingFrom(t
 	}
 }
 
-// Plain `legion state` prints a declared wait's text, which its worker wrote, as terminalText:
-// an ESC in it cannot clear the operator's screen, and a line break in it cannot add a line that
-// reads as another wait.
-//
 //nolint:paralleltest // plainStateOf sets environment variables of the whole process and changes its working directory.
 func TestPlainStateShowsAWaitsTextAsTerminalText(t *testing.T) {
 	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -3063,12 +2628,7 @@ func plainStateOf(t *testing.T, served string) string {
 	return out.String()
 }
 
-// An operator reading plain `legion state` is told how the daemon names its durable consumers
-// (`settings.consumer_names`), on the line before the consumers' lag: on `fresh` the names those
-// lines carry are logical ones, each a fresh consumer on the stream. A daemon from before the
-// setting serves none, and names its consumers as `fixed` does, so the line says `fixed`.
 func TestPlainStateNamesTheConsumerNamingMode(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv); it changes the whole process's working directory (t.Chdir).
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"issues":{},"pendingStatusWrites":[],` +
 		`"consumers":[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false}]`
@@ -3111,11 +2671,6 @@ func recordsOn(repos ...string) string {
 	return `{` + strings.Join(records, ",") + `}`
 }
 
-// An operator reading plain `legion state` is told, one line per durable consumer, how many
-// messages wait for it and how old the oldest is; when it is stalled, how long it has handled none
-// and since when — its last handled message, or the daemon's start before the first; and what NATS
-// did not answer, alone on the line when the consumer's info could not be read. With no consumers
-// the one line says so.
 func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	t.Parallel()
 	startedAt := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
@@ -3160,11 +2715,6 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told, one line per consumer with an open give-up,
-// how many it has and the newest stream sequence among them, which `legion intake` takes as
-// --through-seq; then the newest give-ups, at most plainStateGiveUps, each with its id, consumer,
-// subject, sequence, when and after how many deliveries it was given up, why, and the first line of
-// its error. With none open the one line says so.
 func TestPlainStateGivesTheOpenGiveUps(t *testing.T) {
 	t.Parallel()
 	gaveUpAt := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
@@ -3200,13 +2750,7 @@ func TestPlainStateGivesTheOpenGiveUps(t *testing.T) {
 	})
 }
 
-// A give-up's subject is the publisher's text, which Envoy and NATS refuse only for whitespace,
-// and its error can quote that text. So plain `legion state` writes each character of the subject
-// and of the error that does not print as its Go escape: an ESC or a BEL in them reaches the
-// operator's terminal as text, and does not clear the screen or set the window title. The rest of
-// the line stays as the guides show it.
 func TestPlainStatePrintsNoControlCharacterOfAGiveUp(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	giveUps, err := json.Marshal(api.IntakeGiveUpsView{
 		Consumers: []api.IntakeGiveUpCountView{{Name: "legion-go-LEGION-dispatch", Open: 1, NewestSeq: 48213}},
 		Newest: []api.IntakeGiveUpView{{
@@ -3242,15 +2786,7 @@ func TestPlainStatePrintsNoControlCharacterOfAGiveUp(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told which issues Legion waits on a Dispatch issue
-// nobody has finished for (api.Admission.Blocked): each by issue and what it waits on, roots and
-// held children alike, and a started issue that gave its slot back for the wait, on one line
-// however many there are; with none the line says
-// so. Nothing here is the daemon's to clear, so the line names them and stops. An issue in a
-// blocked_by cycle is named with ` cycle <issue>` after what it waits on, and the row beside it
-// that names no cycle prints its blockers alone.
 func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	admission := func(active, waiting, trees, blocked, held string) string {
 		return `"admission":{"cap":2,"active":` + active + `,"waiting":` + waiting + `,"trees":` + trees +
 			`,"blocked":` + blocked + `,"held":` + held + `}`
@@ -3323,14 +2859,7 @@ func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 	}
 }
 
-// `legion state` prints what the project holds beside what it waits on: how many issues the
-// admission list holds and how many of each word for why, in the ladder's own order
-// (record.HeldReasons) whatever order the state lists them in, and `none` where it holds
-// nothing, as the blocked line reads. The prefix names the admission list, which is what tells
-// a reader the line from the held lifecycle rows the same output prints below it. A grep of the
-// source would pass on a comment, so this reads what the command prints.
 func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	admission := func(active, trees, held string) string {
 		return `"admission":{"cap":2,"active":` + active + `,"waiting":[],"trees":` + trees + `,"blocked":[],"held":` + held + `}`
 	}
@@ -3374,15 +2903,13 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			name:   "the two holds of a plan, in the ladder's order",
-			active: `["LEGION-217"]`,
-			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
+			name:   "the hold of a plan, in the ladder's order",
+			active: `[]`,
+			trees:  `["LEGION-214","LEGION-215"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-215","reason":"task_stopped"},` +
-				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]}]`,
-			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
-				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress")),
-			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
+				`{"issue":"LEGION-215","reason":"task_stopped"}]`,
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215")),
+			want:   "admission.held: 2 issues — task_stopped 1, unclassified 1\n",
 		},
 		{
 			name:   "other reasons follow the current ladder in lexical order",

@@ -71,11 +71,6 @@ func (r *recordedSettles) Settle(_ context.Context, _ pgx.Tx, issue, _ string) e
 	return nil
 }
 
-// The engine's settle of a fact settles none of the objects of an issue the fact wrote, which are
-// the workflow core's: LEGION-208's run of implementing, which the boot opened, is over once the
-// issue stands in testing, and a fact that writes the issue hands it to the core (CoreEvents.Settle),
-// which ends that run. With a door that settles nothing (the control), the run stays open after the
-// fact: nothing of the engine's own settle ended it, so the engine is no second settler of it.
 func TestTheEnginesSettleLeavesAnIssuesOwnRunToTheCore(t *testing.T) {
 	t.Parallel()
 	for _, core := range []bool{true, false} {
@@ -122,60 +117,6 @@ func TestTheEnginesSettleLeavesAnIssuesOwnRunToTheCore(t *testing.T) {
 	}
 }
 
-// The workflow core reads whether a tree runs nothing yet (State.TreeWaits) from the tree's root at
-// each load, never from a copy it kept: LEGION-208, held before its retro for its children with no
-// child left, is a root whose tree's lifecycle is not yet open under the workflow, so its tree waits
-// and the core's settle releases nothing. Its tree then starts running (its lifecycle opens), and the
-// next settle releases it: it stands in its retro with no hold, and the implementer starts the
-// retro once. The control leaves the tree waiting, and the second settle releases nothing either.
-func TestAHeldRetroIsReleasedByTheFirstSettleAfterItsTreeRuns(t *testing.T) {
-	t.Parallel()
-	for _, runs := range []bool{true, false} {
-		name := "the tree still waits"
-		if runs {
-			name = "the tree runs"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := stepEngine(nil)
-			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-				Project: "LEGION", Title: "root", Phase: phase.Held, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-			seedIssue(t, pool, root)
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-				Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-			root.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-			seedAt(t, pool, root, phase.Held)
-			settle := func() {
-				t.Helper()
-				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.coreEvents.Settle(ctx, tx, root.Key, "settle:"+root.Key)
-				})
-			}
-			settle()
-			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil {
-				t.Fatalf("%s after a settle while its tree waits stands at %s with hold %+v, want still held before its retro", root.Key, held.Phase, held.Hold)
-			}
-			if runs {
-				seedTreeLifecycle(t, pool, root.Key)
-			}
-			settle()
-			released := issueOf(t, pool, engine, root.Key)
-			starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro)
-			if !runs {
-				if released.Phase != phase.Held || len(starts) != 0 {
-					t.Fatalf("%s after a second settle of a waiting tree stands at %s with retro starts %+v, want held and none", root.Key, released.Phase, starts)
-				}
-				return
-			}
-			if released.Phase != phase.Retro || released.Hold != nil || len(starts) != 1 {
-				t.Fatalf("%s after the settle once its tree runs stands at %s with hold %+v and retro starts %+v, want its retro, no hold and one start",
-					root.Key, released.Phase, released.Hold, starts)
-			}
-		})
-	}
-}
-
 type busyAtWaitedStart struct {
 	*Engine
 	busy func(ctx context.Context, tx pgx.Tx) error
@@ -204,22 +145,6 @@ func startsOfTaskStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	return of
 }
 
-// The workflow core alone decides which step an agent does, so a start the engine makes between the
-// core's hand-on of an agent and the start the core owes cannot take that agent first: tasks x and y
-// each have one step of the implementer keyed k, and y's step waits for k, which x's step holds, on
-// the core's one wait for k. x's step passes, and the core's agent_available owes y's start; before
-// that start is made, the
-// engine starts the step of task w, keyed k too and waiting for v's tester until then. That start
-// is handed to the core (CoreEvents.Start) at the fact's settle, and y's owed start, which is not
-// judged again, is made: one launch of k, y's, and y holds one obligation, its step's. The core
-// holds w's start on its one wait for k, behind y: w holds one obligation, the wait's, and nothing
-// of its step started. y's step passes and frees k, and that fact's settle starts w's step, once:
-// one launch, and one obligation, its step's.
-//
-// The fault it catches is a start of k the core did not decide (two launches of k, or w's start
-// beside y's owed one), a start handed to the core that both waits and starts (two obligations), or
-// one that drops the start (no obligation, no launch). Before S2 the engine judged the owed start
-// again against w's step, which its own start had made run, and held y on the wait instead.
 func TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -319,16 +244,6 @@ func stepRecordsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return records
 }
 
-// The engine's start of a step ends the issue's own runs that are over first, through the workflow
-// core (settleStart, CoreEvents.SettleStart, the core's settle_start), the run of the place starting
-// again among them, so that end is queued before the start: LEGION-208's run of implementing (step
-// 2), which the boot opened, is open when the implementer's step starts again at step 2, and the
-// outbox holds that run's end, then the new run's start. The run end is applied in the fact's own
-// transaction before the start writes, so the end comes first in queue order.
-//
-// The fault it catches is a start that writes before the core ends the run of its place (its
-// control: settleStart moved after the start's queued write), which the fact fails on: the store
-// holds one open run of a place (step_starts_open_run), so no start overtakes that run's end.
 func TestTheCoresEndOfTheRunOfAPlaceStartingAgainComesBeforeTheStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

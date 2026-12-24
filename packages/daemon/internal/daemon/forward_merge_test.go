@@ -42,9 +42,6 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pushedHead   = "2222222222222222222222222222222222222222"
 	)
 
-	// seedPending stands the issue in merging on today's plan (seedIssueAt), so the read and its
-	// pull request's row name the plan's one task, planwords.DefaultTask, and records #42 with pending as
-	// its forward read and the read's outbox row leased.
 	seedPending := func(t *testing.T, pool *store.Pool, records record.Store, pending record.ForwardMergeRead) record.OutboxRow {
 		t.Helper()
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -160,7 +157,6 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		if got := readStored(t, pool, records); got == nil || !reflect.DeepEqual(*got, want) {
 			t.Fatalf("stored read = %+v, want %+v", got, want)
 		}
-		// Replay after a lost row finish sees the observation already answered and skips Dispatch.
 		if err := runner.execute(t.Context(), row); err != nil {
 			t.Fatalf("replayed execute = %v", err)
 		}
@@ -169,11 +165,6 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		}
 	})
 
-	// A Carry read (the read a pass of the task waits for) is retried until Dispatch decides it. A
-	// Dispatch response with no base_merges_only field (one built before the field) and a
-	// forward_merge_only of false decides nothing: recorded, it would read as a commit that is no
-	// merge of main and send the task back. The control: an answer that holds base_merges_only,
-	// false, is recorded. The cases fake the Dispatch response the daemon receives.
 	for _, tc := range []struct {
 		name, body string
 		retried    bool

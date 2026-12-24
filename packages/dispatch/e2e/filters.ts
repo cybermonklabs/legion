@@ -32,8 +32,6 @@ export async function openFilterPanel(page: Page, within: Locator | Page = page)
 async function buttonOrMoreItem(bar: Locator, button: Locator, item: Locator): Promise<Locator> {
   const more = control(bar, CONTROL.moreMenu);
   await expect(button.or(more).first()).toBeVisible();
-  // The wait above saw the button or More, and the bar takes its layout from its own width
-  // before it first paints, so whether the button is drawn is settled by the time either shows.
   if ((await button.count()) > 0) return button;
   await setExpanded("the bar's More", more, "open");
   return item;

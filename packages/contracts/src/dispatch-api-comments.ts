@@ -103,6 +103,7 @@ export const commentEventPayloadFields = {
   ask_waiting_on: z.enum(ASK_TURNS).optional(),
   ask_sessions: z.array(z.string()).optional(),
   thread_root_id: z.string().optional(),
+  reply_block_projects: z.array(z.string()).optional(),
   renamed_version: z
     .strictObject({
       artifact_id: z.string(),

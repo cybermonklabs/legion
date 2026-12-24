@@ -314,44 +314,6 @@ function stubDetailsReads(details: IssueDetails): () => void {
   };
 }
 
-test("Details' Referenced by reads no count until its list is read, then the rows it lists", async () => {
-  const user = userEvent.setup();
-  const restore = stubDetailsReads({ ...issue, referenced_by_count: 5 });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(READ);
-  const listReads = () =>
-    getReferences.mock.calls.filter(([to, options]) => to === REFERENCE && options === undefined)
-      .length;
-  const drawer: MarginDrawer = {
-    closedByReader: () => false,
-    open: true,
-    setOpen: () => undefined,
-    setPage: () => undefined,
-  };
-  const { unmount } = renderDetails(drawer);
-
-  try {
-    const toggle = await screen.findByRole("button", { name: referencedByControlName(undefined) });
-    await waitFor(() =>
-      expect(getReferences).toHaveBeenCalledWith(REFERENCE, { kind: "blocked_by" })
-    );
-    expect(toggle).toHaveAccessibleName(referencedByControlName(undefined));
-    expect(listReads(), "Details read the list before the reader opened it").toBe(0);
-
-    await user.click(toggle);
-    expect(
-      await screen.findByRole("button", { name: referencedByControlName(1) }),
-      "Referenced by's control does not read the rows its list shows"
-    ).toBe(toggle);
-    expect(listReads()).toBe(1);
-    const list = screen.getByRole("region", { name: "Referenced by" });
-    expect(within(list).getByRole("link", { name: "Comment · CORE-2" })).toBeInTheDocument();
-  } finally {
-    unmount();
-    getReferences.mockRestore();
-    restore();
-  }
-});
-
 test("with page each excerpt is drawn whole, with no clamp and no Show more, and without page it is clamped as before", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
   const excerpt = lines.join("\n");

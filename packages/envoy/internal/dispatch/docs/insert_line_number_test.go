@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// An insert's refusal of a typed block opening that continues a paragraph names the line of the
-// insert's markdown the caller wrote, wherever the insert lands: at a table-cell quote the fragment
-// is first read as rows under a header the server writes itself, and those two lines are not the
-// caller's (LEGION-416).
 // If this test fails because it is brittle, delete it.
 func TestInsertRefusalNamesTheCallersLineAtATableCell(t *testing.T) {
 	t.Parallel()

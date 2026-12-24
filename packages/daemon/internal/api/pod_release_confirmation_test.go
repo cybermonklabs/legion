@@ -129,20 +129,6 @@ func readPreWarningPodReleaseRecords(t *testing.T, response *httptest.ResponseRe
 	}
 }
 
-// The controller and the operator each record a person's confirmation of the release of an issue
-// pod that no path can read, and no other caller does. A phase worker's grant and an architect's
-// are refused CONTROLLER_REQUIRED. The controller's request with no person or no reference is
-// refused MISSING_FIELD. Each of these is refused and records nothing: a pod no read found
-// unreadable; a pod that is not the issue's pod in the runtime now; a request the runtime cannot
-// answer; a pod whose decline on record is a read that found work, or an ordinary failed read; a
-// pod whose read found no reader after those, whose decline keeps the work the earlier read found
-// (POD_NOT_NO_READER); and, once a read found that work gone and the next found no reader, a
-// request while a role of the issue is in a turn (POD_IN_TURN). The controller's confirmation of
-// the issue's current pod is recorded with its session, the person and the reference, at the
-// daemon's clock, and the log names them. The same request again, and the operator's at the same
-// fence, answer that first record, its actor and moment kept. After a turn of the issue's claims,
-// the operator's confirmation is a record of its own, which names `operator` as the person. None
-// stops a role.
 func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *testing.T) {
 	t.Parallel()
 	h := newPodReleaseHarness(t)
@@ -298,9 +284,6 @@ func stopRoleInPod(t *testing.T, h *harness, issue, pod string, at time.Time) {
 	}
 }
 
-// Both routes keep valid consent and warn without changing the records body. Each can be the
-// first writer or a repeat, including a repeat after a stop was recorded. Leaving the workflow
-// removes the warning without changing the original record.
 func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(t *testing.T) {
 	t.Parallel()
 	for _, controllerFirst := range []bool{false, true} {
@@ -436,9 +419,6 @@ func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(
 	}
 }
 
-// A stop that would warn never converts an invalid request to success. Both HTTP handlers keep
-// missing consent, the current-pod check, no-reader evidence, retained work and active-turn
-// refusals, and emit neither a warning header nor a would-be refusal log for them.
 func TestPodReleasePauseStopWarningsDoNotMaskConfirmationRefusals(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -516,11 +496,6 @@ func TestPodReleasePauseStopWarningsDoNotMaskConfirmationRefusals(t *testing.T) 
 	}
 }
 
-// The controller's confirmation answers the body the TypeScript client parses: it is written from
-// what the real route answers for a pod no path can read, read twice, so the observation carries
-// the later read too, and the contract's schema and the plugin's tool read the daemon's own bytes.
-// The ids and the moments the store chooses are pinned, so the golden changes only with the body's
-// shape.
 func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 	t.Parallel()
 	h := newPodReleaseHarness(t)

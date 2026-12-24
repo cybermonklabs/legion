@@ -1,18 +1,3 @@
-// packages/envoy/internal/cipher/proxy/address.go
-// Where the proxy may dial, and what it dials there. A command's CONNECT names the host, so
-// without this check the proxy is an open relay into the cluster the broker runs in: the pod's
-// own services, the node's metadata server, the broker's own API and its database all answer a
-// dial from this process, and a tunnel would carry whatever a command asked for straight to
-// them. Every dial this package makes - a tunnel's, a bound host's and a plain-HTTP request's
-// alike - resolves the name once here, refuses the whole name when any one of its addresses is
-// one the proxy never dials, and then dials those addresses rather than the name. So a name
-// that answers one address to the check and another to the dial, which is DNS rebinding,
-// reaches the address that was checked or nothing at all. Which addresses the proxy never dials
-// is netaddr.DialRefusal's rule, beside the private destinations' (netaddr.DestinationRefusal);
-// this file resolves, holds each address to the rule and dials. The one dial the other way round
-// is a private destination's (upstreamAddresses): a host the broker's own settings name as inside
-// its cluster, dialled only at addresses in the ranges the destination's rule names, and only for
-// the allowed requests of the one bound host it serves.
 package proxy
 
 import (

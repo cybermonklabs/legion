@@ -18,19 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The inputs of TestSessionTitlesBootScale, which only scripts/session-titles-scale.sh sets:
-//   - sessionTitlesScaleURLEnv names a Postgres server the test may create and drop databases on,
-//     one database for each run, and never a server that holds anything else of value. CI never
-//     sets it, so the test skips there. Its database path is ignored, as
-//     DISPATCH_TEST_DATABASE_URL's is.
-//   - sessionTitlesScaleNewestEnv is production's newest event id on the day of the run, read
-//     through GET /api/v1/events/log. The floor of events each run loads is the larger of
-//     sessionTitlesScaleMinEvents and 1.25 times it (R4 of the scale contract of the release
-//     that carries session_titles).
-//   - sessionTitlesScaleSessionsEnv lists the session counts of the runs, space-separated; one
-//     run for each, the events spread evenly over that many sessions.
-//   - sessionTitlesScaleLoadEnv is the negative control's alone: each run loads this many events
-//     instead of the floor, which the run's count check must refuse.
 const (
 	sessionTitlesScaleURLEnv      = "DISPATCH_SESSION_TITLES_SCALE_URL"
 	sessionTitlesScaleNewestEnv   = "DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID"
@@ -38,55 +25,15 @@ const (
 	sessionTitlesScaleLoadEnv     = "DISPATCH_SESSION_TITLES_SCALE_LOAD"
 
 	sessionTitlesScaleSessionsDefault = "110000 11000"
-	// sessionTitlesScaleMinEvents is R4's floor before production's own size is read.
-	sessionTitlesScaleMinEvents = 1_500_000
-	// sessionTitlesScaleBound is R4's bound on the four migrations and the fill together: with
-	// the 30 s that bootProbeTimeout gives the boot's database probe and the boot's other steps
-	// before /healthz, it keeps the boot inside the compose deployer's 90 s (wait_for_health in
-	// deploy/scripts/autodeploy.sh).
-	sessionTitlesScaleBound = 60 * time.Second
-	// sessionTitlesScaleIssues is more issues than production held on 2026-11-23 (13,296), across
-	// sessionTitlesScaleProjects projects, for 20261117100010's index build. Of them, the open and
-	// done P0 issues stand in production's proportions of that day: 161 open and 540 done of
-	// 13,279.
-	sessionTitlesScaleIssues   = 15_000
-	sessionTitlesScaleProjects = 22
-	// sessionTitlesScaleBatch is how many events one insert statement of the load writes.
-	sessionTitlesScaleBatch = 100_000
+	sessionTitlesScaleMinEvents       = 1_500_000
+	sessionTitlesScaleBound           = 60 * time.Second
+	sessionTitlesScaleIssues          = 15_000
+	sessionTitlesScaleProjects        = 22
+	sessionTitlesScaleBatch           = 100_000
 )
 
-// sessionTitlesSliceVersions are the four migrations of the release that carries session_titles,
-// the release whose last migration is 20261117100016: 20261117100008 creates session_titles,
-// 20261117100010 builds issues_open_p0, 20261117100015 adds the trigger on events that keeps the
-// table, and 20261117100016 creates the row that stands for the boot's fill. Each run's setup
-// applies every shipped migration up to 20261117100016 but these four, as a deployed database
-// stands before that release. The measured span applies these alone with MigrateThrough, which
-// runs the same internal runner as Migrate, stopped at the given version. No migration of a later
-// release runs before the four it may build on.
 var sessionTitlesSliceVersions = []int{20261117100008, 20261117100010, 20261117100015, 20261117100016}
 
-// TestSessionTitlesBootScale times what the first boot of the release that carries
-// session_titles does before it listens, on a store larger than production's
-// (R4): the four migrations of the slice, applied by MigrateThrough at the slice's last version,
-// and FillSessionTitles, timed together as one span. MigrateThrough runs the same internal runner
-// as the boot's Migrate, stopped at that version. For each session count of
-// DISPATCH_SESSION_TITLES_SCALE_SESSIONS it makes a database of its own and:
-//
-//  1. migrates it with every shipped migration up to the slice's last version but the four;
-//  2. writes sessionTitlesScaleIssues issues, and the floor of events, every one by a session
-//     actor that stamps a title, spread over that many sessions, each with a payload of about
-//     1.7 KB of JSON that does not compress (production's mean, in a read of 500 events after id
-//     1,072,000, is about 2 KB), as wide as a row of the heap holds whole
-//     (writeSessionTitlesScaleStore);
-//  3. vacuums and analyzes events and issues, as autovacuum has production's, and checkpoints;
-//  4. applies the four migrations with MigrateThrough at that version, and runs FillSessionTitles
-//     once, timing the two as one span. No migration of a later release runs in either.
-//
-// A run fails when it loaded fewer events than the floor, when the runner applied anything but
-// the four, when the fill left a session without its title, or when the span is longer than
-// sessionTitlesScaleBound. Each run prints one line that starts `session-titles-scale:` and names
-// every number its verdict rests on, on standard output, so a reader of the Job's log judges the
-// run from that line.
 func BenchmarkSessionTitlesBootScale(b *testing.B) {
 	server := os.Getenv(sessionTitlesScaleURLEnv)
 	if server == "" {
@@ -106,7 +53,6 @@ func BenchmarkSessionTitlesBootScale(b *testing.B) {
 	}
 	admin, err := url.Parse(server)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		b.Fatalf("%s does not parse", sessionTitlesScaleURLEnv)
 	}
 	admin.Path = "/postgres"
@@ -123,12 +69,8 @@ func BenchmarkSessionTitlesBootScale(b *testing.B) {
 	}
 }
 
-// runSessionTitlesBootScale measures the migration and fill for one session count.
 func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load int64, sessions int) {
 	ctx := context.Background()
-	// JIT off, as on production's Cloud SQL, so the boot this measures runs its statements as
-	// production's does: testdb.DatabaseOn turns it off on the database it makes (testdb.WithoutJIT;
-	// docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates"), and drops that database when the run ends.
 	database, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_titles_scale"))
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
@@ -138,25 +80,23 @@ func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load 
 		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes", database.Pool.Close)
 	})
 
-	// 1. Every shipped migration up to the slice's last version but the four, in version order.
 	lastVersion := migrateSessionTitlesScaleFixture(t, database)
 
-	// 2. The issues and the events.
 	started := time.Now()
 	writeSessionTitlesScaleStore(t, database, load, sessions)
 	t.Logf("wrote %d issues and %d events over %d sessions in %s", sessionTitlesScaleIssues, load, sessions, time.Since(started).Round(time.Millisecond))
 
-	// 3. The state autovacuum leaves production's tables in, written to disk before the span.
 	started = time.Now()
-	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`, `checkpoint`} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	if _, err := database.Pool.Exec(ctx, `checkpoint`); err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
 	t.Logf("vacuumed, analyzed and checkpointed in %s", time.Since(started).Round(time.Millisecond))
 
-	// The heap the fill reads, and the TOAST table beside it, which a payload too wide for its row
-	// moves to: it stays near empty, so each heap row carries its whole payload.
 	var events, heapBytes, toastBytes, payloadBytes, payloadStored int64
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), pg_relation_size('events'),
@@ -171,8 +111,6 @@ func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load 
 		t.Fatalf("%d of the slice's migrations are applied before the span; want none", applied)
 	}
 
-	// 4. The span: MigrateThrough at the slice's last version, which runs Migrate's internal runner
-	// up to that version and finds the four alone unapplied, then the fill.
 	spanStart := time.Now()
 	if err := database.MigrateThrough(ctx, lastVersion); err != nil {
 		t.Fatalf("Migrate: %v", err)
@@ -226,11 +164,6 @@ func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load 
 	}
 }
 
-// migrateSessionTitlesScaleFixture applies, in version order, every shipped migration up to the
-// slice's last version but the slice's four, and returns that version. It applies no migration
-// above it: a later release's migration can depend on the four, as
-// 20261206010101_priority_members_fields_trigger replaces the function that
-// 20261117100015_events_session_titles creates, so applying it first would make the four fail.
 func migrateSessionTitlesScaleFixture(t testing.TB, database *Store) int {
 	t.Helper()
 	ctx := context.Background()
@@ -260,7 +193,6 @@ func migrateSessionTitlesScaleFixture(t testing.TB, database *Store) int {
 	return lastVersion
 }
 
-// sliceVersionsApplied is how many of the slice's four migrations schema_migrations records.
 func sliceVersionsApplied(t testing.TB, database *Store) int {
 	t.Helper()
 	var applied int
@@ -271,17 +203,6 @@ func sliceVersionsApplied(t testing.TB, database *Store) int {
 	return applied
 }
 
-// writeSessionTitlesScaleStore writes the run's projects and issues, and load events spread evenly
-// over sessions sessions. Every event is a comment.created event of one of the issues, by a
-// session actor whose origin stamps a title, so the fill reads every one of them; each session is
-// retitled now and then, so the newest title is not every event's. Each event's payload is a JSON
-// object of about 1.7 KB, whose body is hex digests: text pglz cannot shrink by the quarter it
-// needs to compress, so the payload is stored as wide as it is written. That keeps each row just
-// under the 2 KB at which Postgres moves a row's widest value out of the heap
-// (TOAST_TUPLE_THRESHOLD): a payload of production's mean of about 2 KB makes no heap row wider
-// than this, and a wider one would leave the heap, so the fill, which reads each event's heap row,
-// reads no fewer pages here than over production's events. created_at runs forward with the
-// event's id, a second apart, ending now.
 func writeSessionTitlesScaleStore(t testing.TB, database *Store, load int64, sessions int) {
 	t.Helper()
 	ctx := context.Background()
@@ -291,8 +212,6 @@ func writeSessionTitlesScaleStore(t testing.TB, database *Store, load int64, ses
 	`, sessionTitlesScaleProjects); err != nil {
 		t.Fatalf("write the projects: %v", err)
 	}
-	// Issue n of the run is number n of project n mod the project count. The first 161 are open
-	// P0 issues and the next 540 done P0 issues, production's counts of 2026-11-23.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, created_by, rank, priority, status)
 		select 'SCALE' || (n % $2::int + 1) || '-' || n, 'SCALE' || (n % $2::int + 1), n, 'Scale issue ' || n,

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// PullRequestDeploy is the deploy that shipped a merged pull request, as pull_request_deploys
-// attributes it.
 type PullRequestDeploy struct {
 	DeployID   int64
 	RunID      *int64
@@ -291,8 +289,6 @@ func scanShippedPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, err
 	return pr, nil
 }
 
-// ReadDeployedRepositories is every repository that has a deploy, in lower case: a pull request of
-// one of them is tracked whether or not it is the deploy repository's (ComputeDeployedStatus).
 func ReadDeployedRepositories(ctx context.Context, q store.Queryer) (map[string]bool, error) {
 	rows, err := q.Query(ctx, `select distinct repo from deploys`)
 	if err != nil {

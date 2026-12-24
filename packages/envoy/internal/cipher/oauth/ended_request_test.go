@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// oauthFailedLine is the line the provider writes for a server error of its own.
 const oauthFailedLine = "broker: OAuth request failed"
 
 // TestAnOAuthRequestThatEndedWritesNoFailureLine: a device authorization whose caller goes away
@@ -234,16 +233,10 @@ func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	}
 }
 
-// oauthRevocationFailedLine is the line the provider writes for a server error of a revocation.
 const oauthRevocationFailedLine = "broker: OAuth revocation failed"
 
-// revocationForm revokes a token no row holds, hinted as an access token, so the revocation's
-// first lookup reads oauth_access_tokens.
 var revocationForm = url.Values{"token": {"not-a-live-token"}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ClientID}}.Encode()
 
-// holdAccessTokens takes oauth_access_tokens in access exclusive mode on a transaction of f's pool,
-// so a revocation's lookup of an access token waits on it, and answers that transaction and the
-// backend that holds the lock. The test's end rolls the transaction back.
 func holdAccessTokens(t *testing.T, f *fixture) (pgx.Tx, uint32) {
 	t.Helper()
 	holder, err := f.pool.Begin(context.Background())
@@ -372,7 +365,6 @@ func TestAnOAuthRevocationThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 	}
 }
 
-// answersSampled is the sum of registry's broker_answers_total samples whose labels hold labels.
 func answersSampled(registry *metrics.Registry, labels string) int {
 	recorder := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -389,7 +381,6 @@ func answersSampled(registry *metrics.Registry, labels string) int {
 	return total
 }
 
-// linesAtError counts capture's records at ERROR or above under message.
 func linesAtError(capture *logtest.Recorder, message string) int {
 	n := 0
 	for _, r := range capture.Records() {

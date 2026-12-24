@@ -1,11 +1,7 @@
 package api
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -38,9 +34,9 @@ type otherRepositoryGitHub struct {
 	mu          sync.Mutex
 	held        map[string]bool
 	down        map[string]bool
-	runs        map[string][]map[string]any
 	commitReads map[string]int
-	runReads    map[string]int
+	counter     *githubtest.Counter
+	record      *ciRecordRig
 }
 
 func otherRepositoryKey(repo, sha string) string { return repo + "@" + sha }
@@ -57,26 +53,15 @@ func (g *otherRepositoryGitHub) setDown(repo string, down bool) {
 	g.down[repo] = down
 }
 
-func (g *otherRepositoryGitHub) setRuns(repo, sha string, runs ...map[string]any) {
+func (g *otherRepositoryGitHub) reads(repo, sha string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.runs[otherRepositoryKey(repo, sha)] = runs
-}
-
-func (g *otherRepositoryGitHub) reads(repo, sha string) (commits, runs int) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	key := otherRepositoryKey(repo, sha)
-	return g.commitReads[key], g.runReads[key]
+	return g.commitReads[otherRepositoryKey(repo, sha)]
 }
 
 func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	readable := map[string]bool{"acme/app": true, "acme/infra": true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
@@ -114,30 +99,15 @@ func (g *otherRepositoryGitHub) serve(t *testing.T) (http.Handler, *store.Store)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[]`)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
-		key := otherRepositoryKey(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha"))
-		g.mu.Lock()
-		g.runReads[key]++
-		runs, listed := g.runs[key]
-		g.mu.Unlock()
-		if !listed {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, r.PathValue("sha"))
-			return
-		}
-		if r.URL.Query().Get("page") != "" && r.URL.Query().Get("page") != "1" {
-			runs = nil
-		}
-		body, _ := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-		_, _ = w.Write(body)
-	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"diverged"}`)
 	})
-	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	g.record = newCIRecordRig(t)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
+		githubAPIBase: g.counter.URL(),
+		ciRecord:      g.record,
 	})
 	return handler, database
 }
@@ -196,13 +166,9 @@ func otherRepositoryRecord(t *testing.T, handler http.Handler, issue, commit str
 	return response.Code, response.Body.String()
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 	t.Parallel()
-	github := &otherRepositoryGitHub{
-		held: map[string]bool{}, down: map[string]bool{}, runs: map[string][]map[string]any{},
-		commitReads: map[string]int{}, runReads: map[string]int{},
-	}
+	github := &otherRepositoryGitHub{held: map[string]bool{}, down: map[string]bool{}, commitReads: map[string]int{}}
 	github.hold("acme/infra", otherRepositoryJ)
 	github.hold("acme/infra", otherRepositoryK)
 	github.hold("acme/app", otherRepositoryH)
@@ -215,7 +181,7 @@ func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 		if status, body := otherRepositoryRecord(t, handler, issue.Key, otherRepositoryJ); status != http.StatusCreated {
 			t.Fatalf("a result at J, the head of acme/infra#9: status=%d body=%s; want 201", status, body)
 		}
-		if app, _ := github.reads("acme/app", otherRepositoryJ); app != 0 {
+		if app := github.reads("acme/app", otherRepositoryJ); app != 0 {
 			t.Fatalf("GitHub was asked %d times whether acme/app holds J, want never: J is the head of a pull request of %s", app, issue.Key)
 		}
 	})
@@ -249,7 +215,7 @@ func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 	})
 
 	t.Run("a check that CI proves reads the run in acme/infra", func(t *testing.T) {
-		github.setRuns("acme/infra", otherRepositoryJ, completedRun(91, "go-checks", "success"))
+		deliverCIRuns(t, github.record, "acme/infra", otherRepositoryJ, []map[string]any{completedRun(91, "go-checks", "success")})
 		check := otherRepositoryRead(t, handler, issue.Key, "c1")
 		var answered string
 		for _, subject := range check.PassStands.Subjects {
@@ -260,9 +226,7 @@ func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 		if answered != "yes" {
 			t.Fatalf("c1's subject at J reads %q, want yes from the run in acme/infra: %+v", answered, check.PassStands.Subjects)
 		}
-		if _, app := github.reads("acme/app", otherRepositoryJ); app != 0 {
-			t.Fatalf("GitHub was asked %d times for the check runs of J in acme/app, want never", app)
-		}
+		requireNoCIReadOfGitHub(t, github.counter, "the results read of c1 at J")
 	})
 
 	t.Run("the basis of #9 names acme/infra", func(t *testing.T) {
@@ -282,10 +246,7 @@ func TestAResultAtTheHeadOfAPullRequestInAnotherRepository(t *testing.T) {
 
 func TestAFailedReadOfThePullRequestHeadsRefusesTheRecord(t *testing.T) {
 	t.Parallel()
-	github := &otherRepositoryGitHub{
-		held: map[string]bool{}, down: map[string]bool{}, runs: map[string][]map[string]any{},
-		commitReads: map[string]int{}, runReads: map[string]int{},
-	}
+	github := &otherRepositoryGitHub{held: map[string]bool{}, down: map[string]bool{}, commitReads: map[string]int{}}
 	github.hold("acme/infra", otherRepositoryJ)
 	github.hold("acme/app", otherRepositoryH)
 	handler, database := github.serve(t)
@@ -368,10 +329,7 @@ func otherRepositoryStandingOf(t *testing.T, handler http.Handler, issue string)
 
 func TestAResultStandsOnlyAtAHeadOfItsOwnRepository(t *testing.T) {
 	t.Parallel()
-	github := &otherRepositoryGitHub{
-		held: map[string]bool{}, down: map[string]bool{}, runs: map[string][]map[string]any{},
-		commitReads: map[string]int{}, runReads: map[string]int{},
-	}
+	github := &otherRepositoryGitHub{held: map[string]bool{}, down: map[string]bool{}, commitReads: map[string]int{}}
 	github.hold("acme/app", otherRepositoryS)
 	github.hold("acme/infra", otherRepositoryS)
 	handler, database := github.serve(t)

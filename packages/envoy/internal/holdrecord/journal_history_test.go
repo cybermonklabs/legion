@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// historyRows are TestTheHoldJournal's rows of rows a database writer brings from elsewhere: a
-// signed row of an earlier history of the tables, a restore at a gen the writer chose, a released
-// restore of a hold its journal shows held, and a row the store answers changed.
 func TestHoldJournalRowHistory(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -136,10 +133,6 @@ func TestHoldJournalRowHistory(t *testing.T) {
 	})
 }
 
-// restoreJournalRows are TestTheHoldJournal's rows of a released restore judged by every hold's
-// journal: refused while any journal that verifies shows hold set done and no end, refused while
-// the named hold's journal does not verify, and admitted for a hold whose release or abort moved
-// the row to released before its done entry was written.
 func TestHoldJournalRestoreChecksOtherJournals(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

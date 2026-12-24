@@ -1,12 +1,4 @@
-/**
- * The node and tuple store, where a browser reads it: a supertag migration moving under an open
- * editor, and one person's page of what they wrote and what reached them.
- *
- * Both rows read the store through the server's own reads. What the store holds is written
- * through the real API wherever this harness can reach it, and in SQL exactly where it cannot -
- * each such place is named where it is written, with what writes it in a deployment.
- *
- * @stack real both rows read the node and tuple store back through the server's own reads over a
+/** @stack real both rows read the node and tuple store back through the server's own reads over a
  * real database: one applies a supertag migration under an open editor and reads the version the
  * live document room admits after it, and the other reads one person's page, whose rows are the
  * authored_by and delivered_to tuples the server wrote as those comments were posted and delivered
@@ -294,14 +286,6 @@ async function seedThePersonPage(): Promise<{
      where kind = 'delivered_to' and to_kind = 'session' and to_id = '${SESSION}'
        and from_id in ('${received.id}', '${unseen.id}')`;
   for (let waited = 0; waited < 2_000 && (await sql(deliveredTuples)) !== "2"; waited += 200) {
-    // What this spends time on is the delivery publisher's own write of these two
-    // `delivered_to` tuples: it runs on the NATS consumer, after the request that sent the
-    // mentions had answered, so the read in the loop's own condition can be taken before it.
-    // Two seconds is the whole window and it is read every 200 ms, because a run that has NATS
-    // writes the tuples in milliseconds and leaves at the first read, while a run without one
-    // has nobody to write them at all - which is why the window ends in the insert below
-    // rather than in a failure, and why this is no `expect.poll`: a window that expires is the
-    // expected half of the branch, not this row's defeat.
     await sleep(200);
   }
   if ((await sql(deliveredTuples)) !== "2") {

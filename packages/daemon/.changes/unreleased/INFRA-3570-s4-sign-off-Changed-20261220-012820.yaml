@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    The workflow core alone judges and moves the owner's sign-off. The sign-off is a core event:
+    the route judges it read-only before it writes in Dispatch, and the fact applies the same rule,
+    so the refusal the owner reads and the move that follows come from one decision. On every plan
+    the core's settle moves a task signed off at its acceptance on, carrying the accepted step's
+    report; on a plan that attests the move records the task's passed and joined heads and holds a
+    task that merges at the merge's gate. The settle runs in rounds: each round settles the
+    sign-offs, then the attestations, and the settle stops when a whole round adds no effect and
+    makes no task done. A sign-off is of one visit: a task that comes back into an acceptance the
+    owner signed off before (a return or a rejoin) waits there for a new sign-off, and the record
+    drops the earlier one. A move out of the owner's acceptance tells no phase-finished notice, on an
+    attesting plan too. The sign-off refusals keep their codes and order
+    (WAITING_ON_CHILDREN, TASK_NOT_AT_PHASE, SIGNOFF_OUTSIDE_ACCEPTING, TASK_REQUIRED,
+    SIGNOFF_JOIN_WAITING, then the first hold on the acceptance).
+time: 2026-12-20T01:28:20Z
+custom:
+    Issue: INFRA-3570

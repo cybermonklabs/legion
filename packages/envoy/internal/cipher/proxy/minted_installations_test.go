@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/minted_installations_test.go
-// The proxy in front of a profile served from a github-installations secret: installation tokens
-// a minter outside the broker minted ahead of any request. The test plays that minter: it mints
-// the tokens at the GitHub stand-in with the App key, as the deployment's minter does at GitHub,
-// and stores them. The broker behind the proxy holds no minter but the github-installations one,
-// so a token it handed over that the stand-in knows is a token it read from the store.
 package proxy
 
 import (
@@ -95,7 +89,7 @@ func TestTheProxySwapsInTheStoredTokenOfAMintedInstallationsProfile(t *testing.T
 		Store: st, Policy: policytest.BoundProfiled(t, local, st, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay:          (&enroll.Service{Store: st}).Replay,
-		Minters:         map[string]requests.Minter{policy.TypeGitHubInstallations: secrets.GitHubInstallations{}.Mint},
+		Minters:         map[string]requests.TypeMinter{policy.TypeGitHubInstallations: {Mint: secrets.GitHubInstallations{}.Mint, Metadata: secrets.GitHubInstallations{}.Metadata}},
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nminted-rig\n-----END CERTIFICATE-----\n" },
 	}
 	m.Chain = requests.NewChainVerifier(st, profileAudience, time.Minute, m.Policy)
@@ -111,7 +105,7 @@ func TestTheProxySwapsInTheStoredTokenOfAMintedInstallationsProfile(t *testing.T
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := m.Create(t.Context(), enrollmentID, signed, "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant at once", request, err)
 	}

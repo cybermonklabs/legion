@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openBoxApprove records a new box's first trade. An already-expired fixture inserts
-// its request with an old deadline, since the request's deadline cannot be changed.
 func openBoxApprove(t *testing.T, svc *Service, expired bool) (store.SignInTrade, store.ApproveRequest) {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -61,7 +59,6 @@ func openBoxApprove(t *testing.T, svc *Service, expired bool) (store.SignInTrade
 	return in, request
 }
 
-// requireBoxApprove checks the persisted bit even for a revoked sign-in.
 func requireBoxApprove(t *testing.T, svc *Service, in store.SignInTrade, want bool) {
 	t.Helper()
 	var got bool
@@ -205,14 +202,6 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 	}
 }
 
-// TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits: a trade's transaction holds the sign-in's
-// row (store.RecordPersonSignIn) and has written the approve token it mints; the revoke waits on a
-// lock that transaction holds, which the test reads from the lock queue
-// (storetest.LockWaitersBehind); then the trade commits. Whether the revoke is the store's own
-// (store.RevokePersonSignInTx, as revokeBox calls it) or the Settings route's
-// (enroll.Service.RevokePersonSignIn), no live access token of the person and the box key is left,
-// the revoke counts the trade's token among those it ended, and the next trade of that key is
-// refused (store.ErrSignInRevoked).
 func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 	type revokeResult struct {
 		ended int
@@ -301,7 +290,6 @@ func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
 	}
 }
 
-// boxSignInID reads the live sign-in's ID from its person's list, as the revoke caller does.
 func boxSignInID(t *testing.T, svc *Service, in store.SignInTrade) string {
 	t.Helper()
 	rows, err := svc.Store.PersonSignIns(t.Context(), in.Person)
@@ -317,8 +305,6 @@ func boxSignInID(t *testing.T, svc *Service, in store.SignInTrade) string {
 	return ""
 }
 
-// revokeBox ends the sign-in and its tokens in a single transaction, as the Settings route does,
-// and returns how many tokens it ended.
 func revokeBox(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
 	var ended int
 	err := pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
@@ -329,7 +315,6 @@ func revokeBox(ctx context.Context, svc *Service, in store.SignInTrade, id strin
 	return ended, err
 }
 
-// insertApproveToken writes, in tx, the person-and-approve access token a trade of in mints.
 func insertApproveToken(ctx context.Context, tx pgx.Tx, in store.SignInTrade) error {
 	_, err := tx.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
 		values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',

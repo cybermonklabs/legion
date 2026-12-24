@@ -74,7 +74,6 @@ function auditInViewBoxes(): void {
     Object.defineProperty(Range.prototype, name, {
       configurable: true,
       value(this: Range) {
-        // This reads the stack of this very call, not the page, so one instant is the answer.
         if (inView()) {
           const beyond = reachesBeyond(this);
           boxes.push({ beyond, kind: `Range.${name}`, length: this.toString().length });
@@ -88,7 +87,6 @@ function auditInViewBoxes(): void {
   Object.defineProperty(Element.prototype, "getBoundingClientRect", {
     configurable: true,
     value(this: Element) {
-      // This reads the stack of this very call, not the page, so one instant is the answer.
       if (inView()) {
         let beyond = true;
         if (this.parentNode !== null) {

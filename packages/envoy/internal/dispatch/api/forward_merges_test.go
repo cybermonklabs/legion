@@ -3,11 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -104,12 +100,7 @@ func forwardMergeTestServer(t *testing.T, githubURL string, worker *conflicts.Cl
 		conflictWorker: worker,
 	}
 	if withApp {
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			t.Fatalf("generate fixture key: %v", err)
-		}
-		pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-		opts.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
+		opts.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}
 	}
 	handler, _, _ := newTestServer(t, opts)
 	return handler

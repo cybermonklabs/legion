@@ -5,12 +5,8 @@ import (
 	"testing"
 )
 
-// deliveryRunJobApplyStepVersion is the migration that adds the apply step a job was read for and
-// that step's conclusion (LEGION-761).
 const deliveryRunJobApplyStepVersion = 110
 
-// TestMigrationAddsTheJobApplyStep: a job stored before the migration reads back with both new
-// columns null and nothing rewritten, so the change log records nothing.
 func TestMigrationAddsTheJobApplyStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

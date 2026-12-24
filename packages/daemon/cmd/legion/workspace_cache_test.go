@@ -35,8 +35,6 @@ func (v *issueVolume) cacheArgs() []string {
 	return []string{"cache", "--repo", winitRepo, "--root", v.root, "--listen", "127.0.0.1:0"}
 }
 
-// Every refusal `cache` makes happens before it runs git, listens or writes anything: its root is
-// as it was, and no one-shot credential is left in its TMPDIR.
 func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -167,10 +165,6 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 	}
 }
 
-// `cache` exits 1 for every failure, a failure from GitHub too: the fetch's exit 3 for a cause
-// outside an issue's volume (workspace.InitExitOutsideVolume) is an issue pod's alone. Here GitHub
-// answers the fetch of the cache's first fill with a 403, and the cache, with no clone to serve,
-// ends.
 func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -198,10 +192,6 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 	}
 }
 
-// `cache` serves the repository's cache until its context ends: it says where it listens, fills
-// its clone of the repository onto its root with the provisioning token handed to git as a one-shot
-// credential under its TMPDIR, answers /healthz ready at the remote's head to a request carrying no
-// token, holds no token on the volume, and exits 0 once stopped.
 func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -301,15 +291,6 @@ func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.
 	return response.StatusCode, response.Header, body
 }
 
-// `cache` runs the real command path with a Cloud Storage double on a loopback address that
-// STORAGE_EMULATOR_HOST names, as the real-binary harness runs it. With
-// LEGION_REPOSITORY_CACHE_BUCKET set it uploads each pack and index of its clone to that bucket and
-// answers /packs with its token: the bucket, the narrowed clone's refs, its main at the planted
-// commit and no other branch, and every pack with its index, each the size and SHA-256 of the
-// clone's own file, and each address one the double serves that file's exact bytes for, with no
-// credential. With the variable unset it sends the double nothing and /packs is the mux's 404,
-// naming no repository. Either way no line it prints holds a signed address, a V4 parameter, its
-// bearer or the planted ref's contents.
 func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

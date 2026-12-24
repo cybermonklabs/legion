@@ -1,10 +1,3 @@
-// Package testport is a loopback address that refuses every dial for as long as the test that
-// asked for it runs. A test that needs a peer that is not there takes one rather than the address
-// of a server or listener it closed: a freed port is any process's to take.
-//
-// The daemon module keeps the same file at packages/daemon/internal/testport/testport.go. The two
-// are copies, not one package imported twice, for the reason packages/envoy/internal/testtmp gives:
-// Go's internal rule keeps each module from importing the other's. Change one and change the other.
 package testport
 
 import (
@@ -14,11 +7,6 @@ import (
 	"testing"
 )
 
-// Refused is the address, 127.0.0.1 and a port the kernel chose, of a TCP socket the test holds
-// bound and never listening until it ends: every dial to it is refused (`connect: connection
-// refused`, syscall.ECONNREFUSED), as a dial to a server that is down is. No other process can bind
-// the port meanwhile, with or without SO_REUSEADDR or SO_REUSEPORT, because the held socket sets
-// neither, and a port is shared only between sockets that all set one of them.
 func Refused(t testing.TB) string {
 	t.Helper()
 	syscall.ForkLock.RLock()

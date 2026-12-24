@@ -23,13 +23,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// TestRigPlanCheck is the label's own code for the skill-scenario rig's plan check
-// (packages/pi-legion/scripts/skill-scenarios/label-texts.sh plan-check): the answer of this
-// label's own register_plan route and workflow to a plan version as the run's Dispatch holds it
-// (rigPlanCheck), given the request's blocks as the request's version of the request's document,
-// by the tree root's architect. With RIG_TEXTS_REQUEST and RIG_TEXTS_ANSWER it reads the plan
-// request (scored-runs-contracts.ts, PlanRequest) and writes the plan answer; with neither it runs
-// its own cases.
 func TestRigPlanCheck(t *testing.T) {
 	t.Parallel()
 	request, answer := os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")
@@ -66,8 +59,8 @@ func TestRigPlanCheck(t *testing.T) {
 		holds  string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
-		{"a file role of the type review attests the implementer's work", []rigPlanBlock{task("rig-a", "implementer rig-critic")},
+		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
+		{"a file role of the type review is taken", []rigPlanBlock{task("rig-a", "implementer rig-critic")},
 			map[string]string{"rig-critic.md": "---\ntype: review\n---\n# Critic\n"}, http.StatusOK, `"id":"rig-a"`},
 		{"a file role of the type implementation after the implementer is refused", []rigPlanBlock{task("rig-a", "implementer rig-coder")},
 			map[string]string{"rig-coder.md": "---\ntype: implementation\n---\n# Coder\n"}, http.StatusConflict, "a step of the type implementation after the step implementer"},

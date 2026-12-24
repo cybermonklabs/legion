@@ -37,7 +37,6 @@ async function naturalWidth(picture: Locator): Promise<number> {
 
 async function box(locator: Locator): Promise<{ height: number; y: number }> {
   await expect(locator).toBeVisible();
-  // This measures the visible element's current box, not a choice between loading states.
   const found = await locator.boundingBox();
   if (found === null) throw new Error(`${locator} has no box`);
   return found;

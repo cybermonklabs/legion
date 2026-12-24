@@ -129,7 +129,6 @@ function liveFrame(
   const kind = plainObject(head?.view)?.kind;
   if (head?.type === "unsubscribe") return { pass: true };
   if (head?.type === "subscribe" && typeof kind === "string") {
-    // The caller's list of view kinds is fixed data for the row, never a page state.
     return listed(kind) ? { pass: true, view: kind } : { unlisted: kind };
   }
   return {

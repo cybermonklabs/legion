@@ -21,19 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// refusedTries is how many commits in a row the store refuses in the case of a store that refuses
-// commits for a time: more than one, so a runner that keeps the obligation through one refusal and
-// loses it at its retry is caught.
 const refusedTries = 3
 
-// startAtTheEndOfItsStage is a start at the end of its stage (R10; R7's start allowance s, s/2 a
-// stage). The lane claims the owed task's start at the report's commit, its send, and the worker's
-// session takes its whole stage to start, so the start's result, the task delivered, comes back s/2
-// after the send. Meanwhile the sweep r after the work point tells the owner, and the obligation is
-// kept through the stage: its entry, deadline and later points, the kept effect and the queued
-// start. The result applies once, at its arrival, before the alert point, and ends the
-// obligation; the lane then finishes the start, and the later points deliver nothing. f.change and
-// f.resultLate are the runner's.
 func startAtTheEndOfItsStage(r *rig, report workflow.Report, f *runnerFault) error {
 	id, at := opened(r, report)
 	owed := core.EffectID(id.Episode)
@@ -58,7 +47,6 @@ func startAtTheEndOfItsStage(r *rig, report workflow.Report, f *runnerFault) err
 		return fmt.Errorf("at the end of the start's stage: %w", err)
 	}
 	if f != nil && f.resultLate {
-		// The daemon sweeps on while the runner holds the result, so the issue is alerted first.
 		r.clock.Set(wall(kept.point(r.t, composed.PointAlert).Due + limits.Runner))
 		if _, err := runner.Sweep(r.t.Context()); err != nil {
 			return err
@@ -94,18 +82,6 @@ func startAtTheEndOfItsStage(r *rig, report workflow.Report, f *runnerFault) err
 	return nil
 }
 
-// repeatIgnoredByItsReceiver is a receiver ignoring a repeat (R8's effect result). The lane sends
-// the owed task's start at the report's commit, and its result, n after the send, ends the
-// obligation; the daemon stops before the lane finishes the start's row. Started again r later, the
-// lane claims the same row again, the effect repeated under its identity, and the repeat's result
-// reaches its receiver n after that send: the composed core's apply under the key the owed effect
-// names (DeliveredKey), which is the daemon's next hop after the outbox's start
-// (internal/daemon/workflow.go, owedTaskDelivered). The core answers it as the first apply, a
-// repeat, and nothing of the store changes. The first send's finish, late, finds the row held by
-// the repeat's lease and finishes nothing, and the lane's finish under the repeat's lease ends the
-// row. The outbox's start itself and the supervisor it hands the repeat to are internal/daemon's,
-// which this package does not run.
-// f.change is the runner's.
 func repeatIgnoredByItsReceiver(r *rig, report workflow.Report, f *runnerFault) error {
 	id, at := opened(r, report)
 	owed := core.EffectID(id.Episode)
@@ -161,17 +137,6 @@ func repeatIgnoredByItsReceiver(r *rig, report workflow.Report, f *runnerFault) 
 	return nil
 }
 
-// sourceTimeKept is the nearest path of the production runner to R8's accepted event, "The runner
-// stores each input event with its source time, and gives it its runner time": a point event, the
-// runner's own input, whose source time is its point. The apply that opens the obligation keeps the
-// point it asks (its ask_point effect, stored with that apply's key in core_events), and the sweep r
-// after the point applies the point's event under a key naming that point (point:<project>:<id>), at
-// its runner time. So the store holds the event's source time, its point, and its runner time, r
-// later. It does not show the source time of an event from outside the runner, a report or a
-// result: the runner stores none (core_events keeps the key, the runner time and the effects,
-// and the adapter's At writes the runner time over the event's own), which
-// TestRunnerStoresEachEventsSourceTime holds on branch infra-6532/source-time-test. f.change is the
-// runner's, the open's included.
 func sourceTimeKept(r *rig, report workflow.Report, f *runnerFault) error {
 	runner := r.built(f, r.clock, rigProject)
 	id, _ := openedBy(r, runner, report)
@@ -196,12 +161,6 @@ func sourceTimeKept(r *rig, report workflow.Report, f *runnerFault) error {
 	return nil
 }
 
-// refusedForATime is a store that refuses commits for a time (R9's input; R8's commit): the work
-// point's event, tried at the point and again r after each refusal, each try inside the outbox's
-// backoff of the row's failed run before it (fault.Backoff: 1, 2 and 4 s), is refused at commit
-// refusedTries times in a row. Each refusal changes nothing; once the store accepts, the next try
-// applies the event once, at its own runner time: the core's step, then the owner told. f.change is
-// the runner's.
 func refusedForATime(r *rig, report workflow.Report, f *runnerFault) error {
 	id, _ := opened(r, report)
 	runner := r.built(f, r.clock, rigProject)
@@ -230,13 +189,6 @@ func refusedForATime(r *rig, report workflow.Report, f *runnerFault) error {
 	return nil
 }
 
-// refusedReport is a refused commit of a worker's report (R8's commit), not of a point's event: the
-// implementer's report of the owed step, taken before its task's delivery, which closes the
-// obligation as advanced, n after the report that opened it. The store refuses its commit once,
-// which keeps the obligation, its kept effect and its queued start, spends no key and queues
-// nothing; the retry r later applies the report once and ends the obligation, and the report again
-// is answered as that apply. The task's pull request stands open at the report's commit, so the
-// report moves the task on. f.change is the runner's.
 func refusedReport(r *rig, report workflow.Report, f *runnerFault) error {
 	id, at := opened(r, report)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
@@ -271,12 +223,6 @@ func refusedReport(r *rig, report workflow.Report, f *runnerFault) error {
 	return nil
 }
 
-// refusedPoint is a refused commit of a later point's event (R8's commit): the events of the
-// points before p apply first, each r after its point or 1 ms before the next where that comes
-// sooner (soleSweep); then p's event, tried at p, is refused once, which keeps the obligation as
-// those left it; the retry r later, or 1 ms before the next point where that comes sooner (the
-// alert point is r before the outage point), applies it once, and the step acts on it. f.change is
-// the runner's.
 func refusedPoint(p composed.Point) func(*rig, workflow.Report, *runnerFault) error {
 	return func(r *rig, report workflow.Report, f *runnerFault) error {
 		id, _ := opened(r, report)
@@ -298,7 +244,6 @@ func refusedPoint(p composed.Point) func(*rig, workflow.Report, *runnerFault) er
 		if err != nil {
 			return err
 		}
-		// before's points are p's and those after it: the points before p were delivered.
 		if rest := before.points; len(rest) > 1 && rest[1].Due <= retry {
 			retry = rest[1].Due - 1
 		}
@@ -328,18 +273,6 @@ func refusedPoint(p composed.Point) func(*rig, workflow.Report, *runnerFault) er
 	}
 }
 
-// restartBetweenActAndResult is a restart between a table effect and its result (R8's effect
-// result), for each act of the table in turn: the sweep r after the point queues its act in the
-// outbox (the owner's notice, the alert, the outage item's join, each naming the
-// obligation), and the lane claims it, its send; the daemon stops before the send's result and
-// starts again r later. The restarted runner still holds the obligation as the act left it and the
-// act's row as it was queued. Once the stopped daemon's lease lapses the lane claims the same row
-// again, the act repeated under its identity. The first send's finish, late, finds the row held by
-// the repeat's lease and finishes nothing; the repeat's result, the lane's finish under its lease,
-// ends the row once, and no sweep queues the act again. The alert point is r before the outage
-// point, so the sweep r after the alert point delivers both and queues both acts, and the restart
-// and the lease's lapse take both rows through together (pointGroups). f.lose runs as the daemon
-// starts again.
 func restartBetweenActAndResult(r *rig, report workflow.Report, f *runnerFault) error {
 	id, _ := opened(r, report)
 	was := r.holding(id)
@@ -420,13 +353,6 @@ func restartBetweenActAndResult(r *rig, report workflow.Report, f *runnerFault) 
 	return nil
 }
 
-// downtimeAcrossEveryPoint is one downtime across several points (R8's recovery and downtime): the
-// runner, up r before the work point and finding nothing due, is down across the work, alert
-// and outage points and started again r after the outage point, at the deadline. The one boot's
-// sweep delivers the three points' events in their order, each at the restart's runner time, and
-// the step acts on each: the owner told, the issue alerted and the outage item joined, in that
-// order; the obligation keeps its identity, owner, creation and deadline, and no event applies
-// twice. f.change is the runner's.
 func downtimeAcrossEveryPoint(r *rig, report workflow.Report, f *runnerFault) error {
 	id, _ := opened(r, report)
 	was := r.holding(id)
@@ -482,9 +408,6 @@ func downtimeAcrossEveryPoint(r *rig, report workflow.Report, f *runnerFault) er
 	return nil
 }
 
-// built is the daemon of project on clock: the production runner (workflowcore.Runner over a new
-// adapter), or, where f changes it, the production adapter with f's change (changedCore), each
-// built afresh as a daemon started again builds it.
 func (r *rig) built(f *runnerFault, clock corerun.Clock, project string) *rigDaemon {
 	if f == nil || f.change == nil {
 		return r.daemonOf(workflowcore.Runner(r.facts, r.adapter()), project, clock)
@@ -494,13 +417,10 @@ func (r *rig) built(f *runnerFault, clock corerun.Clock, project string) *rigDae
 	return r.daemonOf(corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.facts, c), project, clock)
 }
 
-// changedCore is the production runner's adapter (workflowcore.Composed) with what a control
-// changes: each field set replaces the method it names, and each left nil keeps the adapter's.
 type changedCore struct {
 	workflowcore.ComposedCore
 	step func(ctx context.Context, tx pgx.Tx, subject string, s composed.WorkflowState, e composed.WorkflowEvent) (
 		composed.WorkflowState, []composed.WorkflowEffect, error)
-	// unspent answers the events whose keys the runner leaves unspent.
 	unspent    func(composed.WorkflowEvent) bool
 	pointEvent func(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error)
 	settle     func(ctx context.Context, tx pgx.Tx) error
@@ -537,8 +457,6 @@ func delivered(e composed.WorkflowEvent) bool {
 	return e.Part == composed.PartWorkflow && e.Workflow.Kind == workflow.EventDelivered
 }
 
-// dropsResults is a runner that drops each result of a start it carried: its step answers a
-// delivery with nothing.
 func dropsResults(_ *rig, c *changedCore) {
 	c.step = func(ctx context.Context, tx pgx.Tx, subject string, s composed.WorkflowState, e composed.WorkflowEvent) (
 		composed.WorkflowState, []composed.WorkflowEffect, error,
@@ -550,12 +468,8 @@ func dropsResults(_ *rig, c *changedCore) {
 	}
 }
 
-// actsOnRepeats is a receiver that keeps no record of the results it took: it leaves a delivery's
-// key unspent, so the same result applies again.
 func actsOnRepeats(_ *rig, c *changedCore) { c.unspent = delivered }
 
-// asksPointsAtRunnerTime is a runner that stores the runner time as a point event's source time: it
-// asks each point at the runner time of the apply that asks it, not at the point's own time.
 func asksPointsAtRunnerTime(_ *rig, c *changedCore) {
 	c.step = func(ctx context.Context, tx pgx.Tx, subject string, s composed.WorkflowState, e composed.WorkflowEvent) (
 		composed.WorkflowState, []composed.WorkflowEffect, error,
@@ -574,10 +488,6 @@ func asksPointsAtRunnerTime(_ *rig, c *changedCore) {
 	}
 }
 
-// takesPointsOutside is a runner that takes a point's core_point row out of the outbox in a
-// transaction of its own once the point's event has applied, after its last carrier, outside the
-// commit that the store may refuse. It keeps the point through its first kept tries, so
-// takesPointsOutside(1) loses it at its first retry.
 func takesPointsOutside(kept int) func(*rig, *changedCore) {
 	return func(r *rig, c *changedCore) {
 		tries := 0
@@ -605,9 +515,6 @@ func takesPointsOutside(kept int) func(*rig, *changedCore) {
 	}
 }
 
-// settlesReportsOutside is a runner that takes a report's settle of an owed task out of the store in
-// a transaction of its own, outside the apply that the store may refuse: it deletes the kept effect
-// of each task the report's step no longer owes.
 func settlesReportsOutside(r *rig, c *changedCore) {
 	c.step = func(ctx context.Context, tx pgx.Tx, subject string, s composed.WorkflowState, e composed.WorkflowEvent) (
 		composed.WorkflowState, []composed.WorkflowEffect, error,
@@ -629,8 +536,6 @@ func settlesReportsOutside(r *rig, c *changedCore) {
 	}
 }
 
-// deliversOnlyTheFirstPoint is a runner whose sweep delivers only the first point due: past it, it
-// answers each point's event not due.
 func deliversOnlyTheFirstPoint(_ *rig, c *changedCore) {
 	delivered := false
 	c.pointEvent = func(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
@@ -643,7 +548,6 @@ func deliversOnlyTheFirstPoint(_ *rig, c *changedCore) {
 	}
 }
 
-// swept is a try of the daemon's outbox running its due points, which answers its error alone.
 func swept(r *rig, runner *rigDaemon) func() error {
 	return func() error {
 		_, err := runner.Sweep(r.t.Context())
@@ -651,10 +555,6 @@ func swept(r *rig, runner *rigDaemon) func() error {
 	}
 }
 
-// refused has the store refuse, tries times in a row, the commit of try, which applies the one event
-// of key: the first at runner time at and each next r later. Each refusal must leave the obligation
-// id as it stood and the rest of the store as it stood, key unspent among it. It answers the runner
-// time of the try after them, once the store accepts again.
 func (r *rig) refused(tries int, at core.Time, id composed.ID, key string, try func() error) (core.Time, error) {
 	was, store := r.holding(id), r.stored()
 	accept := r.refuseCommits("%")
@@ -676,8 +576,6 @@ func (r *rig) refused(tries int, at core.Time, id composed.ID, key string, try f
 	return at, nil
 }
 
-// storeMark is what an apply writes beside the obligation's own rows: the project's saved state and
-// time, the issue's runner time and last minted id, the keys spent, and the issue's outbox rows.
 type storeMark struct {
 	state      string
 	projectNow core.Time
@@ -706,9 +604,6 @@ func (r *rig) stored() storeMark {
 	return m
 }
 
-// sent is the lane's send of start at at: its claim of the row (record.Store.ClaimRow). The start
-// waits for the issue's admission slot (SuperviseRequest.NeedsSlot): admitted, the issue's worker
-// runs, as R7's row of a task owed to a running worker has it.
 func (r *rig) sent(start queuedStart, at time.Time) record.OutboxRow {
 	r.t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -721,15 +616,12 @@ func (r *rig) sent(start queuedStart, at time.Time) record.OutboxRow {
 	return row
 }
 
-// finish is the lane's end of the run of row under the lease it claimed it with
-// (record.Store.FinishLeasedOutbox): the row's result.
 func (r *rig) finish(row record.OutboxRow) error {
 	return pgx.BeginFunc(r.t.Context(), r.pool, func(tx pgx.Tx) error {
 		return record.NewStore().FinishLeasedOutbox(r.t.Context(), tx, row.ID, row.LeaseToken)
 	})
 }
 
-// onlyStart is the one start the outbox queues in h, which the case's premise needs.
 func (h holding) onlyStart(t *testing.T) queuedStart {
 	t.Helper()
 	if len(h.starts) != 1 {
@@ -738,7 +630,6 @@ func (h holding) onlyStart(t *testing.T) queuedStart {
 	return h.starts[0]
 }
 
-// owedClaim is the claim the kept effect owed owes its task to.
 func (r *rig) owedClaim(owed core.EffectID) string {
 	r.t.Helper()
 	var body []byte
@@ -753,8 +644,6 @@ func (r *rig) owedClaim(owed core.EffectID) string {
 	return f.Workflow.Owe.Claim
 }
 
-// asked is the time the apply of key asked point id at (its ask_point effect, stored with the key in
-// core_events), and whether it asked it.
 func (r *rig) asked(key string, id core.EffectID) (core.Time, bool) {
 	r.t.Helper()
 	for _, row := range collect[struct{ Effects []byte }](r, `select effects from core_events where core = $1 and subject = $2 and key = $3`,
@@ -772,8 +661,6 @@ func (r *rig) asked(key string, id core.EffectID) (core.Time, bool) {
 	return 0, false
 }
 
-// actKinds is the outbox kind each point's act is queued as (composedCore's carryTable): the alert
-// point's alert is an alert-class controller notice row, which the outbox gives the alert route.
 var actKinds = map[string]record.OutboxKind{
 	string(composed.PointWork):   record.OutboxKindNotice,
 	string(composed.PointAlert):  record.OutboxKindControllerNotice,
@@ -787,7 +674,6 @@ type queuedAct struct {
 
 func (q queuedAct) String() string { return fmt.Sprintf("%d %s", q.ID, q.Payload) }
 
-// actRows is each outbox row of kind of the issue that names the obligation id, in order.
 func (r *rig) actRows(id composed.ID, kind record.OutboxKind) []queuedAct {
 	r.t.Helper()
 	ref := refOf(id)

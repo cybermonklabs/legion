@@ -44,6 +44,9 @@ var (
 )
 
 func (s *server) settleOwedDeliveries(ctx context.Context) error {
+	if err := s.resumeStoppedDefinitions(ctx); err != nil {
+		return err
+	}
 	if s.deps.Envoy == nil {
 		return nil
 	}
@@ -93,11 +96,11 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 func (s *server) owedSideQuestions(ctx context.Context) ([]string, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select id::text from definitions
-		where question_owed and agent_answer is null
+		where agent_answer is null and `+sideQuestionClaimable+`
 		  and created_at < now() - $1::interval and created_at + $2::interval > now()
 		order by created_at
-		limit $3
-	`, intervalOf(dispatchenvoy.CallWindow), intervalOf(sideQuestionWait), s.sweepBatchSize())
+		limit $4
+	`, intervalOf(dispatchenvoy.CallWindow), intervalOf(sideQuestionWait), intervalOf(sideQuestionClaimBound), s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the owed side questions: %w", err)
 	}
@@ -198,7 +201,7 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 	return settled.State != "pending", nil
 }
 
-const lapsedSideQuestion = `question_owed and (agent_answer is not null or created_at + $1::interval <= now())`
+const lapsedSideQuestion = sideQuestionClaimable + ` and (agent_answer is not null or created_at + $1::interval <= now())`
 
 func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 	var total int64
@@ -210,7 +213,7 @@ func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 				where `+lapsedSideQuestion+`
 				order by created_at
 				limit $2
-			)`, intervalOf(sideQuestionWait), s.sweepBatchSize())
+			)`, intervalOf(sideQuestionWait), s.sweepBatchSize(), intervalOf(sideQuestionClaimBound))
 		if err != nil {
 			return fmt.Errorf("settle the side questions nothing sends any more: %w", err)
 		}

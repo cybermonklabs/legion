@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// HoldTransactionIDInThePostgresDatabase opens a transaction in the test server's postgres
-// database and takes a transaction id, as another service's job on the same instance, or another
-// package's create or drop database, holds one. It holds no event id of any Dispatch log, so
-// neither the event horizon nor a mark waits on it, while it holds every snapshot's xmin back. It
-// rolls back when the test ends. ctx bounds the connect, the begin and the id's statement, and
-// the connect is bounded by the test binary's deadline too (testdb.WithConnectDeadline).
 func HoldTransactionIDInThePostgresDatabase(ctx context.Context, t testing.TB) {
 	t.Helper()
 	ready(t)

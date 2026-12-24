@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_hook_test.go
-// The two seams the broker's model judge reaches the request machine through, against the real
-// database: Machine.Judge, the hook Create hands a request it has just written pending, and
-// Machine.JudgePolicy, the policy question a run asks again before it decides.
 package requests
 
 import (
@@ -44,7 +40,7 @@ func TestCreateHandsAPendingRequestToTheJudgeOnce(t *testing.T) {
 	watched := watchJudge(m)
 
 	const reason = "Rotating the Deel key for INFRA-1353"
-	req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, reason, 900, "DEEL_API_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signJudgeable(t, m, key, reason, 900, "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want a pending request", req, err)
 	}
@@ -80,7 +76,7 @@ func TestTheJudgeIsHandedAnAnyoneApproverRecord(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
 	watched := watchJudge(m)
-	if req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "Reading the shared key for INFRA-1353", 900, "SHARED_KEY"), ""); err != nil || req.State != "pending" {
+	if req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signJudgeable(t, m, key, "Reading the shared key for ACME-7", 900, "SHARED_KEY"), ""); err != nil || req.State != "pending" {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want a pending request", req, err)
 	}
 	if len(watched.handed) != 1 || watched.handed[0].Approver != record.AnyoneApprover {
@@ -96,11 +92,11 @@ func TestTheJudgeIsNotHandedACoalescedRequest(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	watched := watchJudge(m)
 	const reason = "Rotating the Deel key for INFRA-1353"
-	first, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, reason, 900, "DEEL_API_KEY"), "")
+	first, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signJudgeable(t, m, key, reason, 900, "DEEL_API_KEY"), "")
 	if err != nil || first.State != "pending" {
 		t.Fatalf("the first Create = %+v, %v; want a pending request", first, err)
 	}
-	again, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, reason, 900, "DEEL_API_KEY"), "")
+	again, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signJudgeable(t, m, key, reason, 900, "DEEL_API_KEY"), "")
 	if err != nil || !again.Coalesced || again.ID != first.ID {
 		t.Fatalf("the second Create = %+v, %v; want it coalesced onto request %s", again, err, first.ID)
 	}
@@ -121,7 +117,7 @@ func TestTheJudgeIsNotHandedARequestThePolicyDecided(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, enr, key, _ := newFixture(t)
 			watched := watchJudge(m)
-			req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "need it for INFRA-1353", c.secret), "")
+			req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it for ACME-7", c.secret), "")
 			if err != nil || req.State != c.state {
 				t.Fatalf("Create(%s) = %+v, %v; want %s", c.secret, req, err, c.state)
 			}
@@ -190,7 +186,7 @@ func TestJudgePolicyReportsAFederationSecret(t *testing.T) {
 func TestJudgePolicyReportsAWithheldName(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
-	auto, err := m.Create(t.Context(), enr, signRequest(t, m, key, "need it for INFRA-1353", "AUTO_TOKEN"), "")
+	auto, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it for ACME-7", "AUTO_TOKEN"), "")
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want an automatic grant", auto, err)
 	}

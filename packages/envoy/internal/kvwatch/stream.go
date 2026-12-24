@@ -16,28 +16,6 @@ const streamProbeInterval = 2 * time.Second
 
 const streamConfirmMaxAge = 4 * time.Second
 
-// Check reads the bucket's stream through KV's jetstream handle (bus.KeyValue.ReadStreamState), the
-// round trip a store's health probe makes, returning its error, and records a terminal error (Err)
-// when the bucket's stream is not the one the current watcher reads: the bucket was deleted and
-// created again while the watcher ran. nats.go's ordered consumer can reset onto the new stream
-// without ending the watcher, and its revisions number from 1 again, so the cache would stay frozen
-// behind a live watcher. The copy stops following then, and the read under way, if any, completes
-// nothing. The recorded error makes the listener's self-health rebuild the watcher, and that
-// Rewatch reads the new bucket.
-//
-// The watcher normally finds a recreate first, within its probe interval, and reads the new bucket
-// itself (confirmStream), so Check then finds the stream it reads unchanged. Check is the fallback
-// for a recreate those reads of the stream missed: a probe that kept failing, or none armed.
-//
-// The stream is known by its creation time, and one path moves that time with no recreate.
-// nats-server before v2.14.6 re-stamps a recovered stream's creation time in its file store, and
-// an in-place config update persists the re-stamped time (nats-io/nats-server#8471, fixed in
-// v2.14.6 and v2.15.0). So a stream config update after a server restart, followed by another
-// restart, reads as a recreate. The reconnect hook's Rewatch after that restart, or the watcher's
-// own probe, usually meets it first: either reads the same bucket again as a new epoch and adopts
-// the new time, with no 503. When Check meets it first, /healthz answers 503 until the next
-// self-health rebuild does the same. Either way the cost is one read, and Check is quiet from then
-// on.
 func (w *Watcher) Check() error {
 	stream, err := w.KV().ReadStreamState(context.Background())
 	if err != nil {

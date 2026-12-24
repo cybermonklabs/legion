@@ -1,7 +1,4 @@
-/** These rows read the versions Dispatch saves after live table edits, including edits made
- *  offline by different readers. A recording cannot answer a new write or relay it to a peer.
- *
- *  @stack real each row saves a table edit and reads the version the server stores, some after
+/** @stack real each row saves a table edit and reads the version the server stores, some after
  *  a second reader's offline edit */
 import { readFile } from "node:fs/promises";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
@@ -512,9 +509,7 @@ test("table menu: a tap and a drag that start on the first cell's text reach the
   await expect(firstText).toBeVisible();
   await expect(lastCell).toBeVisible();
   await table(page).evaluate((element) => element.scrollIntoView({ block: "center" }));
-  // The paragraph was waited for above, so it has a box at the start of its text.
   const start = await firstText.boundingBox();
-  // The destination cell was waited for above too, so it has a box at its centre.
   const end = await lastCell.boundingBox();
   if (!start || !end) throw new Error("the cells have no layout");
   const x = start.x + 5;

@@ -69,13 +69,6 @@ models: ` + models + `
 `
 }
 
-// A typo in `models` refuses the whole file at load, naming the entry, so no daemon boots on it
-// and the store keeps every task as it stood. A loader that took the file, leaving the entry out,
-// would list no model, and the boot on it would stop each task whose plan role runs on m-a or
-// m-b; fixing the file would start none of them again. The release before refuses the key
-// `models` itself, so no file an earlier release took holds one, and no warning release is owed.
-// The control is the file with its comma: it loads, and the daemon booted on it stops no task,
-// since it lists m-a, the model of the running prober.
 func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -106,9 +99,6 @@ func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 	}
 }
 
-// A daemon that restarts with settings whose `models` no longer lists the model of a role the
-// plan in force defines stops that task at boot. A restart whose settings still list the model
-// must leave the task running.
 func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -139,10 +129,6 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 	}
 }
 
-// The move into a step of a role the plan in force defines on a model the deployment no longer
-// lists starts no role and stops the task (lostAt): the root stands in admitted before its first
-// step, so opening its gate into `prober implementer tester` starts no prober on m-b. The task
-// stops naming step 1, the role and the model, and the owner is told once.
 func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -165,7 +151,6 @@ func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T)
 	}
 }
 
-// Task-stop notices use the same safe configured list as plan refusals.
 func TestATaskStopWithholdsTokenShapedConfiguredModels(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

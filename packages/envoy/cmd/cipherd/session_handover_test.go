@@ -38,8 +38,6 @@ const (
 	handoverRegistrar2     = "system:serviceaccount:example-ns:example-second-registrar"
 )
 
-// handoverDeclaration is the operator's JSON wire format, not the broker's configuration type:
-// process tests exercise the environment contract independently of internal configuration types.
 type handoverDeclaration struct {
 	Session   string `json:"session"`
 	From      string `json:"from"`
@@ -56,9 +54,6 @@ func handoverJSON(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// handoverState keeps complete, ordered rows in memory. Diagnostics name only the table that
-// changed: OAuth request JSON and login rows must never become a credential dump on failure.
-// Nonces, replay proofs, audit and serving heartbeats are deliberately not state under test.
 type handoverState map[string][]string
 
 func readHandoverState(t *testing.T, db *pgx.Conn, session string) handoverState {

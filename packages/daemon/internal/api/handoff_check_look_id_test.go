@@ -65,11 +65,6 @@ func claimOf(t *testing.T, c liveClaim) supervise.Claim {
 	return machine.Claim()
 }
 
-// A report that gives the current look's id is recorded on the current look, with the check it
-// names, whatever the claim's turn is on and whatever it holds: a turn names no prompt, so no
-// turn decides which look a report is of. That holds however the look ended and whether or not the
-// issue runs again. Each row ends with the engine's record of the report: the check closed as
-// recorded on look 2, its one check event processed.
 func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -260,21 +255,6 @@ func reportNamesOf(t *testing.T, task string) (time.Time, string) {
 	return opened, lookID
 }
 
-// The case of INFRA-5872's tester in production (dispatch://INFRA-3518/comment/d96d4672-bf10-4cb5-aa31-be0a8eabb0fc).
-// The tester had served its testing run when the task of look 2 reached its agent behind a turn
-// that no prompt of the task started: the agent began that turn itself, for an Envoy message or
-// a result of its own background work, while no send of the task was in flight and no prompt of
-// it was outstanding, and Oh My Pi ran the task in that same agent run, from its follow-up queue,
-// with no agent_start of its own. So no turn confirmed the task. It stayed the claim's unconfirmed
-// pending task, and a claim that served its testing run serves no look from an unread look task
-// (supervise.Claim.ServingCheck).
-//
-// Here the report gives checkOpenedAt and the look id from that task's own text, and the route
-// records it on look 2, which ends with the report's verdict. The retire_look row that the report
-// queues marked reported (R5) then retires the task as served, as the outbox runs it
-// (supervise.Machine.RetireLookTask with the row's payload): the claim holds no task of look 2, it
-// serves look 2, and its prompt failures and retirements read 0. The close's own row, queued
-// after it, finds nothing more to retire.
 func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testing.T) {
 	t.Parallel()
 	h, engine, facts := lookIDHarness(t)
@@ -369,13 +349,6 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 	}
 }
 
-// A report that does not give the current look's id records nothing: no id, a made-up id, the id
-// of a look that a later look replaced, the id of a check that a later merge replaced (whether the
-// report names that check or the one that replaced it), and any id while the current look has no
-// id of its own yet. Each answer is refused before any fact: the check is unchanged and no report
-// reached the workflow. Each answer names the current look, look 2, and the rule that a report
-// gives check_opened_at and look_id from the task of its look, holds no look id, and is not
-// CHECK_LOOK_NOT_SERVED.
 func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -448,12 +421,6 @@ func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 	}
 }
 
-// A tester whose testing turn runs behind a merged close reads check.openedAt from the record, as
-// read_record serves it (CheckView.OpenedAt), and sends its testing verdict as a report on the
-// check: with checkOpenedAt and no look id, and with a look id it made up. Neither is a pass of
-// the production check: each is refused, nothing is recorded, and the check stays open at look 1
-// with its look open. Control: the report that gives the look id the look's task gives is
-// recorded.
 func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T) {
 	t.Parallel()
 	h, facts, tester, _ := mergedCloseBehindATestingTurn(t)
@@ -485,12 +452,6 @@ func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T
 	}
 }
 
-// A look id is a check report's alone: a phase completion that gives one and no checkOpenedAt is
-// refused CHECK_LOOK_ID_UNEXPECTED, before any fact, on an issue that runs and on a done issue,
-// whose completion with no check names would otherwise be CHECK_LOOK_NOT_SERVED. The look id it
-// gives is the current look's, so the refusal holds even for the one id a report may give, and
-// the answer does not echo it. Control, on the issue in testing alone, since a done issue runs no
-// phase: the same phase completion without the look id is taken.
 func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Testing, phase.Done} {

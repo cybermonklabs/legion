@@ -9,14 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// WorkflowRunTokenFile is a workflow run's OIDC token held in a file, for a job that reads its
-// token some other way than the runner's endpoint. It is read at every Token, since the broker
-// takes one token once, and an empty file is refused rather than presented.
 type WorkflowRunTokenFile struct {
 	Path string
 }
 
-// NewWorkflowRunTokenFile is the run's token held at path.
 func NewWorkflowRunTokenFile(path string) *WorkflowRunTokenFile {
 	return &WorkflowRunTokenFile{Path: path}
 }

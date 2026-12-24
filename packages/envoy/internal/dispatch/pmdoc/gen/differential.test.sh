@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-# packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
-#
-# differential.sh's refusals of the no-base fact, run as a run outside CI runs
-# the script: before it reads the corpus or builds a revision it refuses CI_COMPARISON_KIND of
-# another value and the fact beside --base, given even empty, each by name and with exit 2, and a
-# run with neither still needs --base. A failing Git stand-in shows a valid invocation reaches Git
-# and the refused invocations do not.
-#
-# It holds the third form, Bazel's (--base-build and --head-test), to the same: it refuses either
-# option without the other, either beside --base, --head or the fact, a base build that holds no
-# state, a state of unset or one it does not know, a state of base with no built binary, and a head
-# that is no built binary, so a build that read nothing never passes as no base. A failing jq
-# stand-in shows that a valid third form reads no Git and reaches the corpus, and that the refused
-# invocations do not.
-#
-# Run from anywhere: bash packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/differential.sh"
@@ -27,9 +11,6 @@ printf '#!/usr/bin/env bash\nexit 97\n' > "$work/bin/git"
 printf '#!/usr/bin/env bash\nexit 98\n' > "$work/bin/jq"
 chmod +x "$work/bin/git" "$work/bin/jq"
 
-# refuses <fact> <refusal> [<argument>...]: runs the script with CI_COMPARISON_KIND=<fact>, or with
-# no CI_COMPARISON_KIND where <fact> is -, an --out of its own and the arguments; wants exit 2, no
-# stdout, and the one line <refusal> on stderr.
 refuses() {
   local fact=$1 refusal=$2 status=0 environment
   shift 2
@@ -65,9 +46,6 @@ refuses commit "differential.sh: CI_COMPARISON_KIND is 'commit': a run with no b
 refuses '' "differential.sh: CI_COMPARISON_KIND is '': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND"
 refuses NONE "differential.sh: CI_COMPARISON_KIND is 'NONE': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND"
 
-# build <name> <state> [<binary>]: a base build directory under $work, as differential.bzl's
-# pmdoc_differential_base writes it, with <state> in its state file (none for -) and a built
-# pmdoc.test where <binary> is given; echoes its path.
 build() {
   mkdir -p "$work/$1"
   if [ "$2" != - ]; then printf '%s\n' "$2" > "$work/$1/state"; fi

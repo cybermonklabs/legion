@@ -18,67 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// daemonTestParallelism is how many of this package's tests run at once when the command line
-// names no -parallel. Every test calls t.Parallel as its first statement but those that cannot
-// run beside the others, each of which says why in a `//nolint:paralleltest` directive above the function: it
-// changes something the whole process shares, it is a helper process that exits the binary, or it
-// holds a wall-clock bound the parallel tests' load could make it miss (docs/testing/a-test-in-a-daemon-package-that-states-the-rule-runs-beside-the-others.md says
-// which). Those run first, one at a time.
-// Each parallel test clones a database and boots daemons whose pools hold up to four connections
-// each, and go test's default of GOMAXPROCS would run as many at once as the machine has cores:
-// four on CI's runner, hundreds on a dev box, where it would open more connections than a test
-// server allows (the shared one allows 483). Four is the runner's own count, the one the race
-// step's measurements were taken at.
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins; no Bazel
-// target of the package passes one (BUILD.bazel), so daemon_test and each group part run four.
 const daemonTestParallelism = 4
 
-// processDSN is LEGION_TEST_PG_DSN as this test process started with it, after the guard: the
-// server whose template testDSN clones each test's database from. A test that sets the variable to
-// a server of its own differs from it, and testDSN hands that test what it set.
 var processDSN string
 
-// TestMain takes out of the process every variable that could lead the tests' real git and jj to
-// a workspace, remote or credential not their own (fixtureenv.MustGuard), keeping the three the
-// kept-decision property test reads: LEGION_KEPT_PROPERTY_SEED, which replays one run, and
-// LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI sets none of them,
-// so it runs the test's own defaults; the guard keeps all three, so a developer may set any of
-// them by hand. It keeps the news record's model test's four the same way
-// (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
-// LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
-// LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It also keeps LEGION_CLAIMS_MEASURE,
-// which selects the claim-index build proofs' large seed and scan row, so a builds Job cannot
-// silently run their small-seed mode.
-//
-// It drops the migrated template testDSN and isolatedOutboxPool clone their databases from
-// (testpg.Main), drops the one template each scratch Dispatch of this process's build clones its
-// database from (scratchDispatchTemplateMain), removes the directory the tests' Envoy binaries
-// were built into (testbuild.Main), and shuts down testnats' in-process servers and ends its image
-// helper, which removes the containers the tests left (testnats.Main).
-//
-// It names one gh for every daemon the tests boot, LEGION_GH_PATH, this test binary: a boot
-// resolves gh from the process's environment (resolveTools), and the first gh on a machine's PATH
-// may be a script, which a boot refuses (RefuseScriptGH). Each test that booted a daemon on a
-// workflow configuration named this same binary itself (workflowConfigOn); named once here, those
-// tests can run beside each other, which a t.Setenv refuses. The tests of the resolution itself
-// hand resolveTools an environment of their own (tools_test.go).
-//
-// The guard runs for the test process alone. This binary is also the rig's role process, which its
-// launcher re-enters as TestIdleRigRoleProcess (idle_rig_pod_test.go) with the environment a role
-// of an issue pod is given: LEGION_IDLE_RIG_URL names the rig to serve, and LEGION_SANDBOX,
-// LEGION_ISSUE, LEGION_ROLE and LEGION_DAEMON_URL say which role of which issue it is. Guard takes
-// every LEGION_* variable out, so guarding that run would leave the child naming no rig at all: it
-// would return from its test, print PASS and exit 0, and the daemon would read every one of its
-// roles as a process that died at once. So the child's run is told apart by that variable and
-// skips the guard, keeping what its launcher handed it, which is what Guard's own doc asks for a
-// helper child ("that child keeps the variables its test hands it"); the git and jj it runs on a
-// rig's workspace run under the environment the rig hands it with that workspace
-// (idleRigWorkspaces.env), never under its own, and it goes on into m.Run as any other run of
-// this binary does, where the one test it names serves the rig. That child serves one rig and
-// clones no database and builds nothing, so it takes neither template nor build directory, and
-// it is told of no database either: the rig's launchers run without TestPostgres, so testPGEnv
-// takes LEGION_TEST_PG_DSN out of the child.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
@@ -87,14 +30,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv(idleRigURLVariable) != "" {
 		os.Exit(testnats.Main(m))
 	}
-	// After the idle rig's role process above, which keeps the default transport as it is.
 	testtransport.Install()
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
 		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE",
 		"LEGION_CLAIMS_MEASURE", "LEGION_BLOCKER_MERGE_BEFORE_CUTOVER")
-	// rules_go has already selected this process's tests in testsInShard.
-	// A child that re-enters the binary by name must not inherit the parent's shard:
-	// TestIdleRigRoleProcess must run even if its name falls in a different shard.
 	for _, key := range []string{"TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"} {
 		if err := os.Unsetenv(key); err != nil {
 			fmt.Fprintf(os.Stderr, "TestMain: unset %s for child test processes: %v\n", key, err)
@@ -110,9 +49,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: name this test binary as every daemon's gh (LEGION_GH_PATH): %v\n", err)
 		os.Exit(1)
 	}
-	// The idle rig's launchers read their database password from PGPASSWORD alone
-	// (idleRigSessionPassword), and every rig's database is a clone on LEGION_TEST_PG_DSN's
-	// server and login, so the password is named once here rather than by each rig.
 	if processDSN != "" {
 		cfg, err := pgconn.ParseConfig(processDSN)
 		if err == nil && cfg.Password != "" {
@@ -137,9 +73,6 @@ func TestMain(m *testing.M) {
 	os.Exit(status)
 }
 
-// checkStepModelsEvidence keeps a skipped chain or an empty -test.run match from passing its
-// target: only the whole chain writes a nonempty passed.txt. Other test targets set no evidence
-// directory and retain their ordinary exit status.
 func checkStepModelsEvidence(directory string) error {
 	path := filepath.Join(directory, "passed.txt")
 	info, err := os.Stat(path)

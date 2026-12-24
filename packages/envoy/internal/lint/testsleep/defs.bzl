@@ -17,22 +17,16 @@ The lists themselves, their form, the seed and their lines against those at the 
 maps since the base through @moves_since_base (moves.bzl).
 """
 
-# The name of a package's list, testsleep's ListName.
 LIST = "go_sleeps.txt"
 
-# The Dispatch server tree, where a non-test Go file of a directory with an element that ends in
-# "test" is a test helper (testsleep's serverTree and pathClass).
 _SERVER_TREE = ["dispatch", "packages/envoy/cmd/dispatch", "packages/envoy/internal/dispatch"]
 
-# The packages testsleep's HelperPackages names; a package's test fails where the two differ.
 _HELPERS = [
     "packages/envoy/internal/dispatch/benchtime",
     "packages/envoy/internal/dispatch/delivery/deliveryseed",
     "packages/envoy/internal/dispatch/pmdoc/heavybodies",
 ]
 
-# The files the rule does not read, as testsleep's eligible leaves them out: below testdata or
-# node_modules, and a file or directory whose name starts with . or _.
 _LEFT_OUT = ["**/testdata/**", "**/node_modules/**", "**/.*", "**/_*", "**/.*/**", "**/_*/**"]
 
 def _helper(directory):

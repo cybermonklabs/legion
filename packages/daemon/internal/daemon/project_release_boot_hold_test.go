@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A project release lives in the process that runs it, which holds every start of the project
-// until it ends, so only a boot that holds the project ends the release
-// (store.Store.EndProjectReleasesAtBoot after takeProjectHold). A second daemon of the project
-// booted on the same database while the live daemon's release runs waits for the live daemon's
-// hold before it touches the store, and the release stays unended, its ended_at null, for as long
-// as that daemon waits. Once the live daemon stops, the second takes the hold and serves, and its
-// boot ends the release.
 func TestASecondDaemonDuringAReleaseLeavesItUnended(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,8 +32,6 @@ func TestASecondDaemonDuringAReleaseLeavesItUnended(t *testing.T) {
 		t.Fatalf("open the live daemon's store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	// The release takes the project barrier, which refuses a pool that names no project, so the
-	// store names the live daemon's, as the daemon's own open does.
 	st.Pool().UseProject(cfg.Project)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {

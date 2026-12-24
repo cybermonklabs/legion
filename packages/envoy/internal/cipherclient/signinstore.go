@@ -19,25 +19,14 @@ import (
 )
 
 const (
-	// PersonVar names which person a session acts for where the machine holds more than one
-	// sign-in.
-	PersonVar = "AGENT_SECRETS_PERSON"
-	// SignInCommand is the command every refusal a sign-in would cure names.
+	PersonVar     = "AGENT_SECRETS_PERSON"
 	SignInCommand = "agent-secrets login"
 )
 
-// ErrNoSignIn is a machine where nobody has signed in.
 var ErrNoSignIn = errors.New("nobody is signed in on this machine; " + Hint(FailureNoSignIn))
 
-// SignInStoreName is the sign-in store as a message names it, agent-secrets' chain refusal among
-// them. A record holds a refresh token and a box key, so the store is a credential file's place,
-// and no message names its path - the value of SignInDirVar, or of XDG_STATE_HOME or HOME - nor
-// quotes a record: a file call's error prints its system reason alone (redact.File), and a record
-// that does not parse prints as fixed text, since encoding/json's and time's errors quote the
-// value they could not read.
 const SignInStoreName = "the sign-in store (" + SignInDirVar + ", or $XDG_STATE_HOME/agent-secrets/signins where it is unset)"
 
-// SignInRecord is one person's sign-in on this machine as it is kept on disk.
 type SignInRecord struct {
 	Person       string    `json:"person"`
 	Issuer       string    `json:"issuer"`
@@ -51,7 +40,6 @@ type SignInRecord struct {
 	path string
 }
 
-// Key is the box key as a key, parsed from the record's PEM.
 func (r SignInRecord) Key() (*ecdsa.PrivateKey, error) {
 	block, _ := pem.Decode([]byte(r.BoxKey))
 	if block == nil {
@@ -68,28 +56,19 @@ func (r SignInRecord) Key() (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
-// SignInStore is the directory a machine keeps its sign-ins in, one file per person.
 type SignInStore struct {
 	Dir string
 }
 
-// Path is the file one person's record lives in.
 func (s SignInStore) Path(person string) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(person))))
 	return filepath.Join(s.Dir, hex.EncodeToString(sum[:])+".json")
 }
 
-// RenewalDir is the directory beside one person's record that agent-secrets keeps the renewal of
-// that person's sign-in enrollment in: the renewer's lock, the time a command last used the
-// sign-in, and the requests still waiting for a person. List reads no directory, so it is no
-// record.
 func (s SignInStore) RenewalDir(person string) string {
 	return strings.TrimSuffix(s.Path(person), ".json") + ".renewal"
 }
 
-// Write keeps a record, making the directory 0700 and the file 0600 so the person's own user
-// alone reads the key and the refresh token in it. A second sign-in as the same person replaces
-// that person's record and leaves every other person's alone.
 func (s SignInStore) Write(record SignInRecord) error {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", SignInStoreName, redact.File(err))
@@ -107,7 +86,6 @@ func (s SignInStore) Write(record SignInRecord) error {
 	return nil
 }
 
-// Read reads one record.
 func (s SignInStore) Read(path string) (SignInRecord, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -124,8 +102,6 @@ func (s SignInStore) Read(path string) (SignInRecord, error) {
 	return record, nil
 }
 
-// List is every sign-in on this machine, by person. A directory that is not there is no sign-ins
-// and no error: most machines have none.
 func (s SignInStore) List() ([]SignInRecord, error) {
 	entries, err := os.ReadDir(s.Dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -149,11 +125,6 @@ func (s SignInStore) List() ([]SignInRecord, error) {
 	return records, nil
 }
 
-// Choose is the sign-in a session acts under, by the rules the file comment states. person is
-// what PersonVar says, empty when it says nothing. It is the one place those rules are applied,
-// so the sign-in command, the signer and every refusal agree. A person nobody signed in here is
-// refused naming PersonVar and never its value, since a value this variable names nobody by is
-// where a credential pasted into the wrong variable shows up.
 func (s SignInStore) Choose(person string) (SignInRecord, error) {
 	records, err := s.List()
 	if err != nil {

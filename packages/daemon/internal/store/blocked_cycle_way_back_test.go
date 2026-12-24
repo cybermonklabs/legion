@@ -13,22 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// blockedCycleWayBackSQL is the procedure's executable artifact, shared with operators.
 const blockedCycleWayBackSQL = "blocked_cycle_way_back.sql"
 
-// blockedRowBeforeTheCycle is record.BlockedIssue as the release before this one declares it:
-// every field of this release's row but Cycle. It is a copy because that release's type is not in
-// the tree. That release decodes a controller_notice row strictly (record.DecodeOutboxPayload,
-// DisallowUnknownFields), so a row whose `blocked` holds an element this shape refuses is a row it
-// fails at every attempt. The notice's other fields are this release's and that release's alike, so
-// the test decodes `blocked` alone.
 type blockedRowBeforeTheCycle struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy"`
 }
 
-// blockedBeforeTheCycle is the release before's strict decode of a controller notice's `blocked`:
-// the rows it reads, and the error where it refuses one.
 func blockedBeforeTheCycle(payload []byte) ([]blockedRowBeforeTheCycle, error) {
 	var notice struct {
 		Blocked json.RawMessage `json:"blocked"`
@@ -46,14 +37,6 @@ func blockedBeforeTheCycle(payload []byte) ([]blockedRowBeforeTheCycle, error) {
 	return rows, err
 }
 
-// The way back of the release that names a blocked_by cycle takes `cycle` off each row of
-// `blocked` of each queued controller notice of the project that rolls back, so the release before
-// decodes each such notice and tells the controller its blocked rows as this release queued them.
-// The rows here are this release's (record.NewOutboxRow): a tick of LEGION whose blocked rows name
-// a cycle beside a plain link wait, and a tick of OTHER, whose daemon stays on this release, naming
-// a cycle too. Before the statement LEGION's tick fails the release before's decode, which is the
-// fault the way back answers. After it, LEGION's tick decodes to the rows queued, in their order,
-// and OTHER's still carries its cycle. A second run changes nothing.
 func TestTheBlockedCycleWayBackLetsTheReleaseBeforeDecodeItsProjectsTicks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

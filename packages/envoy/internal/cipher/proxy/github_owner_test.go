@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/github_owner_test.go
-//
-// The rows about the pod's cache of GitHub's owner answers (githubOwnerCache): an answer is used
-// again only for a token GitHub showed it to, and only for an hour from when that token read it,
-// the life of the installation token it most often is.
 package proxy
 
 import (

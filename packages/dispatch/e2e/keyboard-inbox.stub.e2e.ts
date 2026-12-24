@@ -236,7 +236,6 @@ test.describe("inbox selection", () => {
 
     const pickers: string[] = [];
     await expect(rows).toHaveCount(scene.rows);
-    // The count above waited for every row of the scene, so the loop walks each of them.
     for (const askId of await rows.evaluateAll((items) =>
       items.map((item) => item.getAttribute("data-inbox-row") ?? "")
     )) {

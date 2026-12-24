@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// seedClosedBootRepair leaves the older-release condition shared by the repair tests.
 func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Store) (*events.Broker, string) {
 	t.Helper()
 	for _, query := range []string{
@@ -66,9 +65,6 @@ func seedClosedBootRepair(t *testing.T, ctx context.Context, database *store.Sto
 	return broker, ask
 }
 
-// The first leased repair withdraws an ask an older close left open, naming that close's
-// actor and logging the counts.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -133,7 +129,6 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	`).Scan(&document); err != nil {
 		t.Fatalf("seed the stored document: %v", err)
 	}
-	// The artifact row needs a stored Yjs document before the crafted update can read it.
 	tree, err := pmdoc.Parse("Before.\n")
 	if err != nil {
 		t.Fatalf("parse the initial document: %v", err)
@@ -267,12 +262,6 @@ func TestBootRepairKeepsNonDocumentErrorDiagnostics(t *testing.T) {
 	}
 }
 
-// The started server's repair pass judges the form of The Spec as a reopen does (R49: "This holds
-// for each route that opens an approval request"). Two issues under the root ACME-1 each hold an
-// approval request that a close withdrew, and a release older than the withdrawal reopened both.
-// The first leased pass leaves resolved, with the findings, the request whose spec breaks the form, and
-// restores the clean one. The process itself builds the dependencies the pass runs on, so only the
-// started binary shows which ones the pass gets.
 func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -315,11 +304,6 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	}
 }
 
-// The started server's repair pass judges a withdrawn request against the list of terms too
-// (R50). The root's terms.md, which the person approved, defines session. Two issues under the
-// root each hold an approval request that a close withdrew, and a release older than the
-// withdrawal reopened both. The first leased pass leaves resolved, with the finding, the request whose
-// spec defines session again, and restores the one whose spec defines a new term.
 func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -374,18 +358,13 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	}
 }
 
-// withdrawnRequest is an issue and the approval request of its spec that its close withdrew.
 type withdrawnRequest struct{ issue, ask string }
 
-// withdrawnRequestUnderTheRoot makes an issue outside every root whose spec holds statement, opens
-// the approval request of the spec as an agent, moves the issue under ACME-1 and closes it, which
-// withdraws the request. Outside the root the request opens whatever the statement says.
 func (p *dispatchProcess) withdrawnRequestUnderTheRoot(t *testing.T, title, statement string) withdrawnRequest {
 	t.Helper()
 	return p.withdrawnSpecUnderTheRoot(t, title, "# Spec\n\n:::requirement{#store-comment}\n"+statement+"\n:::\n")
 }
 
-// withdrawnSpecUnderTheRoot is withdrawnRequestUnderTheRoot for an issue whose whole spec is spec.
 func (p *dispatchProcess) withdrawnSpecUnderTheRoot(t *testing.T, title, spec string) withdrawnRequest {
 	t.Helper()
 	key, artifactID := p.createIssueIn(t, "ACME", title, spec)
@@ -405,9 +384,6 @@ func (p *dispatchProcess) withdrawnSpecUnderTheRoot(t *testing.T, title, spec st
 	return withdrawnRequest{issue: key, ask: opened.Ask.ID}
 }
 
-// reopenAsAnOlderRelease reopens issue as a release older than the withdrawal did, with no process
-// serving: the issue's row reads todo, an issue.updated event names actor, and its withdrawn asks
-// stay withdrawn.
 func reopenAsAnOlderRelease(t *testing.T, database *store.Store, issue string, actor model.Actor) {
 	t.Helper()
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -428,7 +404,6 @@ func reopenAsAnOlderRelease(t *testing.T, database *store.Store, issue string, a
 	}
 }
 
-// readRepairedAsk is the ask as the process's API reads it (GET /api/v1/asks/{id}).
 func (p *dispatchProcess) readRepairedAsk(t *testing.T, askID string) model.Ask {
 	t.Helper()
 	answer := p.call(t, http.MethodGet, "/api/v1/asks/"+askID, "", http.StatusOK)

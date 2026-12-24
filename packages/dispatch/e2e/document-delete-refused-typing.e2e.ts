@@ -74,8 +74,6 @@ test("keystrokes an open editor sends after its document's removal are stored no
   ).toBeVisible();
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
     expect(await storedOf(id), "rows of the removed document the database holds").toBe("0");
-    // Nothing on the page says a refused keystroke was stored after all, so the store is read
-    // again and again for WATCH_MS; a quarter second between reads keeps the load light.
     await sleep(250);
   }
   expect(await missingRows(page, id, rows), "the keystrokes the page saved").toEqual([]);

@@ -1,9 +1,3 @@
-// googleaccount_test.go drives the reader of a Google identity token both ways it reads one. This
-// machine's own, against a stub metadata server: how long it reuses what it read, and what
-// concurrent readers of a cold cache cost, which on a listener is the per-request authentication
-// path (introspect.go). And a named service account's, minted at generateIdToken against
-// ciphertokentest's metadata server and IAM stands-in: the call's shape, the one mint concurrent
-// readers share, and that a mint that fails, redirects or stalls is an error with no fallback.
 package ciphertoken_test
 
 import (

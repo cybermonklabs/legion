@@ -53,7 +53,6 @@ const HEARTBEAT_MS = 90_000;
 
 async function markReading(agent: Locator): Promise<string> {
   const mark = agent.getByRole("img").first();
-  // Every caller reads this inside `expect.poll`, which asks again until the mark settles.
   return (await mark.getAttribute("title")) ?? (await mark.getAttribute("aria-label")) ?? "";
 }
 
@@ -118,8 +117,9 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     }
     expect(reads.sent(AGENTS), `step 1: ${describeReads(reads.sent(AGENTS))}`).toEqual([]);
 
+    const lastSeen = (builder.last_seen ?? seeded) + HEARTBEAT_MS;
     await setLiveSessions([builder, reviewer, joining]);
-    await setSessionLastSeen(builder.session_id, (builder.last_seen ?? seeded) + HEARTBEAT_MS);
+    await setSessionLastSeen(builder.session_id, lastSeen);
     await setSessionLastSeen(reviewer.session_id, (reviewer.last_seen ?? seeded) + HEARTBEAT_MS);
     await reads.settle([STATES]);
     const changed = reads.mark();
@@ -142,8 +142,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       await expect.poll(() => markReading(agent)).toBe("Running");
     }
 
-    const lastSeen = Math.floor((Date.now() - 6 * 60_000) / 10) * 10;
-    await setSessionLastSeen(builder.session_id, lastSeen);
     await setSessionState(builder.session_id, "unresponsive");
     await reads.settle([STATES]);
     const stalled = reads.mark();
@@ -170,10 +168,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       await expect.poll(() => markReading(agent)).toMatch(/^Unresponsive · seen \d+ minutes ago/);
     }
 
-    // Step 5: `GET /api/v1/agents` asked as a deployed web app asks it (`answered` in
-    // `api/client.ts`: the page's credentials, `Dispatch-Trees: 1` and the page's build) answers
-    // every session with every field of `Agent`, each with its heartbeat, newest heartbeat first
-    // and then by id.
     const listed = await page.evaluate(
       async ({ buildHeader, entryChunk }) => {
         const entry = new RegExp(entryChunk);

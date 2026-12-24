@@ -1,7 +1,8 @@
-load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
+load("@gazelle//:def.bzl", "gazelle")
+load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
 
 # gazelle:go_naming_convention import
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
@@ -13,12 +14,28 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 # gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
-# keep
-gazelle_test(
+workspace_gazelle_test(
     name = "gazelle_test",
     size = "small",
-    data = [":tree"],
-    workspace = "//:BUILD.bazel",
+    srcs = [
+        "MODULE.bazel",
+        "REPO.bazel",
+        ":gazelle_sources",
+    ] + glob(
+        [
+            ".bazelignore",
+            "WORKSPACE",
+            "WORKSPACE.bazel",
+        ],
+        allow_empty = True,
+    ),
+    gazelle = ":gazelle",
+    paths = GAZELLE_PATHS,
+)
+
+workspace_sources(
+    name = "gazelle_sources",
+    kind = "gazelle",
 )
 
 filegroup(

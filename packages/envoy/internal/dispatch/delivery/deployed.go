@@ -1,9 +1,3 @@
-// The issue.deployed event (LEGION-781): the delivery timeline tells a pull request's issue that
-// the pull request reached production, the moment the timeline first knows which run shipped it,
-// by intake or by the reconcile. It is published on the issue's subject
-// (notifications.dispatch.issue.<KEY>.issue.deployed) as every issue event is; the Legion daemon
-// no longer reads it, since nothing but the checking agent's own wake starts a production check's
-// look.
 package delivery
 
 import (
@@ -19,15 +13,8 @@ import (
 
 const DeployedEventType = "issue.deployed"
 
-// DeployedEventActor writes every issue.deployed: a system actor, since no person or session caused
-// the deploy the timeline observed. Broker.Notify is false for a system actor, which keeps the event
-// out of inboxes and routed delivery only; the outbox publishes it on the issue's subject as it does
-// every unpublished event, and the event feed and the event log carry it, whoever the actor is.
 var DeployedEventActor = model.Actor{Kind: "system", ID: "delivery-timeline"}
 
-// IssueDeployedEventPayload holds the pull request, the production run that shipped it, and
-// the time that run's production job completed in UTC. The Legion daemon decodes this payload.
-// packages/contracts/src/dispatch-api-issues.ts defines the TypeScript IssueDeployedEventPayload.
 type IssueDeployedEventPayload struct {
 	Repo        string    `json:"repo"`
 	Number      int       `json:"number"`
@@ -43,16 +30,6 @@ type shippedPullRequest struct {
 	CompletedAt time.Time
 }
 
-// RecordDeployedEvents appends issue.deployed on the issue of every merged pull request of the
-// deploy repository that a production run has shipped and that carries no deployed_event_at yet,
-// and sets that marker, each in a transaction of its own; it answers how many it wrote. The run is
-// that of the deploy attributed to the pull request (pull_request_deploys), the one the timeline's
-// waiting line reads, so the event names the run the Delivery page shows. Once per pull request:
-// the marker is set in the event's transaction, under the row's lock and only while still null. If
-// two passes cross, or the row no longer names the same issue, the pass that cannot set the marker
-// rolls back the event it appended. A failed row ends the pass with its error: the rows before it
-// stay written, and the rest wait for the next call. The event uses IssueDeployedEventPayload and
-// DeployedEventActor. The marker uses the database's now() because readers only check for null.
 func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings DeliverySettings, broker *events.Broker) (int, error) {
 	shipped, err := listUnrecordedShipped(ctx, pool, settings.DeployRepo)
 	if err != nil {
@@ -76,7 +53,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 		select pr.repo, pr.number, pr.issue_key, ship.ship_run, ship.ship_at
 		from delivery_pull_requests pr
 		`+pullRequestShipJoin("pr")+`
-		where pr.repo = $1 and pr.merged_at is not null and pr.issue_key is not null
+		where lower(pr.repo) = lower($1) and pr.merged_at is not null and pr.issue_key is not null
 			and pr.deployed_event_at is null and ship.ship_run is not null
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 	`, deployRepo)

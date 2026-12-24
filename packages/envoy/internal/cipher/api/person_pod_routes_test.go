@@ -1,9 +1,3 @@
-// person_pod_routes_test.go drives the routes that a person's pod reaches, on the real broker
-// (ciphertest.NewRig with ciphertest.WithPersonPod). BROKER_POD_OPERATORS maps the pod's account
-// to a person. The pod logs in with its own token, enrols its own pod, and acts for the person on
-// secrets alone. The pod-session route refuses its account, 403 PERSON_ACCOUNT. Each operator
-// route that acts for an operator refuses its login, 403 PERSON_POD_LOGIN, live or stale, and
-// serves the person's box login.
 package api_test
 
 import (
@@ -22,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// The account that this file's Rig maps to a person, the login service the account logs in as,
-// the pod that its pod-bound token names, and the person: the Rig's Operator, who also approves
-// the person's box login. personPodOther is the person that a test moves the entry to.
 const (
 	personPodAccount = "system:serviceaccount:people:ada"
 	personPodService = "person-ada"
@@ -33,9 +24,6 @@ const (
 	personPodOther   = "grace@example.com"
 )
 
-// newPersonPodRig is a Rig whose BROKER_POD_OPERATORS maps personPodAccount to personPodPerson.
-// It fails t unless that person is the Rig's Operator, so that the box login the Rig approves and
-// the pod's login are the same person's.
 func newPersonPodRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
 	rig := ciphertest.NewRig(t, ciphertest.WithPersonPod(personPodAccount, personPodService, personPodPerson))
@@ -45,8 +33,6 @@ func newPersonPodRig(t *testing.T) *ciphertest.Rig {
 	return rig
 }
 
-// launcherCall calls method path on rig under the launcher credential credentialID, with a
-// launcher proof that key signs.
 func launcherCall(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, credentialID, method, path string, body any) (int, []byte) {
 	t.Helper()
 	p, err := proof.SignLauncher(key, credentialID, method, rig.URL+path, time.Now())
@@ -56,8 +42,6 @@ func launcherCall(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, cred
 	return rig.Req(t, method, path, map[string]string{"Proof": p}, body)
 }
 
-// sessionCall calls method path on rig as the enrollment enrollmentID, with a session proof that
-// key signs.
 func sessionCall(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, enrollmentID, method, path string, body any) (int, []byte) {
 	t.Helper()
 	p, err := proof.Sign(key, enrollmentID, method, rig.URL+path, time.Now())
@@ -67,8 +51,6 @@ func sessionCall(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, enrol
 	return rig.Req(t, method, path, map[string]string{"Proof": p}, body)
 }
 
-// rigColumn reads one text column of every row that query selects on rig's store, as column does
-// on a test server, with "<null>" for a null.
 func rigColumn(t *testing.T, rig *ciphertest.Rig, query string, args ...any) []string {
 	t.Helper()
 	rows, err := rig.Store.Pool.Query(context.Background(), query, args...)
@@ -94,11 +76,6 @@ func rigColumn(t *testing.T, rig *ciphertest.Rig, query string, args ...any) []s
 	return out
 }
 
-// personPodTokenLogin logs the mapped account's pod podUID in over
-// POST /v1/launcher-credentials/token. It sends a pod-bound token of the account and a request
-// object that a new key signs for the account's login service. It answers the credential and its
-// key. It fails t unless the credential is a person's pod login: its row carries the person, the
-// account and the pod.
 func personPodTokenLogin(t *testing.T, rig *ciphertest.Rig, podUID string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	key := newSigningKey(t)
@@ -118,8 +95,6 @@ func personPodTokenLogin(t *testing.T, rig *ciphertest.Rig, podUID string) (stri
 	return login, key
 }
 
-// enrolPersonPod asks POST /v1/enrollments to enrol the mapped account's pod podUID under the
-// pod's login, with the pod's own projected token and the thumbprint of podKey.
 func enrolPersonPod(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, login, podUID string, podKey *ecdsa.PrivateKey) (int, []byte) {
 	t.Helper()
 	return launcherCall(t, rig, key, login, http.MethodPost, "/v1/enrollments", map[string]any{
@@ -128,8 +103,6 @@ func enrolPersonPod(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, lo
 	})
 }
 
-// askOnRig asks for the agent secret name as the enrollment enrollmentID. key signs the request
-// object and the proof. It answers the broker's reply, and fails t unless the broker answers 200.
 func askOnRig(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, enrollmentID, name string) wireCreateRequestResponse {
 	t.Helper()
 	status, body := sessionCall(t, rig, key, enrollmentID, http.MethodPost, "/v1/requests",
@@ -140,8 +113,6 @@ func askOnRig(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, enrollme
 	return decode[wireCreateRequestResponse](t, body)
 }
 
-// personsBox is the person's dev box on a Rig: the machine login that the person approved, its
-// key, a session that it enrolled, and a live grant of TEST_AUTO_SECRET that the session holds.
 type personsBox struct {
 	login    string
 	loginKey *ecdsa.PrivateKey
@@ -149,10 +120,6 @@ type personsBox struct {
 	grant    string
 }
 
-// newPersonsBox logs the person's box in and has the person approve the login. It enrols a
-// session under the login, and the session asks for TEST_AUTO_SECRET, the person's own agent-tier
-// secret, which the policy grants at once. It fails t unless the login, the session and the grant
-// are live, because they are what a call of the pod's login would take.
 func newPersonsBox(t *testing.T, rig *ciphertest.Rig) personsBox {
 	t.Helper()
 	m, _, login := approvedLogin(t, rig)
@@ -173,7 +140,6 @@ func newPersonsBox(t *testing.T, rig *ciphertest.Rig) personsBox {
 	return box
 }
 
-// requireLive fails t unless the box's login, its session and the session's grant are all live.
 func (b personsBox) requireLive(t *testing.T, rig *ciphertest.Rig, when string) {
 	t.Helper()
 	got := rigColumn(t, rig, `select (c.revoked_at is null)::text || ' ' || (e.revoked_at is null)::text || ' '
@@ -186,14 +152,10 @@ func (b personsBox) requireLive(t *testing.T, rig *ciphertest.Rig, when string) 
 	}
 }
 
-// operatorCall is one call of a route that acts for its caller's operator, aimed at what the
-// person's box holds, and what the call does when the route admits the caller.
 type operatorCall struct {
 	method, path, does string
 }
 
-// operatorCalls are the five routes that read their caller's operator (operatorOf), each aimed at
-// box or at what ada owns.
 func operatorCalls(box personsBox) []operatorCall {
 	return []operatorCall{
 		{http.MethodGet, "/v1/operator/machines", "lists ada's machine logins, her box login " + box.login + " among them"},
@@ -204,8 +166,6 @@ func operatorCalls(box personsBox) []operatorCall {
 	}
 }
 
-// requirePersonPodLoginRefused calls each operator route under the pod's login. It fails t
-// unless each call is 403 PERSON_POD_LOGIN and ada's box is live after the calls.
 func requirePersonPodLoginRefused(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey, login string, box personsBox, when string) {
 	t.Helper()
 	for _, c := range operatorCalls(box) {
@@ -218,14 +178,6 @@ func requirePersonPodLoginRefused(t *testing.T, rig *ciphertest.Rig, key *ecdsa.
 	box.requireLive(t, rig, when+", after the pod's login called each operator route")
 }
 
-// TestAPersonPodAccountIsRefusedThePodSessionRoute: the pod-session routes are a service's
-// routes, and an account that BROKER_POD_OPERATORS maps is a person's account. So the
-// registration route and the release route each refuse a token of that account, 403
-// PERSON_ACCOUNT, and the refusal names the account. Each refuses a token bound to the account's
-// pod and a token bound to no pod. A refused registration writes no row. The daemon's account
-// then registers the same pod under the same name, which shows the body is sound and the route
-// refused the caller alone, and the mapped account's release of that name leaves the daemon's
-// registration unreleased.
 // If this test fails because it is brittle, delete it.
 func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
 	t.Parallel()
@@ -282,12 +234,6 @@ func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
 	}
 }
 
-// TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox: a person's pod login acts
-// for the person on secrets alone. Each of the five operator routes refuses it, 403
-// PERSON_POD_LOGIN, and the person's box login, its session and the session's grant stay live.
-// The four machine and grant routes then serve the person's box login. Its machine list names the box, a
-// second machine of the person and the pod's login. Its grant list names the box session's
-// grant. It revokes that grant and the second machine's login.
 func TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox(t *testing.T) {
 	t.Parallel()
 	rig := newPersonPodRig(t)
@@ -340,11 +286,6 @@ func TestAPersonPodLoginIsRefusedTheOperatorRoutesThatServeItsPersonsBox(t *test
 	}
 }
 
-// TestAPersonPodLoginEnrolsItsOwnPodForItsPersonOverTheWire: a pod of the mapped account logs in
-// with its own pod-bound token over POST /v1/launcher-credentials/token, and its credential
-// carries the person. The login enrols its own pod over POST /v1/enrollments, 201.
-// GET /v1/enrollments/self, under the new enrollment's own proof, names the pod's enrollment and
-// the person as its operator.
 func TestAPersonPodLoginEnrolsItsOwnPodForItsPersonOverTheWire(t *testing.T) {
 	t.Parallel()
 	rig := newPersonPodRig(t)
@@ -370,12 +311,6 @@ func TestAPersonPodLoginEnrolsItsOwnPodForItsPersonOverTheWire(t *testing.T) {
 	}
 }
 
-// TestAStalePersonPodLoginIsRefusedTheOperatorRoutesAndItsOwnPod: the live pod login enrols its
-// own pod. Then BROKER_POD_OPERATORS drops the account, or moves it to another person. The
-// login's row keeps the first person until the pod logs in again. Each of the four operator
-// routes refuses that stale login, 403 PERSON_POD_LOGIN, as it refuses a live one, and the
-// person's box stays live. No route reads the stale login as the person's machine login.
-// POST /v1/enrollments refuses the same enrolment of its own pod, 403 OPERATOR_MISMATCH.
 func TestAStalePersonPodLoginIsRefusedTheOperatorRoutesAndItsOwnPod(t *testing.T) {
 	t.Parallel()
 	for _, change := range []struct{ name, person string }{
@@ -406,11 +341,6 @@ func TestAStalePersonPodLoginIsRefusedTheOperatorRoutesAndItsOwnPod(t *testing.T
 	}
 }
 
-// TestAPersonPodsGrantIsListedToItsPersonOnTheGrantsRoute: the mapped pod asks for
-// TEST_AUTO_SECRET, its person's own agent-tier secret, and the policy grants it at once.
-// GET /v1/grants, which Dispatch's Live grants page calls (listGrantsForApprover), lists that
-// grant to the person as the pod's automatic grant with the person as its operator. It does not
-// list the grant to another person.
 func TestAPersonPodsGrantIsListedToItsPersonOnTheGrantsRoute(t *testing.T) {
 	t.Parallel()
 	rig := newPersonPodRig(t)

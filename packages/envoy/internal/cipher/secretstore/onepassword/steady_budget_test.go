@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
-// Two replicas share a real Postgres count through 50 hours of hourly item changes.
-// The no-reread control must also run past the first complete 25-row window.
 // If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetInSteadyState(t *testing.T) {
 	for _, attack := range []bool{false, true} {

@@ -73,13 +73,9 @@ test("older ask and handoff controls keep their original elements and local stat
     await handoffCard.getByRole("button", { name: "Show fields" }).click();
     const summary = handoffCard.locator('[data-handoff-field="summary"]');
     await expect(summary).toContainText("The reader expanded this handoff.");
-    // This snapshot records the settled ask's original node, whose continued connection is tested.
     const originalAsk = await askCard.elementHandle();
-    // The checked option is settled; this snapshot preserves that original control for identity assertions.
     const originalChoice = await hold.elementHandle();
-    // The expanded handoff is settled; this snapshot must track its original card.
     const originalHandoff = await handoffCard.elementHandle();
-    // The visible summary is settled; its original node must survive the held response.
     const originalSummary = await summary.elementHandle();
     if (!originalAsk || !originalChoice || !originalHandoff || !originalSummary) {
       throw new Error("expected the original ask controls and expanded handoff");
@@ -190,7 +186,6 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     const field = card.getByRole("textbox", { name: "Reply", exact: true });
     await field.fill("Keep these words");
     await expect(field).toBeFocused();
-    // The focused field already holds the draft; this snapshot must preserve its original node.
     const original = await field.elementHandle();
     if (original === null) throw new Error("expected the original Reply field");
 

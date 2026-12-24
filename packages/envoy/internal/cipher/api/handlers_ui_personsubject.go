@@ -1,8 +1,3 @@
-// handlers_ui_personsubject.go: POST /v1/person-subjects/revoke, the route Dispatch's server
-// calls when another Google account takes an address it holds for a person. Part of the
-// routes a listed service calls with its own ServiceAccount token (accountAuth), relaying what
-// Dispatch decided: the token proves which service is calling, and the service names the address,
-// the account that no longer holds it and the account that does.
 package api
 
 import (

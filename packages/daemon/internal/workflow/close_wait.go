@@ -422,14 +422,14 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err != nil {
 		return err
 	}
-	if _, _, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, nil, handoff, pr, ""); err != nil {
+	if _, _, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, handoff, pr, ""); err != nil {
 		return err
 	}
 	issue, view, err := e.storeEnteredWait(ctx, tx, &s, ended, now)
 	if err != nil {
 		return err
 	}
-	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
+	if err := e.clearForwardReads(ctx, tx, issue.Key, nil); err != nil {
 		return err
 	}
 	return e.waitEntered(ctx, tx, issue, view, pr)
@@ -666,7 +666,7 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	merges := []record.Merge{issue.Merge}
 	for _, pr := range runs {
-		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
+		if pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo) {
 			merges = append(merges, e.mergeOf(issue, *pr))
 		}
 	}
@@ -1204,7 +1204,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if lingers {
 		return e.closeLingeringMember(ctx, tx, s, row)
 	}
-	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
+	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, record.PhaseRow{}, nil, "")
 	if err != nil {
 		return err
 	}
@@ -1227,6 +1227,9 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	}
 	issue, err := e.putScope(ctx, tx, &s)
 	if err != nil {
+		return err
+	}
+	if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)

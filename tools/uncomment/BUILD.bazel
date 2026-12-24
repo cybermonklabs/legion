@@ -32,6 +32,9 @@ go_test(
 bun_test(
     name = "bun_test",
     srcs = ["scan.test.ts"],
-    data = ["scan.ts"],
+    data = [
+        "scan.ts",
+        "//packages/test-fixtures:srcs",
+    ],
     script = None,
 )

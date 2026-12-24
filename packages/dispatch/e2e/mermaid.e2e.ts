@@ -190,9 +190,6 @@ async function expectNothingHostile(
   await expect(diagram).toBeVisible();
   await expect(diagram).toContainText("Hostile label");
   expect(await hostileLeftovers(preview)).toEqual([]);
-  // `REQUEST_MARGIN_MS`, at the call: the walk above forced the style pass a hostile carrier
-  // would fetch from, and this window covers a fetch begun a task or two after that pass. A
-  // request that is never made marks nothing to wait on, so the window is the check.
   await sleep(REQUEST_MARGIN_MS);
   expect(await page.evaluate(() => window.__hostile)).toEqual([]);
   expect(requested).toEqual([]);
@@ -351,10 +348,6 @@ test("a document's mermaid diagram draws, styles nothing outside it, and fetches
     });
     expect(pageRules).toEqual([]);
 
-    // The diagram's own sheet survives, inside its shadow root, without its `@import`. Reading it
-    // is also the positive signal the absence below is taken after: the sheet whose `@import`
-    // would fetch the font is installed and has been resolved. The diagram was waited for above
-    // with its text drawn, so its shadow root and its sheet are in place when this reads them.
     const ownStyles = await documentEditor(page)
       .locator(".proof-mermaid-preview")
       .evaluate((preview) =>
@@ -366,9 +359,6 @@ test("a document's mermaid diagram draws, styles nothing outside it, and fetches
     expect(ownStyles).toContainEqual(expect.stringContaining("--_text"));
     expect(ownStyles?.filter((style) => style?.includes("@import"))).toEqual([]);
 
-    // `REQUEST_MARGIN_MS`, at the call: the sheet whose `@import` would fetch the font is
-    // installed and resolved by the read above, and this window covers a fetch begun a task or
-    // two after that pass. A request that is never made marks nothing else to wait on.
     await sleep(REQUEST_MARGIN_MS);
     expect(googleFonts).toEqual([]);
   } finally {
@@ -514,8 +504,6 @@ test("a reader who scrolls after a block link lands is not pulled back once the 
     await expect(diagram).toHaveCount(0);
     await withoutScrollAnchoring(page);
     await settledScrollTop(page);
-    // The reader moves on: a wheel over the document, up past the target. The paragraph was
-    // waited for in the viewport above, so its box is there.
     const box = await paragraph.boundingBox();
     if (box === null) throw new Error("the target paragraph has no box");
     await page.mouse.move(box.x + 10, box.y + box.height / 2);
@@ -526,9 +514,6 @@ test("a reader who scrolls after a block link lands is not pulled back once the 
     await page.evaluate(() => window.__releaseMermaid?.());
     await expect(diagram).toBeVisible();
     await settledScrollTop(page);
-    // `PULL_BACK_MARGIN_MS`, at the call: long enough for a smooth scroll a focus re-run started
-    // to have moved the offset the sampler above read, so an offset still equal below is a pull
-    // back that never happened rather than one this row read too early.
     await sleep(PULL_BACK_MARGIN_MS);
     expect(await page.evaluate(() => document.scrollingElement?.scrollTop)).toBe(scrolled);
     await expect(paragraph).not.toBeInViewport();

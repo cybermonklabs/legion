@@ -16,8 +16,6 @@ const (
 	seedLength      = 2 + 32 + 2
 )
 
-// IsUserPublicKey reports whether key is a user public key: 56 base32 characters whose 35 bytes are
-// the user prefix byte, the key and a valid checksum, and a key nkeys takes.
 func IsUserPublicKey(key string) bool { return isPublicKey(key, nkeys.PrefixByteUser) }
 
 func isPublicKey(key string, prefix nkeys.PrefixByte) bool {
@@ -26,10 +24,6 @@ func isPublicKey(key string, prefix nkeys.PrefixByte) bool {
 		nkeys.IsValidPublicKey(key)
 }
 
-// UserSeedPublicKey returns the public key of value, which must be a user seed spelled exactly as
-// nkeys writes one. It decides why a value is none in this order: not base32, not 36 bytes once
-// decoded, a checksum that does not match, not a seed's prefix byte, a seed of another type than a
-// user's, and a spelling nkeys would not write for its bytes. Its errors never quote value.
 func UserSeedPublicKey(value []byte) (string, error) {
 	raw, ok := decodeBase32(value)
 	if !ok {
@@ -65,10 +59,6 @@ func UserSeedPublicKey(value []byte) (string, error) {
 	return user.PublicKey()
 }
 
-// SeedRefusal is the refusal of a value that holds an nkey seed of any type (bus.HoldsSeed): it
-// names field, the value's path, as "users[0]: name" or "natsUrls[1]", and never the value. A layer
-// that takes a value no seed belongs in refuses one with it, before the value reaches a message, a
-// log or rendered output.
 func SeedRefusal(field string) error {
 	return errors.New(field + " holds an nkey seed (not echoed)")
 }

@@ -19,11 +19,6 @@ const secretsBrokerType = "envoy-infra:aws:SecretsBroker"
 //go:embed secretsbroker_bootstrap.sql
 var defaultBrokerBootstrapSQL string
 
-// SecretsBrokerArgs are the inputs of an envoy-infra:aws:SecretsBroker: the secrets broker
-// (envoy-broker) on ECS Fargate with its own Aurora PostgreSQL store, its customer-managed key, its
-// nightly dump and its alarms. Only the image and one way in are required; every other input names
-// an existing piece or sets a value, and left out the component makes the piece or derives the
-// value from its name and namePrefix (resolveSecretsBroker).
 type SecretsBrokerArgs struct {
 	Image string `pulumi:"image"`
 
@@ -49,10 +44,10 @@ type SecretsBrokerArgs struct {
 	KeyUserAccessTag       *SecretsBrokerAccessTagArgs `pulumi:"keyUserAccessTag,optional"`
 	SecretPolicies         pulumi.StringArrayInput     `pulumi:"secretPolicies,optional"`
 
-	VpcId     pulumi.StringInput      `pulumi:"vpcId,optional"`
-	SubnetIds pulumi.StringArrayInput `pulumi:"subnetIds,optional"`
-	VpcCidr   pulumi.StringInput      `pulumi:"vpcCidr,optional"`
-	Peers     []DispatchPeerArgs      `pulumi:"peers,optional"`
+	VpcId     pulumi.StringInput   `pulumi:"vpcId,optional"`
+	SubnetIds []pulumi.StringInput `pulumi:"subnetIds,optional"`
+	VpcCidr   pulumi.StringInput   `pulumi:"vpcCidr,optional"`
+	Peers     []DispatchPeerArgs   `pulumi:"peers,optional"`
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
@@ -91,7 +86,6 @@ type SecretsBrokerArgs struct {
 	BackupSchedule       string             `pulumi:"backupSchedule,optional"`
 }
 
-// SecretsBrokerAccessTagArgs is the session tag a key user's role must carry.
 type SecretsBrokerAccessTagArgs struct {
 	Key   string `pulumi:"key"`
 	Value string `pulumi:"value"`
@@ -101,9 +95,6 @@ func (a *SecretsBrokerAccessTagArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerAccessTag")
 }
 
-// SecretsBrokerDatabaseArgs is a PostgreSQL server the operator runs: its endpoint, the RDS-managed
-// master secret (JSON holding password), the master's name, the server's security group, and its
-// resource id, which the broker's and the backup's rds-db:connect grants name.
 type SecretsBrokerDatabaseArgs struct {
 	Endpoint          pulumi.StringInput `pulumi:"endpoint"`
 	MasterSecretArn   pulumi.StringInput `pulumi:"masterSecretArn"`
@@ -116,8 +107,6 @@ func (a *SecretsBrokerDatabaseArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerDatabase")
 }
 
-// SecretsBrokerTailnetArgs serves the broker on a tailnet: a Tailscale sidecar joins as hostname
-// with tags, by the OAuth client whose secret clientSecretArn holds, and serves HTTPS at dnsName.
 type SecretsBrokerTailnetArgs struct {
 	Image           string             `pulumi:"image"`
 	ClientSecretArn pulumi.StringInput `pulumi:"clientSecretArn"`
@@ -130,7 +119,6 @@ func (a *SecretsBrokerTailnetArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerTailnet")
 }
 
-// SecretsBrokerAccessLogsArgs sends the load balancer's access logs to bucket under prefix.
 type SecretsBrokerAccessLogsArgs struct {
 	Bucket pulumi.StringInput `pulumi:"bucket"`
 	Prefix string             `pulumi:"prefix,optional"`
@@ -140,8 +128,6 @@ func (a *SecretsBrokerAccessLogsArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerAccessLogs")
 }
 
-// SecretsBrokerPrivateDnsArgs registers hostname, whose first label is the service's name, in the
-// Cloud Map namespace namespaceId, aliased to the load balancer.
 type SecretsBrokerPrivateDnsArgs struct {
 	NamespaceId pulumi.StringInput `pulumi:"namespaceId"`
 }
@@ -150,8 +136,6 @@ func (a *SecretsBrokerPrivateDnsArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerPrivateDns")
 }
 
-// SecretsBroker is the secrets broker on ECS Fargate. The load balancer's outputs are empty on a
-// tailnet.
 type SecretsBroker struct {
 	pulumi.ResourceState
 	BrokerUrl          pulumi.StringOutput `pulumi:"brokerUrl"`
@@ -250,14 +234,14 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 			return fail("tailnet.dnsName", "tailnet.dnsName %q is not tailnet.hostname %q's MagicDNS name, <hostname>.<tailnet>.ts.net", t.DnsName, t.Hostname)
 		}
 	}
+	if args.SubnetIds != nil && len(args.SubnetIds) == 0 {
+		return fail("subnetIds", "subnetIds names no subnet: give one entry per subnet with vpcId, or leave both unset for the component's own network")
+	}
 	if args.SubnetIds == nil && args.VpcId != nil {
 		return fail("subnetIds", "vpcId is given without subnetIds: give both, or neither for the component's own network")
 	}
-	if args.SubnetIds != nil && args.VpcId == nil {
+	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return fail("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")
-	}
-	if args.Tailnet != nil && args.SubnetIds != nil {
-		return fail("tailnet", "tailnet keeps its node's state on EFS, with a mount target in each subnet, and subnetIds is a list the component cannot count before it resolves: serve on the tailnet from the component's own network (leave vpcId and subnetIds unset), or use certificateArn")
 	}
 	seen := map[string]bool{}
 	for i, p := range args.Peers {
@@ -297,13 +281,13 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 			return fail("existingDatabase.masterUsername", "existingDatabase.masterUsername %q is not a PostgreSQL role name", e.MasterUsername)
 		}
 	}
-	if args.SubnetIds == nil {
+	if len(args.SubnetIds) == 0 {
 		for _, in := range []struct {
 			input string
 			set   bool
 		}{{"existingDatabase", args.ExistingDatabase != nil}, {"peers", len(args.Peers) > 0}} {
 			if in.set {
-				return fail(in.input, "%s names a security group in your VPC, and without vpcId and subnetIds the component makes a VPC of its own, which no rule can reach it from: give vpcId and subnetIds, which certificateArn serves on", in.input)
+				return fail(in.input, "%s names a security group in your VPC, and without vpcId and subnetIds the component makes a VPC of its own, which no rule can reach it from: give vpcId and subnetIds", in.input)
 			}
 		}
 	}
@@ -438,9 +422,6 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	return s, nil
 }
 
-// NewSecretsBroker registers the secrets broker. It resolves its inputs (resolveSecretsBroker), then
-// requires an aws and a command provider, and only then registers anything. Each child is named
-// <name>-<part>, as the deployment it was cut from names its own from agent-secrets.
 func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs, opts ...pulumi.ResourceOption) (*SecretsBroker, error) {
 	if err := refuseSeededName(secretsBrokerType, name); err != nil {
 		return nil, err

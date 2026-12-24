@@ -89,7 +89,6 @@ export async function typeAcrossUpdate(
     hold.hold();
     await update.write(attempt);
     await expect.poll(hold.held, { intervals: [20] }).toBeGreaterThan(0);
-    // Whatever else the write has the server send waits in the hold too.
     await page.waitForTimeout(1_000);
     const run = await typeThroughList(field, [
       {

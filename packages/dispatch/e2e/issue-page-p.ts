@@ -199,8 +199,6 @@ export function lineOrder(page: Page, parts: readonly LinePart[]): Promise<strin
 export const LONGEST_LABEL = "the-longest-label-the-header-never-holds";
 
 export async function labelFillingTheRoom(page: Page, under: number): Promise<string> {
-  // The one caller waits for the labels drawn and no count first, so the line has settled; an
-  // error only throws.
   const filled = await propertiesLine(page).evaluate((line, under) => {
     const box = line.querySelector('[data-testid="issue-header-labels"]');
     const last = [...(box?.querySelectorAll<HTMLElement>("[data-header-label]") ?? [])].at(-1);
@@ -243,8 +241,6 @@ export function details(page: Page): Locator {
 }
 
 export async function actionsMenuDrop(page: Page): Promise<number> {
-  // The one caller waits for the control's `aria-expanded` to read true first, so the menu is
-  // open when this reads it; a miss only throws.
   const drop = await issueHeader(page)
     .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
     .evaluate((control) => {
@@ -685,8 +681,6 @@ export async function expectHeaderWithinItsLimit(
   const where = `at ${width} px in ${drawnIn} with ${requestWaiting ? "a request" : "no request"} waiting${gated}`;
   await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
-  // The view row was waited visible just above, and every caller waits for the header drawn
-  // first; null only throws.
   const reading = await headerReading(page);
   if (reading === null) throw new Error(`the page draws no header or no view row ${where}`);
   const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;

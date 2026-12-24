@@ -101,7 +101,6 @@ export async function assertPaneProportions(
 ): Promise<void> {
   const layout = drawing.locator('[data-testid="window-layout"]');
   await expect(layout).toBeVisible();
-  // The wait above drew the layout, and a drawn element has a box, so the box is there.
   const whole = await layout.boundingBox();
   if (whole === null) throw new Error("the drawing has no box");
   const boxes = drawing.locator('[data-testid="window-pane"]');
@@ -111,7 +110,6 @@ export async function assertPaneProportions(
   for (const cell of cells) {
     const pane = drawing.locator(`[data-testid="window-pane"][data-pane="${cell.paneId}"]`);
     await expect(pane).toBeVisible();
-    // The wait above drew the pane, and a drawn element has a box, so the box is there.
     const box = await pane.boundingBox();
     if (box === null) throw new Error(`pane ${cell.paneId} has no box`);
     const widthShare = cell.width / size.columns;

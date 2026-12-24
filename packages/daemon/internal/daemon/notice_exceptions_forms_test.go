@@ -9,17 +9,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A role lane's name has two forms while every reader takes both (dispatch://INFRA-3862): the old
-// form names the role alone, notifications.role.<role>, and the new one its project first,
-// notifications.role.<PROJECT>.<role>. The listener reports a failed forward on the lane's own
-// name under notifications.envoy.exceptions., so the daemon hears and reads a report of either.
+func TestAnExceptionForAnUnsupportedNoticeDoesNotRehold(t *testing.T) {
+	t.Parallel()
+	runner := outbox{dispatchProject: "LEGION", project: "legion"}
+	for _, tc := range []struct {
+		kind string
+		want bool
+	}{
+		{"pull-request-missing", true},
+		{"resting-root", false},
+		{"retro-held", false},
+		{"unsupported-notice", false},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			notice, ok, err := runner.exceptionNotice(t.Context(), roleLaneException{
+				OriginalTopic:  "notifications.role.LEGION.legion-legion-legion-1-architect",
+				DedupeKey:      "legion-outbox:9",
+				PayloadSummary: tc.kind + " on LEGION-1",
+				Payload:        `{"kind":"` + tc.kind + `","reason":"no pull request"}`,
+			})
+			if err != nil {
+				t.Fatalf("read the exception for %q: %v", tc.kind, err)
+			}
+			if ok != tc.want {
+				t.Fatalf("accepted notice %q for re-hold = %t, want %t", tc.kind, ok, tc.want)
+			}
+			if ok && (notice.row != 9 || notice.issue != "LEGION-1" || string(notice.notice.Kind) != tc.kind) {
+				t.Fatalf("read notice %+v, want %s for LEGION-1 at row 9", notice, tc.kind)
+			}
+		})
+	}
+}
 
-// A report on an architect's lane in the new form is this daemon's only under its own Dispatch
-// project: the same role token under another project, or under no project, is another lane's, and
-// changes nothing, as a report of another project's architect in the old form changes nothing.
-//
-// Negative control, run when this was written: drop the project check from exceptionNotice; the
-// rows under OTHER and under _ queue the notice.
 func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
 	t.Parallel()
 	notice := record.Notice{Kind: "pull-request-missing", Role: "architect", Reason: "no pull request"}
@@ -44,12 +65,6 @@ func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
 	}
 }
 
-// A report on the lane of a role whose name ends in `-architect`, as a role of an owner's plan may
-// be named, is no architect's in either form of the lane's name: its token ends as an architect's
-// does, but the agent it names is `x-architect` (claim.Token.Cut), so the report changes nothing.
-//
-// Negative control, run when this was written: read the token as an architect's by its last word,
-// `-architect`, in exceptionNotice; both rows queue the notice again.
 func TestAReportOnTheLaneOfARoleNamedLikeAnArchitectChangesNothing(t *testing.T) {
 	t.Parallel()
 	notice := record.Notice{Kind: "pull-request-missing", Role: "architect", Reason: "no pull request"}

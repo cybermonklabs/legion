@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/list_clock_test.go
-// One project Dispatch does not answer costs a list the rows that name it, and no other, inside
-// the time Dispatch gives a list.
 package requests
 
 import (

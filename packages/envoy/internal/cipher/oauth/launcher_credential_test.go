@@ -14,21 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// machineForm is a machine's own trade of its Google identity token for a Dispatch access token:
-// what `agent-secrets`, the helper and a TypeScript client on a Compute Engine box nobody signed
-// in on send, bar the one parameter each test below sets for itself.
 func machineForm(t *testing.T, f *signInFixture, session string) url.Values {
 	t.Helper()
 	return exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, session)
 }
 
-// TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow is the shape of a TypeScript client's
-// machine trade: a caller that wants a Dispatch access token and nothing else sends
-// launcher_credential=false and is answered one, with no launcher credential minted for it and
-// nothing in the answer naming one. Each of those clients proves a key of one process, or a pod
-// role's own agent-secrets key, so a trade that asked would leave a row on the operator's
-// machine-logins list for every `dispatch` call, every hook run and every session of a long-lived
-// process, and nothing removes those rows.
 func TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -58,11 +48,6 @@ func TestATradeThatDeclinesItsLauncherCredentialLeavesNoRow(t *testing.T) {
 	}
 }
 
-// TestTheHelpersTradeStillGetsItsLauncherCredential is the other half of the same rule: a trade
-// that sends no such parameter is asking, which is what `agent-secrets`, `agent-secrets-helper`
-// and every client written before the parameter send, and it is answered the credential its
-// sessions enrol under. A second trade of the same key moves that one credential rather than
-// minting another, as it always has.
 func TestTheHelpersTradeStillGetsItsLauncherCredential(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -94,13 +79,6 @@ func TestTheHelpersTradeStillGetsItsLauncherCredential(t *testing.T) {
 	}
 }
 
-// TestASignInThatDeclinesItsCredentialIsRefused: a sign-in holds its credential, so a person's
-// trade is the one trade that may not decline it. `agent-secrets login` reads the credential id
-// and refuses an answer without one, and the sessions that sign-in enrols read the person's own
-// secrets under it; a sign-in holding none would do nothing. A TypeScript client's trade of the
-// sign-in reads no credential id and still sends no parameter, for the same reason. Nothing is
-// recorded for the refused trade, so the box signs in again rather than keeping a half-made
-// sign-in.
 // If this test fails because it is brittle, delete it.
 func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	t.Parallel()
@@ -129,14 +107,6 @@ func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	}
 }
 
-// TestRevokingASignInEndsTheTokenItsTradeMinted: no token of a person's outlives the sign-in it
-// was minted under. The revoke ends every live access token whose stored session names that
-// person and that box key (store.RevokePersonSignInTx) — the sign-in row here is the real
-// table's, since this suite's own recorder stands in for it only while the trade runs — and the
-// credential the sign-in holds ends with it (enroll.Service.RevokePersonSignIn, whose half this
-// test does not run). The store's half ends the token of a trade that commits while the revoke
-// waits on the sign-in row too, since it ends the tokens in a statement after the one that takes
-// the row's lock (machine's TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits holds that).
 func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixture(t)
@@ -178,8 +148,6 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 	}
 }
 
-// recordSignIn writes the person_signins row the trade's own recorder stood in for, as the
-// account the fixture's person token names, and answers its id, which the revoke route takes.
 func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -205,10 +173,6 @@ func recordSignIn(t *testing.T, f *signInFixture, person, thumbprint, machine st
 	return id
 }
 
-// TestALauncherCredentialValueTheBrokerCannotReadIsRefused: the parameter takes one of two
-// spellings and nothing else. A caller that misspelled "false" and was read as asking would go
-// on filling an operator's machine-logins list, and one misspelled the other way would lose the
-// credential its secrets depend on with nothing naming the cause, so neither is guessed.
 // If this test fails because it is brittle, delete it.
 func TestALauncherCredentialValueTheBrokerCannotReadIsRefused(t *testing.T) {
 	t.Parallel()
@@ -231,9 +195,6 @@ func TestALauncherCredentialValueTheBrokerCannotReadIsRefused(t *testing.T) {
 	}
 }
 
-// launcherState is launcher_credentials and its audit rows as one string, each credential's id,
-// key, expiry and revocation in order and the count of audit rows a credential writes, so a test
-// can tell whether a trade left either exactly as it was.
 func (f *fixture) launcherState(t *testing.T) string {
 	t.Helper()
 	var state string
@@ -245,15 +206,6 @@ func (f *fixture) launcherState(t *testing.T) string {
 	return state
 }
 
-// TestAReadTradeMakesOrMovesNoLauncherCredential: a trade that asks for read makes, moves and
-// extends no launcher credential. A person's read token expires no later than the sign-in's
-// credential it names, so it has ended once that credential lapses, and an ordinary trade that
-// renews the credential later does not bring it back. Once the credential has lapsed, a read
-// trade is refused invalid_grant naming one ordinary trade; one ordinary trade renews the
-// credential, and a read trade then succeeds. A Google trade's and a person's read trade leave
-// launcher_credentials and its audit rows exactly as they were; launcher_credential=true beside
-// read is invalid_request; and a person's read trade on a sign-in that holds no credential is
-// invalid_grant naming `agent-secrets login`, and on a revoked sign-in invalid_grant.
 // If this test fails because it is brittle, delete it.
 func TestAReadTradeMakesOrMovesNoLauncherCredential(t *testing.T) {
 	t.Parallel()

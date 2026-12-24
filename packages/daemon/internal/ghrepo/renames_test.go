@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// The zero value — a deployment that configures no rename — answers exactly as strings.EqualFold
-// does, holds no pair and knows no partner.
 func TestZeroRenamesAnswerAsEqualFold(t *testing.T) {
 	var renames Renames
 	if !renames.IsZero() {
@@ -37,8 +35,6 @@ func TestZeroRenamesAnswerAsEqualFold(t *testing.T) {
 	}
 }
 
-// A configured pair is one repository in both directions and in any case; an unrelated name is
-// neither side's, and a string that is no `<owner>/<name>` is equal to nothing but itself.
 func TestConfiguredRenamesAreOneRepositoryBothWays(t *testing.T) {
 	renames, err := NewRenames([]Rename{MustRename("sjawhar/legion", "cybermonklabs/legion"), MustRename("acme/widgets", "acme/gadgets")})
 	if err != nil {
@@ -88,16 +84,12 @@ func TestConfiguredRenamesAreOneRepositoryBothWays(t *testing.T) {
 	if pairs := renames.Pairs(); !slices.Equal(pairs, want) {
 		t.Errorf("Pairs() = %v, want the configured order %v", pairs, want)
 	}
-	// Pairs hands out a copy: changing it changes no answer.
 	renames.Pairs()[0] = MustRename("other/one", "other/two")
 	if !renames.Same("sjawhar/legion", "cybermonklabs/legion") {
 		t.Error("changing the slice Pairs returned changed the equivalence")
 	}
 }
 
-// Each refusal names the pair it cannot hold: a repository renamed to itself, one renamed twice
-// (as a from or as a to), a chain of two pairs either way round, a pair missing a side, and one
-// owner's repositories moved to two owners, which would key one alias twice.
 func TestNewRenamesRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -137,9 +129,6 @@ func TestNewRenamesRefusals(t *testing.T) {
 	}
 }
 
-// Two pairs out of one owner to that one owner are the transfer of two repositories, and two
-// owners moving to one owner key one alias each: neither is the shape the refusal above names, so
-// both are held.
 func TestNewRenamesHoldsSeveralPairsSharingAnOwner(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -161,7 +150,6 @@ func TestNewRenamesHoldsSeveralPairsSharingAnOwner(t *testing.T) {
 	}
 }
 
-// NewRenames of no pair is the zero value, which an absent key settles to.
 func TestNewRenamesOfNoneIsTheZeroValue(t *testing.T) {
 	for _, pairs := range [][]Rename{nil, {}} {
 		renames, err := NewRenames(pairs)
@@ -175,15 +163,9 @@ func TestNewRenamesOfNoneIsTheZeroValue(t *testing.T) {
 	}
 }
 
-// Under reads under the name the fact carries first and the pair's other name second: a
-// deployment that configures no rename, and a name no pair holds, make the one read they always
-// made; a configured name is read twice only when the first read found nothing; and a read that
-// fails stops where it failed.
 func TestUnderReadsTheNameThenItsPartner(t *testing.T) {
 	var zero Renames
 	renames := MustRenames(MustRename("sjawhar/legion", "cybermonklabs/legion"), MustRename("acme/widgets", "acme/gadgets"))
-	// read answers the one name held, as a store holding one row does, and records every name it
-	// was read under. Its *string is nil — the zero value Under reads on — for every other name.
 	read := func(reads *[]string, held string) func(string) (*string, error) {
 		return func(name string) (*string, error) {
 			*reads = append(*reads, name)
@@ -239,17 +221,12 @@ func TestUnderReadsTheNameThenItsPartner(t *testing.T) {
 	})
 }
 
-// servedBy is the predicate OwnerAliases and Serving take, over the repositories a project
-// serves, compared without case as GitHub compares names.
 func servedBy(repositories ...string) func(Repository) bool {
 	return func(repository Repository) bool {
 		return slices.ContainsFunc(repositories, func(r string) bool { return strings.EqualFold(r, repository.String()) })
 	}
 }
 
-// The zero value — a deployment that configures no rename — is no alias of any owner, and the
-// repository GitHub serves a recorded one under is that recorded one. Neither answer asks the
-// served-repository predicate anything, since there is no pair to ask about.
 func TestZeroRenamesAliasNoOwnerAndServeTheRecordedRepository(t *testing.T) {
 	var renames Renames
 	asked := func(Repository) bool {
@@ -266,23 +243,6 @@ func TestZeroRenamesAliasNoOwnerAndServeTheRecordedRepository(t *testing.T) {
 	}
 }
 
-// Rule R over the table a configured rename answers: a recorded repository resolves to the other
-// name of its pair exactly when the recorded name is the pair's from, the project serves the
-// pair's to, and the project does not serve the pair's from; every other recorded name, the
-// pair's to included, resolves to itself. OwnerAliases keys one alias for each pair that
-// resolves, and none for a pair inside one owner, which moves nothing between installations.
-//
-// What the rule reads is whether the project serves each repository, one at a time, so each case
-// runs twice: as served, and with one more repository of the owner the pair moved the repository
-// away from served beside it. Both must answer the same. The second is the state of the
-// production failure this rule replaces: serving sjawhar/oh-my-pi as well made sjawhar an owner
-// of the project, an owner test read that as the pair's old owner being the project's own, and
-// the pair stopped resolving while 47 trees could not push.
-//
-// The served set is all this rule reads, so the states the issue names (M0 to M5) collapse here
-// to four: M1, M2 and M4 all serve the pair's to alone, M3 serves its from, M5 serves both and M0
-// serves neither. The daemon's own tests drive those states through the installation answers
-// that build those sets.
 func TestOwnerAliasesAndServingOverAConfiguredRename(t *testing.T) {
 	transfer := MustRename("sjawhar/legion", "CyberMonkLabs/legion")
 	for _, tc := range []struct {
@@ -306,22 +266,11 @@ func TestOwnerAliasesAndServingOverAConfiguredRename(t *testing.T) {
 			},
 		},
 		{
-			// The M3 row, which a symmetric rule gets wrong: the pair is configured before the
-			// transfer, so the project still serves the repository under the name it will move
-			// away from. A rule that answered from either side, as Partner does, would answer
-			// the second line below with sjawhar/legion and address the repository the transfer
-			// moves away from — this failure in reverse — while the daemon's own records of a
-			// repository GitHub already holds under the pair's to need no resolution at all.
 			name:  "M3: the project serves the repository the pair moved from, and not the one it moved to",
 			pairs: []Rename{transfer}, served: []string{"sjawhar/legion", "acme/widgets"},
 			serving: map[string]string{"sjawhar/legion": "sjawhar/legion", "CyberMonkLabs/legion": "CyberMonkLabs/legion"},
 		},
 		{
-			// The M5 row, which "resolve whenever the to is served" gets wrong: somebody made a
-			// repository at the old location, which deletes GitHub's redirect, so the two names
-			// are two repositories and each is addressed under the name it was recorded with. A
-			// rule that read the to alone would answer the first line below with
-			// CyberMonkLabs/legion and address the wrong repository of the two.
 			name:  "M5: the project serves both names, which GitHub then holds as two repositories",
 			pairs: []Rename{transfer}, served: []string{"sjawhar/legion", "CyberMonkLabs/legion"},
 			serving: map[string]string{"sjawhar/legion": "sjawhar/legion", "CyberMonkLabs/legion": "CyberMonkLabs/legion"},
@@ -371,13 +320,6 @@ func TestOwnerAliasesAndServingOverAConfiguredRename(t *testing.T) {
 	}
 }
 
-// MovedTo is the direction-aware half of the equivalence, the half Serving needs: a pair's from
-// answers the repository it moved to, in whatever case either name is written, and every other
-// name answers nothing — the pair's to among them, which is the name GitHub already holds and so
-// the one no resolution is owed. Partner cannot stand in for it, and the two lines below that
-// compare them say why: Partner answers from either side, which cannot tell a name recorded
-// before a transfer from the one GitHub has now, so a Serving built on it would answer a record
-// of the pair's to with the name the transfer moved the repository away from.
 func TestMovedToAnswersTheToOfTheFromAlone(t *testing.T) {
 	renames := MustRenames(MustRename("sjawhar/legion", "CyberMonkLabs/legion"))
 	for _, recorded := range []string{"sjawhar/legion", "SJAWHAR/Legion"} {

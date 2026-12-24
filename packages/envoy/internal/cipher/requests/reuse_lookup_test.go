@@ -1,10 +1,3 @@
-// reuse_lookup_test.go holds the two checks for reuseLiveGrant's candidate lookup
-// (reuseLookupQuery): that it answers the same rows in the same order as the pre-index statement
-// mainReuseLookupQuery freezes, under the lifetime test that covers the asked lifetime, on every
-// state a broker writer produces, with the one named difference when a grant's own enrollment_id
-// is edited away from its request's, and that its generic, custom and planner-default plans read
-// only the caller's live grants through grants_enrollment_live_expiry, their requests and those
-// requests' names.
 package requests
 
 import (
@@ -83,7 +76,7 @@ func captureReuseLookupQuery(t *testing.T, st *store.Store, emptyEnrollmentID st
 	defer traced.Close()
 
 	probe := &Machine{Store: &store.Store{Pool: traced}}
-	_, ok, _, err := probe.reuseLiveGrant(ctx, enrollmentRow{ID: emptyEnrollmentID}, requestScope{enrollmentID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, false, nil, record.Target{}, projectFacts{}, nil, "")
+	_, ok, _, err := probe.reuseLiveGrant(ctx, SessionPrincipal{Enrollment: emptyEnrollmentID}, enrollmentRow{ID: emptyEnrollmentID}, requestScope{enrollmentID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, false, nil, record.Target{}, projectFacts{}, nil, "")
 	if err != nil {
 		t.Fatalf("probe reuseLiveGrant: %v", err)
 	}
@@ -420,7 +413,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	})
 
 	t.Run("oracle_control_fails_on_added_dropped_and_reordered_candidates", func(t *testing.T) {
-		pending, err := m.Create(ctx, holder, signRequestFor(t, m, key, 900, "DEEL_API_KEY"), "")
+		pending, err := m.Create(ctx, fixturePrincipal(t, m, holder), signRequestFor(t, m, key, 900, "DEEL_API_KEY"), "")
 		if err != nil {
 			t.Fatalf("create the request for the expired approval control: %v", err)
 		}

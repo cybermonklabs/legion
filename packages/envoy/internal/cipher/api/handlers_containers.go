@@ -1,8 +1,3 @@
-// handlers_containers.go: PUT /v1/operator/containers/{name} - a person stores one of their own
-// credentials, from their own machine under its machine login (launcherAuth), and the broker
-// writes it to that person's container with its own store credential, the person as owner. The
-// deployment declares the kinds (BROKER_PERSON_CONTAINERS) and the domain (BROKER_PERSON_DOMAIN),
-// so no person is named in its code and no person needs a write grant on the store.
 package api
 
 import (

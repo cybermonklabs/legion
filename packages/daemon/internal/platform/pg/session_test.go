@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A dialled hold counts in hold and outside the pool; a pooled session counts in the class its
-// caller names (boot, outbox) and inside the pool, and its migration form resets the session before
-// the connection goes back; a session-store connection counts in sessions and outside the pool.
-//
-// Control: dial the hold through the pool's hand-out, so it counts among the pool's connections:
-// the hold's row reads one acquired connection, and the test fails.
 func TestEachSessionFormCountsInTheClassItDeclares(t *testing.T) {
 	t.Parallel()
 	pool := classPool(t, 1)
@@ -59,8 +53,6 @@ func TestEachSessionFormCountsInTheClassItDeclares(t *testing.T) {
 		session.Release(ctx)
 		wantOnlyClass(t, pool, class, 0)
 	}
-	// The pool holds one connection, so this read runs on the one the migration ran on, unless the
-	// reset failed and closed it, which the count of new connections shows.
 	opened := pool.Stat().NewConnsCount()
 	var timeout string
 	if err := pool.QueryRowText(ctx, "show statement_timeout").Scan(&timeout); err != nil || timeout != "0" {
@@ -85,8 +77,6 @@ func TestEachSessionFormCountsInTheClassItDeclares(t *testing.T) {
 	wantOnlyClass(t, pool, ClassSessions, 0)
 }
 
-// A session-store connection the server ended counts out once pgx closes it, and its replacement
-// (Reopen) counts in again, with a wait of its own; a live connection is not opened again.
 func TestASessionStoreReopenCountsTheReplacementAndItsWait(t *testing.T) {
 	t.Parallel()
 	t.Run("after observing closure", func(t *testing.T) {
@@ -140,8 +130,6 @@ func checkSessionStoreReopen(t *testing.T, observeClosed bool) {
 	}
 }
 
-// Migrate runs in the boot class whatever class its caller names, the read of the recorded
-// versions included.
 func TestTheMigratorCountsInTheBootClass(t *testing.T) {
 	t.Parallel()
 	pool := classPool(t, 1)
@@ -154,12 +142,6 @@ func TestTheMigratorCountsInTheBootClass(t *testing.T) {
 	}
 }
 
-// A read of the recorded versions that fails names that read once: its own error already says
-// which step failed ("read schema_version", or "look for schema_version"), so Migrate adds no
-// second prefix to it, as store.ReadOnly did on main.
-//
-// Control: wrap every error of the read again in Migrate: the message reads "read schema_version:
-// read schema_version: ...", and the test fails.
 func TestAFailedReadOfTheRecordedVersionsIsNamedOnce(t *testing.T) {
 	t.Parallel()
 	pool := classPool(t, 1)
@@ -173,8 +155,6 @@ func TestAFailedReadOfTheRecordedVersionsIsNamedOnce(t *testing.T) {
 	}
 }
 
-// Release frees each session lock the session still holds before its connection goes back, so
-// another session takes it at once.
 func TestASessionsReleaseFreesTheLockItHolds(t *testing.T) {
 	t.Parallel()
 	pool := classPool(t, 2)
@@ -200,15 +180,6 @@ func TestASessionsReleaseFreesTheLockItHolds(t *testing.T) {
 	}
 }
 
-// A session counts its connection out of its class, and clears its caller's mark, when it ends,
-// whichever way: a Release whose end fails (here a session lock freed behind the session's back)
-// closes the connection rather than pooling it, so the next pooled read runs on a new backend; and
-// a Close counts out and clears the mark, so the caller's next pooled read is not refused.
-//
-// Controls: give the connection back to the pool where the end failed (Session.release returns it
-// in place of s.close): the next read runs on the same backend, and the first part fails. Drop the
-// handout's release from Session.Close: outbox stays at one connection in use and the caller's next
-// read is refused as a nested acquire, and the second part fails.
 func TestASessionThatClosesOrFailsItsEndCountsOutAndIsNotPooled(t *testing.T) {
 	t.Parallel()
 	pool := classPool(t, 1)
@@ -249,13 +220,6 @@ func TestASessionThatClosesOrFailsItsEndCountsOutAndIsNotPooled(t *testing.T) {
 	}
 }
 
-// A session that Release or Close ended opens no transaction on the connection it gave back: its
-// Transact refuses with ErrSessionEnded and sends nothing, so a caller that asks after the end
-// gets an error, never a panic on the connection pgxpool took back, and never a transaction on
-// another connection that would not hold the session's lock.
-//
-// Control: drop the ended check from sessionBegin: the begin reads the connection pgxpool took
-// back, and the test binary panics.
 func TestAnEndedSessionOpensNoTransaction(t *testing.T) {
 	t.Parallel()
 	pool := classPool(t, 1)
@@ -277,14 +241,6 @@ func TestAnEndedSessionOpensNoTransaction(t *testing.T) {
 	}
 }
 
-// A session's transaction whose commit reply is lost, and whose outcome the first read cannot
-// tell, leaves a watcher that reads the outcome after Transact returns, so after its caller has
-// ended the session. Every read of the outcome takes a connection of the pool's and never the
-// session's: the watcher reads after Release, or after Close, learns that the transaction
-// committed, and runs its hook once.
-//
-// Control: let sessionBegin read the session's connection on each begin: the watcher's begin reads
-// the connection pgxpool took back, and the test binary panics.
 func TestASessionsLostCommitIsWatchedOnThePoolAfterItEnds(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*Session){
@@ -299,8 +255,6 @@ func TestASessionsLostCommitIsWatchedOnThePoolAfterItEnds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The commit lands, its reply is cut, and the proxy then refuses every new connection,
-			// so the first read of the outcome cannot connect.
 			fired := rig.fault.Cut(commitMatch, testdb.CutAfterCommitRefusing)
 			err = session.Transact(ctx, rig.write)
 			testdb.Met(t, fired)

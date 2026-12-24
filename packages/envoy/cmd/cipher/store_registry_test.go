@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// Store-specific wire fields survive the CLI's decode and encode alongside
-// the fields that the CLI interprets itself.
 func TestSettingsKeepEachStoresFields(t *testing.T) {
 	t.Parallel()
 	const common = `"google_exchange_audience":"agent-secrets-vm",

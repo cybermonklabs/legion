@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxy/zone_test.go
-//
-// A zone on an IPv6 address. netip keeps it ("2001:db8:5::10%eth0"), and netip.Prefix.Contains is
-// false for any zoned address, while Linux connects to a zoned global address as if it had no
-// zone. So an address check that reads the zone answers about an address the socket never goes
-// to. Every address check of the proxy reads an address through netaddr.Canonical, and every dial
-// goes to the address that was checked; each row here is one site of that census.
 package proxy
 
 import (

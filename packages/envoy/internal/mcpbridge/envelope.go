@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// BuildEnvelope constructs an Envoy envelope from an MCP notification and resource read.
 func BuildEnvelope(cfg *ServerConfig, notifyURI string, contents []resourceContent) (contracts.Envelope, error) {
 	topic, err := cfg.RenderTopic(notifyURI)
 	if err != nil {

@@ -20,24 +20,6 @@ type dpopTransport struct {
 	nonce string
 }
 
-// NewDPoPTransport is a RoundTripper that sends each request through base with a DPoP header: a
-// proof of key (typ dpop+jwt, ES256, the public key embedded) naming a fresh jti, the request's
-// method (htm), its URL without user info, query or fragment (htu) and the time (iat), plus the
-// server's most recent nonce once it has sent one. A 400 use_dpop_nonce answer that carries a
-// DPoP-Nonce is retried once with that nonce. The helper carries no proof on the device
-// authorization request.
-//
-// Only the public half of key ever leaves the process: the proof embeds the public JWK and
-// nothing else of the key, whether the key is one this process made, a person's box key or a pod
-// role's own agent-secrets key (MachineKey).
-//
-// A request that presents an access token under the DPoP scheme (Authorization: DPoP <token>) is a
-// request to a resource server, and its proof also carries ath, the base64url-encoded SHA-256 of
-// that token: RFC 9449 Section 4.3 step 12 requires a resource server to reject a proof whose ath
-// does not hash the token it was presented with, so a proof is good only for the one token it was
-// signed beside. A request that presents no such token is a token endpoint request, and its proof
-// carries no ath — there is no access token for it to name, the token endpoint being where one is
-// asked for — so those proofs are what they have always been.
 func NewDPoPTransport(key *ecdsa.PrivateKey, base http.RoundTripper) http.RoundTripper {
 	return &dpopTransport{key: key, base: base}
 }

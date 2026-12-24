@@ -43,7 +43,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -56,17 +55,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Image is one of the NATS server images Envoy's test containers run, beside HubImage and
-// LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4 (.github/ci-images.yaml),
-// the scratch image of the upstream release of the version this module requires. CI's test-arm64
-// and test-x86_64 jobs read this declaration and pull the image before each leg's bazel test
-// (.github/workflows/ci.yaml, "Pull the test container images"), so no test reaches the registry
-// mid-run; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
@@ -162,13 +155,11 @@ func sharedServer(t testing.TB) *accountServer {
 			attempt.run()
 		}
 	}()
-	server := startShared(attempt)
+	server := startAccountServer(attempt)
 	started = true
 	shared, sharedCleanup = server, attempt
 	return server
 }
-
-var startShared = startAccountServer
 
 type sharedTB struct {
 	testing.TB
@@ -332,11 +323,7 @@ func enableJetStream(account *natsserver.Account) error {
 
 func deleteStreams(t testing.TB, uri string) {
 	t.Helper()
-	deleteStreamsOn(t, Connect(t, uri))
-}
-
-func deleteStreamsOn(t testing.TB, conn *natsgo.Conn) {
-	t.Helper()
+	conn := Connect(t, uri)
 	defer conn.Close()
 	js, err := jetstream.New(conn, RequestTimeout(t))
 	if err != nil {
@@ -447,9 +434,9 @@ func (s *Server) cleanup(t testing.TB) {
 		s.stop(t)
 		return
 	}
-	end := time.Now().Add(testwait.CleanupShare)
+	end := time.Now().Add(testwait.CleanupShare())
 	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare)
+		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
 		if latest.Before(end) {
 			end = latest
 		}
@@ -490,15 +477,8 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	if s.name != "" {
 		name = s.name + " at " + s.url
 	}
-	for size := 1 << 20; ; size *= 2 {
-		stacks := make([]byte, size)
-		n := runtime.Stack(stacks, true)
-		if n < len(stacks) {
-			t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s; every goroutine:\n%s",
-				name, s.store, time.Since(began).Round(time.Millisecond), cutoff, stacks[:n])
-			return
-		}
-	}
+	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
+		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
 }
 
 func (s *Server) detach() *natsserver.Server {
@@ -1028,7 +1008,7 @@ func (s *Server) launch(t testing.TB) startTimes {
 	if err != nil {
 		t.Fatalf("create the NATS server: %v", err)
 	}
-	s.log.newRun()
+	failed := s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
 	starting := observeBegin()
 	returned := make(chan struct{})
@@ -1044,10 +1024,12 @@ func (s *Server) launch(t testing.TB) startTimes {
 			srv.WaitForShutdown()
 		}
 	}()
+	if err := awaitStart(t, returned, failed); err != nil {
+		t.Fatalf("NATS did not start: %v: %s", err, s.log.String())
+	}
 	if err := awaitReady(t, srv, s.log); err != nil {
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
-	receive(t, boundOf(t), "nats-server's Start to return, saying \"Server is ready\"", returned)
 	if err := outliveResponseTimers(srv); err != nil {
 		t.Fatalf("keep the NATS server's response timers from firing during the test: %v", err)
 	}
@@ -1069,6 +1051,33 @@ func (s *Server) launch(t testing.TB) startTimes {
 	return timing
 }
 
+func awaitStart(t testing.TB, done, failed <-chan struct{}) error {
+	t.Helper()
+	end := boundOf(t)
+	var expired <-chan time.Time
+	if end.bounded {
+		timer := time.NewTimer(time.Until(end.end))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case <-failed:
+		return errors.New("the server logged a fatal error")
+	case <-done:
+		return nil
+	case <-expired:
+		select {
+		case <-failed:
+			return errors.New("the server logged a fatal error")
+		case <-done:
+			return nil
+		default:
+		}
+		end.gaveUp(t, "nats-server's Start to return", "")
+		return nil
+	}
+}
+
 const readyProbe = time.Millisecond
 
 type readiness interface {
@@ -1084,7 +1093,10 @@ func awaitReady(t testing.TB, srv readiness, log *logCapture) error {
 			fatal = true
 			return "", true
 		}
-		return "not ready, its log: " + log.String(), ready
+		if ready {
+			return "", true
+		}
+		return "not ready, its log: " + log.String(), false
 	})
 	if fatal {
 		return errors.New("the server logged a fatal error")
@@ -1167,6 +1179,7 @@ type logCapture struct {
 	mu                         sync.Mutex
 	text                       strings.Builder
 	fatal                      bool
+	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
 }
 
@@ -1195,7 +1208,12 @@ func (c *logCapture) Fatalf(format string, args ...any) {
 	c.write("FTL", format, args...)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.fatal = true
+	if !c.fatal {
+		c.fatal = true
+		if c.failed != nil {
+			close(c.failed)
+		}
+	}
 }
 func (c *logCapture) Debugf(format string, args ...any) { c.write("DBG", format, args...) }
 func (c *logCapture) Tracef(format string, args ...any) { c.write("TRC", format, args...) }
@@ -1213,11 +1231,13 @@ func (c *logCapture) Write(p []byte) (int, error) {
 	return c.text.Write(p)
 }
 
-func (c *logCapture) newRun() {
+func (c *logCapture) newRun() <-chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fatal = false
+	c.failed = make(chan struct{})
 	c.jetStreamFrom, c.jetStreamTo = time.Time{}, time.Time{}
+	return c.failed
 }
 
 func (c *logCapture) jetStreamSpan() (time.Duration, bool) {
@@ -1589,47 +1609,17 @@ func (d endDialer) Dial(network, address string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	dialed := &deadlineConn{Conn: conn, dialedAt: time.Now()}
 	if !d.end.bounded {
-		return dialed, nil
+		return conn, nil
 	}
 	deadline := d.end.end
-	if own := dialed.dialedAt.Add(natsgo.DefaultTimeout); own.After(deadline) {
+	if own := time.Now().Add(natsgo.DefaultTimeout); own.After(deadline) {
 		deadline = own
 	}
-	dialed.deadline = deadline
-	if err := dialed.SetDeadline(deadline); err != nil {
+	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	return dialed, nil
-}
-
-type deadlineConn struct {
-	net.Conn
-	dialedAt, deadline time.Time
-
-	mu   sync.Mutex
-	read time.Time
-}
-
-func (c *deadlineConn) SetDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.read = t
-	c.mu.Unlock()
-	return c.Conn.SetDeadline(t)
-}
-
-func (c *deadlineConn) SetReadDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.read = t
-	c.mu.Unlock()
-	return c.Conn.SetReadDeadline(t)
-}
-
-func (c *deadlineConn) readDeadline() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.read
+	return conn, nil
 }
 
 type dialAttempt struct {

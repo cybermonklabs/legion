@@ -23,8 +23,6 @@ const (
 	defaultMetricsListen = ":9090"
 )
 
-// Settings is the complete list ReadSettings reads. No dependency receives the process's
-// unrestricted environment lookup: the NATS dial gets only the credential rows (Values.Lookup).
 func Settings() []serviceboot.Setting {
 	return []serviceboot.Setting{
 		{Name: "ENVOY_GITHUB_WEBHOOK_SECRET", Type: "secret", Default: "none", RuleText: "nonblank; the _FILE form wins", Required: "unless its _FILE form is set", Description: "GitHub's webhook secret", File: true},
@@ -42,7 +40,6 @@ func Settings() []serviceboot.Setting {
 	}
 }
 
-// Values is the validated configuration. environment contains only names in Settings.
 type Values struct {
 	GitHubSecret  string
 	SlackSecret   string
@@ -55,8 +52,6 @@ type Values struct {
 
 var natsCredential = []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE"}
 
-// Lookup is the NATS dial's environment: the credential rows that are set, and no other setting,
-// so neither webhook secret reaches the NATS client.
 func (v Values) Lookup(name string) (string, bool) {
 	if !slices.Contains(natsCredential, name) {
 		return "", false
@@ -65,8 +60,6 @@ func (v Values) Lookup(name string) (string, bool) {
 	return value, ok
 }
 
-// RefusesSetting refuses every non-platform setting outside the closed list. This
-// includes future programs' settings, without maintaining another prefix inventory.
 func RefusesSetting(name string) bool {
 	for _, row := range Settings() {
 		if name == row.Name {
@@ -90,8 +83,6 @@ func RefusesSetting(name string) bool {
 	return true
 }
 
-// ReadSettings reads names only through Settings, refuses unowned settings before
-// any file access or network dial, and reports errors without a secret's value.
 func ReadSettings(environ []string) (Values, error) {
 	supplied := make(map[string]string, len(environ))
 	for _, entry := range environ {

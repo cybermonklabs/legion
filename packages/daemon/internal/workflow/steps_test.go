@@ -5,15 +5,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Today's phases are the steps of one task, default: the five phases that run work are its steps
-// 1 to 5, and the retro and the merge are the two kinds no plan names, at place 0. A phase that
-// runs no step (admitted, held, done, awaiting a person) has none. A run with no plan rows reads
-// its step as every run does (placeOnWalk), on the walk of today's steps (todaysWalk).
 func TestStepOfIsTodaysSequence(t *testing.T) {
 	t.Parallel()
 	type step struct {
@@ -59,9 +56,28 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 	}
 }
 
-// The id of a record is a version 5 uuid of everything that tells one run of one step from every
-// other: the issue, its run, the task, the kind, the place and the count of starts of that place.
-// The start and the end of one run compute it apart, so it depends on nothing else.
+func TestACoreMoveOutOfTheAcceptanceIsTheSignOff(t *testing.T) {
+	t.Parallel()
+	reviewer, architect := record.PhaseRow{Role: claim.RoleReviewer}, record.PhaseRow{Role: claim.RoleArchitect}
+	for _, tc := range []struct {
+		name      string
+		from      phase.Phase
+		handoff   record.PhaseRow
+		movedBack bool
+		want      TriggerKind
+	}{
+		{"the sign-off settle's move, carrying the accepted review", phase.Accepting, reviewer, false, TriggerSignOff},
+		{"the attestation settle's move, carrying the acceptance's row", phase.Accepting, architect, false, TriggerSignOff},
+		{"a move past the last step of the acceptance, which names no phase", "", architect, false, TriggerSignOff},
+		{"the review's own approval", phase.Reviewing, reviewer, false, TriggerReviewApproved},
+		{"the review's request for changes", phase.Reviewing, reviewer, true, TriggerReviewRejected},
+	} {
+		if got := coreTrigger(tc.from, tc.handoff, tc.movedBack); got != tc.want {
+			t.Errorf("%s: coreTrigger(%q, %s, %v) = %s, want %s", tc.name, tc.from, tc.handoff.Role, tc.movedBack, got, tc.want)
+		}
+	}
+}
+
 func TestAStepIDIsStableAndDistinct(t *testing.T) {
 	t.Parallel()
 	first := StepID("LEG-1", 1, record.StepPlace{Task: "default", Kind: "step", Place: 2}, 1)

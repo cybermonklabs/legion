@@ -1,5 +1,3 @@
-// Command intake-receiver verifies and stores webhook deliveries, separately from
-// the session listener and the private processor.
 package main
 
 import (
@@ -15,8 +13,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/metrics"

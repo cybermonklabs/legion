@@ -38,8 +38,6 @@ async function sendAndCapturePath(page: Page, field: Locator): Promise<string> {
 }
 
 async function optionIdOf(row: Locator, key: string): Promise<string> {
-  // `getAttribute` waits for the option to attach, and `MultiSelect` writes its id on that same
-  // element in the render that draws it, so the first answer is the option's id.
   const id = await issueOption(row, key).getAttribute("id");
   if (id === null) throw new Error(`the Issue list's option for "${key}" has no id`);
   return id;

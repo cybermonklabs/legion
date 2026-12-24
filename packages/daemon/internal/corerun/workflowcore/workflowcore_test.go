@@ -20,11 +20,9 @@ import (
 
 const planBody = `{"plan":"one task, four steps"}`
 
-// planned is the issue at planning with the planner's entry 1 raised, and the planner's report of
-// it: the plan handoff record the route wrote, version 1, under the planner's session.
 func planned(t *testing.T) (*rig, workflow.Report) {
 	t.Helper()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 1, Task: "plan the work", Given: "plan the work"})
 	planner := runOf(t, r.load(workflow.Event{}), string(claim.RolePlanner))
 	return r, workflow.Report{Key: "handoff:LEGION-208:7:7:7:planner:planning:default:0:1:c1:", Claim: planner.Claim,
@@ -32,13 +30,6 @@ func planned(t *testing.T) (*rig, workflow.Report) {
 		Body: planBody, Record: "rec-plan", Version: 1, Session: "ses-planner"}
 }
 
-// A taken report owes the next step's task to its worker, carrying the report: the start the
-// outbox holds tells the record's word and version, its author and session, the report verbatim
-// and the head, and the run of the next place holds the same task at the entry raised. The move
-// tells the owner the planner's phase finished and ends the planner's run passed at its commit
-// with its handoff record, and that end reaches the outbox before the implementer's start. What
-// the step left loads back as the step left it, the report and session of the row it completed
-// among it, but for what the runner keeps itself (Applied).
 func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -102,9 +93,6 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 	}
 }
 
-// The core numbers an entry as the engine raises it, above an entry a phases row of an earlier
-// release holds (State.Entries): the planner's report owes the implementer entry 4 over that row's
-// 3, and the engine's start raises the same.
 func TestAnEntryGoesOnFromAnEarlierReleasesRow(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -125,9 +113,6 @@ func TestAnEntryGoesOnFromAnEarlierReleasesRow(t *testing.T) {
 	}
 }
 
-// Where the engine's start raises another entry than the one the core owes, the apply fails and
-// leaves nothing: no start, no run, no kept effect and the key unspent, so no wait names a run the
-// record does not hold.
 func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
 	t.Parallel()
 	r, planned := plannedRig(t)
@@ -152,7 +137,6 @@ func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
 	}
 }
 
-// The same report sent again is answered already recorded, and owes, starts and keeps nothing more.
 func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -170,9 +154,6 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 1 {
 		t.Fatalf("runs of step 2 = %d, want the first report's one", n)
 	}
-	// Each effect is read from the one store that holds it: the owed task's detail is kept by the
-	// runner (core_effects), and its open is the project obligation table's entry, whose episode is
-	// the owed task's id, with its three points. The workflow open itself has no row of its own.
 	if kept := r.keptIDs(); !reflect.DeepEqual(kept, []core.EffectID{1}) {
 		t.Fatalf("kept effects = %v, want the first report's owed task alone", kept)
 	}
@@ -186,13 +167,9 @@ func TestTheSameReportAgainIsAnsweredAlreadyRecorded(t *testing.T) {
 	}
 }
 
-// A report of an entry behind the one its role stands on, at no head that answers for the entry
-// that stands, is refused HANDOFF_STALE_ENTRY and leaves its key unspent, and the claim is sent the
-// task of the entry that stands through the engine's send of an owed entry. Sent again, it is
-// refused again and owes nothing more, since the task it owed is still owed.
 func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement round 1", Given: "implement round 1"})
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 2, Task: "implement round 2", Given: "implement round 2", MovedBack: true})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
@@ -218,10 +195,6 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	if n := r.count(`select count(*) from core_events where core = $1 and subject = $2`, workflowcore.Name, issueKey); n != 0 {
 		t.Fatalf("spent keys = %d, want the refusal's key unspent", n)
 	}
-	// The engine re-sent the owed entry at every stale-entry refusal, so the core does: the report
-	// sent again sends the entry's task again (Owe.Resent, which opens no wait and the runner keeps
-	// not) and is refused again, keeping nothing more. The engine's send keeps the one start of that
-	// entry still queued.
 	again := r.apply(stale.Key, workflow.NewReport(0, stale))
 	resent := owed
 	resent.Resent = true
@@ -244,9 +217,6 @@ func TestAStaleEntryOwesTheCurrentEntrysTaskAndAnswersTheRefusal(t *testing.T) {
 	}
 }
 
-// A restart between events keeps every owed task: a runner and an adapter built again load the
-// task the report owed, and its delivery, applied after the restart, closes its wait as delivered
-// and settles it.
 func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -268,9 +238,6 @@ func TestARestartBetweenEventsKeepsEveryOwedTask(t *testing.T) {
 	}
 }
 
-// A report of the owed step taken before its task's delivery closes the task's wait as advanced,
-// and the close settles the owed task the runner kept. The task's pull request stands open at the
-// report's commit, so the task moves on and its tester's start is the one owed after it.
 func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -300,15 +267,11 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 	}
 }
 
-// A notice reaches the notice rows of the issue's owner in the kind the core tells it in, with the
-// role, the phase, the summary and the topic the core names, else those of the place it is of; a
-// report of the step of a task the record holds stopped, which the core reads as held, is refused
-// as of no current phase and tells no one.
-func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *testing.T) {
+func TestAReviewStuckNoticeReachesTheOwner(t *testing.T) {
 	t.Parallel()
 	t.Run("a review with no decision is stuck", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Reviewing, nil)
+		r := newRig(t, phase.Reviewing)
 		r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 		r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c3"})
 		reviewer := runOf(t, r.load(workflow.Event{}), string(claim.RoleReviewer))
@@ -317,33 +280,11 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 			Body: `{"head":"c3"}`, Record: "rec-review", Version: 1, Session: "ses-reviewer"}
 		got := r.apply(reviewed.Key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
-		// The round answers nothing, so the review-stuck notice is followed by the round's ask (site
-		// (ii)), which the runner sends nothing for at once (TestARoundIsNotSentAtOnce).
 		if len(effects) != 2 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice.Kind != workflow.NoticeReviewStuck ||
 			effects[0].Notice.Topic == "" || effects[0].Notice.Summary == "" || effects[1].Kind != workflow.EffectRound {
 			t.Fatalf("the reviewer's report emitted %+v, want the review-stuck notice naming the reviewer's topic and the completion, then the round", got.Effects)
 		}
 		n := effects[0].Notice
 		r.requireNotice(record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: n.Summary, Reason: n.Why, Topic: n.Topic})
-	})
-	t.Run("a report of the step of a task the record holds stopped is of no current phase", func(t *testing.T) {
-		t.Parallel()
-		r := newRig(t, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
-		r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
-		tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
-		late := workflow.Report{Key: "handoff:LEGION-208:7:7:7:tester:testing:default:0:1:c4:pass", Claim: tester.Claim,
-			Role: string(claim.RoleTester), Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c4", Verdict: workflow.VerdictPass,
-			Body: `{"head":"c4"}`, Record: "rec-test", Version: 1, Session: "ses-tester"}
-		got := r.apply(late.Key, workflow.NewReport(0, late))
-		answer := workflowcore.AnswerOf(got)
-		if answer.Refusal == nil || answer.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-			t.Fatalf("the late report was answered %+v, want 409 HANDOFF_NOT_CURRENT_PHASE: the core reads a task the record holds stopped as held", answer)
-		}
-		if len(got.Effects) != 1 {
-			t.Fatalf("the late report emitted %+v, want the refusal alone", got.Effects)
-		}
-		if notices := payloads[record.Notice](r, "notice"); len(notices) != 0 {
-			t.Fatalf("the late report queued the notices %+v, want none", notices)
-		}
 	})
 }

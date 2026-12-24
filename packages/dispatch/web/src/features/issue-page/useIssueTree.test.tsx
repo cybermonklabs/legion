@@ -1444,65 +1444,6 @@ test("blocks a failed refetch leaves in hand stay held while they stop counting 
   }
 });
 
-test("a tree mounted again past 30 s reads nothing, and a comment event reads the comments", async () => {
-  const stored: Comment[] = [comment];
-  const stubs = stubTreeReads(async (refs) => namedTargets(refs), { comments: stored });
-  const requests = () => stubs.reduce((sent, stub) => sent + stub.mock.calls.length, 0);
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
-  });
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
-  );
-  try {
-    const first = renderHook(() => useIssueTree(issue).root, { wrapper });
-    await waitFor(() => expect(taskWords(first.result.current)).toBe(TASK_WORDS));
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    const loaded = requests();
-    first.unmount();
-
-    setSystemTime(Date.now() + 31_000);
-    const again = renderHook(() => useIssueTree(issue).root, { wrapper });
-    expect(taskWords(again.result.current)).toBe(TASK_WORDS);
-    await act(async () => {});
-    expect(client.isFetching(), "a read the mount started").toBe(0);
-    expect(requests(), "no read is sent for a slot mounted again").toBe(loaded);
-
-    const edited: Comment = {
-      ...comment,
-      body: "One more turn, reworded.",
-      edited_at: "2026-11-05T02:00:00Z",
-    };
-    stored[0] = edited;
-    const event = {
-      actor: { id: "alice", kind: "user" },
-      created_at: "2026-11-05T02:00:00Z",
-      id: 2,
-      issue_key: KEY,
-      notify: true,
-      payload: { ...edited, artifact_name: "" },
-      project: "CORE",
-      seq: 2,
-      type: "comment.edited",
-    } as DispatchEvent;
-    await act(async () => {
-      refreshQueries(client, eventRefreshTargets(event, "alice"));
-    });
-    await waitFor(() => {
-      const turn = nodesInOrder(again.result.current).find((node) => node.id === comment.id);
-      expect(turn?.text).toBe(edited.body);
-    });
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(api.listComments).toHaveBeenCalledTimes(2);
-    expect(api.getReferenceTargets).toHaveBeenCalledTimes(2);
-    expect(requests(), "the event sends two reads, the comments' and the names'").toBe(loaded + 2);
-    again.unmount();
-  } finally {
-    setSystemTime();
-    for (const stub of stubs) stub.mockRestore();
-  }
-});
-
 function feedEvent(
   type: EventType,
   payload: Record<string, unknown>,

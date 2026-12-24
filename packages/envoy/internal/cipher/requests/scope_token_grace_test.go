@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/requests/scope_token_grace_test.go
-// The grace a scope's token has after GitHub minted it (MintedGrace), counted from the mint.
 package requests_test
 
 import (
@@ -7,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// observedRun is one GitHub check run on a head: its name, its id, the times (UTC, one day) it
-// started and completed, and its conclusion.
 type observedRun struct {
 	name       string
 	id         int64
@@ -19,11 +17,6 @@ type observedRun struct {
 	conclusion string
 }
 
-// pr1084Head2257aaef is every check run GitHub holds for sjawhar/legion#1084 at head 2257aaef
-// (`gh api repos/sjawhar/legion/commits/2257aaef462a56035ae860ba889fc4a6d2ebf6ae/check-runs`),
-// 2026-09-14, in id order. pr-title ran in six check suites, one per pull_request event: two
-// failures on the first title, then four passes after the title was corrected at 07:34. The other
-// CI jobs are ten attempts of one workflow run, each attempt a fresh set of ids.
 var pr1084Head2257aaef = []observedRun{
 	{"pr-title", 103893898706, "07:32:39", "07:32:42", "failure"},
 	{"test", 103893898747, "07:32:39", "07:33:39", "success"},
@@ -116,11 +109,6 @@ var pr1084Head2257aaef = []observedRun{
 	{"pr-title", 103924805268, "09:28:02", "09:28:04", "success"},
 }
 
-// listenerView is the head as an Envoy listener record holds it at instant at: for each check
-// name, its highest-id run that has appeared by then (a record keeps one run per name and never
-// lowers its id). complete is whether every one of those runs has concluded; the listener
-// publishes a settlement only then. With onlyConcluded the view leaves out every name whose latest
-// run is still going: an incomplete view, which the contract lets a settlement be.
 func listenerView(runs []observedRun, at string, onlyConcluded bool) (SettlementCandidate, bool) {
 	latest := map[string]observedRun{}
 	for _, run := range runs {
@@ -149,16 +137,11 @@ func listenerView(runs []observedRun, at string, onlyConcluded bool) (Settlement
 	return candidate, complete
 }
 
-// namedSettlement is one settlement and the label failure messages name it by: "at <instant>" for
-// the replay, the step it stands for in a constructed sequence.
 type namedSettlement struct {
 	label     string
 	candidate SettlementCandidate
 }
 
-// pr1084Settlements is one settlement at every instant a check run on the head completed, each
-// with the next listener generation: only the complete views the listener publishes, or, with
-// incomplete, every instant's view of the runs concluded by then.
 func pr1084Settlements(incomplete bool) []namedSettlement {
 	instants := make([]string, 0, len(pr1084Head2257aaef))
 	for _, run := range pr1084Head2257aaef {
@@ -179,16 +162,11 @@ func pr1084Settlements(incomplete bool) []namedSettlement {
 	return settlements
 }
 
-// verdictChange is the head's verdict becoming verdict at the settlement labelled label.
 type verdictChange struct {
 	label   string
 	verdict string
 }
 
-// failingVerdict is what the failures the fence keeps say of the head: none before any settlement
-// is applied, red while a check is named failing, green otherwise. It is the settlement's own
-// reading, which no rule of the daemon's judges since (dispatch://INFRA-714/spec R1); LEGION-152
-// was a failure the fence lost and found again.
 func failingVerdict(pr record.PullRequest) string {
 	switch {
 	case pr.CheckRuns == nil:
@@ -200,8 +178,6 @@ func failingVerdict(pr record.PullRequest) string {
 	}
 }
 
-// settleAll applies the settlements in order, as the workflow engine does, and returns the pull
-// request and every change of its failing verdict.
 func settleAll(pr record.PullRequest, settlements []namedSettlement) (record.PullRequest, []verdictChange) {
 	var changes []verdictChange
 	for _, settlement := range settlements {
@@ -221,9 +197,6 @@ func freshHead(sha string) record.PullRequest {
 	return record.PullRequest{HeadSHA: sha, Failing: []string{}}
 }
 
-// recreatedRecord is candidate as the listener record recreated after its TTL holds it: the new
-// record starts from a new observation, a rerun of check rerun, and has not seen check dropped. It
-// is at the new record's generation zero.
 func recreatedRecord(candidate SettlementCandidate, dropped, rerun string) SettlementCandidate {
 	runs := make([]record.AttemptRun, 0, len(candidate.CheckRuns))
 	for _, run := range candidate.CheckRuns {
@@ -241,15 +214,7 @@ func recreatedRecord(candidate SettlementCandidate, dropped, rerun string) Settl
 	return candidate
 }
 
-// LEGION-152 acceptance 1: the settlements GitHub's check runs on #1084's head produce take the
-// head red at most once, at the first title failure, green once the passing title run is seen, and
-// never red again - including when a recreated listener record that no longer holds pr-title
-// settles, and every earlier settlement is then delivered a second time.
 func TestPR1084HeadReplayGoesRedAtMostOnceAndNeverReturnsToRed(t *testing.T) {
-	// The listener publishes only complete views. The first is at 07:40:48, when the CI suite's
-	// first attempt finished, after the title fix; the tree's architect got that green at 07:40:55.
-	// (The model also counts the instants between two attempts as complete, which the listener's
-	// quiet period and suite tracking skip: more green views, never fewer.)
 	published := pr1084Settlements(false)
 	if published[0].label != "at 07:40:48" {
 		t.Fatalf("first published settlement %s, want at 07:40:48", published[0].label)
@@ -259,16 +224,11 @@ func TestPR1084HeadReplayGoesRedAtMostOnceAndNeverReturnsToRed(t *testing.T) {
 		t.Fatalf("published verdicts changed %v, want %v", changes, want)
 	}
 
-	// A settlement at every completion, each leaving out the checks still running, is the harshest
-	// sequence the contract admits, and it holds the title failures.
 	every := pr1084Settlements(true)
 	pr, changes := settleAll(freshHead("2257aaef"), every)
 	if want := []verdictChange{{"at 07:32:42", "red"}, {"at 07:34:12", "green"}}; !slices.Equal(changes, want) {
 		t.Fatalf("verdicts changed %v, want %v", changes, want)
 	}
-	// Then a record recreated after the listener's TTL by a dispatch rerun settles without
-	// pr-title, and every settlement is delivered again in order: the title failures stay older
-	// than the fence, which kept pr-title's passing run.
 	tail := []namedSettlement{{"recreated record", recreatedRecord(every[len(every)-1].candidate, "pr-title", "dispatch")}}
 	tail = append(tail, every...)
 	if _, changes := settleAll(pr, tail); len(changes) != 0 {
@@ -276,13 +236,6 @@ func TestPR1084HeadReplayGoesRedAtMostOnceAndNeverReturnsToRed(t *testing.T) {
 	}
 }
 
-// LEGION-152 acceptance 2: once a head's only red check has passed on a newer run, no later
-// settlement of another check on the head reports it red again - whether the settlement holds the
-// whole record or, as a record recreated after the listener's TTL does, only the other check - and
-// a late delivery of the check's own first, failing view is older than the daemon's fence, which is
-// the per-name maximum over every settlement it accepted (mergeAttemptSets, attempts.go). A fence
-// replaced by each settlement would forget the passing run there and take the old failure as a
-// new name.
 func TestAPassedCheckStaysRetiredWhileAnotherCheckSettlesRepeatedly(t *testing.T) {
 	settlements := []namedSettlement{
 		{"title fails", SettlementCandidate{CheckRuns: []record.AttemptRun{{Name: "title", ID: 10}}, Failing: []string{"title"}}},
@@ -290,7 +243,7 @@ func TestAPassedCheckStaysRetiredWhileAnotherCheckSettlesRepeatedly(t *testing.T
 	}
 	for id := int64(21); id <= 30; id++ {
 		runs := []record.AttemptRun{{Name: "ci", ID: id}, {Name: "title", ID: 11}}
-		if id%2 == 0 { // every other settlement comes from a recreated record holding only ci
+		if id%2 == 0 {
 			runs = runs[:1]
 		}
 		settlements = append(settlements, namedSettlement{fmt.Sprintf("ci %d", id), SettlementCandidate{CheckRuns: runs, Failing: []string{}}})
@@ -304,8 +257,6 @@ func TestAPassedCheckStaysRetiredWhileAnotherCheckSettlesRepeatedly(t *testing.T
 	if want := []verdictChange{{"title fails", "red"}, {"title passes", "green"}}; !slices.Equal(changes, want) {
 		t.Fatalf("verdicts changed %v, want %v", changes, want)
 	}
-	// Each run of the fence carries what it concluded, which is what retires the title failure:
-	// title's passing run outranks it, so the name is green however the older run ended.
 	want := []record.AttemptRun{{Name: "ci", ID: 30, Conclusion: record.RunSucceeded}, {Name: "title", ID: 11, Conclusion: record.RunSucceeded}}
 	if !slices.Equal(pr.CheckRuns, want) {
 		t.Fatalf("fence = %v, want %v", pr.CheckRuns, want)

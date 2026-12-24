@@ -1,14 +1,3 @@
-// grant_chain_log_test.go holds the operator's line for each release that finds a grant's approval
-// chain fails (GrantChainInvalidMessage): the session's release (at=values), the airlock proxy's
-// read (at=airlock) and Create's reuse of a live grant (at=reuse), each written once per failed
-// chain with the grant, its record, the enrollment, the place and the reason, and none for a
-// chain that verifies or a database that failed. It also holds reuse's order: newest grant
-// first, a grant whose chain fails passed over for the next.
-//
-// A grant whose chain fails is made as a broker of another BROKER_PUBLIC_URL that shares the
-// database makes one: m.Audience is set to anotherBroker around the Create and the ApplyDecision,
-// while m.Chain, which newFixture built for testAudience, still verifies for this broker, so the
-// record's request object fails here with "aud does not match", as a moved session's grant does.
 package requests
 
 import (
@@ -32,7 +21,7 @@ func approvedGrant(t *testing.T, m *Machine, audience, enr string, key *ecdsa.Pr
 	t.Helper()
 	m.Audience = audience
 	defer func() { m.Audience = testAudience }()
-	req, err := m.Create(context.Background(), enr, signRequest(t, m, key, "asked of "+audience, names...), "")
+	req, err := m.Create(context.Background(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked of "+audience, names...), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(%v) on %s = %+v, %v; want a pending request with a record", names, audience, req, err)
 	}
@@ -137,7 +126,7 @@ func TestReusingAGrantWhoseChainFailsIsLoggedAndAsksAfresh(t *testing.T) {
 	capture := captureRecords(m)
 	stale, grantID := approvedGrant(t, m, anotherBroker, enr, key, approver, "DEEL_API_KEY")
 
-	again, err := m.Create(t.Context(), enr, signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
+	again, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "asked again on this broker", "DEEL_API_KEY"), "")
 	if err != nil || again.ID == stale.ID || again.State != "pending" || again.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) again = %+v, %v; want a new pending request, not the grant of %s", again, err, stale.ID)
 	}
@@ -184,7 +173,7 @@ func TestAGrantOfThisBrokerLogsNoFailedChain(t *testing.T) {
 		t.Fatalf("AirlockValues = %v, %v; want DEEL_API_KEY's value", values, err)
 	}
 	compact := signRequest(t, m, key, "asked again", "DEEL_API_KEY")
-	again, err := m.Create(t.Context(), enr, compact, "")
+	again, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 	if err != nil || again.ID != own.ID || again.GrantID == nil || *again.GrantID != grantID {
 		t.Fatalf("Create(DEEL_API_KEY) again = %+v, %v; want the grant %s handed back", again, err, grantID)
 	}
@@ -219,7 +208,7 @@ func TestADatabaseFailureInTheChainCheckLogsNoFailedChain(t *testing.T) {
 		t.Fatalf("Values while the record cannot be read = %v, %v; want that error and not ErrGrantChainInvalid", release.Values, err)
 	}
 	compact := signRequest(t, m, key, "asked again", "DEEL_API_KEY")
-	if again, err := m.Create(t.Context(), enr, compact, ""); !errors.Is(err, unreachable) || errors.Is(err, ErrGrantChainInvalid) {
+	if again, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, ""); !errors.Is(err, unreachable) || errors.Is(err, ErrGrantChainInvalid) {
 		t.Fatalf("Create(DEEL_API_KEY) again while the record cannot be read = %+v, %v; want that error and not ErrGrantChainInvalid", again, err)
 	}
 	if lines := chainLines(t, capture); len(lines) != 0 {
@@ -250,7 +239,7 @@ func TestReuseTakesTheNewestGrantAndPassesOverOneWhoseChainFails(t *testing.T) {
 		t.Helper()
 		compact := signRequest(t, m, key, "asked again", "DEEL_API_KEY")
 		compacts = append(compacts, compact)
-		again, err := m.Create(t.Context(), enr, compact, "")
+		again, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 		if err != nil || again.ID != own.ID || again.GrantID == nil || *again.GrantID != ownGrant {
 			t.Fatalf("Create(DEEL_API_KEY) %s = %+v, %v; want this broker's grant %s handed back", round, again, err, ownGrant)
 		}

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// writeFile writes text to file, making its directory.
 func writeFile(t *testing.T, file, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -23,8 +22,6 @@ func writeFile(t *testing.T, file, text string) {
 	}
 }
 
-// storePaths are the paths the check's change-base repository reads, as MODULE.bazel's
-// envoy_migrations_base names them: each store's directory and former directory.
 func storePaths() []string {
 	var paths []string
 	for _, store := range stores {
@@ -36,11 +33,6 @@ func storePaths() []string {
 	return paths
 }
 
-// changeBaseOf writes the change-base repository change_base.bzl and change-base.sh write under the
-// state base for a base whose tree is files, each a path below its root and its text: files/ holds
-// each file below a path the repository reads (storePaths), paths names those paths, names the
-// pattern *.up.sql, and named every path of files whose name matches it, each followed by a NUL
-// byte, in byte order. It answers the state file's path.
 func changeBaseOf(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -69,8 +61,6 @@ func changeBaseOf(t *testing.T, files map[string]string) string {
 	return filepath.Join(dir, "state")
 }
 
-// tree writes files, each a path below a new directory and its text, and runs the test from that
-// directory, as the check runs from the root of the tree it checks. It answers the directory.
 func tree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -81,14 +71,11 @@ func tree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// repository is a tree of files and the change-base repository of a base that holds the same
-// files. It answers the tree's directory and the base's state file.
 func repository(t *testing.T, files map[string]string) (string, string) {
 	t.Helper()
 	return tree(t, files), changeBaseOf(t, files)
 }
 
-// storeFiles is one forward migration of each store.
 func storeFiles() map[string]string {
 	files := map[string]string{}
 	for _, store := range stores {
@@ -97,13 +84,7 @@ func storeFiles() map[string]string {
 	return files
 }
 
-// TestTheCommandTakesAChangeBase: the command takes --base-state, the state file of a change-base
-// repository. It refuses, before it compares anything, a missing or blank --base-state, an
-// argument beside it, a state file it cannot read, the state unset (no LEGION_BASE_SHA) and any
-// state but base and none, and a repository under base that does not read a store's directory or
-// former directory, whose names lack *.up.sql, or that lacks its names or named file, naming each.
 func TestTheCommandTakesAChangeBase(t *testing.T) {
-	// A tree whose base is itself, where a command that read the repository would compare and pass.
 	_, state := repository(t, storeFiles())
 	const usage = "usage: edited-migrations --base-state <the change-base repository's state file>\n"
 	for _, tc := range []struct {
@@ -158,10 +139,6 @@ func TestTheCommandTakesAChangeBase(t *testing.T) {
 	}
 }
 
-// TestTheNoBaseFactComparesNothingAndLoadsTheHead: under the state none, the no-base fact
-// CI_COMPARISON_KIND=none, the command compares no migration and invents no base set: it exits 0
-// where every store's set loads, saying each store has no base, and 2 where a set does not load.
-// The same tree with a base, here itself, compares each store's migration and exits 0.
 func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 	root, state := repository(t, storeFiles())
 	var stdout, stderr bytes.Buffer
@@ -185,7 +162,6 @@ func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 		t.Errorf("state none printed %q, which does not end saying nothing was compared", stdout.String())
 	}
 
-	// A file of no migration's name in one store: that set does not load.
 	writeFile(t, filepath.Join(root, filepath.FromSlash(stores[0].dir), "notes.txt"), "notes\n")
 	stdout.Reset()
 	stderr.Reset()
@@ -220,12 +196,6 @@ func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
 	}
 }
 
-// A new store's set that the base holds under another directory is not new: moved with no former,
-// the command stops and names where the base holds the file, which the change-base repository's
-// named listing gives from the whole base though it reads no file there; moved with its former
-// named, the set is compared from there and passes. A file of the set's name in another store's
-// directory is that store's own, so the set is new. Each row replaces the store list with the new
-// store and one other, so the command reads those stores alone.
 func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 	const text = "create table events_things (id int);\n"
 	for _, row := range []struct {

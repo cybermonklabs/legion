@@ -38,21 +38,10 @@ const (
 	certificateConfigVar = "GOOGLE_API_CERTIFICATE_CONFIG"
 )
 
-// Skipped is one place DetectMachineIdentity looked and found nothing it could trade, and why, in
-// words a refusal prints as they stand.
 type Skipped struct {
 	Source, Reason string
 }
 
-// DetectMachineIdentity is the first identity this machine holds for audience, the Google
-// exchange audience the broker names, with every place it looked before that one and why it had
-// nothing: (a) the external_account credential file GOOGLE_APPLICATION_CREDENTIALS names, taken
-// when it names a service account to act as; (b) the Compute Engine metadata server, taken when
-// one answers within googleidentity.ProbeTimeout. It answers nil and no error where neither holds
-// one, which is a machine with no identity of its own rather than a fault. A place that is present
-// but broken — a credentials file that does not parse, a metadata server that answers with a
-// fault — is an error, and nothing after it is tried. Nothing here verifies a token: the broker
-// does that.
 func DetectMachineIdentity(ctx context.Context, audience string) (Source, []Skipped, error) {
 	var skipped []Skipped
 	skip := func(source, reason string) { skipped = append(skipped, Skipped{Source: source, Reason: reason}) }
@@ -127,25 +116,6 @@ func impersonatedAccount(raw string) string {
 	return account
 }
 
-// ExternalAccountIdentity is the identity of a workload that holds an external_account credential
-// file (workload identity federation) naming a service account to act as. The file may take its
-// subject token from any credential_source cloud.google.com/go/auth reads, and which one decides
-// the token that IAM Credentials' generateIdToken spends on the identity token the broker reads,
-// for Audience and with includeEmail set, and so the IAM grants the account needs:
-//
-//   - A file, a URL, an executable or AWS, as golang.org/x/oauth2 read them before: the file's own
-//     exchange at the security token service and its service_account_impersonation_url (IAM
-//     Credentials' generateAccessToken) mint the account's access token, which generateIdToken
-//     spends. The federation's principal needs getAccessToken on the account
-//     (roles/iam.workloadIdentityUser carries it), and the account needs getOpenIdToken on itself
-//     (roles/iam.serviceAccountOpenIdTokenCreator). An executable is told the account
-//     (GOOGLE_EXTERNAL_ACCOUNT_IMPERSONATED_EMAIL).
-//   - An X.509 certificate whose configuration names a workload certificate and key
-//     (certificateFailure), which no client read before: the exchange's federated access token is
-//     spent on generateIdToken itself, and the impersonation URL only names the account, as
-//     cloud.google.com/go/auth's own credentials/idtoken does for an external_account credential
-//     (baseCredsForImpersonation). The federation's principal needs getOpenIdToken on the account
-//     (roles/iam.workloadIdentityUser carries it), and the account needs no role on itself.
 type ExternalAccountIdentity struct {
 	CredentialsJSON   []byte
 	ServiceAccount    string
@@ -154,11 +124,6 @@ type ExternalAccountIdentity struct {
 	IAMCredentialsURL string
 }
 
-// Describe names the identity in every trade's log line and error: the audience, the broker's
-// Google exchange audience, as internal/redact's allow-list prints a URL, and by what it is where
-// that withholds it, since it is text a broker's settings answer wrote; and the account where it
-// is a service account's email or unique id (ServiceAccountWords), else by the credentials file
-// that names it, since the file is a credential's place.
 func (e *ExternalAccountIdentity) Describe() string {
 	audience := "the Google exchange audience the broker names"
 	if redact.Clean(e.Audience) {
@@ -175,21 +140,6 @@ var errCredentialUnread = errors.New("the external_account credential " + creden
 
 var errCredentialRepeatsKey = errors.New("the credentials file " + credentialsFileVar + " names repeats a key, which Google's library could read as another credential than this client does")
 
-// Token mints the token generateIdToken spends, the account's access token or, for an X.509
-// certificate, the federated one (ExternalAccountIdentity), and spends it on one generateIdToken.
-// Every error names the step that failed and never a token, a part of the file or a library's
-// text: cloud.google.com/go/auth's errors quote the paths the file names and the body of an
-// answer (externalAccountFailure). The library logs nothing, whatever GOOGLE_SDK_GO_LOGGING_LEVEL
-// says: its log of a request holds the subject token or the federated token, and of an answer the
-// federated token or the account's.
-//
-// A credentials file that repeats a key is refused before anything reads it (repeatsKey). An
-// X.509 certificate's credential is given to the library less its impersonation URL, and its
-// files are checked (certificateFailure) as those bytes read, in the types the library decodes
-// them into, before the library reads them. Its exchange goes out on the library's own client,
-// which presents the certificate: the library takes a client it is given in place of its own
-// wherever the credential names no certificate configuration (use_default_certificate_config), and
-// that client presents none.
 func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*poolTimeout)
 	defer cancel()
@@ -380,16 +330,6 @@ func credentialFileFailure(fields credentialFields) string {
 	return ""
 }
 
-// CredentialsFileFailure is why a credentials file must not be handed to Google's library, in
-// words that print no path and no part of it, and "" where it may be. A file that is not JSON
-// (json.Valid) answers "", for its reader's own refusal, and so does a file of another type than
-// external_account, of which this client reads only its type, as every reader decodes it. An
-// external_account file is refused where it repeats a key (repeatsKey), or where it does not
-// decode into the types the library decodes it into, so that the library refuses it too (a field
-// the library reads that holds another JSON type, such as a token_url that is a number), or where
-// it is an X.509 certificate's whose files cannot be used (certificateFailure). Any reader that
-// hands a credentials file to the library calls it first, on the bytes it hands over: the secret
-// forms' sign-in (cmd/cipher), as the machine source does in Token.
 func CredentialsFileFailure(credential []byte) string {
 	const unread = "it is not an external_account credential that Google's library reads"
 	if !json.Valid(credential) {

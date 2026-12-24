@@ -8,16 +8,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// observedGatePool is the daemon's pool (testpg.ForProject), which counts its connections in facts
-// and names the project whose barrier its transactions take, counting the fact gates taken and
-// released on it.
 type observedGatePool struct {
 	*store.Pool
 	taken     atomic.Int32
@@ -50,8 +47,6 @@ func (c *gateTally) OpenFact(ctx context.Context) context.Context {
 
 func (*gateTally) SettleFact(context.Context, pgx.Tx) error { return nil }
 
-// An apply outside a fact waits in the pool's fact gate, held exclusive, before it opens its
-// transaction, and releases it at commit before later commit hooks run.
 func TestAComposedApplyReleasesItsFactGateAtCommit(t *testing.T) {
 	t.Parallel()
 	pool := &observedGatePool{Pool: testpg.ForProject(tallyPool(t)).(*store.Pool)}

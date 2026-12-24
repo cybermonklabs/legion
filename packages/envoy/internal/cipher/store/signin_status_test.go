@@ -10,17 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// signInStatusReasons are the eleven coded reasons a failed sign-in may be written with, as
-// 0023's check constraint lists them. The approval page's own constants are the other copy;
-// what holds the two together is this test, which writes each one through the store.
 var signInStatusReasons = []string{
 	"invalid_client", "unauthorized_client", "redirect_uri_mismatch", "invalid_grant",
 	"issuer_unreachable", "bad_issuer", "bad_audience", "bad_signature", "bad_nonce",
 	"not_in_domain", "email_not_verified",
 }
 
-// A broker that has written none of these facts has no row at all, which reads as a status whose
-// every fact is absent rather than as an error or a row of zero times.
 func TestSignInStatusIsAbsentUntilSomethingHappens(t *testing.T) {
 	st := storetest.Open(t)
 	status, err := st.SignInStatus(context.Background())
@@ -32,9 +27,6 @@ func TestSignInStatusIsAbsentUntilSomethingHappens(t *testing.T) {
 	}
 }
 
-// Each writer sets its own columns and leaves every other fact as it was, which is what lets two
-// replicas write different facts without losing each other's; and each one's second write
-// replaces its own fact alone.
 func TestEachSignInStatusWriterTouchesOnlyItsOwnFact(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -72,8 +64,6 @@ func TestEachSignInStatusWriterTouchesOnlyItsOwnFact(t *testing.T) {
 	})
 }
 
-// The row cannot be duplicated, whoever writes it: every writer upserts the one row its primary
-// key admits, so there is nothing to sweep and nothing to grow.
 func TestSignInStatusHoldsOneRowAndOnlyOne(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -100,8 +90,6 @@ func TestSignInStatusHoldsOneRowAndOnlyOne(t *testing.T) {
 	}
 }
 
-// Both vocabularies are closed by the database itself, so no provider's own word can reach the
-// public answer through this row: each listed word is written, and anything else is refused.
 func TestSignInStatusRefusesAWordOutsideItsVocabulary(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -127,7 +115,6 @@ func TestSignInStatusRefusesAWordOutsideItsVocabulary(t *testing.T) {
 	}
 }
 
-// requireStatus fails t unless the whole row reads as want.
 func requireStatus(t *testing.T, st *store.Store, want store.SignInStatus) {
 	t.Helper()
 	got, err := st.SignInStatus(context.Background())

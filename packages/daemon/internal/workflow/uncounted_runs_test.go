@@ -15,22 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A run no start of this release counted is open only where this release's own end rule holds it
-// open (runOver) and its generation started a run (generationStarted): the boot gives no row to
-// any other, and the settle of a fact records none. Three runs that are not open:
-//   - a member of a lingering tree that awaits no merge: the root's linger is over it. The control
-//     is the same member under a running root, whose run the boot opens;
-//   - a root a hand-over carried in, waiting for the promotion that opens its tree, with no slot
-//     or with the row it carried from the tree it left: its carried phase starts its run at its
-//     promotion, so its generation started none. The control is the same root promoted, holding
-//     the slot its own tree granted it, whose run the boot opens;
-//   - a member of a tree admitted again, whose root waits for the promotion that opens the tree
-//     again: the re-admission cleared the linger that ended the member's run, and the promotion
-//     starts the member again. The control is the same root holding its slot, whose member's run
-//     the boot opens.
-//
-// A fact that writes the issue — the member's rank, the person's park of the root or of the
-// member — writes no record of the run that was not open.
 func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) {
 	t.Parallel()
 	t.Run("a member of a lingering tree", func(t *testing.T) {
@@ -165,15 +149,6 @@ func countedNone(t *testing.T, pool *pgxpool.Pool, keys ...string) {
 	execSQL(t, pool, `delete from step_starts where issue = any($1)`, keys)
 }
 
-// A run that no start of this release counted — one the release before this one started, with no
-// row, or one an earlier release started after a rollback, whose row the roll forward marked
-// uncounted — gets an open row at the daemon's boot (OpenUncountedRuns): at the count its end
-// would have taken, with the agent and the moment its start would have named, and with no record
-// queued. A second boot opens nothing. A child in accepting, whose step's start no entry records,
-// gets the owner of its acceptance, its own architect (record.OwnerClaim), though that architect
-// has no claim, and no moment. An issue in a phase that runs no step, and one in a tree
-// the operator holds, get no row. The run's end is then the settle's end of an open run, written
-// once, under that count's id.
 func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

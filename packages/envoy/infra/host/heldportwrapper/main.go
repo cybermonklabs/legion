@@ -1,23 +1,5 @@
 //go:build linux
 
-// Command envoy-listener-heldport is the entrypoint of the image the envoy-infra live tests run
-// (legion-envoy-smoke-heldport, which this directory's Dockerfile builds on top of the smoke
-// image). It serves envoy-listener on the listening socket the test holds for the container's
-// port, so the port the kernel chose for the test stays held from the moment the test opened it
-// until the listener serves on it, through every start and restart Docker makes. Docker cannot pass
-// a host descriptor into a container, so the wrapper fetches it.
-//
-// It reads PORT and connects to the abstract unix socket @legion-envoy-held-port-<PORT>, which the
-// test serves (heldport.HoldPort). A container on the host's network shares the host's network
-// namespace, and with it the abstract socket names. It receives one descriptor by SCM_RIGHTS,
-// checks that it is a listening TCP socket (listenfd.Inspect), makes it descriptor 3 without
-// close-on-exec, closes the copy it received, and executes the real listener in its own place with
-// ENVOY_LISTEN_FD=3: /usr/local/libexec/envoy-listener, or the path in HELDPORT_WRAPPER_EXEC, which
-// only this package's test sets. The listener adopts the socket close-on-exec and closes
-// descriptor 3, so nothing it starts inherits it.
-//
-// Any failure exits 1 with a message naming the abstract socket, and Docker restarts the container
-// (restart unless-stopped). No production image carries this wrapper.
 package main
 
 import (

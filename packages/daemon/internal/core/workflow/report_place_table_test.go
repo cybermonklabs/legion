@@ -6,15 +6,6 @@ import (
 	"testing"
 )
 
-// Rule 9a: a report of the phase its task stands at is current only where it is of the task's
-// active place and of the task's own current run there; a task that waits for its agent has none,
-// whatever another task runs. Any other report of the task's phase, which phase alone or another
-// task running its role would read as current, is refused 409 HANDOFF_NOT_CURRENT_STEP, unspent:
-// nothing moves, no pass is counted, the state is as it was but for its effect id.
-//
-// The fault it catches is the core reading current by phase alone, at step by any task running the
-// role: a's ended step-2 run's report would be charged to the step 1 a stands at.
-
 const (
 	rpOther = "LEG-7/other"
 	rpNext  = "LEG-7/next"
@@ -22,14 +13,10 @@ const (
 	rpQA    = "LEG-7/qa"
 )
 
-// rpLine is task a's `other next`: two steps of roles the deployment defines, which run as step.
 func rpLine() []LineStep {
 	return []LineStep{{Phase: StepPhase, Role: "other", Claim: rpOther}, {Phase: StepPhase, Role: "next", Claim: rpNext}}
 }
 
-// rpState is LEG-7 with task a running at place at of line, its own pull request open at h2, and
-// runs (in the order putRun keeps); where withZ, task z also runs `next` at its own step 1, on the
-// agent next-2, with its run of entry 2, so some task runs next at step.
 func rpState(line []LineStep, at int64, withZ bool, runs ...Run) State {
 	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"}, MovedAt: 100,
@@ -42,32 +29,26 @@ func rpState(line []LineStep, at int64, withZ bool, runs ...Run) State {
 	return s
 }
 
-// rpTesting is a's line of two testing steps: `other`, a role at testing, then the tester.
 func rpTesting() []LineStep {
 	return []LineStep{{Phase: Testing, Role: "other", Claim: rpOther}, {Phase: Testing, Role: Tester, Claim: cTester}}
 }
 
-// rpTwice is a's line of the tester's step twice.
 func rpTwice() []LineStep {
 	return []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}, {Phase: Testing, Role: Tester, Claim: cTester}}
 }
 
-// rpTesterThenQA is a's line of the tester's test, then a test by the role qa.
 func rpTesterThenQA() []LineStep {
 	return []LineStep{{Phase: Testing, Role: Tester, Claim: cTester}, {Phase: Testing, Role: "qa", Claim: rpQA}}
 }
 
-// rpOtherOnly is a's line of one testing step, the role other's: the tester has no place on it.
 func rpOtherOnly() []LineStep {
 	return []LineStep{{Phase: Testing, Role: "other", Claim: rpOther}}
 }
 
 type rpCase struct {
-	name   string
-	start  State
-	report Report
-	// refused says the core refuses the report, with words naming the place a stands at in start;
-	// else the core takes it, which leaves a at place at, in state, with pass.
+	name    string
+	start   State
+	report  Report
 	refused bool
 	at      int64
 	state   TaskState
@@ -85,8 +66,6 @@ func rpCases() []rpCase {
 	}
 	other := olRun("a", 1, "other", rpOther, 1)
 	next := olRun("a", 2, "next", rpNext, 1)
-	// noPlace is task a's one testing step, and task b's reviewer step, whose run of entry 1 on the
-	// claim c recorded testing at its start: a's line gives the reviewer no place.
 	noPlace := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"}, MovedAt: 100,
 		Tasks: []Task{
@@ -96,14 +75,11 @@ func rpCases() []rpCase {
 		Runs: []Run{{Task: "b", Place: 1, Role: Reviewer, Claim: "c", Entry: 1, Given: true, Phase: Testing}},
 	}
 	qa := olRun("a", 2, "qa", rpQA, 1)
-	// testedOnce is a at its qa step 2, its tester's run of step 1 reported, its qa's run open.
 	testedOnce := with(rpState(rpTesterThenQA(), 2, false, olRun("a", 1, Tester, cTester, 1), qa), func(s *State) {
 		s.Rows = []Row{{Task: "a", Place: 1, Role: Tester, Claim: cTester, Commit: "h2", Verdict: VerdictPass, Completed: 90}}
 	})
 	qaPass := olReport("qa-pass", rpQA, "qa", "a", 1, VerdictPass, "qa on a", 0)
 	noRunTester := olReport("tester-no-run", issueKey+"/x", Tester, "a", 0, VerdictPass, "tests on a", 0)
-	// noBody is the same pass with no report body, which a task at place 0 (admitted) takes no
-	// objection to: taken, it would spend its key and write a row at place 0.
 	noBody := noRunTester
 	noRunTester.Body = testBody
 	return []rpCase{
@@ -145,15 +121,12 @@ func rpCases() []rpCase {
 			refused: true,
 		},
 		{
-			// Read as current, the report completes the tester's row and moves a from the qa step,
-			// whose row no report completed.
 			name:    "the tester's report again of its own run at step 1 while a stands at its qa step 2: refused, unspent",
 			start:   testedOnce,
 			report:  testerReport(1, VerdictPass),
 			refused: true,
 		},
 		{
-			// A role a's line gives no place, on a claim that runs no run.
 			name:    "a tester's pass on a claim with no run, the tester no role of a's line: refused, unspent",
 			start:   rpState(rpOtherOnly(), 1, false, olRun("a", 1, "other", rpOther, 1)),
 			report:  noRunTester,
@@ -172,15 +145,12 @@ func rpCases() []rpCase {
 			at:     1, state: TaskRunning, pass: 1,
 		},
 		{
-			// A running task whose place a later plan version took off its line stands at place 0, at no
-			// place of its line: rule 9a does not read it, and the rules after it answer as before.
 			name:    "control: a at place 0, a tester's pass from a claim with no run: outside rule 9a",
 			start:   rpState(rpOtherOnly(), 0, false, olRun("a", 1, "other", rpOther, 1)),
 			report:  noBody,
 			refused: false, at: 0, state: TaskRunning,
 		},
 		{
-			// a's start there waits for its agent, so a has no current run at its place, whatever z runs.
 			name:    "a waits for its agent at step 2 while z runs next: the report of a's run there is refused, unspent",
 			start:   with(rpState(rpLine(), 2, true, next), func(s *State) { s.Tasks[0].Wait = WaitAgent }),
 			report:  nextReport(VerdictFail),
@@ -194,7 +164,6 @@ func rpCases() []rpCase {
 			refused: true,
 		},
 		{
-			// A fail at a step with no step of the type implementation before it runs that step again.
 			name:   "control: a at step 2, the reporter's run open, z running next: its fail runs step 2 again",
 			start:  rpState(rpLine(), 2, true, next),
 			report: nextReport(VerdictFail),
@@ -213,8 +182,6 @@ func rpCases() []rpCase {
 			at:     2, state: TaskRunning, pass: 1,
 		},
 		{
-			// Rule 8c: a report behind its role's entry at the pull request's head answers for the
-			// entry that stands, where that entry is of the same place.
 			name: "control: a report of the run behind the step's current run, at the same place, answers for it",
 			start: rpState(rpTwice(), 2, false, olRun("a", 2, Tester, cTester, 1),
 				olRun("a", 2, Tester, cTester, 2)),
@@ -261,10 +228,6 @@ func TestReportPlaceTable(t *testing.T) {
 	}
 }
 
-// An issue with no plan rows walks one task of id "" on today's line; rule 9a refuses there too,
-// and its words name the issue, not a task. The reviewer, no role of that line, passes the task at
-// its tester's step 3 from a claim that runs no run; read by its phase alone, it would move the
-// task on.
 func TestReportPlaceRefusesOnAnIssueWithNoPlanRows(t *testing.T) {
 	t.Parallel()
 	line := []LineStep{{Phase: Planning, Role: Planner, Claim: "LEG-7/planner"},
@@ -287,9 +250,6 @@ func TestReportPlaceRefusesOnAnIssueWithNoPlanRows(t *testing.T) {
 	}
 }
 
-// At a retro place rule 9a's words name the retro, as the return refusal does, not the line's
-// number: task a stands at its retro, place 2, and a tester, no role of its line, passes from a
-// claim that runs no run, so the report reads a's phase.
 func TestReportPlaceNamesTheRetroItRefusesAt(t *testing.T) {
 	t.Parallel()
 	line := []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true},

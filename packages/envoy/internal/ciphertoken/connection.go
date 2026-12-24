@@ -17,18 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// ConnectionProofMethod and ConnectionProofTarget are the 'htm' and 'htu' a NATS connection's
-// proof names (oauthwire), carried here so a reader of this package's connection check reads one
-// package.
 const (
 	ConnectionProofMethod = oauthwire.ConnectionProofMethod
 	ConnectionProofTarget = oauthwire.ConnectionProofTarget
 )
 
-// ProofClaimError is a connection proof refused for one of its claims, which Claim names: the
-// header's 'typ' or 'alg', or the payload's 'jti', 'htm', 'htu', 'iat', 'ath' or 'nonce', and
-// 'jws' or 'signature' for a proof that is no signed JWS of its embedded key at all. It is
-// ErrProofInvalid, and carries nothing of the token or the proof.
 type ProofClaimError struct {
 	Claim string
 }
@@ -37,24 +30,6 @@ func (e *ProofClaimError) Error() string { return ErrProofInvalid.Error() + ": "
 
 func (e *ProofClaimError) Unwrap() error { return ErrProofInvalid }
 
-// VerifyConnectionProof checks proof, a compact JWS, as the proof of key of a NATS connection
-// presenting token, the connection to which the server sent nonce. It holds the proof to what
-// RFC 9449 Section 4.3 holds an HTTP request's to, with the connection in the request's place: the
-// library's own structural parse (rfc9449.ParseProof: 'typ' dpop+jwt, an algorithm of
-// proofAlgorithms, an embedded public key that signed it, a 'jti'), then 'htm'
-// ConnectionProofMethod and 'htu' ConnectionProofTarget, an 'iat' inside the window the HTTP check
-// accepts (from ProofClockSkew ahead of now until ProofLifespan plus ProofClockSkew behind it),
-// 'ath' the base64url SHA-256 of token, 'nonce' the server's own nonce, and last the key's RFC 7638
-// thumbprint equal to boundThumbprint, the key the broker bound the token to.
-//
-// It keeps no replay record: the nonce is the server's, fresh for every connection, so a proof
-// captured from one connection names a nonce no other connection is sent. That holds while the
-// server sends a nonce to every client, which it does whenever it has an nkey user
-// (nats-server server/nkey.go, nonceRequired), and the auth service's own user is one for the
-// life of a deployment.
-//
-// A refusal is a *ProofClaimError naming the claim (ErrProofInvalid), or ErrKeyMismatch for a
-// sound proof of another key, and for a token the broker bound to no key at all.
 func VerifyConnectionProof(proof, token, nonce, boundThumbprint string, now time.Time) error {
 	parsed, err := rfc9449.ParseProof(proof, proofAlgorithms)
 	if err != nil {

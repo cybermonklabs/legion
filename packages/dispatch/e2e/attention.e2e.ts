@@ -242,7 +242,6 @@ async function verifyGapDetection(
       20
     );
 
-    // The count above drew all twenty cards, so the gaps measured here are the whole list's.
     const gap = await page.evaluate(() => {
       const conversation = document.querySelector('[aria-label="Conversation"]');
       if (conversation === null) {
@@ -279,8 +278,6 @@ async function verifyGapDetection(
       (midPage) => window.scrollTo(0, midPage - window.innerHeight / 2),
       gap.gapMidPage
     );
-    // The column holds the cards waited for above, and the scroll above ran in the page before
-    // this read, so the box read here is the column's as it now stands.
     const conversationCenter = await page.evaluate(() => {
       const conversation = document.querySelector('[aria-label="Conversation"]');
       if (conversation === null) {

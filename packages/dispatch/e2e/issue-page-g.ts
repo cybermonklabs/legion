@@ -218,8 +218,6 @@ export async function unfoldEveryBranch(page: Page): Promise<void> {
     .or(issuePage(page).locator(SELECTORS.branchMore));
   for (let pressed = 0; pressed < BRANCHES_OPENED_AT_MOST; pressed += 1) {
     const first = controls.first();
-    // A caller waits for the tree it opens first - a settled load, or an expect.poll that reads
-    // the rows after it, which opens a shut branch drawn after this count on its next pass.
     if ((await first.count()) === 0) {
       await focusThePage(page);
       return;

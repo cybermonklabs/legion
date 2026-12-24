@@ -1114,11 +1114,9 @@ func (c *testClock) set(now time.Time) {
 }
 
 // cachedNames is the names a grant's held values still carry, which is what DropName changes.
-// Read through the same mutex the proxy's own paths take.
+// Read through the same mutexes the proxy's own paths take.
 func cachedNames(s *Server, grantID string) []string {
-	s.valuesMu.Lock()
-	held := s.values[grantID]
-	s.valuesMu.Unlock()
+	held := s.values.entry(grantID)
 	if held == nil {
 		return nil
 	}
@@ -1184,11 +1182,13 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 }
 
 // TestAnEndedStoredGrantsValuesAreDropped: a grant released from a stored secret ends at the end
-// its connection carries, as a minted capability's does, and nothing extends it, so the read that
-// adds a new grant's entry drops the entry of a stored grant whose end the pod's clock has reached,
-// keeps every live grant's entry, the older ones' too, and a grant's with no end at all, and reads
-// nothing to do it (TestAnEndedMintedGrantsValuesAreDropped is the minted half, with the same
-// script).
+// its connection carries, as a minted capability's does, and nothing extends it, so the value
+// cache's expiry index takes the grant's entry out at that end on the proxy's own clock, with no
+// request of any grant and no read of the grant that ended. It keeps every live grant's entry,
+// the older ones' too, and the entry of a grant with no end at all, which leaves only an hour
+// unused (TestAValueUnusedForAnHourLeaves) or when a read finds it ended
+// (TestAThousandEndedGrantsLeaveTheValueCache). TestAnEndedMintedGrantsValuesAreDropped is the
+// minted half, with the same script.
 // If this test fails because it is brittle, delete it.
 func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	fake := fakeClock()
@@ -1220,14 +1220,10 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 			t.Fatalf("the call of grant %s = %d %s, want 200", g.id, answer.StatusCode, body)
 		}
 	}
-	holds := func(g storedGrant) bool {
-		r.proxy.valuesMu.Lock()
-		defer r.proxy.valuesMu.Unlock()
-		_, held := r.proxy.values[g.id]
-		return held
-	}
+	holds := func(g storedGrant) bool { return slices.Contains(heldGrants(r.proxy), g.id) }
 	first, second, third, endless := grants[0], grants[1], grants[2], grants[3]
 
+	start := fake.Now()
 	call(endless)
 	call(first)
 	if !holds(first) || !holds(endless) {
@@ -1239,16 +1235,19 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
 	fake.Set(first.ends)
+	if holds(first) {
+		t.Errorf("the pod still holds the values of stored grant %s, which ended at %s, with the clock at %s and no request since", first.id, first.ends, fake.Now())
+	}
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	call(third)
 	if holds(first) {
-		t.Errorf("the pod still holds the values of stored grant %s, which ended at %s, with the clock at %s", first.id, first.ends, fake.Now())
+		t.Errorf("the pod holds the values of stored grant %s again after another grant's read", first.id)
 	}
 	if !holds(second) || !holds(third) {
 		t.Errorf("held: second %v, third %v; want both, since neither grant has ended", holds(second), holds(third))
 	}
 	if !holds(endless) {
-		t.Errorf("the pod holds no values of grant %s, which has no end and so keeps its entry until the pod rolls", endless.id)
+		t.Errorf("the pod holds no values of grant %s, which has no end and was used %s ago, under the hour that ends an unused entry", endless.id, fake.Now().Sub(start))
 	}
 	for _, g := range []storedGrant{first, endless} {
 		if reads := r.grants.valueReads(g.id); reads != 1 {
@@ -1259,7 +1258,12 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 
 // TestDropNameDropsOneNameAndKeepsTheGrantsOthers: a reread says one secret has a new version,
 // and says nothing about the rest of a grant, so the drop is of that name alone - and the next
-// request reads the grant's values again, which is what puts the new version in front of it.
+// request reads the grant's values again, which is what puts the new version in front of it. A
+// drop names a secret and no grant or generation, so it takes no grant's entry out of the cache:
+// the entry and its generation stand across it. The read after it replaces values the entry held,
+// so it begins the entry's next generation (valueCache.advance), as every read that replaces held
+// values does: a value it mints is that generation's one mint, and a minted value the drop ended
+// may be minted again.
 // If this test fails because it is brittle, delete it.
 func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	const (
@@ -1285,6 +1289,7 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v after its first request", cachedNames(r.proxy, testGrantID), want)
 	}
+	generation := cachedGeneration(r.proxy, testGrantID)
 
 	r.proxy.DropName("A_NAME_NO_GRANT_HOLDS")
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
@@ -1296,6 +1301,9 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	}
 	if calls := r.grants.valueReads(testGrantID); calls != 1 {
 		t.Fatalf("AirlockValues ran %d times; want once: a drop reads nothing by itself", calls)
+	}
+	if got := cachedGeneration(r.proxy, testGrantID); got != generation {
+		t.Fatalf("the grant's entry is of generation %d after the drops; want %d, the one entry the drop of a name leaves in place", got, generation)
 	}
 
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
@@ -1312,6 +1320,9 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	}
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v", cachedNames(r.proxy, testGrantID), want)
+	}
+	if got := cachedGeneration(r.proxy, testGrantID); got != generation+1 {
+		t.Fatalf("the grant's entry is of generation %d after the read that followed the drop; want %d: that read replaced the entry's held values, which begins the entry's next generation", got, generation+1)
 	}
 }
 
@@ -1685,4 +1696,53 @@ func startSink(t *testing.T) (addr string, accepted chan *net.TCPConn) {
 		}
 	}()
 	return listener.Addr().String(), accepted
+}
+
+func TestLegionFullSuiteInstallationTokenPostsOnlyItsStatusContext(t *testing.T) {
+	rules := testRules()
+	rules.Kinds[0].Allow = []proxyrules.Allow{
+		{Method: http.MethodGet, PathPrefix: "/repos/cybermonklabs/legion/commits/"},
+		{Method: http.MethodPost, PathPrefix: "/repos/cybermonklabs/legion/statuses/", Operation: "legion-full-suite-status"},
+	}
+	r := newRuledRig(t, rules, Options{GitHubAPIHost: boundHost})
+	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
+		workerName: {Type: "github-app", GitHubValue: "token", Slots: map[string]string{requests.SlotValue: workerValue}},
+	})
+	c := r.client(workerPlaceholder)
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	const statusPath = "/repos/cybermonklabs/legion/statuses/" + sha
+	const readPath = "/repos/cybermonklabs/legion/commits/" + sha + "/statuses?per_page=100"
+	call := func(method, path, body string) (*http.Response, string) {
+		return r.do(c, method, "https://"+boundHost+path, body, "Authorization", "Bearer "+workerPlaceholder, "Content-Type", "application/json")
+	}
+	if res, text := call(http.MethodGet, readPath, ""); res.StatusCode != http.StatusOK {
+		t.Fatalf("read prior statuses = %d %s", res.StatusCode, text)
+	}
+	const good = `{"state":"success","context":"legion/full-suite","target_url":"https://example.test/job","description":"passed"}`
+	if res, text := call(http.MethodPost, statusPath, good); res.StatusCode != http.StatusOK {
+		t.Fatalf("post full-suite status = %d %s", res.StatusCode, text)
+	}
+	before := len(r.service.Requests())
+	if before != 2 {
+		t.Fatalf("GitHub stand-in saw %d calls, want the read and the scoped status", before)
+	}
+	for _, tc := range []struct{ name, path, body string }{
+		{"other context", statusPath, `{"state":"success","context":"ci-ok"}`},
+		{"missing context", statusPath, `{"state":"success"}`},
+		{"duplicate context", statusPath, `{"state":"success","context":"ci-ok","context":"legion/full-suite"}`},
+		{"wrong case", statusPath, `{"state":"success","Context":"legion/full-suite"}`},
+		{"other repository", strings.Replace(statusPath, "/legion/", "/other/", 1), good},
+		{"other route", "/repos/cybermonklabs/legion/check-runs", good},
+		{"invalid commit", "/repos/cybermonklabs/legion/statuses/main", good},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, text := call(http.MethodPost, tc.path, tc.body)
+			if res.StatusCode != http.StatusForbidden {
+				t.Errorf("post = %d %s, want 403", res.StatusCode, text)
+			}
+			if got := len(r.service.Requests()); got != before {
+				t.Errorf("GitHub stand-in saw %d calls, want only the %d permitted ones", got, before)
+			}
+		})
+	}
 }

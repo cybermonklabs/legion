@@ -26,6 +26,7 @@ type roomRendering struct {
 	delivered uint64
 	classify  drainClassifier
 	cursor    *roomCursor
+	instance  *roomInstance
 	sizeHolds *heldSizes
 
 	rendering *layoutRendering
@@ -62,7 +63,6 @@ func verdictOf(err error) schemaVerdict {
 	return verdictUnknown
 }
 
-// String is the word a commit note's JSON gives the verdict.
 func (v schemaVerdict) String() string {
 	switch v {
 	case verdictInsideSchema:
@@ -185,7 +185,6 @@ const (
 	blockTouchDeleted
 )
 
-// String is the word a commit note's JSON gives the touch.
 func (k blockTouch) String() string {
 	switch k {
 	case blockTouchChanged:
@@ -198,8 +197,6 @@ func (k blockTouch) String() string {
 	return ""
 }
 
-// MarshalJSON writes the note as {"seq", "contentChanged", "asks", "verdict", "touched"}: asks
-// sorted, touched sorted by kind and then id, and each an array even when empty.
 func (n *commitNote) MarshalJSON() ([]byte, error) {
 	type touchedJSON struct {
 		ID   string `json:"id"`
@@ -279,6 +276,10 @@ type commitHooks struct {
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	r.seq++
+	if r.instance != nil {
+		r.instance.delivery.committed.Store(r.seq)
+		r.instance.noteCommit(txn, view)
+	}
 	note := &commitNote{seq: r.seq}
 	moved := false
 	fragment := r.fragment
@@ -748,17 +749,19 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 				(*hook)(r.room, r.cursor, seq, entry, note)
 			}
 		}
-		if r.classify == nil || (seq == 0 && len(entry.Parked) == 0) {
-			continue
+		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
+			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
+			target := &through
+			if seq > split {
+				target = &after
+			}
+			target.settles = target.settles || settled
+			target.changed = target.changed || credited
+			target.local = target.local || made
 		}
-		settled, credited, made := r.classify(entry, seq, contentChanged, asks)
-		target := &through
-		if seq > split {
-			target = &after
+		if seq != 0 {
+			r.instance.classifiedThrough(seq)
 		}
-		target.settles = target.settles || settled
-		target.changed = target.changed || credited
-		target.local = target.local || made
 	}
 	return through, after
 }

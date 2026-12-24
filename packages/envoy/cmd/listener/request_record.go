@@ -135,8 +135,6 @@ type recordedResponse struct {
 	status int
 }
 
-// The startup, auth and mux answers set their status before writing. Only observe
-// headers here. The native writer sends every body.
 func (w *recordedResponse) WriteHeader(status int) {
 	if w.status == 0 && status >= http.StatusOK {
 		w.status = status

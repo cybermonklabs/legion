@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/proxy/rig_test.go
-//
-// The world a row runs in, and nothing that asserts anything about it: the proxy on a loopback
-// listener, the fake GrantSource behind it, the stand-in service behind the bound host, the two
-// tunnelled services, the certificate authority the rows sign with, and the log they read back.
-// proxy_test.go, aws_test.go, azure_test.go, upgrade_test.go and h2_test.go each build one with
-// newRig, and ca_test.go takes the authority helpers alone. Why the rig is built out of real
-// listeners and real TLS rather than mocks is in proxy_test.go's own comment.
-//
-// TestMain runs the whole suite twice: once with every rig's client speaking HTTP/1.1 to a bound
-// host, and once speaking HTTP/2 alone, as a gRPC client does (rig.protocol).
 package proxy
 
 import (
@@ -35,13 +24,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -248,7 +237,8 @@ type fakeGrants struct {
 	enrollmentErr   error
 	grantErrs       map[string]error
 	// rules is the airlock's rules the fake answers (AirlockRules), as the broker's live policy
-	// holds them: testRules unless the row's rig was built with others (newRuledRig).
+	// holds them: testRules unless the row's rig was built with others (newRuledRig), or the row
+	// changes them (setRules) to play a retag the broker read.
 	rules proxyrules.Rules
 }
 
@@ -264,11 +254,19 @@ func newFakeGrants() *fakeGrants {
 	}
 }
 
-// AirlockRules is the rules the fake holds, read under the lock as every other read is.
+// AirlockRules is the rules the fake holds now, read under the lock as every other read is, since
+// a row can change them while a connection's request reads them.
 func (f *fakeGrants) AirlockRules() proxyrules.Rules {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.rules
+}
+
+// setRules replaces the rules every later request and CONNECT reads.
+func (f *fakeGrants) setRules(rules proxyrules.Rules) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rules = rules
 }
 
 func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
@@ -869,16 +867,19 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
-// watchTick moves the rig's fake clock one watch interval on once a watcher of a carried call has
-// its timer armed on it, and so wakes each watcher armed then once, for one more read of its
-// grant. A watcher arms its timer again as soon as it wakes, before that read (watchCarried), so
-// an arm does not say the last read has returned: a tick that lands while it runs is held in the
-// timer, whose channel buffers one firing, and wakes the watcher once that read returns. A row
-// that counts the reads waits on the count.
+// watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
+// carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
+// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
+// after a read has returned and its calls are checked, at the next moment of its grid
+// (publishCarried), so an arm one interval from now says the last read has returned; a row that
+// counts the reads of the tick it made still waits on the count, since the move returns before
+// the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// rather than for any timer: the value cache arms one of its own on the same clock once it holds
+// a grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
-	fake.AwaitArmed(t, "the watch of a carried call", 1)
+	fake.AwaitArmedAt(t, "the watch of a grant a carried call depends on", fake.Now().Add(watchInterval))
 	fake.Advance(watchInterval)
 }
 

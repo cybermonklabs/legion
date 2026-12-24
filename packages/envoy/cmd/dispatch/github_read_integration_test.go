@@ -76,8 +76,8 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 				LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
 					return launcherKey, id == "launcher-1" && launcherKey != "", nil
 				},
-				Lookup: func(_ context.Context, id string) (string, bool, error) {
-					return sessionKey, id == "enrollment-1" && sessionKey != "", nil
+				Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+					return proof.Enrollment{Thumbprint: sessionKey}, id == "enrollment-1" && sessionKey != "", nil
 				},
 				Replay: func(_ context.Context, jti string, _ time.Time) (bool, error) {
 					fresh := !seenProofs[jti]
@@ -159,8 +159,6 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 						t.Errorf("the release did not name the granted record: %s", r.URL.Path)
 					}
 					if row.stalePolicy {
-						// At the shared retry limit, the uncapped reader fails immediately
-						// with the shared budget error instead of waiting five minutes.
 						w.Header().Set("Retry-After", "3600")
 						w.WriteHeader(http.StatusServiceUnavailable)
 						fmt.Fprint(w, `{"code":"POLICY_STALE","error":"policy is stale"}`)

@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/proxy/ca_test.go
-// The authority's own rows: what it refuses to be built from, and what one host's leaf is. A
-// command trusts this certificate and nothing else about the proxy, so a pod whose files are
-// wrong must say so at boot rather than fail every bound host for every command.
 package proxy
 
 import (

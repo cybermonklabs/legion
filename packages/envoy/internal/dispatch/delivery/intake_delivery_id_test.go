@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,7 +27,7 @@ func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery strin
 	id := fmt.Sprintf("%s-%d", t.Name(), time.Now().UnixNano())
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: delivery, Topic: topic, Payload: string(payload),
-		TraceID: id, IssuedAt: time.Now().Unix(),
+		TraceID: id, IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
@@ -243,5 +246,53 @@ func TestTheAppliedDeliveriesOlderThanSevenDaysArePruned(t *testing.T) {
 	}
 	if left := appliedEffects(t, ctx, pool, "recent"); left[effectRun] != 1 {
 		t.Fatalf("the recent record is gone: %v", left)
+	}
+}
+
+func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now()
+	sha := repairSHA(98)
+	for _, row := range []struct {
+		id      string
+		age     time.Duration
+		covered bool
+	}{
+		{"old-matched-raw", 8 * 24 * time.Hour, false},
+		{"old-unresolved", 8 * 24 * time.Hour, false},
+		{"old-applied-answer", 8 * 24 * time.Hour, true},
+		{"past-receipt-window-applied-answer", contracts.GitHubCIReceiptTTL + time.Hour, true},
+		{"live-applied-answer", 2 * time.Hour, true},
+		{"live-matched-raw", 2 * time.Hour, false},
+	} {
+		var answered int64
+		if row.covered {
+			answered = 1
+		}
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, answered_through)
+			values ($1, 1, $2, 'check_run', 91, '', 0, $3, 1, 1, $4, $5)`,
+			repairRepo, sha, row.id, now.Add(-row.age), answered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at)
+		values ('old-matched-raw', 'ci_check_run', $1), ('live-matched-raw', 'ci_check_run', $1)`, now.Add(-8*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil || got != 2 {
+		t.Fatalf("pruned %d old claims, %v; want 2", got, err)
+	}
+	rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts order by delivery_guid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(left, []string{"live-applied-answer", "live-matched-raw", "old-unresolved"}) {
+		t.Fatalf("retained debts = %v, %v; want only receipts still replayable or unresolved", left, err)
+	}
+	if gaps := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered`); gaps != 1 {
+		t.Fatalf("uncovered debts = %d; want only the originally unresolved receipt", gaps)
 	}
 }

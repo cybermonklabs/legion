@@ -26,7 +26,6 @@ type inflight struct {
 	closed bool
 }
 
-// Add counts one more piece of work.
 func (f *inflight) Add() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -40,8 +39,6 @@ func (f *inflight) addLocked() {
 	f.n++
 }
 
-// Done counts one piece of work finished. A Done with no work counted is a caller's fault, and it
-// panics, as sync.WaitGroup's does: counted on, it would read work still running as finished.
 func (f *inflight) Done() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -54,7 +51,6 @@ func (f *inflight) Done() {
 	}
 }
 
-// Go runs work on a goroutine of its own, counted until it returns.
 func (f *inflight) Go(work func()) {
 	f.Add()
 	go func() {
@@ -63,10 +59,6 @@ func (f *inflight) Go(work func()) {
 	}()
 }
 
-// TryGo is Go unless admission has closed, and reports whether it admitted work. Admission and
-// the count are one step under the mutex that wait reads the count under. After CloseAdmission
-// returns, no new work is admitted through TryGo, and every earlier admission is already counted
-// until it returns, even if its goroutine starts later.
 func (f *inflight) TryGo(work func()) bool {
 	f.mu.Lock()
 	if f.closed {
@@ -82,15 +74,12 @@ func (f *inflight) TryGo(work func()) bool {
 	return true
 }
 
-// CloseAdmission refuses every later TryGo. Add and Go still count work: a caller of those
-// answers for its own admission.
 func (f *inflight) CloseAdmission() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closed = true
 }
 
-// Wait blocks until no work is left.
 func (f *inflight) Wait() {
 	f.wait(context.Background())
 }

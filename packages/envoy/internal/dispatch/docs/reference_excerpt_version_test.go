@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -141,34 +141,6 @@ func loggedLine(message string, attrs ...string) func(string) bool {
 	}
 }
 
-// The reconciliation lists a document at the version a too-large upload left it owed, and its
-// first read of that document is the stored state of the version before, through the real cold
-// read of a second document service on the database: a store whose first load answers a load of
-// version 1 taken before version 2 existed (staleFirstLoad), and no room or cached rendering of
-// the writer's between the two. Every one of the document's three mentions has a cut in version 2
-// other than the one version 1 gave it. A live process of the release before the owed row is in
-// the fleet when version 2 is uploaded (registerProcessOwingExcerptsByRow), so the upload owes
-// each mention row as well as the document whole (refs.ClearExcerpts), each row keeping version
-// 1's cut unstamped: a record of version 1's cut at version 2 then writes that cut stamped 2 on
-// every row (RecordExcerpts' rule 2), where a row stamped 1 whose cut did not change would be
-// left at 1 (rule 4). The loop runs on its own, with no wake, on a fake clock (Deps.Clock),
-// which stamps and judges its retries.
-//
-// Its first pass reads version 1's text and records nothing: once that pass has ended, each
-// mention row is still owed, holding version 1's cut unstamped, the freshness is still 1, the
-// document is still owed whole at version 2, and a backoff row at version 2 holds it out of the
-// drift, while the loop holds a timer for that retry rather than resting. The fake is moved past
-// that backoff, and a pass at the loop's own timer, armed on the wall clock for the wait the fake
-// judges, reads version 2 and records it. Once that pass has ended and the loop reports that it
-// rests with nothing owed and nothing due (excerptSchedule.idle, duty.WokenLoop.Idle), every
-// mention holds version 2's cut, its block and text, stamped 2, the freshness is 2, and neither
-// the owed row nor the backoff row is left. At no commit in between does any mention hold
-// version 1's cut as version 2's (watchStaleCuts).
-//
-// A pass that records version 1's cut at version 2 fails at the record of stale cuts read once
-// the first pass has ended, naming each mention it holds, before any wait for the retry; a
-// mismatch that is not deferred leaves the document owed with no backoff row and no wake to
-// come, and fails at the backoff check, also before that wait.
 func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -321,39 +293,6 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 	}
 }
 
-// A retired document's typing that a save kept, versioning nothing
-// (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion), leaves its stored state ahead
-// of its latest version for ever with no settlement pending, so no read the reconciliation takes
-// of it is that version's text. Owed an excerpt then, the document must leave the drift within
-// one pass, store no cut of the typing, which no version holds, and change no excerpt recorded at
-// any of its versions, and the retry reads must hold no timer for it.
-//
-// Each case's document cites three issues in version 1, a paragraph each, indexed with each
-// mention's excerpt recorded, stamped 1, and its freshness 1. Its debt is (a) a mention row owed,
-// set null after the retirement as MarkStaleExcerpts owes a row, its excerpt kept; (b) its owed
-// row above its freshness, left by a version 2 too large to cut, uploaded before the retirement
-// (refs.OweExcerpts); (c) both; or (d) none yet but the marking's: a version 2 written before the
-// retirement with no record, as a build that records no excerpt writes one (createOwedDocument's
-// insert), leaves every row stamped 1 and the freshness at 1, below version 2, with no owed row,
-// the state refs.MarkStaleExcerpts, which the loop's first pass runs, owes the rows of. The typing
-// is kept as TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog keeps it - a
-// browser's edit, the retirement, then the settlement that stores the edit - and it rewrites each
-// of the three paragraphs, so a cut of it differs from every excerpt recorded. A backoff row at the
-// document's latest version stands, already due on the loop's fake clock (Deps.Clock), and the
-// loop runs on its own, with no wake.
-//
-// Once its first pass has ended, the drift does not list the document, every mention row is as it
-// was before the loop ran - its stamp and its excerpt - and none holds the typing, the freshness
-// and the owed row are as they were, the backoff row is gone and both retry reads answer none. The
-// loop then rests (excerptSchedule.idle), holding no timer: it ran one pass in all, owed no mention
-// stale and recorded no document.
-//
-// A drift that lists the retired document reads its typing, defers it, and lists it again once
-// the retry read has dropped its backoff row: that fails at the drift after the first pass. A
-// retry read that counts the retired document's backoff row keeps the loop at a timer due already,
-// so it never rests: that fails at the backoff row after the first pass. A marking that lists the
-// retired document owes its rows, which no pass records again: that fails at (d)'s mention rows
-// after the first pass.
 func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass(t *testing.T) {
 	t.Parallel()
 	for _, debt := range []retiredExcerptDebt{
@@ -554,26 +493,6 @@ func assertNothingDue(t *testing.T, fail func(string, ...any), database *store.S
 	}
 }
 
-// The reconciliation's runner lists a document that owes excerpts and is not retired, and makes its
-// first read of it; between that read and the record (afterExcerptRead) the document is retired,
-// in a transaction of its own that commits (retireAsItStands). The drift's listing, read before the
-// owner lock, does not decide whether the document is retired: the record reads the retirement
-// again under that lock (lockArtifactOwner), which RetireDocument takes too, and writes nothing.
-//
-// The document cites three issues in version 1, a paragraph each, indexed with each mention's
-// excerpt recorded, stamped 1, and its freshness 1. Each of its mention rows is then owed, set null
-// as MarkStaleExcerpts owes a row, its excerpt kept, so no row is stamped at version 1, the version
-// the drift lists. A backoff row at version 1 stands, already due on the loop's fake clock
-// (Deps.Clock), and the loop runs on its own, with no wake.
-//
-// Once its first pass has ended and the loop rests (excerptSchedule.idle), holding no timer, every
-// mention row is as it was before the loop ran, the freshness and the owed row are as they were,
-// the drift does not list the document, the backoff row is gone and both retry reads answer none.
-// The loop ran one pass in all, read the document once and recorded nothing.
-//
-// A record that reads no retirement under the owner lock finds the read to be version 1's text,
-// which it is, and stamps each mention row 1 with its cut: that fails at the mention rows after the
-// first pass.
 // If this test fails because it is brittle, delete it.
 func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord(t *testing.T) {
 	t.Parallel()
@@ -653,23 +572,6 @@ func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRe
 	}
 }
 
-// MarkStaleExcerpts' walk selects a document it would mark, and the document is retired after that
-// walk and before the walk's batch holds the document owner's lock: the test holds that lock in a
-// transaction of its own (lockArtifactOwner), runs MarkStaleExcerpts until its batch waits on the
-// lock (waitForHeldOwnerLock), which a batch takes only for the documents its walk listed, then
-// retires the document in that transaction (RetireDocument) and commits. The walk's listing does
-// not decide whether the document is retired: the batch's statement reads the retirement again
-// under the lock (markStaleDocumentStatement) and writes nothing for it.
-//
-// The document cites three issues in version 1, a paragraph each, indexed with each mention's
-// excerpt recorded, stamped 1, and its freshness 1; a version 2 is then written with no record, as
-// a build that records no excerpt writes one (nextVersionRow), so every mention row is stamped
-// below version 2, the freshness is below it too and no owed row stands: the state the marking owes
-// the rows of. The call owes none of the document's mentions, and its mention rows, its freshness
-// and its owed row are as they were before the call.
-//
-// A statement that reads no retirement under the lock owes each of the three rows: that fails at
-// the call's count and at the mention rows.
 func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -728,17 +630,6 @@ func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
 	assertExcerptStateKept(t, database, document, before, t.Errorf, t.Errorf, "after the marking", "before it")
 }
 
-// The reconciliation lists a document at version 2, and its first read of that document is the
-// stored state of version 1, whose text was empty: a document made empty, then given its text in
-// a version too large to cut. An empty document renders no text and no blocks, so that read is
-// not version 2's text, and it is held to what any other read of an older version is held to: the
-// first pass records no mention row and moves no freshness, and defers the document, so that the
-// loop's own retry, with no wake, reads version 2 and records its cuts, stamped 2.
-//
-// A pass that takes the empty read for version 2's stored text with no blocks stores each mention
-// with no excerpt, stamped 2, and moves the freshness to 2, so the block-index pass of version 2
-// leaves those rows (RecordExcerpts' rule 4) and the mentions answer the document's name until its
-// next version, though version 2 cuts an excerpt for each. That fails at the first pass's rows.
 func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -43,8 +43,6 @@ test.beforeEach(async ({ context }) => {
 async function offersDecline(page: Page, card: Locator): Promise<boolean> {
   await expect(card).toBeVisible();
   const chevron = card.locator("[data-ask-menu-button]");
-  // An open question's card draws its split button in the same render as the card itself
-  // (`AskBody`'s answer row), so a visible card with no chevron is a closed question's record.
   if ((await chevron.count()) === 0) return false;
   await chevron.click();
   const menu = page.locator("[data-ask-menu]");

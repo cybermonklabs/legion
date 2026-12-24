@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// testVault is the vault id the client tests write to: 26 lowercase letters and digits, as
-// 1Password's ids are, and no real vault's.
 const testVault = "vault0000000000000000000aa"
 
-// served is the item the SDK answers for params, as the service makes it: an id, a first
-// version and the times of its creation.
 func served(params sdk.ItemCreateParams, at time.Time) sdk.Item {
 	return sdk.Item{
 		ID: "item000000000000000000000a", Title: params.Title, Category: params.Category, VaultID: params.VaultID,
@@ -31,10 +27,6 @@ func served(params sdk.ItemCreateParams, at time.Time) sdk.Item {
 	}
 }
 
-// TestSDKItemRoundTrips: an Item mapped into the SDK's ItemCreateParams and back, as the service
-// answers the create, is the same Item; and an Item read from the SDK, changed, and mapped into
-// the SDK Item a Put sends, reads back as the changed Item, with every field Cipher does not own
-// kept as it was: the built-in username and type fields and a field of another section.
 // If this test fails because it is brittle, delete it.
 func TestSDKItemRoundTrips(t *testing.T) {
 	at := time.Date(2026, 11, 23, 9, 30, 0, 0, time.UTC)
@@ -93,9 +85,6 @@ func TestSDKItemRoundTrips(t *testing.T) {
 	}
 }
 
-// TestAPutOfAnItemNoClientReadIsRefused: both clients answer ErrUnreadPut for an item they did not
-// read, before any call: the SDK's calls no ItemsPut, and op's runs no op. The refusal is a
-// definite one, worded as made before any call.
 func TestAPutOfAnItemNoClientReadIsRefused(t *testing.T) {
 	unread := Item{ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Version: 3, Credential: "v", Cipher: map[string]string{"owner": "ada@example.com"}}
 	put := false
@@ -121,8 +110,6 @@ func TestAPutOfAnItemNoClientReadIsRefused(t *testing.T) {
 	}
 }
 
-// putRecorder is the SDK's ItemsAPI with Put recording that it was called, and every other call
-// unimplemented.
 type putRecorder struct {
 	sdk.ItemsAPI
 	put *bool
@@ -133,7 +120,6 @@ func (p putRecorder) Put(context.Context, sdk.Item) (sdk.Item, error) {
 	return sdk.Item{}, nil
 }
 
-// hasField reports whether put holds the field id exactly as read held it.
 func hasField(put sdk.Item, id string, read sdk.Item) bool {
 	for _, before := range read.Fields {
 		if before.ID != id {
@@ -148,13 +134,9 @@ func hasField(put sdk.Item, id string, read sdk.Item) bool {
 	return false
 }
 
-// fakeItems is the SDK's ItemsAPI with GetAll answering each id its Items hold and itemNotFound
-// for any other, and every other call unimplemented.
 type fakeItems struct {
 	sdk.ItemsAPI
-	items map[string]sdk.Item
-	// archived are ids the vault holds in its Archive, whose read fails the whole call as the SDK
-	// fails it.
+	items    map[string]sdk.Item
 	archived map[string]bool
 }
 
@@ -175,8 +157,6 @@ func (f fakeItems) GetAll(_ context.Context, _ string, ids []string) (sdk.ItemsG
 	return answer, nil
 }
 
-// TestSDKGetOfAMissingItemIsNotFound: the SDK client's Get answers each item in the order of its
-// ids, and secretstore.ErrNotFound, naming the id, when GetAll answers itemNotFound for one.
 // If this test fails because it is brittle, delete it.
 func TestSDKGetOfAMissingItemIsNotFound(t *testing.T) {
 	held := sdk.Item{ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Version: 2}
@@ -195,8 +175,6 @@ func TestSDKGetOfAMissingItemIsNotFound(t *testing.T) {
 	}
 }
 
-// TestAReadOfAnArchivedItemIsNotFound: the SDK's refusal of a read of an archived item
-// (Client.Get) is secretstore.ErrNotFound, and its text is never printed.
 func TestAReadOfAnArchivedItemIsNotFound(t *testing.T) {
 	held := sdk.Item{ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Category: sdk.ItemCategoryAPICredentials, VaultID: testVault}
 	client := sdkClient{items: fakeItems{items: map[string]sdk.Item{held.ID: held}, archived: map[string]bool{"item000000000000000000000b": true}}, vault: testVault}
@@ -209,12 +187,6 @@ func TestAReadOfAnArchivedItemIsNotFound(t *testing.T) {
 	}
 }
 
-// TestTheIntegrationVersionIsOneTheSDKTakes: the SDK refuses to start, and so the store with it,
-// on an integration version past 20 characters or holding a character other than a letter, a
-// digit, '.', '-' or '_' (measured against the SDK). The version NewSDKClient gives
-// (sdkIntegrationVersion) is built from buildversion's parts, not its printed wording: a release
-// tag past 20 characters and a changed checkout's devel build each become one the SDK takes, and
-// keep what tells builds apart.
 // If this test fails because it is brittle, delete it.
 func TestTheIntegrationVersionIsOneTheSDKTakes(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
@@ -243,14 +215,8 @@ func TestTheIntegrationVersionIsOneTheSDKTakes(t *testing.T) {
 	}
 }
 
-// sdkReadOnlyRefusal is the SDK's whole answer to a create by a token that may only read the vault,
-// as it answered in the test vault: a plain-text error.
 const sdkReadOnlyRefusal = "you do not have the right permissions to perform this action: not sufficient permissions for the item update operation"
 
-// TestTheSDKsRefusalOfAReadOnlyWriteIsADenial: 1Password's refusal of a write by a token the
-// vault lets only read is ErrDenied, a definite refusal after which nothing was written, worded as
-// a denial; not secretstore.ErrNotFound, not the request limit, and not an outcome a create must
-// settle by reading again.
 func TestTheSDKsRefusalOfAReadOnlyWriteIsADenial(t *testing.T) {
 	err := sdkError(errors.New(sdkReadOnlyRefusal))
 	if !errors.Is(err, ErrDenied) {
@@ -267,14 +233,8 @@ func TestTheSDKsRefusalOfAReadOnlyWriteIsADenial(t *testing.T) {
 	}
 }
 
-// sdkStaleRefusal is the SDK's whole answer to a Put naming an older Version than the item's, as
-// ItemsPut answered it in the test vault at SDK v0.4.1: a plain-text error.
 const sdkStaleRefusal = "invalid user input: encountered the following errors: The submitted item is not up to date. Refetch the item and retry the request."
 
-// TestTheSDKsRefusalOfAStaleWriteIsTagsChanged: 1Password's refusal of a Put naming an older
-// Version is ErrStale, which is secretstore.ErrTagsChanged, a definite refusal after which nothing
-// was written, worded without 1Password's text; not a denial, not not-found, and not the request
-// limit, so a retag that meets it says the tags changed rather than that its outcome is unknown.
 func TestTheSDKsRefusalOfAStaleWriteIsTagsChanged(t *testing.T) {
 	err := sdkError(errors.New(sdkStaleRefusal))
 	if !errors.Is(err, ErrStale) || !errors.Is(err, secretstore.ErrTagsChanged) {

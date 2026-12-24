@@ -46,6 +46,31 @@ debian_image_debs = repository_rule(
     },
 )
 
+_TAR = "@tar.bzl//tar/toolchain:type"
+
+def _merged_usr_layer_impl(ctx):
+    tar = ctx.toolchains[_TAR]
+    layer = ctx.actions.declare_file(ctx.label.name + ".tar")
+    ctx.actions.run_shell(
+        command = 'bash "$@"',
+        arguments = [ctx.file._script.path, tar.tarinfo.binary.path, ctx.file.packages.path, layer.path],
+        inputs = [ctx.file._script, ctx.file.packages],
+        tools = tar.default.files,
+        outputs = [layer],
+        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DebianMergedUsrLayer",
+    )
+    return [DefaultInfo(files = depset([layer]))]
+
+_merged_usr_layer = rule(
+    implementation = _merged_usr_layer_impl,
+    attrs = {
+        "packages": attr.label(allow_single_file = [".tar"], mandatory = True),
+        "_script": attr.label(default = "//bazel/images:merged-usr-layer.sh", allow_single_file = True),
+    },
+    toolchains = [_TAR],
+)
+
 def debian_layers(name, base, repos):
     """Make the package payload, trust bundle and combined dpkg status layers."""
     for target in ["data", "controls", "ca"]:
@@ -54,8 +79,18 @@ def debian_layers(name, base, repos):
             actual = select({constraint: "@" + repos[arch] + "//:" + target for arch, constraint in _ARCHES.items()}),
         )
     pkg_tar(
-        name = name + "_packages",
+        name = name + "_packages_unmapped",
         deps = [":" + name + "_data"],
+        create_parents = False,
+    )
+    _merged_usr_layer(
+        name = name + "_packages_mapped",
+        packages = ":" + name + "_packages_unmapped",
+    )
+    # The move into usr/ can repeat a path, which Docker refuses in a layer; pkg_tar keeps the first entry of each.
+    pkg_tar(
+        name = name + "_packages",
+        deps = [":" + name + "_packages_mapped"],
         create_parents = False,
     )
     cacerts(

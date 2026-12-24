@@ -1,6 +1,3 @@
-// edge_limits_test.go holds the edge's own buckets to what a caller on the internet can spend:
-// a person's bucket per address, an IPv6 caller's /64, and the one bucket every caller of a device
-// authorization shares.
 package api_test
 
 import (
@@ -19,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// edgeLogin posts a device authorization naming person at rig's edge from client and answers the
-// status and the OAuth body; mismatched sends as dpop_jkt the thumbprint of another key than the
-// request object's, a request the broker refuses before it writes anything.
 func edgeLogin(t *testing.T, rig *ciphertest.Rig, client, person string, mismatched bool) (int, map[string]any) {
 	t.Helper()
 	form := edgeDeviceForm(t, rig.EdgeURL, person)
@@ -36,15 +30,6 @@ func edgeLogin(t *testing.T, rig *ciphertest.Rig, client, person string, mismatc
 	return postEdge(t, rig.EdgeURL, "/v1/oauth/device_authorization", form, map[string]string{"X-Forwarded-For": forwardedFor("", client)})
 }
 
-// TestTheEdgeKeysAPersonsBucketOnTheCallersAddress: a caller on the internet can name any outside
-// person, so at the edge a person's bucket is the person's at the caller's address, and only a
-// login the broker opened spends it. Address A spends its burst of logins for the person and is
-// then refused 429 RATE_LIMITED; address B still opens a login for the same person. Address C
-// sends requests the broker refuses before it writes anything (a dpop_jkt that is not the request
-// object's key), and then still opens its whole burst of logins for that person.
-//
-// The named reverts: key the person's bucket on the person alone, and B is refused 429; spend it
-// before Deps.DeviceLogin, and C's last login is refused 429.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeKeysAPersonsBucketOnTheCallersAddress(t *testing.T) {
 	t.Parallel()
@@ -74,13 +59,6 @@ func TestTheEdgeKeysAPersonsBucketOnTheCallersAddress(t *testing.T) {
 	}
 }
 
-// TestTheEdgeKeysAnIPv6CallerOnItsSlash64: one host or one site holds a whole IPv6 /64, so the
-// edge keys an IPv6 caller's bucket on its /64. Addresses of one /64, each a new one, spend one
-// bucket: its burst is served and the next is refused 429 RATE_LIMITED; an address of the next
-// /64 is served.
-//
-// The named revert: key an IPv6 caller on its own address, and every address of the /64 is
-// served.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgeKeysAnIPv6CallerOnItsSlash64(t *testing.T) {
 	t.Parallel()
@@ -100,15 +78,6 @@ func TestTheEdgeKeysAnIPv6CallerOnItsSlash64(t *testing.T) {
 	}
 }
 
-// TestTheEdgeBoundsTheDeviceAuthorizationsOfEveryCallerTogether: beside each address's bucket the
-// edge holds one bucket every caller of a device authorization shares, which bounds what callers
-// from many addresses together can make the broker store. With that bucket at a burst of three
-// that does not refill within the test, three logins from three addresses are served and write
-// their rows, and the fourth, from a fourth address, is refused 429 RATE_LIMITED and writes
-// nothing; the broker's own address still serves a login.
-//
-// The named revert: drop the shared bucket from the edge (launcherLimiter.overall), and the fourth
-// login is served.
 func TestTheEdgeBoundsTheDeviceAuthorizationsOfEveryCallerTogether(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdgeDeviceLimit(ratelimit.Limit{Every: time.Hour, Burst: 3}))
@@ -132,20 +101,6 @@ func TestTheEdgeBoundsTheDeviceAuthorizationsOfEveryCallerTogether(t *testing.T)
 	}
 }
 
-// TestTheEdgeSpendsItsSharedBucketOnlyOnALoginItCanOpen: a device authorization the device login
-// would refuse spends nothing of the bucket every caller shares. With that bucket at a burst of
-// three that does not refill within the test, five addresses each send one such request: another
-// client's id, a request object that is no JWS, one signed for the broker's own address rather
-// than the edge, a dpop_jkt that is not the object's key (400 REQUEST_INVALID) and a service's
-// login (400 SERVICE_LOGS_IN_WITH_TOKEN). Each is refused and writes nothing. A valid login from
-// another address is then served, and so are two more; the fourth valid login is refused 429
-// RATE_LIMITED, so valid logins still spend the bucket.
-//
-// The named reverts: spend the shared bucket before the request is judged, and the first three
-// refused requests spend its three tokens, so the fourth, the dpop_jkt that is not the object's
-// key, answers 429 where the test wants a refusal that is no 429; judge a request only by its
-// object's signature and fields (record.VerifyRequestObject), and the dpop_jkt mismatch and the
-// service's login spend two tokens, so the second valid login is refused 429.
 func TestTheEdgeSpendsItsSharedBucketOnlyOnALoginItCanOpen(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdgeDeviceLimit(ratelimit.Limit{Every: time.Hour, Burst: 3}))
@@ -153,7 +108,6 @@ func TestTheEdgeSpendsItsSharedBucketOnlyOnALoginItCanOpen(t *testing.T) {
 	for i, row := range []struct {
 		name string
 		form func() url.Values
-		// code is the broker's code the refusal names; "" is any 4xx refusal that is no 429.
 		code string
 	}{
 		{"another client's id", func() url.Values {
@@ -209,16 +163,6 @@ func TestTheEdgeSpendsItsSharedBucketOnlyOnALoginItCanOpen(t *testing.T) {
 	}
 }
 
-// TestEveryLoginTheEdgeOpensSpendsItsSharedBucket: the edge's pre-check reads its own clock, so
-// a login it refuses can still be opened, as one whose iat crosses a second between the two clock
-// reads is; such a login spends the shared bucket once opened. With that bucket at a burst of one
-// that does not refill within the test, one valid login spends it, and then a login the pre-check
-// refuses (a dpop_jkt that is not the object's key) but the edge's device login opens (a wrapper
-// that hands the real login the object's own key, which no clock decides) is refused 429
-// RATE_LIMITED, and the login it opened is rolled back: it writes nothing.
-//
-// The named revert: spend the shared bucket only on the pre-check's word, and the login the
-// pre-check refused is served with the bucket empty.
 // If this test fails because it is brittle, delete it.
 func TestEveryLoginTheEdgeOpensSpendsItsSharedBucket(t *testing.T) {
 	t.Parallel()

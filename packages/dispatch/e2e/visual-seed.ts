@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 
+import { Interrupted } from "./local-instance-support";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import type { ReviewSeed, VisualSeed } from "./review-routes";
@@ -12,7 +13,18 @@ if (path === undefined) {
   process.exit(2);
 }
 
-const seedBoundMs = 15_000;
+const stopping = new AbortController();
+let stoppedWith: number | undefined;
+for (const [signal, status] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const) {
+  process.once(signal, () => {
+    stoppedWith = status;
+    stopping.abort();
+    setTimeout(() => process.exit(status), 0);
+  });
+}
 
 async function seedOnOneDay(): Promise<{ readonly seed: ReviewSeed; readonly seededAt: number }> {
   const now = Date.now();
@@ -28,7 +40,16 @@ async function seedOnOneDay(): Promise<{ readonly seed: ReviewSeed; readonly see
   for (let attempt = 1; ; attempt += 1) {
     const startedAt = Date.now();
     await resetDatabase();
-    const seed = await seedReviewRoutes({ boundMs: seedBoundMs });
+    const seed = await seedReviewRoutes({
+      boundMs: Number.POSITIVE_INFINITY,
+      signal: stopping.signal,
+    }).catch((error: unknown) => {
+      if (error instanceof Interrupted) {
+        console.error(`e2e/visual-seed.ts was stopped: ${error.message}`);
+        process.exit(stoppedWith ?? 130);
+      }
+      throw error;
+    });
     const seededAt = Date.now();
     const midnight = midnightToSeedAfter(startedAt, seededAt);
     if (midnight === null) return { seed, seededAt };

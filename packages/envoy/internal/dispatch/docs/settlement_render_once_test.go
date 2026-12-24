@@ -6,21 +6,20 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A settlement renders the tree it read once, and its version reuses that rendering only while the
-// tree is unchanged. A settlement that repairs an ask block's server attributes changes that tree
-// in place - once the fleet is one build it takes off what a peer forged on the block - and a peer
-// can have taken the same attributes off in the room first, so the repair writes nothing into the
-// room. The version still holds the repaired block, with none of the forged attributes, and its
-// indexed blocks are the room's: reusing the rendering made before the repair would version the
-// block as the forger left it and index that block's text.
 func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -80,12 +79,6 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	requireIndexedBlocks(t, service, artifactID, markdown, offsets)
 }
 
-// A settlement that stamps block ids versions the tree its stamp left, not the one it read before
-// it. Another writer can stamp the ids first, so the settlement's stamp mints nothing and writes
-// nothing into the room, and the tree it reconciles and versions is still the stamp's, not the
-// read. The version holds the ids the room's document holds, rendered and indexed: reusing the
-// rendering of the read would index no row for the appended paragraph, and version and index the
-// pasted callout under the id of the callout it copies.
 func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -141,6 +134,136 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	}
 	requireIndexedBlocks(t, service, artifactID, markdown, offsets)
 	requireLatestVersionMarkdown(t, service, artifactID, markdown)
+}
+
+func stampFixture(t *testing.T) (*Service, string, model.Ask, model.Actor) {
+	t.Helper()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\n"+aboveBoundAsk)
+	settleCurrentGeneration(t, service, artifactID)
+	ask := blockAskOn(t, service, artifactID, "ship")
+	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "alice"})
+	editAsPeer(t, service, artifactID, appendUnidentifiedBlocks(t, "Added by alice.\n"))
+	service.removeConnection(artifactID, 1)
+	waitForLandedAppends(t, service, artifactID)
+	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs == 0 {
+		t.Fatal("the room has no block to stamp, so nothing here is tested")
+	}
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	service.addConnection(artifactID, 2, bob)
+	return service, artifactID, ask, bob
+}
+
+func settleWithAnEditAfterTheFirstRead(t *testing.T, service *Service, artifactID string, ask model.Ask, bob model.Actor, edit func() (release func())) (version int, release func()) {
+	t.Helper()
+	service.afterSettleRead = func(room string) {
+		if room == artifactID && release == nil {
+			release = edit()
+		}
+	}
+	before := latestEventID(t, service.store)
+	version = latestVersionNumber(t, service, artifactID) + 1
+	settleCurrentGeneration(t, service, artifactID)
+	service.afterSettleRead = nil
+	if release == nil {
+		t.Fatal("settlement never reached the window between its read and its stamp")
+	}
+	if latest := latestVersionNumber(t, service, artifactID); latest != version {
+		t.Fatalf("latest version = %d, want the settlement's version %d", latest, version)
+	}
+	if _, markdown, _ := latestDocumentVersion(t, service.store, artifactID); !strings.Contains(markdown, "Should we ship on Monday?") || !strings.Contains(markdown, "Added by alice.") {
+		t.Fatalf("the settlement's version reads:\n%s\nwant it holding alice's paragraph and bob's question", markdown)
+	}
+	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
+		t.Fatalf("the room has %d blocks left to stamp, want none", repairs)
+	}
+	edits := askEventsOf(t, eventsAfter(t, service.store, before), "ask.edited", ask.ID)
+	if len(edits) != 1 {
+		t.Fatalf("the settlement appended the ask.edited events %+v, want one, taking bob's question", edits)
+	}
+	if !edits[0].actor.SameAs(bob) {
+		t.Errorf("the settlement's ask.edited names %+v, want bob, whose edit its stamp's read holds", edits[0].actor)
+	}
+	if actor := versionEventActor(t, service.store, artifactID, version); actor != bob {
+		t.Errorf("the settlement's version names %+v, want bob, whose edit it holds last", actor)
+	}
+	return version, release
+}
+
+func TestAStampsReadNamesTheEditorOfAnEditMadeAfterTheSettlementsFirstRead(t *testing.T) {
+	t.Parallel()
+	service, artifactID, ask, bob := stampFixture(t)
+	_, release := settleWithAnEditAfterTheFirstRead(t, service, artifactID, ask, bob, func() func() {
+		return holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, replaceRun("Should we ship?", "Should we ship on Monday?"))
+	})
+	release()
+}
+
+func TestAStampThatWritesNothingNamesTheEditorOfAnEditMadeAfterTheSettlementsFirstRead(t *testing.T) {
+	t.Parallel()
+	service, artifactID, ask, bob := stampFixture(t)
+	head := storedHead(t, service.store, artifactID)
+	paused, proceed := make(chan struct{}), make(chan struct{})
+	letDelivery := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, letDelivery)
+	var pausing atomic.Bool
+	delivered := func(room string, _ *roomCursor, seq uint64, _ crdt.LoggedUpdate, _ *commitNote) {
+		if room == artifactID && seq != 0 && pausing.CompareAndSwap(true, false) {
+			close(paused)
+			<-proceed
+		}
+	}
+	service.commitHooks.afterClassDelivered.Store(&delivered)
+	letPaused := func(room string) {
+		select {
+		case <-paused:
+			if room == artifactID {
+				letDelivery()
+			}
+		default:
+		}
+	}
+	service.OnReadPointDrainForTest(letPaused)
+	service.afterSettleReconcile = letPaused
+	var stamped atomic.Value
+	version, release := settleWithAnEditAfterTheFirstRead(t, service, artifactID, ask, bob, func() func() {
+		observed, credited := make(chan struct{}), make(chan error, 1)
+		letObserver := sync.OnceFunc(func() { close(observed) })
+		testcleanup.Add(t, letObserver)
+		service.afterCreditUpdate = func(room string) {
+			if room == artifactID {
+				<-observed
+			}
+		}
+		room := service.srv.GetDoc(artifactID)
+		_, update := peerEdit(t, room, func(tree *pmdoc.Node) *pmdoc.Node {
+			tree = replaceRun("Should we ship?", "Should we ship on Monday?")(tree)
+			pmdoc.EnsureBlockIDs(tree)
+			stamped.Store(tree.Children[len(tree.Children)-1].ID())
+			return tree
+		})
+		pausing.Store(true)
+		go func() { credited <- crdt.ApplyUpdateV1(room, update, "peer") }()
+		testwait.Receive(t, "bob's update observer to pause inside its drain", paused)
+		return func() {
+			t.Helper()
+			letObserver()
+			if err := testwait.Receive(t, "bob's update to finish applying", credited); err != nil {
+				t.Fatalf("bob's update: %v", err)
+			}
+		}
+	})
+	service.commitHooks.afterClassDelivered.Store(nil)
+	service.OnReadPointDrainForTest(nil)
+	tree := liveTree(t, service, artifactID)
+	if id, _ := stamped.Load().(string); id == "" || tree.Children[len(tree.Children)-1].ID() != id {
+		t.Fatalf("alice's paragraph carries id %q, want %q, bob's: this test is for a settlement whose stamp mints nothing", tree.Children[len(tree.Children)-1].ID(), id)
+	}
+	if cursor := settlementCursor(t, service.store, artifactID); cursor <= head {
+		t.Errorf("version %d records the stored head %d, want one past %d: the version holds bob's update, which the settlement did not store", version, cursor, head)
+	}
+	release()
 }
 
 func renderedRoom(t *testing.T, service *Service, artifactID string) (string, []pmdoc.BlockOffset) {

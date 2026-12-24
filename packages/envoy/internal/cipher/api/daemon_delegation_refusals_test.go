@@ -112,8 +112,6 @@ func delegationEvidence(t *testing.T, r *ciphertest.Rig, session string) string 
 	return evidence
 }
 
-// delegationRefusalLines is each line capture holds after its first seen that carries the
-// registered-session delegation refusal line's fields, an actor and a subject, with its message.
 func delegationRefusalLines(capture *logtest.Recorder, seen int) []map[string]any {
 	var lines []map[string]any
 	for _, record := range capture.Records()[seen:] {
@@ -194,6 +192,16 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 	t.Run("inactive_actor", func(t *testing.T) {
 		delegationExec(t, f.Broker, `update oauth_access_tokens set active = false`)
 		t.Cleanup(func() { delegationExec(t, f.Broker, `update oauth_access_tokens set active = true`) })
+		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
+			"DELEGATION_ACTOR_NOT_A_DAEMON", "unverified", "daemon")
+	})
+	t.Run("malformed_actor_claim", func(t *testing.T) {
+		delegationExec(t, f.Broker, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,service}', '7')
+			where request #>> '{session,extra,session}' = $1`, ciphertest.DelegationDaemonSession)
+		t.Cleanup(func() {
+			delegationExec(t, f.Broker, `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,service}', '""')
+				where request #>> '{session,extra,session}' = $1`, ciphertest.DelegationDaemonSession)
+		})
 		refuse(t, ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), f.Daemon.Key,
 			"DELEGATION_ACTOR_NOT_A_DAEMON", "unverified", "daemon")
 	})
@@ -655,12 +663,6 @@ func TestDaemonDelegationRegistrationChangesBeforeLock(t *testing.T) {
 	assertDaemonDelegationIdentity(t, f, changed, response, time.Now())
 }
 
-// TestDaemonDelegationRegistrationIssuerChangesBeforeLock: issuance compares the issuer of the
-// registration it locks with the one the delegation's checks admitted, as it compares the
-// account. A registration of the same account's pod by a token of the second cluster, written
-// while the delegation waits on the subject's project, is refused 503 temporarily_unavailable
-// with no token, and the next trade is refused DELEGATION_SUBJECT_ISSUER_NOT_NAMED, since the
-// account's entry names the first cluster alone.
 // If this test fails because it is brittle, delete it.
 func TestDaemonDelegationRegistrationIssuerChangesBeforeLock(t *testing.T) {
 	t.Parallel()
@@ -726,16 +728,6 @@ func TestDaemonDelegationRegistrationIssuerChangesBeforeLock(t *testing.T) {
 	}
 }
 
-// TestDaemonDelegationSubjectIssuerNotNamed: a delegation holds the issuer that verified a
-// registration's pod token to the subject account's current entry, as that pod's own trade holds
-// its token. On a broker of two clusters, whose entries name the first alone, a registrar's
-// registration of the subject account's pod with a token of the second is applied and records the
-// second's URL; its delegation is refused DELEGATION_SUBJECT_ISSUER_NOT_NAMED with no token and a
-// refusal line, as that pod's own trade from the second is refused, while the first cluster's
-// registration issues. Where the entry names the second alone, the second's registration issues
-// and the first's is refused, each as its pod's own trade is answered there; an entry naming both
-// issues both, and the first's issues again once its entry names the first again.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // logtest.SetDefault captures the issuer refusal's code and identities.
@@ -821,13 +813,6 @@ func TestDaemonDelegationSubjectIssuerNotNamed(t *testing.T) {
 	})
 }
 
-// TestDaemonDelegationPrehandlerRefusals: on the broker's own address a token request's 429 comes
-// before its form is read, and a form that does not parse names no grant the broker can trust,
-// so neither identifies a delegation and neither writes the delegation's refusal line, whether
-// the request carries delegation fields or is an ordinary device code or refresh grant. Each still
-// answers its refusal, and no line the request writes holds its token or proof bytes. The
-// provider writes the line of each delegation it refuses (TestDaemonDelegationRefusals).
-//
 //nolint:paralleltest // logtest.SetDefault captures every line the token route writes to the process-wide logger.
 func TestDaemonDelegationPrehandlerRefusals(t *testing.T) {
 	capture := &logtest.Recorder{}

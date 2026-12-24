@@ -10,15 +10,8 @@ import (
 	"slices"
 )
 
-// NoBase is the note of a run with no base: what it judged in place of the lists at the base.
 const NoBase = "no base: the lists are judged against the seed alone, which proves no shrink-only result"
 
-// Report is what a judgment found: each finding, one line in the form
-// "<file>[:<line>[:<column>]]: testsleep: <detail>"; the notes, what it did not judge and why; the
-// census, the files the rule read that hold a real-clock sleep and their sleeps; and, of a judgment
-// of the lists, their lines and sleeps per category at the head and at the base: nil at the head
-// where a list or the seed fails its form, which Malformed then names, and at the base where the
-// run has no base.
 type Report struct {
 	Findings                 []string
 	Notes                    []string
@@ -27,22 +20,12 @@ type Report struct {
 	Malformed                []string
 }
 
-// Run is a judgment of a whole tree, a checkout, by the rule: what each package's sleep test
-// (JudgePackage) and the lists' test (JudgeList) judge, in one run, and where each list sits.
 type Run struct {
-	// Root is the checkout's root.
-	Root string
-	// Base is the lists and the seed at the change's base, nil for a run with no base.
-	Base *Base
-	// Moves is the maps since the base in the order they apply (Scope.WithMoves), "" for none.
+	Root  string
+	Base  *Base
 	Moves string
 }
 
-// Judge reads the tree at Root (ReadScope), its lists and the seed, and judges each list's place
-// (placed), each file against its lines (Check) and the lists as JudgeList does. A list beside no
-// BUILD file grants nothing and is a finding, as are a list of a package that holds no Go file the
-// rule reads and the repository's one list where the tree still holds it. A list or seed it cannot
-// parse is a finding. A tree, a map or a base list or seed it cannot read is an error.
 func (r Run) Judge() (Report, error) {
 	var report Report
 	tree, err := ReadScope(r.Root)
@@ -81,13 +64,6 @@ func (r Run) Judge() (Report, error) {
 	return report, judgeList(tree, list, seed, r.Base, r.Moves, &report)
 }
 
-// JudgeList judges the lists and the seed alone, as the files at root hold them: their form
-// (ParseList, ParseSeed), their Pending and Convertible lines against the seed (SeedLines), and
-// their lines and the seed against those at base (Compare), following moves, the maps since the
-// base in the order they apply (Scope.WithMoves), or, with no base, the lists against the seed
-// alone (SeedBound). The repository's one list, where root still holds it, is a finding. A list or
-// seed it cannot parse is a finding, and the head's classes are then not counted; a map or a base
-// list or seed it cannot read is an error.
 func JudgeList(root string, base *Base, moves string) (Report, error) {
 	var report Report
 	tree, err := ReadScope(root)
@@ -108,18 +84,6 @@ func JudgeList(root string, base *Base, moves string) (Report, error) {
 	return report, judgeList(tree, list, seed, base, moves, &report)
 }
 
-// JudgePackage judges the files of one Bazel package that the rule reads against the package's
-// list, the file list relative to root, "" where the package holds none: each sleep past its
-// file's allowance and each allowance above its file's sleeps (Check), so a line whose file the
-// package no longer holds, or holds where the rule does not read it, fails, and a line of a file
-// in one of subpackages, the packages directly below it, fails. strays are the package's other
-// go_sleeps.txt files, below its directory, which grant nothing, and each is a finding. root is the
-// repository's root or the directory of a Bazel test's data, dir the package's directory, which
-// findings name, and dirs the directories of the package's Go files, the package's own and those of
-// its subdirectories that no package of their own holds. helpers are the directories of dirs whose
-// non-test Go files the test took, and each directory of dirs is one exactly where the rule reads
-// its non-test Go files (Scope.Helper). A list it cannot parse, that holds no line, or of a
-// package that holds no Go file the rule reads is a finding; a file it cannot read is an error.
 func JudgePackage(root, dir, list string, strays, dirs, helpers, subpackages []string) (Report, error) {
 	var report Report
 	for _, stray := range strays {
@@ -176,8 +140,6 @@ func JudgePackage(root, dir, list string, strays, dirs, helpers, subpackages []s
 	return report, nil
 }
 
-// judgeList judges list and seed by their form and against base (JudgeList), into report. The tree
-// it follows moves through holds the files the lists and the seed name.
 func judgeList(tree Scope, list []Line, seed Seed, base *Base, moves string, report *Report) error {
 	named := map[string]bool{}
 	for _, line := range list {
@@ -214,9 +176,6 @@ func judgeList(tree Scope, list []Line, seed Seed, base *Base, moves string, rep
 	return nil
 }
 
-// readLists reads and parses lists, each relative to root, as one list, and the seed at root. A
-// list that does not parse, or the seed, puts its reason in report's findings, and it then answers
-// false; a list that holds no line, and two lists that name one file, are findings too.
 func readLists(root string, lists []string, report *Report) ([]Line, Seed, bool) {
 	ok := true
 	var all []Line
@@ -244,8 +203,6 @@ func readLists(root string, lists []string, report *Report) ([]Line, Seed, bool)
 	return all, seed, ok
 }
 
-// placed judges what each line of list names: a file of the package whose list holds it, below
-// none of its subpackages.
 func (s Scope) placed(list []Line) []string {
 	var findings []string
 	for _, line := range list {
@@ -256,19 +213,14 @@ func (s Scope) placed(list []Line) []string {
 	return findings
 }
 
-// noGoFinding is the finding of list, the list of a package that holds no Go file the rule reads.
 func noGoFinding(list string) string {
 	return fmt.Sprintf("%s: testsleep: the package holds no Go file the rule reads: delete this list", list)
 }
 
-// strayFinding is the finding of stray, a go_sleeps.txt below the directory of its package, dir,
-// which grants nothing.
 func strayFinding(stray, dir string) string {
 	return fmt.Sprintf("%s: testsleep: the list sits below the directory of its package %s and grants nothing: a package's list sits beside its BUILD file, so move its lines to %s and delete it", stray, dir, ListOf(dir))
 }
 
-// centralHeld is the finding of the repository's one list where the tree at root still holds it,
-// none where it holds none.
 func centralHeld(root string) []string {
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(CentralList))); err != nil {
 		return nil
@@ -276,7 +228,6 @@ func centralHeld(root string) []string {
 	return []string{fmt.Sprintf("%s: testsleep: each package's %s holds its lines, beside its BUILD file: delete this list", CentralList, ListName)}
 }
 
-// count puts the census's files and sleeps in the report.
 func (report *Report) count(census map[string][]Sleep) {
 	for _, found := range census {
 		report.Files++
@@ -284,8 +235,6 @@ func (report *Report) count(census map[string][]Sleep) {
 	}
 }
 
-// readList reads and parses the file at file, relative to root. A missing file is an error, so a
-// judgment whose tree lacks the seed fails rather than judge an empty one.
 func readList[T any](root, file string, parse func(string) (T, error)) (T, error) {
 	var zero T
 	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))

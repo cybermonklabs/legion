@@ -2,10 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"testing"
 	"time"
@@ -15,12 +11,7 @@ import (
 
 func mergeRefreshParityPair(t *testing.T) *parityPair {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	appKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	return newParityPair(t, appKey)
+	return newParityPair(t, fixtureAppPEM(t))
 }
 
 func (s parityScript) answersDetail(number int, detail string) {
@@ -54,7 +45,7 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 		}
 		return fmt.Sprintf(`[{"number":91,"title":%q,"body":"","html_url":"https://github.com/%s/pull/91",
 			"state":"closed","merged":true,"merged_at":null,"merge_commit_sha":null,
-			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
+			"head":{"ref":"legion/work","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			issue+" the work", parityRepo, headCommit, parityRepo)
 	})
 	read := pair.read(t, issue, "learn the merge, then refresh its unreadable detail")
@@ -90,7 +81,7 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	}
 	pair.github.answersDetail(5, detail(5, headCommit, issue, mergeCommit, learned.Add(time.Minute)))
 	pair.github.answersDetail(6, detail(6, newHeadCommit, other, baseMergeCommit, learned.Add(time.Hour)))
-	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
+	pair.github.deliversRuns(headCommit, completedRun(11, ciCheckRun, "success"))
 	read := pair.read(t, issue, "refresh both legacy merges before choosing a CI subject")
 	read.calls(t, parityPull, 2)
 	check := checkOf(t, read.writer, "c1")

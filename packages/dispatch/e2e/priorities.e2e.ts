@@ -1,15 +1,4 @@
-/** The priority, read and written in a browser against the real stack: the list page and its two
- *  fault lists, a priority's own page and its margin, the line an issue's header carries, and the
- *  rail's count. Five checks of dispatch://INFRA-2947 are this one file - the page's order, the
- *  writes a person makes, the margin, the issue's line and the two absences - so a row that fails
- *  fails all five, and each row below is one of their sentences.
- *
- *  The pages' own components are read by `web/src/features/priorities/*.test.tsx`; what is here is
- *  what only a browser against a server can say: that a write lands in the store and comes back
- *  after a reload, that a count moves with no reload at all, and that two pages agree about one
- *  relation.
- *
- *  @stack real every row reads what the server decides about a priority: the two faults are its own
+/** @stack real every row reads what the server decides about a priority: the two faults are its own
  *  queries over statuses and the `advances` tuples, a priority a child inherits is its walk down
  *  the parent chain, each write is read back out of the store after a reload, the margin is the
  *  history the server answers, the rail's count falls under an open page with no reload, and
@@ -208,7 +197,6 @@ async function openTitle(page: Page): Promise<Locator> {
 
 async function topOf(locator: Locator): Promise<number> {
   await expect(locator).toBeVisible();
-  // The wait above drew the section, and a drawn element has a box, so the box is there.
   const box = await locator.boundingBox();
   if (box === null) throw new Error("the section this row reads is not on the page");
   return box.y;
@@ -455,10 +443,6 @@ test("the priorities page opens on the order, and each fault list is a tab of it
       .check();
     await expect(closed).toBeVisible();
     await page.keyboard.press("Escape");
-    // Each column reads in at most 16 characters (INFRA-3221, R13): the counts read "Active",
-    // "Triage, Todo" and "Backlog, icebox".
-    // Each header's words are its text less its filter control's word ("Filter") and its sort
-    // arrow.
     const headers = (await prioritiesTable.locator("thead th").allTextContents())
       .map((text) =>
         text
@@ -2001,7 +1985,6 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
       return header;
     };
     const arrowsOverFilters = async (table: Locator) => {
-      // The headers are the column definitions', drawn with the rows the caller awaited.
       const columns = (await sortingColumns(table)).filter((column) => column.filters);
       const overlaps: string[] = [];
       for (const { id: column } of columns) {

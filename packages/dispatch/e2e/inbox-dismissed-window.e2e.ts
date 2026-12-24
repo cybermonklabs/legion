@@ -27,7 +27,6 @@ function focusedRow(page: Page): Promise<string | null> {
 async function scrollUntilGone(page: Page, within: Page | Locator, box: Locator, id: string) {
   let assigned = await box.evaluate((scroller) => scroller.scrollTop);
   for (let step = 0; step < 40; step += 1) {
-    // Stop at the first drawn window that no longer contains the row.
     if ((await row(within, id).count()) === 0) break;
     assigned = await box.evaluate((scroller) => {
       scroller.scrollTop += 400;
@@ -268,7 +267,6 @@ for (const [width, scroller, phone] of [
       const opened = await openDismissed(page);
       const box = inboxList(page);
       const target = opened.ids[40] ?? "";
-      // Read this window now: target presence ends the bounded forward scroll before marking.
       for (let step = 0; step < 60 && (await row(page, target).count()) === 0; step += 1) {
         await scrollListBy(page, box, scroller, 300);
         await frameAndTask(page);
@@ -276,7 +274,6 @@ for (const [width, scroller, phone] of [
       await mark(page, target).scrollIntoViewIfNeeded();
       await mark(page, target).check();
       await page.mouse.move(0, 0);
-      // Read this window now: target absence ends the bounded reverse scroll before the absence assertion.
       for (let step = 0; step < 60 && (await row(page, target).count()) !== 0; step += 1) {
         await scrollListBy(page, box, scroller, -300);
         await frameAndTask(page);
@@ -303,9 +300,7 @@ for (const [width, scroller, phone] of [
       await expect(mark(page, target)).toBeFocused();
       await expect(mark(page, target)).toBeChecked();
       expect(await bar.getAttribute("data-bar-at-top")).toBe(phone ? "" : null);
-      // Read the mark's geometry after the hand-off. A missing box must fail this landing check.
       const markBox = await mark(page, target).boundingBox();
-      // Read the bar's geometry after the hand-off. A missing box must fail this landing check.
       const barBox = await bar.boundingBox();
       if (markBox === null || barBox === null) throw new Error("the mark or the bar draws no box");
       expect(

@@ -61,8 +61,6 @@ export async function tabTo(
   what: string,
   limit: number
 ): Promise<void> {
-  // Each read follows a key press whose focus move the browser makes before the press resolves,
-  // and the line after the loop reads the focus again and fails with its holder.
   for (let pressed = 0; pressed < limit && !(await holdsFocus(target)); pressed += 1) {
     await page.keyboard.press("Tab");
   }
@@ -87,7 +85,6 @@ export function tabWalk(
   let left = presses;
   return async (target, message) => {
     for (let pressed = 0; ; pressed += 1) {
-      // Tab moves focus within the press, so one reading after each press is enough.
       const reached = await target.evaluateAll((found) =>
         found.some((element) => element === document.activeElement)
       );

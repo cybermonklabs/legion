@@ -31,12 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// unrunCredential is an api_key_command, for the tests that build an engine and run no model call.
 var unrunCredential = config.AnswerCredential{Command: "agent-secrets get anthropic"}
 
-// commandEngine is an engine built over a routes file and an environment that carries every
-// variable an answer's Oh My Pi must not get, its provider's key given by credential, for the tests
-// that only read what it would start.
 func commandEngine(t *testing.T, credential config.AnswerCredential) (*Engine, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -69,20 +65,6 @@ func commandEngine(t *testing.T, credential config.AnswerCredential) (*Engine, s
 	return e, engineDir
 }
 
-// TestAnswerCommandForEachStore builds an answer's Oh My Pi for a files store and for a database
-// store: `--mode rpc`, the session it resumes, every off flag, the answer's own settings file beside
-// its working directory as the overlay that outranks a project's settings, and no --model,
-// --max-cost or --max-time. A files store's session is `--resume <the full session id>
-// --session-dir <dir>`; a database store's is `--resume=<the session table's key>` alone
-// (Store.SessionFile), the row's path as the role launcher hands it, with no --session-dir. Each
-// has OMP_SESSION_EXCLUSIVE=1, OMP_MCP_STARTUP_TIMEOUT_MS=0 and OMP_MCP_TIMEOUT_MS=0, the engine's
-// own home and agent directory, an empty working directory, and an environment of the engine's
-// listed names alone, with no OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable
-// carrying a provider's key, and nothing else of the daemon's. The agent directory's settings,
-// which every answer shares, load no project's MCP servers (mcp.enableProjectConfig false), give
-// the judge role the models answers.prices prices, cheapest first, with no fallback past them, move
-// the answer to no larger model (contextPromotion.enabled false), and hold no request's chains and
-// no retry.modelFallback.
 func TestAnswerCommandForEachStore(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
 	raw, err := os.ReadFile(filepath.Join(engineDir, "home", ".omp", "agent", "config.yml"))
@@ -179,14 +161,6 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 	}
 }
 
-// TestAnAnswersSettingsCarryItsRequestsChains writes the answer's own --config overlay for
-// requests with chains, no chains, empty objects, an empty chain and only a judge chain. It keeps
-// configured chains and the raw merged modelRoles record in their separate request orders, even
-// roles no chain names and roles with no chains at all. Every role value stays unchanged, null
-// included. Judge's assignment stays the engine's own and its chain stays empty. Non-judge chains
-// set retry.modelFallback true; none leave it unset. Reusing either input changes nothing. Each
-// file keeps mcp.enableProjectConfig and contextPromotion.enabled false, is 0600, and leaves the
-// shared config.yml holding no request's chains or role entries.
 func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
 	shared := filepath.Join(engineDir, "home", ".omp", "agent", "config.yml")
@@ -234,7 +208,7 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRoles := string(modelRoles)
-	clear(rawChains) // The caller may discard or reuse both JSON objects after parsing.
+	clear(rawChains)
 	clear(modelRoles)
 	const judge = "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, anthropic/claude-opus-5-5"
 	for _, tc := range []struct {
@@ -243,8 +217,7 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 		fallback  bool
 		want      map[string][]string
 		rolesJSON string
-		// roles are the raw record's keys in the file's order, before judge.
-		roles []string
+		roles     []string
 	}{
 		{name: "a request with chains", chains: chains, fallback: true, want: map[string][]string{
 			"anthropic/claude-opus-5-5": {"anthropic/claude-sonnet-5-5", "openai/gpt-5.2"},
@@ -314,7 +287,6 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 			if err := got.ModelRoles.Decode(&have); err != nil {
 				t.Fatal(err)
 			}
-			// JSON gives YAML's integer and float representations the same comparison type.
 			encoded, err := json.Marshal(have)
 			if err != nil {
 				t.Fatal(err)
@@ -357,17 +329,6 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 	}
 }
 
-// TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged writes an answer's settings
-// (ParseFallbackChains, writeAnswerSettings) for a request whose strings each hold one of U+2028,
-// U+2029, U+0085, \n, \r\n, a tab, or leading and trailing spaces: as a role's key, as a role's
-// value alone, inside an array and as an object's key and value, as a chain's key and as a
-// selector, beside a plain model selector and the non-string role values null, a number and a
-// boolean. The pinned Oh My Pi reads the file back (`omp config list --json`, the file named by
-// PI_CONFIG_FILES, in an empty HOME and the answer's empty working directory), and every role entry
-// but the engine's judge and every chain is the request's JSON value, with no key added. The reader
-// is the pinned Oh My Pi itself, which reads settings with Bun's YAML reader, since CI's daemon-go
-// legs install no Bun. yaml.v3 writes a U+2028 or U+2029 of a plain or single-quoted scalar raw and
-// indents the text after it, and that reader keeps the indentation in the string.
 func TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged(t *testing.T) {
 	t.Parallel()
 	omp := testbin.OMP(t)
@@ -449,13 +410,6 @@ func TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged(t *testin
 	}
 }
 
-// TestARequestNamesTheRowItsDatabaseStoreResumes refuses a request whose store does not name the
-// session process hands Oh My Pi (Request.validate): a database store with no session table key, a
-// files store that carries one, a relative key, which Oh My Pi would resolve against the answer's
-// empty working directory, and a key whose last element does not end in `_<the session's
-// id>.jsonl`, the suffix ompsessions.FindByID matches: a row of another session, a subagent's file
-// under the session's own, and a key ending in a `/`. A database store naming a row of the session,
-// and a files store naming none, are taken.
 func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 	const session = "01a22637-d184-752b-8683-7fca0ee608ad"
 	const folder = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-7--"
@@ -464,7 +418,7 @@ func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		store   Store
-		refusal string // "" for a request taken
+		refusal string
 	}{
 		{"a files store", Store{SessionDir: "/state/sessions/INFRA-7"}, ""},
 		{"a database store naming a row of the session", Store{DSNFile: dsnFile, SessionFile: row}, ""},
@@ -493,13 +447,6 @@ func TestARequestNamesTheRowItsDatabaseStoreResumes(t *testing.T) {
 	}
 }
 
-// TestAnswerWritesTheRoutes reads the routes the engine writes into its own agent directory from
-// the agents' routes file: the provider answers.providers names and no other, with answers' base
-// URL and the provider's key command in place of the agents' endpoint, key and key header, each
-// model limited to the output_tokens bound, and no key in the file. Each key command first enters
-// the engine's empty key directory or ends (`cd -- '<engine>/keys-cwd' || exit 1;`); then an
-// api_key_command is the command, and an api_key_file, whose path holds a space and a quote, is
-// `cat --` and the path as one shell word, which prints the file's key under /bin/sh.
 func TestAnswerWritesTheRoutes(t *testing.T) {
 	const fileKey = "file-key-7c1d"
 	keyDir := t.TempDir()
@@ -576,18 +523,8 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 	}
 }
 
-// replyPlum is a stand-in turn that replies the answer every key test expects.
 var replyPlum = toolUse{id: "call_r", name: "reply", input: `{"kind":"answered","text":"The code word is plum.","needs":""}`}
 
-// TestAnswerReadsTheKeyAgainAfterA401 answers at a stand-in that refuses key A with a 401 and takes
-// key B, with the provider's key from an api_key_command that prints A on its first run and B on
-// every later one: Oh My Pi runs the route's key command when the model call needs the key and
-// again after the 401 (keyCommand), so the answer is the stand-in's reply, its accepted request
-// carries B in its Authorization and in the key header, and the command ran twice. The session's
-// recorded working directory exists, as the agent's checkout does on a tmux host, and Oh My Pi
-// resumes into it; the command still runs in the engine's key directory each time, never there.
-// It runs in the environment of the answer's Oh My Pi: of the daemon's variables PATH and the proxy
-// variables reach it and nothing else does, HOME is the engine's, and no variable carries a key.
 func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
 	t.Parallel()
 	const keyA, keyB = "engine-key-a-51e0", "engine-key-b-93c7"
@@ -651,10 +588,6 @@ func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
 	}
 }
 
-// TestAnswerReadsAKeyFileThroughItsCommand answers at a stand-in that takes only the key of an
-// api_key_file whose path holds a space and a quote: the route's key command prints the file
-// (keyCommand), so the model request carries the file's key in its Authorization and in the key
-// header, and no file of the engine's holds the key.
 func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
 	t.Parallel()
 	const fileKey = "file-key-7c1d"
@@ -693,20 +626,8 @@ func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
 	}
 }
 
-// keyCommandFailure is the error Oh My Pi records on the model call whose provider's key command
-// printed no key (ApiKeyCommandError, config/api-key-resolver.ts at the pin).
 const keyCommandFailure = "The apiKey command for provider anthropic produced no key"
 
-// TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone removes the engine's key directory after
-// New and answers with an api_key_command that writes a file where it runs and then prints a key,
-// `echo leaked > leak; echo key`, while the session's recorded working directory exists, as on a
-// tmux host, so Oh My Pi starts the key command there: the `cd` into the key directory fails and
-// ends the shell before either part of the command runs (keyCommand). The answer is bounded at 10
-// seconds, past Oh My Pi's first model call and short of its 30-second wait before it runs a key
-// command that printed nothing again, so it ends as AnswerSeconds, not answered and posting
-// nothing. The key command ran: the session records that first model call as failed on a key
-// command that printed no key. And nothing of it ran: no model request reached the stand-in, and
-// no leak file is written, in the recorded directory or anywhere else the test owns.
 func TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, anthropicMessages, withCredential(config.AnswerCredential{Command: "echo leaked > leak; echo key"}),
@@ -766,14 +687,6 @@ func TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone(t *testing.T) {
 	}
 }
 
-// TestAnswerRunsThePinnedOMPOnAFilesStoreSession runs the pinned Oh My Pi with the engine's command
-// on a files-store session the agent's own Oh My Pi made: the model request carries the agent's
-// conversation, the one process resuming the session runs in the engine's empty working directory
-// under the environment the engine built, the session keeps its one file, the answer is the
-// stand-in's reply, and the process has ended. The agent's own working directory is removed first,
-// as it is absent from a Kubernetes daemon's host: Oh My Pi resumes into a session's recorded
-// working directory whenever it can enter it, and into its launch directory only otherwise
-// (session-manager.ts at the pin, SessionManager's open).
 func TestAnswerRunsThePinnedOMPOnAFilesStoreSession(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, anthropicMessages)
@@ -835,18 +748,6 @@ func TestAnswerRunsThePinnedOMPOnAFilesStoreSession(t *testing.T) {
 	}
 }
 
-// TestAnswerRunsThePinnedOMPOnADatabaseStoreSession runs the pinned Oh My Pi with the engine's
-// command on a database-store session the agent's own Oh My Pi made, under OMP_SESSION_STORAGE=sql
-// in the agent's own working directory, as a pod's agent runs (agentSession): the session is a row
-// of the session table, and the row the test resolves from the session's id, as the role launcher
-// does (ompsessions.FindByID, launcher.sessionByID), is the session file the agent's Oh My Pi
-// reports (rig.sessionFile, omprpc.State.SessionFile), which lies under the sessions directory of
-// the agent's home, not of the engine's. The answer runs from the engine's own empty working
-// directory on Store{DSNFile, SessionFile}: it is the stand-in's reply, the stand-in got the
-// answer's one model request, and that request carries the agent's conversation, so the process
-// resumed that exact row, which holds the question after. Handed the bare id in place of the row,
-// Oh My Pi would look the id up in the folder of the answer's working directory, which holds no
-// row, and exit at its start (Engine.process).
 func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_answer_sessions_test")
@@ -896,8 +797,6 @@ func TestAnswerRunsThePinnedOMPOnADatabaseStoreSession(t *testing.T) {
 	}
 }
 
-// TestHostCheck refuses, with the reason, a host whose Oh My Pi is missing or whose `--version`
-// release is not the agents' release, and accepts one whose release is the same.
 func TestHostCheck(t *testing.T) {
 	ctx := context.Background()
 	omp := testbin.OMP(t)

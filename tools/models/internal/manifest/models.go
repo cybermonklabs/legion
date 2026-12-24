@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-const ToolRows = ".github/ci-tools.yaml"
-
 type Model struct {
 	ID, Kind, Dir string
 	Code          []string
@@ -113,7 +111,10 @@ type Quint struct {
 	Tests                     []string
 }
 
-type Lean struct{ Exe, Proofs, AxiomsScript, ExeEnv string }
+type Lean struct {
+	Exe, Proofs, AxiomsScript, ExeEnv string
+	Cgo                               bool
+}
 type Property struct {
 	Name, Kind, Theorem, GoTest, Stage, Timeout string
 	Temporal                                    bool
@@ -182,7 +183,8 @@ func (m Manifest) Models() []Model {
 		return Model{
 			ID: o.text("id"), Kind: o.text("kind"), Dir: o.text("dir"), Code: texts(o, "code"),
 			Quint: Quint{Main: q.text("main"), Module: q.text("module"), Tests: texts(q, "tests"), TestBackend: q.text("test_backend")},
-			Lean:  Lean{l.text("exe"), l.text("proofs"), l.text("axioms_script"), l.text("exe_env")},
+			Lean: Lean{Exe: l.text("exe"), Proofs: l.text("proofs"), AxiomsScript: l.text("axioms_script"),
+				ExeEnv: l.text("exe_env"), Cgo: l.get("cgo") == true},
 			Properties: array(o, "properties", func(p object) Property {
 				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
 					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths")}

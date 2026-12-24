@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/slack_test.go
-//
-// #t-d-12's proxy half (dispatch://INFRA-3862): a private project's grant of the Legion Slack bot
-// token spends it only on POST /api/chat.postMessage, carrying channel, thread_ts and text, to a
-// channel its project's owner named (slackPostAllowed). The first test drives every request shape
-// through the rig's fake grants, and the three ways a list comes back empty through the real
-// request machine; the three after it put that machine behind the proxy, on a store and a stand-in
-// Dispatch of their own, so what they read is what the broker answers once an owner changes the
-// list, a person loses the project, or a project the session names turns private.
 package proxy
 
 import (
@@ -27,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -38,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -504,7 +495,7 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 	if err != nil {
 		t.Fatalf("record.Sign: %v", err)
 	}
-	request, err := m.Create(t.Context(), enrollmentID, compact, "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), compact, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want a grant at once, as the token is shared and agent tier", slackName, request, err)
 	}

@@ -23,7 +23,6 @@ func (p problem) conflict(i, j int) {
 	p.adj[j].set(i)
 }
 
-// Draw the dependency order separately from rank: a candidate can outrank its prerequisite.
 func randomProblem(rng *rand.Rand, n int, edges, after float64) problem {
 	p := testProblem(n)
 	for i := range n {
@@ -49,7 +48,6 @@ func randomProblem(rng *rand.Rand, n int, edges, after float64) problem {
 	return p
 }
 
-// Try every subset, checking required members, dependency closure and conflicts independently.
 func bruteForce(p problem) uint64 {
 	n := len(p.adj)
 	var best uint64

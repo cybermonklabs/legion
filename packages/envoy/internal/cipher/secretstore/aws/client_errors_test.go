@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// failingCalls is a Local whose list, describe and value reads fail with err, as a client that
-// words its own failures (the agent-secrets CLI's) returns them.
 type failingCalls struct {
 	*awstest.Local
 	err error
