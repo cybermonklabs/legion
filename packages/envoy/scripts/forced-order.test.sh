@@ -17,8 +17,8 @@ shopt -s inherit_errexit
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 fixtures=$here/testdata/forced-order
-# shellcheck source=.github/scripts/test-lib.sh
-source "$here/../../../.github/scripts/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$here/../../../bazel/sh/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT

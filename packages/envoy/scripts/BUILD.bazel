@@ -407,7 +407,7 @@ tool_harness_test(
     data = glob(["testdata/forced-order/**"]) + [
         "forced-order.sh",
         ":forced_order_script_plan",
-        "//.github/scripts:test-lib.sh",
+        "//bazel/sh:test-lib.sh",
     ],
     tags = ["cpu:2"],
     tools = [
