@@ -3107,10 +3107,21 @@ func verificationTimeRank(at time.Time, conclusion string) int {
 
 // compareVerificationResults is the common order for the same verification run in the record
 // fold and in the window. A missing GitHub time cannot prove a success over a dated result,
-// and an undated non-pass keeps the check from passing. Recorder time breaks ties.
+// and an undated non-pass keeps the check from passing. A recorder's later stamp cannot
+// distinguish a correction from a replay at the same GitHub completion time.
 func compareVerificationResults(observed string, updated int64, conclusion string, heldObserved string, heldUpdated int64, heldConclusion string) int {
 	at, heldAt := verificationResultTime(observed), verificationResultTime(heldObserved)
+	if !at.IsZero() && at.Equal(heldAt) {
+		if order := boolOrder(verificationTerminalNonPass(conclusion), verificationTerminalNonPass(heldConclusion)); order != 0 {
+			return order
+		}
+	}
 	return compareVerificationResultsAt(at, heldAt, observed, updated, conclusion, heldObserved, heldUpdated, heldConclusion)
+}
+
+func verificationTerminalNonPass(conclusion string) bool {
+	class := cievidence.Conclusion(conclusion).Class()
+	return class == cievidence.ClassFail || class == cievidence.ClassCancelled
 }
 
 func compareVerificationResultsAt(at, heldAt time.Time, observed string, updated int64, conclusion string, heldObserved string, heldUpdated int64, heldConclusion string) int {

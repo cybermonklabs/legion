@@ -31,6 +31,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// windowChecksView is the stored reduction of a head's checks. Raw verification copies
+// stay beside the projected settlement so the next fold can compare them by record.
+type windowChecksView struct {
+	cistore.Summary
+	VerificationRecords []cistore.VerificationResult `json:"verification_records,omitempty"`
+}
+
 // windowRunClass is what a check's newest run came to, as the settlement that reported it
 // grouped it: failed, cancelled, or neither (passed, skipped, or still running in a record that
 // has not settled, none of which fails the head).
@@ -88,16 +95,16 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 //     branch's rules take a required check from its App's run alone: an observation that is
 //     otherwise older still applies a run of a name and App the view holds none of, or one of a
 //     higher id, and at the same id the newer observation's copy stands.
-func reduceWindowChecks(held *cistore.Summary, in cistore.Summary) cistore.Summary {
+func reduceWindowChecks(held *windowChecksView, in cistore.Summary) windowChecksView {
 	if held == nil {
-		appRuns, updates, alternates := mergeWindowAppRuns(cistore.Summary{}, in, true)
+		appRuns, updates, alternates := mergeWindowAppRuns(windowChecksView{}, in, true)
 		view := windowView(in.CheckRuns, appRuns, in.Generation, in.Snapshot, in.Failed.Checks, in.Cancelled.Checks,
 			mergeWindowStatuses(nil, in.Statuses, false))
 		view.VerificationUpdates = updates
 		view.VerificationRecords = alternates
 		return view
 	}
-	known := windowCheckRuns(*held)
+	known := windowCheckRuns(held.Summary)
 	var higher, lower bool
 	for _, ref := range in.CheckRuns {
 		run, found := known[ref.Name]
@@ -161,13 +168,13 @@ func withWindowCheck(group cistore.StatusGroup, name string, include bool) cisto
 }
 
 // Filter before reduction so a run from an unlisted App cannot set the run-ID fence.
-func windowWithoutForeignVerification(view cistore.Summary, apps []string) cistore.Summary {
+func filterForeignWindowVerification(view *cistore.Summary, apps []string) {
 	if len(apps) == 0 {
-		return view
+		return
 	}
 	const name = checknames.DispatchVerificationCheck
 	foreign := func(run cistore.CheckRunRef) bool {
-		return run.Name == name && !slices.Contains(apps, strconv.FormatUint(run.AppID, 10))
+		return windowForeignVerification(run, apps)
 	}
 	if slices.ContainsFunc(view.CheckRuns, foreign) {
 		view.CheckRuns = slices.DeleteFunc(slices.Clone(view.CheckRuns), foreign)
@@ -177,11 +184,23 @@ func windowWithoutForeignVerification(view cistore.Summary, apps []string) cisto
 	if slices.ContainsFunc(view.CheckRunsByApp, foreign) {
 		view.CheckRunsByApp = slices.DeleteFunc(slices.Clone(view.CheckRunsByApp), foreign)
 	}
-	foreignRecord := func(record cistore.VerificationResult) bool { return foreign(record.Run) }
+}
+
+func windowForeignVerification(run cistore.CheckRunRef, apps []string) bool {
+	return run.Name == checknames.DispatchVerificationCheck && !slices.Contains(apps, strconv.FormatUint(run.AppID, 10))
+}
+
+func (view *windowChecksView) filterForeignVerification(apps []string) {
+	if len(apps) == 0 {
+		return
+	}
+	filterForeignWindowVerification(&view.Summary, apps)
+	foreignRecord := func(record cistore.VerificationResult) bool {
+		return windowForeignVerification(record.Run, apps)
+	}
 	if slices.ContainsFunc(view.VerificationRecords, foreignRecord) {
 		view.VerificationRecords = slices.DeleteFunc(slices.Clone(view.VerificationRecords), foreignRecord)
 	}
-	return view
 }
 
 // windowCheckResults is what the reduced view s says of each check name, as the merge window's
@@ -309,8 +328,8 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 // kept, in the order of name and then App. At the same ID a marked verification result uses
 // its own observation order. Generations fence results from the same physical CI record only.
 // Other results use the aggregate order. A run named with no App and also with an App is one run.
-func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]cistore.CheckRunRef, map[uint64]cistore.VerificationUpdate, []cistore.VerificationResult) {
-	heldRuns, incomingRuns := windowAppRuns(held), windowAppRuns(incoming)
+func mergeWindowAppRuns(held windowChecksView, incoming cistore.Summary, incomingNewer bool) ([]cistore.CheckRunRef, map[uint64]cistore.VerificationUpdate, []cistore.VerificationResult) {
+	heldRuns, incomingRuns := windowAppRuns(held.Summary), windowAppRuns(incoming)
 	type run struct {
 		name string
 		id   uint64
@@ -445,7 +464,7 @@ func windowViewAppRuns(runs, appRuns []cistore.CheckRunRef) []cistore.CheckRunRe
 }
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.
-func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cistore.Summary) cistore.Summary {
+func applyWindowChecks(held windowChecksView, known map[string]windowRun, in cistore.Summary) windowChecksView {
 	// The fence: each name's run of highest id over both, an equal id the newer report of it.
 	fence := known
 	for name, run := range windowCheckRuns(in) {
@@ -502,7 +521,7 @@ func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cist
 // windowView is a reduced view: runs sorted by name, each group sorted and each name once, and
 // appRuns, its runs by App in the order of name and then App, kept where they are more than runs
 // (windowViewAppRuns).
-func windowView(runs, appRuns []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) cistore.Summary {
+func windowView(runs, appRuns []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) windowChecksView {
 	runs = slices.Clone(runs)
 	slices.SortFunc(runs, func(a, b cistore.CheckRunRef) int {
 		switch {
@@ -520,8 +539,10 @@ func windowView(runs, appRuns []cistore.CheckRunRef, generation uint64, snapshot
 		}
 		return cistore.StatusGroup{Count: len(names), Checks: names}
 	}
-	return cistore.Summary{Kind: "checks", CheckRuns: runs, CheckRunsByApp: windowViewAppRuns(runs, appRuns), Generation: generation, Snapshot: snapshot,
-		Failed: set(failed), Cancelled: set(cancelled), Statuses: statuses}
+	return windowChecksView{Summary: cistore.Summary{
+		Kind: "checks", CheckRuns: runs, CheckRunsByApp: windowViewAppRuns(runs, appRuns), Generation: generation, Snapshot: snapshot,
+		Failed: set(failed), Cancelled: set(cancelled), Statuses: statuses,
+	}}
 }
 
 // windowStatusCreated is a status's created_at, the zero time for one that does not parse.
@@ -619,14 +640,15 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
 		return false, err
 	}
-	var held cistore.Summary
+	var held windowChecksView
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
 	}
-	kept := windowWithoutForeignVerification(held, verificationApps)
+	kept := held
+	kept.filterForeignVerification(verificationApps)
 	view := reduceWindowChecks(&kept, in)
 	if regroupVerification && held.Generation == in.Generation && held.Snapshot == in.Snapshot {
-		refreshWindowVerificationGroup(&view, in)
+		refreshWindowVerificationGroup(&view.Summary, in)
 	}
 	if !unread && windowViewsEqual(held, view) {
 		return false, commitWindowObservation(ctx, tx, then)
@@ -667,7 +689,7 @@ func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) e
 }
 
 // windowViewsEqual is whether two reduced views are the same view.
-func windowViewsEqual(a, b cistore.Summary) bool {
+func windowViewsEqual(a, b windowChecksView) bool {
 	left, errA := json.Marshal(a)
 	right, errB := json.Marshal(b)
 	return errA == nil && errB == nil && string(left) == string(right)

@@ -151,7 +151,7 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 		where repo = $1 and number = $2 and head_sha = $3 for update`, "acme/widgets", number, head).Scan(&raw, &unread); err != nil {
 		return err
 	}
-	var held cistore.Summary
+	var held windowChecksView
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return err
 	}

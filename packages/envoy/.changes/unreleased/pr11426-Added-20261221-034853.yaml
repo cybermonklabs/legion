@@ -1,5 +1,8 @@
 kind: Added
-body: Keep each configured App's Dispatch verification result visible to the window and merger during an App change, without counting marked runs as CI failures.
+body: >-
+    Keep each configured App's Dispatch verification result visible to the window and merger during an App change, without counting marked runs as CI failures.
+    Upgrade Dispatch before the listener, or keep the verification writers disabled until Dispatch is upgraded.
+    The new Dispatch publisher sends a later completion time when it corrects a result; the new listener refuses an equal-time pass after a non-pass.
 time: 2026-12-21T03:48:53.448892605Z
 custom:
     Issue: pr11426

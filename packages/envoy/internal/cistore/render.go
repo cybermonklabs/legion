@@ -149,9 +149,6 @@ type Summary struct {
 	// VerificationUpdates orders verification results for each run ID, independent of the
 	// primary run's App and the generation of a different record.
 	VerificationUpdates map[uint64]VerificationUpdate `json:"verification_updates,omitempty"`
-	// VerificationRecords holds the raw current copies in the window's stored view, not in
-	// published settlements. A raw undated pass must not become a non-pass in the next fold.
-	VerificationRecords []VerificationResult `json:"verification_records,omitempty"`
 }
 
 type VerificationResult struct {

@@ -294,6 +294,9 @@ A change can tell a waiting merger even when the displayed CI summary is unchang
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
 
 When the verification App list is set, `verification_apps` lists the decimal App IDs that the listener used to render the settlement.
+When the list is unset and the record holds a `Dispatch verification` run, the listener sends `verification_apps: []`.
+The daemon treats that explicit empty list as a rollback only at a generation higher than the remembered list's generation.
+An older listener's message that omits the field does not clear the remembered list.
 A newer settlement carrying that list can remove a previously stored `Dispatch verification` run from an unlisted App, even if that run has a higher ID.
 This does not remove other checks or change the order of their results.
 
@@ -305,7 +308,7 @@ Each accepted change to a tracked result advances the stamp, even if the recorde
 At equal stamps, a dated copy replaces an undated copy.
 Within a physical CI record, a pass cannot replace a completed non-pass for the same run at the same GitHub time.
 After choosing each record's latest copy, the window and the CI record reader rank undated non-passes first, then dated copies by GitHub time, then undated passes across records.
-Recorder time breaks ties, followed by a preference for a non-pass.
+For the same run at an equal GitHub completion time, a completed non-pass ranks above a pass before recorder time breaks remaining ties.
 For this ordering, `success`, `neutral` and `skipped` all count as passes because the window's review-mode rule accepts each of them.
 A marked run with only undated copies has no usable conclusion for this read.
 The pinned check cannot use an undated pass, whether its copy is marked or unmarked.

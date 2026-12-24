@@ -571,7 +571,7 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 	if err != nil {
 		return false, err
 	}
-	settlement = windowWithoutForeignVerification(settlement, verificationApps)
+	filterForeignWindowVerification(&settlement, verificationApps)
 	var asked bool
 	var ask func(pgx.Tx) error
 	if check.Name != "" {
@@ -1040,14 +1040,14 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			}
 		}
 		if checksHead != nil {
-			var view cistore.Summary
+			var view windowChecksView
 			if err := json.Unmarshal(settlement, &view); err != nil {
 				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
-			view = windowWithoutForeignVerification(view, verificationApps)
+			filterForeignWindowVerification(&view.Summary, verificationApps)
 			f.ChecksHead = *checksHead
-			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-			f.StatusContexts, f.CheckRuns = windowStatusContexts(view), windowPullRequestCheckRuns(view)
+			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view.Summary)
+			f.StatusContexts, f.CheckRuns = windowStatusContexts(view.Summary), windowPullRequestCheckRuns(view.Summary)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {
