@@ -29,8 +29,6 @@ const (
 	ebsVolumeType        = "aws:ebs/volume:Volume"
 	networkInterfaceType = "aws:ec2/networkInterface:NetworkInterface"
 
-	// What the mocks answer for the store: its data volume's id, its interface's address, the
-	// subnet's zone and the default AMI.
 	storeVolumeID  = "vol-0123456789abcdef0"
 	storeAddress   = "10.0.0.10"
 	storeZone      = providerRegion + "a"
@@ -39,9 +37,6 @@ const (
 	storeSeedArn = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/nats-seed-AbCdEf"
 )
 
-// newStoreMocks are newMocks with what the store reads back, its volume's id, its interface's
-// address, its log group's ARN and its instance profile's name, and the reads it makes through its
-// aws provider: a subnet's zone, an instance type's architectures and the Amazon Linux parameter.
 func newStoreMocks() *pulumitest.Mocks {
 	m := newMocks()
 	computed := m.Computed
@@ -70,7 +65,6 @@ func newStoreMocks() *pulumitest.Mocks {
 				"supportedArchitectures": resource.NewProperty([]resource.PropertyValue{resource.NewProperty("arm64")}),
 			}, nil
 		case "aws:ssm/getParameter:getParameter":
-			// The provider marks value sensitive and answers the same text as insecureValue.
 			ami := resource.NewProperty(storeLatestAmi + "@" + args.Args["name"].StringValue())
 			return resource.PropertyMap{"name": args.Args["name"], "value": resource.MakeSecret(ami), "insecureValue": ami}, nil
 		}
@@ -79,12 +73,8 @@ func newStoreMocks() *pulumitest.Mocks {
 	return m
 }
 
-// latestArm64Ami is what the mocks answer for the latest Amazon Linux 2023 AMI of arm64: the AMI,
-// with the parameter it was read from, so a test sees which parameter the component read.
 const latestArm64Ami = storeLatestAmi + "@/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
 
-// exampleStoreArgs are a store on a named network, admitting Dispatch's group, with its NATS
-// service's group named.
 func exampleStoreArgs() *envoyaws.EventStoreArgs {
 	return &envoyaws.EventStoreArgs{
 		Image:               "example.registry/clickhouse-server@sha256:" + strings.Repeat("1", 64),
@@ -100,7 +90,6 @@ func exampleStoreArgs() *envoyaws.EventStoreArgs {
 	}
 }
 
-// minimalStoreArgs are the inputs aws:EventStore requires and nothing else.
 func minimalStoreArgs() *envoyaws.EventStoreArgs {
 	full := exampleStoreArgs()
 	return &envoyaws.EventStoreArgs{
@@ -108,20 +97,16 @@ func minimalStoreArgs() *envoyaws.EventStoreArgs {
 	}
 }
 
-// storeOutput is one of the store's outputs as the program sees it.
 type storeOutput struct {
 	value  string
 	secret bool
 }
 
-// runStore constructs example-store from args with an aws and a random provider and returns its
-// children by name, its outputs by schema name, and the run's error.
 func runStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulumitest.Registration, map[string]storeOutput, error) {
 	t.Helper()
 	return runStoreOn(t, newStoreMocks(), args)
 }
 
-// runStoreOn is runStore on the mocks m.
 func runStoreOn(t *testing.T, m *pulumitest.Mocks, args *envoyaws.EventStoreArgs) (map[string]pulumitest.Registration, map[string]storeOutput, error) {
 	t.Helper()
 	outputs := map[string]storeOutput{}
@@ -166,7 +151,6 @@ func mustRunStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulum
 	return children, outputs
 }
 
-// storeCloudConfig is the cloud-config the instance's user data holds: userDataBase64, gzipped.
 func storeCloudConfig(t *testing.T, children map[string]pulumitest.Registration) string {
 	t.Helper()
 	gzipped, err := base64.StdEncoding.DecodeString(inputsOf(t, children, "example-store-instance")["userDataBase64"].(string))
@@ -178,10 +162,6 @@ func storeCloudConfig(t *testing.T, children map[string]pulumitest.Registration)
 	return string(config)
 }
 
-// The instance's user data is the cloud-config the golden holds, which a change reviews whole: the
-// eventstore package's files, the reader's environment, the scripts and the units. Its gzipped bytes
-// are pinned too: a change of them alone, as a Go release's compressor can make, replaces every
-// store's instance, so it must show here first.
 func TestEventStoreUserDataMatchesItsGolden(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	require.Equal(t, readGolden(t, "eventstore-user-data.golden"), storeCloudConfig(t, children))
@@ -190,8 +170,6 @@ func TestEventStoreUserDataMatchesItsGolden(t *testing.T) {
 	require.NotContains(t, inputsOf(t, children, "example-store-instance"), "userData")
 }
 
-// The user data, which anyone who may describe the instance reads, holds each password's digest
-// and never a password; the passwords are the component's secret outputs and its secrets' values.
 func TestEventStoreUserDataHoldsNoPassword(t *testing.T) {
 	children, outputs := mustRunStore(t, exampleStoreArgs())
 	require.False(t, children["example-store-instance"].Inputs["userDataBase64"].IsSecret(),
@@ -209,8 +187,6 @@ func TestEventStoreUserDataHoldsNoPassword(t *testing.T) {
 	}
 }
 
-// The data volume outlives the instance: it is protected, and kept in AWS when the component no
-// longer declares it, in the instance's subnet's zone.
 func TestEventStoreKeepsItsDataVolume(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	volume := children["example-store-data"]
@@ -227,9 +203,6 @@ func TestEventStoreKeepsItsDataVolume(t *testing.T) {
 	}
 }
 
-// A changed user data takes a new instance, which cloud-init runs anew: the old one, and its
-// attachment, go first, since the interface and the volume are one instance's at a time; and the
-// instance is stopped before the volume is detached.
 func TestEventStoreReplacesItsInstanceAroundTheVolumeAndInterface(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	instance := inputsOf(t, children, "example-store-instance")
@@ -244,15 +217,11 @@ func TestEventStoreReplacesItsInstanceAroundTheVolumeAndInterface(t *testing.T) 
 		"subnetId": "example-subnet-a", "securityGroups": []any{"example-store-sg-id"},
 		"description": "The event store example-store", "tags": tags("example-store"),
 	}, inputsOf(t, children, "example-store-eni"))
-	// IMDSv2 alone, one hop: no container on Docker's bridge takes the instance's credentials.
 	require.Equal(t, map[string]any{"httpEndpoint": "enabled", "httpTokens": "required", "httpPutResponseHopLimit": float64(1)},
 		instance["metadataOptions"])
 	require.Equal(t, "example-store-instance-profile-autonamed", instance["iamInstanceProfile"])
 }
 
-// A store whose inputs name its network, its subnet's zone, its AMI and its region reads nothing
-// through its aws provider, so a preview with no AWS credential plans it; its volume is in the
-// zone given.
 func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
 	args := exampleStoreArgs()
 	args.AvailabilityZone = pulumi.String("example-region-1b")
@@ -272,9 +241,6 @@ func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
 	require.Equal(t, "example-region-1b", inputsOf(t, children, "example-store-data")["availabilityZone"])
 }
 
-// Without amiId the instance runs the latest Amazon Linux 2023 of its type's architecture and
-// ignores a later release; a given amiId is followed, and one that is no AMI id is refused once it
-// resolves, as an AMI the same program makes resolves.
 func TestEventStoreAmi(t *testing.T) {
 	children, _ := mustRunStore(t, minimalStoreArgs())
 	require.Equal(t, latestArm64Ami, inputsOf(t, children, "example-store-instance")["ami"])
@@ -293,8 +259,6 @@ func TestEventStoreAmi(t *testing.T) {
 	require.ErrorContains(t, err, `envoy-infra:aws:EventStore example-store: amiId "example-image" is not an AMI id`)
 }
 
-// The store's group admits ClickHouse's two ports from its clients and CIDR blocks alone, never
-// its VPC, even on the network it makes; and the store admits itself to NATS's group on 4222.
 func TestEventStoreGroupAdmitsOnlyItsClients(t *testing.T) {
 	args := exampleStoreArgs()
 	args.IngressCidrBlocks = []string{"192.0.2.0/24"}
@@ -328,9 +292,6 @@ func TestEventStoreGroupAdmitsOnlyItsClients(t *testing.T) {
 	require.Equal(t, "example-store-private-0-id", inputsOf(t, children, "example-store-eni")["subnetId"])
 }
 
-// The instance's role reads the reader's two secrets and nothing else, and writes to the store's
-// log group alone; the instance starts only once those policies exist, so its first boot can read
-// and log.
 func TestEventStoreRoleReadsOnlyTheReadersSecrets(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	var read map[string]any
@@ -359,8 +320,6 @@ func TestEventStoreRoleReadsOnlyTheReadersSecrets(t *testing.T) {
 		inputsOf(t, children, "example-store-instance-role-policy-0")["policyArn"])
 }
 
-// The outputs: where Dispatch and the readers reach the store, on its interface's address, which
-// outlives the instance; and each login, its password a secret.
 func TestEventStoreOutputs(t *testing.T) {
 	_, outputs := mustRunStore(t, exampleStoreArgs())
 	require.Equal(t, storeOutput{"http://" + storeAddress + ":8123", false}, outputs["httpUrl"])
@@ -377,7 +336,6 @@ func TestEventStoreOutputs(t *testing.T) {
 	require.Equal(t, "example-store-sg-id", outputs["securityGroupId"].value)
 }
 
-// A NATS URL the reader's environment cannot carry is refused once it resolves, naming natsUrls.
 func TestEventStoreRefusesANatsUrlItsReaderCannotCarry(t *testing.T) {
 	args := exampleStoreArgs()
 	args.NatsUrls = pulumi.StringArray{pulumi.String("nats://a:4222,nats://b:4222")}
@@ -418,10 +376,6 @@ func TestEventStoreRefusals(t *testing.T) {
 	}
 }
 
-// The plugin's Construct takes every Input field of the store from another resource, amiId among
-// them, as a deployment's own copy of an AMI gives it, and, under preview, unknown: the instance's
-// user data and AMI then depend on that resource, and are unknown rather than refused, and the
-// given AMI is followed, not ignored as the default one is.
 func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -448,8 +402,6 @@ func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {
 	}
 }
 
-// The store's group admits no VPC CIDR of its own, so the CIDR of the network it makes is a block a
-// consumer may name, and each port admits it.
 func TestEventStoreAdmitsTheWholeVpcByItsCidr(t *testing.T) {
 	args := minimalStoreArgs()
 	args.IngressCidrBlocks = []string{"10.0.0.0/16"}

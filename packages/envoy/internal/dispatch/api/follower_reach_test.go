@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -491,7 +491,6 @@ func TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFollowerReachFixture(t, row.outage)
-			// The legacy inbox admits full members only, who still cannot see an unlisted private project.
 			seedExec(t, f.database, "a full member who cannot see PRIV", `update people set member_kind = 'full' where email = $1`, followerReader)
 			for _, session := range []string{privateFollower, stoppedFollower, publicFollower, claimKeyFollower} {
 				f.mustFollow(t, f.writePaths()[0], session, followerOwner)
@@ -532,10 +531,8 @@ func TestAskReplyRecipientsUseTheWritersActualProjectAccess(t *testing.T) {
 		{writer: followerReader, want: []string{daemonFollower, publicFollower}},
 		{writer: followerReader, newClaim: true, want: []string{daemonFollower}},
 	} {
-		// The roster still lists the public role; only the session read sees its new claim.
 		f.publicFollowerClaimsPrivate.Store(row.newClaim)
 		if row.newClaim {
-			// The roster still has the prior claim; expire the individual session record.
 			f.clockOffset.Add(int64(6 * time.Second))
 		}
 		r := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/TEST-1/comments",

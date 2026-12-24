@@ -156,8 +156,6 @@ func TestFollowerTargetedMessageDenialCannotQueueAnUnknownSession(t *testing.T) 
 		message.Deliveries = []model.MessageDelivery{settledMessageDelivery(t, f.database, message.ID, 1)}
 		return message
 	}
-	// The live and stopped-session lookup finds no record. The Legion registry still
-	// knows the private agent's role, and an authorized send must take the bus fallback.
 	control := post(followerOwner)
 	requireFollowerMessageReached(t, followerMessageAttempt(t, control), followerQueueOnlySession, "queued")
 	published := publishedBy(t, f.deps)
@@ -231,8 +229,6 @@ func TestFollowerMessageDeliverySweepChecksTheStoredWriter(t *testing.T) {
 	f := newFollowerDeliveryFixture(t)
 	owner := f.message(t, followerOwner, "session:"+privateFollower)
 	reader := f.message(t, followerReader, "session:"+privateFollower)
-	// Stage attempts left by a previous server. The writer and the requester have opposite
-	// access; the pinned private session also exercises the resumed attempt's route.
 	for _, row := range []struct{ id, requester string }{{owner.ID, followerReader}, {reader.ID, followerOwner}} {
 		seedExec(t, f.database, "a stranded message retry", `insert into message_deliveries
 			(message_id, attempt, delivery, session_id, state, requested_by, created_at)
@@ -282,7 +278,6 @@ func TestFollowerBroadcastExcludesAnUnreachableSessionAsNotLive(t *testing.T) {
 					return stored, false
 				}
 			}
-			// Exclusions are part of the create response, not the stored broadcast.
 			stored.Excluded = created.Excluded
 			return stored, len(stored.Recipients) > 0
 		})

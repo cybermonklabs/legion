@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// paneProc is one process of a paneUserServer's /proc: its real, effective, saved and filesystem
-// uids, its argv, its parent, its start ticks and its children. status, where set, is the whole
-// text its /proc/<pid>/status reads in place of one built from uids; statusErr and childrenErr,
-// where set, are what a read of its status and of its children answer.
 type paneProc struct {
 	uids        [4]int
 	argv        []string
@@ -33,10 +29,6 @@ type paneProc struct {
 	childrenErr error
 }
 
-// paneUserServer is a fake server runtime over a tmux whose one pane, %1 in window @1, has the pid
-// panePID while it is there, and a /proc of procs. A kill-pane takes the pane away and ends every
-// process of it, unless lingering keeps them running; killFails makes it fail as a tmux that
-// does not answer would. It counts every /proc read by path.
 type paneUserServer struct {
 	*fakeServerRuntime
 	mu        sync.Mutex
@@ -49,14 +41,10 @@ type paneUserServer struct {
 	reads     map[string]int
 }
 
-// paneUserAccount is the pane user of a paneUserServer: another uid than this process's own,
-// which stands for the daemon's.
 func paneUserAccount() paneuser.Account {
 	return paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 }
 
-// newPaneUserServer is a paneUserServer over procs, whose deployment names paneUserAccount as its
-// pane user where paneUser is set, and names none otherwise.
 func newPaneUserServer(t *testing.T, paneUser bool, procs map[int]paneProc) *paneUserServer {
 	t.Helper()
 	f := newFakeServerRuntimeWith(t, nil, quietLog(), func(o *Options) {
@@ -134,13 +122,11 @@ func newPaneUserServer(t *testing.T, paneUser bool, procs map[int]paneProc) *pan
 	return s
 }
 
-// paneToken is the claim every paneUserServer row's pane runs, and paneTicks its process's start.
 const (
 	paneToken = claim.Token("legion-omp-legion-1-architect")
 	paneTicks = 1234567
 )
 
-// paneLocator is the locator the store records of paneToken's process in pane %1.
 func paneLocator() runtime.Locator {
 	return runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: paneToken, Incarnation: "4242:" + strconv.Itoa(paneTicks),
@@ -148,27 +134,22 @@ func paneLocator() runtime.Locator {
 	}
 }
 
-// shimArgv is the argv of the worker shim a pane's shell execs, which names the Oh My Pi it runs.
 func shimArgv() []string {
 	return []string{"/opt/legion", "worker-shim", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "omp", "--mode", "rpc"}
 }
 
-// sudoArgv is the argv of the sudo a pane under a pane user execs in front of the shim.
 func sudoArgv() []string {
 	return append([]string{"/usr/bin/sudo", "-n", "-E", "-H", "-u", "legion-pane", "--"}, shimArgv()...)
 }
 
-// same is four equal uids.
 func same(uid int) [4]int { return [4]int{uid, uid, uid, uid} }
 
-// reconcile runs the boot's ReconcileOrphans over the one known claim of a paneUserServer.
 func (s *paneUserServer) reconcile(t *testing.T) error {
 	t.Helper()
 	loc := paneLocator()
 	return s.ReconcileOrphans(context.Background(), []runtime.Known{{Claim: paneToken, Locator: &loc}}, 0)
 }
 
-// swept is every observation one sweep reports.
 func (s *paneUserServer) swept(t *testing.T) []runtime.Observation {
 	t.Helper()
 	out := make(chan runtime.Observation, 8)
@@ -183,28 +164,18 @@ func (s *paneUserServer) swept(t *testing.T) []runtime.Observation {
 	return got
 }
 
-// read is how many times the server's /proc answered path.
 func (s *paneUserServer) read(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reads[path]
 }
 
-// killed is how many kill-pane the server was asked.
 func (s *paneUserServer) killed() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.kills
 }
 
-// A deployment that enables runtime.tmux.pane_user on the release whose daemon already runs, its
-// claims at the current contract, boots over panes whose agents run as the daemon's own user. The
-// boot's reconciliation reads the Unix user of each such pane's worker shim from the kernel,
-// stops a pane whose shim runs as another user than the pane user through the one verified stop,
-// adopts nothing of it, and holds its claim's hello; once the pane's recorded process has ended,
-// one sweep reports it Gone and Displaced, which relaunches the claim as the pane user on its own
-// session, charged nothing. A second reconciliation before that sweep neither stops it again nor
-// loses the report.
 func TestPaneUserCutoverStopsARetainedDaemonUserPane(t *testing.T) {
 	t.Parallel()
 	s := newPaneUserServer(t, true, map[int]paneProc{
@@ -233,11 +204,6 @@ func TestPaneUserCutoverStopsARetainedDaemonUserPane(t *testing.T) {
 	}
 }
 
-// The pane's sudo stays its root process, with the daemon's real uid and root's effective one, and
-// runs the shim under a monitor of its own (`use_pty`); the shim, the one whose user decides, runs
-// as the pane user. Such a pane is adopted and confirmed, its hello is accepted, its probe finds it
-// alive, and a later reconciliation, as after a restart of the same deployment, neither stops it
-// nor reads its user again.
 func TestPaneUserCutoverKeepsAPaneBehindRootSudo(t *testing.T) {
 	t.Parallel()
 	pane := os.Getuid() + 1
@@ -265,10 +231,6 @@ func TestPaneUserCutoverKeepsAPaneBehindRootSudo(t *testing.T) {
 	}
 }
 
-// A process this runtime launched ran through the pane user's switch: a launch's pane runs its
-// shell as the daemon's own user until it execs sudo, so the reconciliation reads nothing of it,
-// stops nothing, and accepts its hello. With no pane user nothing is read either, whatever user a
-// pane runs as.
 func TestPaneUserCutoverReadsNoLaunchOfItsOwnAndNothingWithoutAPaneUser(t *testing.T) {
 	t.Parallel()
 	shell := []string{"/bin/sh", "-c", "exec /usr/bin/sudo -n -E -H -u legion-pane -- /opt/legion worker-shim -- omp"}
@@ -292,13 +254,6 @@ func TestPaneUserCutoverReadsNoLaunchOfItsOwnAndNothingWithoutAPaneUser(t *testi
 	}
 }
 
-// A user the reconciliation cannot read proves nothing either way: a shell that has not exec'd yet,
-// a status it cannot read or parse, a shim with mixed uids, two shims, or a child list it cannot
-// read. Each such pane is adopted unconfirmed and protected from the orphan reaping; its probe is
-// Uncertain, never Alive, gone or displaced, since its agent may still run as the daemon's own
-// user; the reconciliation fails naming the read, the pane is not stopped, and its hello waits.
-// Once a later reconciliation reads the pane's shim to run as the pane user, the pane is confirmed:
-// its hello is accepted and its probe is Alive.
 func TestPaneUserCutoverHoldsAPaneWhoseUserItCannotRead(t *testing.T) {
 	t.Parallel()
 	daemon, pane := os.Getuid(), os.Getuid()+1
@@ -375,11 +330,6 @@ func TestPaneUserCutoverHoldsAPaneWhoseUserItCannotRead(t *testing.T) {
 	}
 }
 
-// The user check stops only the recorded process: a pane that has gone, a pid another process
-// took (its start ticks are not the recorded ones), and a pane that runs no harness the daemon
-// launches are adopted unread and reported by the sweep as any such pane is, with no kill-pane and
-// no displacement. A pane tmux could not list is no verdict, and the reconciliation fails naming
-// the listing.
 func TestPaneUserCutoverNeverStopsAnotherIncarnation(t *testing.T) {
 	t.Parallel()
 	daemon := os.Getuid()
@@ -437,9 +387,6 @@ func TestPaneUserCutoverNeverStopsAnotherIncarnation(t *testing.T) {
 	})
 }
 
-// A stop that did not land leaves the daemon-user pane running: the reconciliation fails naming
-// the stop, the pane stays adopted, held and Uncertain to its probe, and nothing is displaced. The
-// next reconciliation reads it again and replaces it.
 func TestPaneUserCutoverDoesNotDisplaceAnUnconfirmedStop(t *testing.T) {
 	t.Parallel()
 	s := newPaneUserServer(t, true, map[int]paneProc{
@@ -466,9 +413,6 @@ func TestPaneUserCutoverDoesNotDisplaceAnUnconfirmedStop(t *testing.T) {
 	}
 }
 
-// A pane whose kill-pane landed and whose process has not ended yet is no displacement: its probe
-// is Uncertain and the sweep reports nothing of it until the process has ended, so the relaunch
-// never starts beside the old agent.
 func TestPaneUserCutoverReportsAReplacementOnlyOnceItsProcessEnded(t *testing.T) {
 	t.Parallel()
 	s := newPaneUserServer(t, true, map[int]paneProc{

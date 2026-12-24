@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// controllerCopies reads daemon settings only if a candidate copy is addressed to a
-// controller. Each batch or write-recipient read shares the settings and holder results.
 type controllerCopies struct {
 	ctx  context.Context
 	deps Deps
@@ -29,8 +27,6 @@ type controllerCopies struct {
 	holdersErr  error
 }
 
-// controllerAddresses names the only subjects eligible for the exception. Owning a route,
-// following an ask, or replying to it does not itself make a session an addressee.
 func controllerAddresses(event model.Event, found *lookups) map[string]struct{} {
 	switch event.Type {
 	case "ask.answered":

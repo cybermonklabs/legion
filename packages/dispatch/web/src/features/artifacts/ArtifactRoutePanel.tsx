@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
@@ -11,15 +13,11 @@ import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { DeletedDocumentRoute } from "./DeletedDocument";
 
-/**
- * The issue's Artifacts panel: the issue's document list, or the page of the one document the
- * route names. A document the issue read does not hold is a deleted one, whose page says who
- * deleted it and when (`DeletedDocumentRoute`), or one the issue does not hold, whose branch shows
- * the edits this browser kept of the document this tab had open there (`KeptEditsNotFound`).
- */
 export function ArtifactRoutePanel({
   active,
   artifact,
+  artifactFailure,
+  artifactPending,
   artifactRoute,
   children,
   documentHasWords,
@@ -33,10 +31,10 @@ export function ArtifactRoutePanel({
 }: {
   active: boolean;
   artifact: Artifact | undefined;
+  artifactFailure: { error: unknown; isFetching: boolean; refetch: () => unknown } | undefined;
+  artifactPending: boolean;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
   children: ReactNode;
-  /** Whether the route's document holds words, once its editor says (`onFirstText`): a document
-   *  with none paints no text, and its name is the page's first screen in their place. */
   documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
@@ -58,7 +56,20 @@ export function ArtifactRoutePanel({
         route.kind === "artifacts" ? (
           <ArtifactsTab isClosed={isClosed} />
         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
-          artifact === undefined ? (
+          artifactPending ? (
+            <p className={textMutedOnCanvas} role="status">
+              Loading artifact…
+            </p>
+          ) : artifactFailure !== undefined ? (
+            <div {...{ elementtiming: "issue-panel-empty" }}>
+              <QueryError
+                error={artifactFailure.error}
+                message="Could not load this artifact."
+                onRetry={() => void artifactFailure.refetch()}
+                retrying={artifactFailure.isFetching}
+              />
+            </div>
+          ) : artifact === undefined ? (
             <DeletedDocumentRoute
               missing={
                 <section className="space-y-3">

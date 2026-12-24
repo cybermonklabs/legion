@@ -52,21 +52,8 @@ import {
   type TextMarks,
 } from "./ask-text";
 
-/** The marker of the settled record's own Change answer, by which a host that draws the card
- *  presses it from a key of its own (Done's `r`, `inbox/DoneControls.tsx`). */
 export const ASK_CHANGE_ANSWER_SELECTOR = "[data-ask-change-answer]";
 
-/**
- * The colours of the settled record, and of an ask's earlier wordings and answers, by the
- * palette the ask body's host hands (`AskPalette`), as `issue-page/DecisionActions.tsx` keeps
- * its own: `main`'s are the classes every surface of today's pages draws, and the new issue
- * page's take the role `main`'s colour has. The answered record, `main`'s success callout, is the
- * page's pane grey, the resolved one, `main`'s card, its paper, each inside the hairline rule;
- * the words in either are the ink, a link the ink as every link of the ask body is, what
- * qualifies them - who asked, when, who answered - the quiet grey, the resolution's badge the
- * page's label chip, and a quote whose words changed the page's waiting orange, as the open
- * body's warning is. Each pair is one `theme/classes.ts` registers for the page.
- */
 const TONES = {
   main: {
     answered: `${calloutSuccessBorder} ${calloutSuccessBg} ${calloutSuccessText}`,
@@ -92,10 +79,6 @@ const TONES = {
   },
 } as const;
 
-/** An ask's earlier wordings, under the ask: the card draws it for an open ask, and the record
- *  for a settled one, which names the agent that reworded each as the ask body does
- *  (`agentNames`, `ask-agent.tsx`), draws each wording through the same renderer
- *  (`renderText`) and in the same palette (`palette`). */
 export function AskEditHistory({
   agentNames = "live",
   ask,
@@ -158,11 +141,6 @@ export function AskEditHistory({
   );
 }
 
-/** Earlier answers to an ask whose answer was changed, oldest first. Every text here is the
- *  ask's own (`refs.ScopeOf`), answer and question alike, so each is drawn as a record of that
- *  ask. A chosen option's label is drawn from the tree the answer carries beside it
- *  (`selected_trees`), which is the label's own whether or not the ask still holds that option.
- *  It draws in the answered record's palette (`palette`). */
 export function AskAnswerHistory({
   answers,
   ask,
@@ -170,8 +148,6 @@ export function AskAnswerHistory({
   renderText,
 }: {
   answers: AskAnswerWithTrees[];
-  /** The ask the answers are of, whose text source each earlier answer's `#id`s resolve in
-   *  (`askTextSource`), as every other part of the card's do. */
   ask: Pick<Ask, "block_artifact" | "id" | "issue_key">;
   palette?: AskPalette;
   renderText: AskTextRenderer;
@@ -203,9 +179,7 @@ export function AskAnswerHistory({
                     {selected.map((label, index) => (
                       <Fragment key={label}>
                         {index === 0 ? null : ", "}
-                        {/* Only a server older than `selected_trees` answers a label with no
-                            tree, and the renderer then parses it, as it parses every stored
-                            text of that server's answers. */}
+                        {}
                         {renderText({
                           markdown: label,
                           source,
@@ -237,10 +211,6 @@ export function AskAnswerHistory({
   );
 }
 
-/** The line over an anchored ask whose quoted words changed since, with the link to the version
- *  it was asked on, in the palette the ask body's host hands (`palette`). Where the open body's
- *  host hands `marks` (`AskBodyProps.marks`), the line's words and its link each wear the mark of
- *  the body's own words. */
 export function OrphanedAnchorNotice({
   artifactSlug,
   ask,
@@ -304,7 +274,6 @@ function AnsweredAsk({
   quoteRef?: QuoteRef;
   renderText: AskTextRenderer;
 }): ReactNode {
-  // The record is the read mark's element and the text Quote reply reads, one element for both.
   const recordRef = useCallback(
     (element: HTMLElement | null) => {
       const unmark = markRef?.(element);
@@ -321,10 +290,6 @@ function AnsweredAsk({
   const inBlock = frame === "block";
   const notchRoom = useNotchRoom(ask, inBlock);
   const tones = TONES[palette];
-  // A chosen "Other" answer carries no real option (answer.selected is empty) but still has
-  // free text - render it under an Other label so the record reads as a chosen option, not an
-  // unlabeled addendum. An ask with no options at all has no Other row to have chosen, so its
-  // free text is always the plain answer instead.
   const otherText =
     (ask.options ?? []).length > 0 && answer !== null && chosen.length === 0 ? answer.text : null;
   return (
@@ -334,11 +299,9 @@ function AnsweredAsk({
       data-testid={`ask-${ask.id}`}
       ref={recordRef}
     >
-      {/* The ask body's root (`AskBody`), inside the record its test id names. */}
+      {}
       <div data-ask-body="">
-        {/* The one header every place draws an ask's fields through:
-            its urgency, its anchor, and the record's line "Asked … · Answered by …", which the
-            state label opens and the copy control ends. */}
+        {}
         <AskHeader
           agentNames={agentNames}
           ask={ask}
@@ -469,10 +432,9 @@ function ResolvedAsk({
       data-testid={`ask-${ask.id}`}
       ref={quoteRef}
     >
-      {/* The ask body's root (`AskBody`), inside the record its test id names. */}
+      {}
       <div data-ask-body="">
-        {/* The one header: the record's line "Asked … · <how it
-            closed>", which the state label - the badge that names how it closed - opens. */}
+        {}
         <AskHeader
           agentNames={agentNames}
           ask={ask}
@@ -537,39 +499,21 @@ function ResolvedAsk({
   );
 }
 
-/** `block`: the record sits inside its decision block, whose editor content is the question. */
 export type AskFrame = "card" | "block";
 
 interface AskCompletionCardProps {
-  /** How the record names agents (`ask-agent.tsx`): as every surface of today's pages does,
-   *  unless the ask body it stands in says otherwise. */
   agentNames?: AgentNames;
-  /** Every real answer, oldest first, from the ask's thread read. */
   answers?: AskAnswerWithTrees[];
   artifactSlug: string | undefined;
   ask: AskWithTrees;
-  /** Whether an approval ask's completed record also links its document and version; mirrors
-   *  `AskCardProps.documentLink`. */
   documentLink?: boolean;
   edits: AskEditWithTrees[];
   frame?: AskFrame;
-  /** The shared thread read mark for the ask (`AskCard`, `useMarkThreadRead`), placed on an
-   *  answered record when its answer is the newest write the card shows. */
   markRef?: DwellRef;
-  /** Shown only to the person who gave the current, non-approval answer. */
   onChangeAnswer?: () => void;
-  /** The project document that owns an ask with no issue, for the header's `dispatch://`
-   *  reference; mirrors `AskCardProps.owner`. */
   owner?: DocumentOwner;
-  /** The palette the record draws in (`TONES`): `main`'s, as every surface of today's pages
-   *  draws it, unless the ask body it stands in hands the page's (`AskBodyProps.palette`). */
   palette?: AskPalette;
-  /** The record as a text of Quote reply (`useQuoteTargetRef` in `threads/quote-reply.ts`): the
-   *  card that draws the ask says what a quote of its words does, which for an answered or a
-   *  resolved ask is a quote into its thread's reply box. */
   quoteRef?: QuoteRef;
-  /** The renderer of every text of the record (`AskBodyProps.renderText`): `MarkdownBody`, as
-   *  every surface of today's pages draws them, unless the ask body it stands in hands another. */
   renderText?: AskTextRenderer;
 }
 

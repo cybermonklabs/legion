@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// An individual session can identify itself; the destination carries no credential that
-// proves it can see another private session. Role destinations receive the public list.
 func askReplyRecipient(dest destination) string {
 	if dest.forward != nil {
 		return ""
@@ -49,7 +47,6 @@ func prepareAskReplyProjection(ctx context.Context, deps Deps, event model.Event
 	return &askReplyProjection{all: all, public: public}, nil
 }
 
-// payload returns an override to the envelope, never a change to the stored event.
 func (p *askReplyProjection) payload(original, recipient string) (string, error) {
 	if p == nil {
 		return "", nil
@@ -78,7 +75,7 @@ func (p *askReplyProjection) payload(original, recipient string) (string, error)
 	if payload == nil {
 		return "", errors.New("ask reply envelope has no payload")
 	}
-	payload["ask_sessions"], _ = json.Marshal(visible) // A list of strings always encodes.
+	payload["ask_sessions"], _ = json.Marshal(visible)
 	value, err := json.Marshal(payload)
 	if err != nil {
 		return "", err

@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// A time of the JSON files is RFC 3339 with an upper-case T, and Z or an offset, and the reader
-// orders it by its instant; the zero instant of year 1, at any offset, is no time. Each row: carry
-// at m2, the commit that production runs at deploy d1, with a caught failing example of its check
-// of production and one more failing run at d1, recorded after its pass with the next seq, at the
-// row's at. Its pass is at 12:00:00Z, so 13:00:01+01:00 is one second after it and 12:59:59+01:00 one
-// second before it, whatever their text.
 func TestATimeIsReadByItsInstant(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -51,14 +45,6 @@ func TestATimeIsReadByItsInstant(t *testing.T) {
 	}
 }
 
-// A result names its place in the order of record by its at and its seq, and the reader refuses one
-// that leaves either out, or that sets seq 0: it would read as the zero time or as seq 0, and sort
-// before each record of its time, so a failure would hide behind the pass that it cancels, or a
-// failing example that missed its fault behind one that caught it (R9: "Six cases read as unknown,
-// and never as true"). Each row adds its records to carry's results.json, with the member left out of
-// the last, or set to the row's value, and the reader refuses the file with the line that names
-// that result and the member; the control of each row writes the member as a writer sets it, and
-// the scenario is read.
 func TestTheReaderRefusesAResultThatTheOrderOfRecordCannotPlace(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")

@@ -13,14 +13,8 @@ import { expectColumnFills } from "./layout-check";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
 
-/** The code as the operator types it off the machine's screen: the page upper-cases it and puts
- *  the hyphen back, and the broker normalizes it again before it looks it up. */
 const typedCode = "wxyz4321";
 
-/** The machine login `agent-secrets machine login` opened, as the broker's lookup answers it:
- *  waiting on alice, who is the only person it admits. Its deadline is an hour after this run
- *  starts, since the broker reads a login whose deadline passed as expired and refuses its
- *  decision (e2e/fake-broker.ts does too). */
 const pendingLogin: RecordResponse = {
   approver: "alice",
   decided: null,
@@ -35,8 +29,6 @@ const pendingLogin: RecordResponse = {
   record_id: "record-machine-login",
   requested_at: "2026-09-27T00:00:00Z",
   rules_version: "v3",
-  // The broker names the session a request stands for; a machine login opened by
-  // `agent-secrets machine login` has enrolled none and made none of its own.
   session: { enrollment: null, request: null },
   service: null,
   state: "pending",
@@ -53,7 +45,6 @@ const boxSignIn: FakeSignIn = {
   thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
 };
 
-/** Seeds the pending request and the sign-in the broker updates when its person confirms. */
 async function seedBoxApprove(): Promise<void> {
   const boxApprove: FakeMachineLogin = {
     code: "ABCD-1234",
@@ -73,7 +64,6 @@ async function seedBoxApprove(): Promise<void> {
   await setMachineLogins([boxApprove]);
 }
 
-/** Types the one-time code and waits for the box facts to arrive. */
 async function lookUpBoxApprove(page: Page): Promise<void> {
   await page.goto("/credentials/machine");
   await page.getByLabel("Code shown on the machine").fill("abcd1234");
@@ -81,7 +71,6 @@ async function lookUpBoxApprove(page: Page): Promise<void> {
   await expect(page.getByText(boxSignIn.machine, { exact: true })).toBeVisible();
 }
 
-/** Reads the scope mark on this specific sign-in, not the table's header or another row. */
 async function expectBoxApproveMark(page: Page, marked: boolean): Promise<void> {
   await page.goto("/settings");
   const row = page.getByRole("region", { name: "Sign-ins" }).getByRole("row").filter({
@@ -91,7 +80,6 @@ async function expectBoxApproveMark(page: Page, marked: boolean): Promise<void> 
   await expect(row.getByRole("cell", { name: "approve", exact: true })).toHaveCount(marked ? 1 : 0);
 }
 
-/** Waits on the v1 request itself so a switch to a state write cannot pass the test. */
 function boxApprovalResponse(page: Page) {
   return page.waitForResponse(
     (response) =>
@@ -101,7 +89,6 @@ function boxApprovalResponse(page: Page) {
   );
 }
 
-/** Confirms the box sign-in through Dispatch and reads the broker's resulting scope in Settings. */
 async function confirmBoxApprove(page: Page): Promise<void> {
   await seedBoxApprove();
   await lookUpBoxApprove(page);
@@ -132,7 +119,6 @@ async function confirmBoxApprove(page: Page): Promise<void> {
   await expectBoxApproveMark(page, true);
 }
 
-/** Proves that neither another person's attempted approval nor the owner's denial grants scope. */
 async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
   await seedBoxApprove();
   const bob = await asUser(browser, "bob");
@@ -157,16 +143,6 @@ async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
   await expectBoxApproveMark(alice, false);
 }
 
-// A7's last clause: "Dispatch's machine-login page still finds and decides it in Dispatch's
-// browser suite." This rollout step moves a secret request's approval to the secrets broker's own
-// page and leaves a machine login where it has always been, so a browser must drive the whole of
-// that path: the operator types the code the machine printed, Dispatch relays the lookup and then
-// the approval to the broker (here e2e/fake-broker.ts, which the harness server reads), and the
-// broker keeps the decision. The fake broker refuses a decision from anyone the record does not
-// admit (NOT_APPROVER), so an approval that goes through is one Dispatch named alice on. The
-// reload at the end drops everything the page knew: the decision it shows afterwards can only
-// have come from the broker's own record.
-// The box-approve checks share this row.
 // SLOW(>=2s): Two people use the machine-code page, with a reload and Settings reads to check broker state.
 test("the machine-login page finds a pending login by its typed code and Approve decides it on the broker", async ({
   browser,
@@ -176,8 +152,6 @@ test("the machine-login page finds a pending login by its typed code and Approve
 
     await page.goto("/credentials/machine");
     const code = page.getByLabel("Code shown on the machine");
-    // The lookup's error and the looked-up login draw only after a lookup, which no layout row's
-    // recording makes, so their width is read here.
     await code.fill("zzzz9999");
     await page.getByRole("button", { name: "Look up" }).click();
     await expect(page.getByText("no pending machine login has this code")).toBeVisible();
@@ -218,17 +192,6 @@ test("the machine-login page finds a pending login by its typed code and Approve
   });
 });
 
-// R7 of dispatch://INFRA-958: a broker started with no BROKER_MACHINE_LOGIN_URL serves no device
-// grant, so no machine ever prints a code and Dispatch serves no page to type one into. Dispatch
-// cannot reach the broker from a browser, so it relays that one fact out of the broker's RFC
-// 8414 metadata (GET /api/v1/credentials/capabilities) and the app gates the route on it. Both
-// answers are driven here against the same page, because "the page is gone" is only worth
-// anything beside "the page is there".
-//
-// The waits are the server's cache of that document (`deviceGrantTTL`,
-// packages/envoy/internal/dispatch/cipher/client.go): a change at the broker reaches a
-// reloaded page within it, which is what `expect.poll` waits for here rather than a fixed sleep.
-// The row serves the grant again at the end, so it leaves the broker as it found it.
 test("the machine-code page is served only while the broker serves the device grant", async ({
   browser,
 }) => {
@@ -237,9 +200,6 @@ test("the machine-code page is served only while the broker serves the device gr
     await page.goto("/credentials/machine");
     await expect(page.getByLabel("Code shown on the machine")).toBeVisible();
 
-    // One reload, and what it settled on: the capability answer is out for a moment and the
-    // page's own chunk for another, so each try waits for one of the two outcomes rather than
-    // reading the instant the reload returns, which would find neither every time.
     const reloadShows = async (locator: Locator): Promise<boolean> => {
       await page.reload();
       return locator.waitFor({ state: "visible", timeout: 2_000 }).then(
@@ -288,8 +248,6 @@ test("a Dispatch sign-in asking only issue-create offers and approves only Creat
   await page.getByRole("button", { name: "Look up" }).click();
   await expect(page.getByText(host, { exact: true })).toBeVisible();
   await expect(page.getByText("Dispatch sign-in", { exact: true })).toBeVisible();
-  // A build before the Create issues choice draws the asked word as itself, unticked, so it fails
-  // here.
   const offered = page
     .getByRole("group", { name: "What this session or tool may do" })
     .getByRole("checkbox");

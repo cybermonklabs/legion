@@ -5,14 +5,6 @@ import (
 	"testing"
 )
 
-// The check across keys runs once every key it judges is set, so a name that is no issue role is
-// refused through the daemon's load and through the check's load alike, with a list of the issue
-// roles; it is the one refusal of a name no claim can be on (claim.IsRole), so the sub-owner and the
-// controller, names of the grammar that are no issue role, each name an issue pod uses for itself
-// (claim.PodNames), and `foo_bar`, a key's name outside the role grammar, are refused with that list
-// on `claude` as on `omp`, and never with Claude Code's refusal of a role it does not run. A name
-// with neither a key's shape nor the role grammar's, such as one holding an upper-case letter, is
-// refused when the key is read, by its line alone (unknownKeyAt).
 func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
 	entries := []string{"ghost: omp", "sub-owner: omp", "controller: omp", "controller: claude", "sub-owner: claude", "foo_bar: claude"}
 	for _, name := range []string{"launcher", "legion-testpg", "panic", "runtime", "testpg", "workload-identity", "session-writer"} {
@@ -37,10 +29,6 @@ func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
 	}
 }
 
-// worker_stall_backstop_hours and role_config_files take Legion's roles, the controller among them
-// (RoleConfigRoles), so the check across keys refuses the sub-owner, a name of the grammar that is
-// none of them, listing them; a name with neither a key's shape nor the role grammar's is refused
-// when the key is read, by its line alone (unknownKeyAt).
 func TestALegionRoleKeyRefusesANameThatIsNoLegionRole(t *testing.T) {
 	const legionRoles = "(architect, planner, implementer, tester, reviewer, merger, controller)"
 	for _, tc := range []struct{ name, body, want string }{
@@ -64,12 +52,6 @@ func TestALegionRoleKeyRefusesANameThatIsNoLegionRole(t *testing.T) {
 	}
 }
 
-// A hook's `roles` takes the issue roles a hook writes to, and the check across keys refuses every
-// other name of the role grammar, the controller, the sub-owner and a name an issue pod uses for
-// itself among them, listing those roles; a name outside the role grammar is refused by its place
-// (roleEntryAt). A project's `default_steps` is judged once the whole file is read, in the order of
-// the projects' keys, so a refusal of an earlier key comes first, and of two projects the one whose
-// key sorts first is told.
 func TestAHooksRolesAndDefaultStepsAreJudgedOnceTheFileIsRead(t *testing.T) {
 	hook := func(role string) string {
 		return writeConfigFile(t, minimalFile+"hooks: [{name: nudge, on: work_back, every: 1, roles: ["+role+"], prompt: Look again.}]\n")
@@ -87,7 +69,6 @@ func TestAHooksRolesAndDefaultStepsAreJudgedOnceTheFileIsRead(t *testing.T) {
 			`hooks[0].roles names "launcher", which is not a role a hook takes (planner, implementer, tester, reviewer, merger)`},
 		{"a hook of a name outside the grammar", hook("Checker"),
 			"hooks[0].roles entry 1 is outside the role grammar: a role's name is " + roleGrammarWords},
-		// A role runs at most one step of a task.
 		{"default_steps that name a role at two steps",
 			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, tester, reviewer, tester]}\n")),
 			"projects.DEMO.default_steps: task default names the role tester at steps 2 and 4. This release of Legion does not carry it out yet."},

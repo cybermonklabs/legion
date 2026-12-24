@@ -1,11 +1,5 @@
 import { Window } from "happy-dom";
 
-/**
- * Runs `run` with a happy-dom document, window and KeyboardEvent constructor installed,
- * then puts back exactly what was there and closes the window. A key Bun never defined is
- * deleted, not left as undefined, because src/tests/headless-no-dom.test.ts asserts
- * `!("document" in globalThis)`.
- */
 export async function withDomWindow<T>(run: (window: Window) => Promise<T> | T): Promise<T> {
   const window = new Window();
   const previous = (["document", "window", "KeyboardEvent"] as const).map(

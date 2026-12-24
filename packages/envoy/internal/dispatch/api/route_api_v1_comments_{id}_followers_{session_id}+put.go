@@ -13,9 +13,7 @@ var _ = declareRoute(routeDecl{
 	Sight:       sightPath,
 	Description: "Follow a comment thread. A session can follow itself; a credential with the person scope can add a session. To follow an ask's thread, follow the ask instead (409 ASK_THREAD).",
 	Handler:     (*server).followCommentThread,
-	// No Successor: a merge on main added this route after /api/v2's freeze, and it awaits its
-	// /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so its answers link GET /api/v2.
-	WriteClass: scopeProject,
-	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
-	Shape:      routeShape{Status: http.StatusNoContent, Request: actorInput{}, OptionalRequest: true},
+	WriteClass:  scopeProject,
+	ID:          &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	Shape:       routeShape{Status: http.StatusNoContent, Request: actorInput{}, OptionalRequest: true},
 })

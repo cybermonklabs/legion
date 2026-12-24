@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -77,8 +77,6 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 		},
 	}
 
-	// The same two private targets deliver for an authorized writer. A lookup failure or
-	// blanket suppression of private targets cannot satisfy the restricted writer's checks.
 	ownerComment := decodeMentionedComment(t, keyedRequest(t, handler, http.MethodPost, path, body, followerOwner, "mention-owner"))
 	if attempts := settledCommentDeliveries(t, f.database, ownerComment.ID); len(attempts) != 3 || !allSent(attempts) {
 		t.Fatalf("authorized writer's attempts = %+v; want all three sent", attempts)
@@ -99,8 +97,6 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 			}
 			switch road {
 			case "keyed-replay", "delivery-sweep":
-				// Stage attempts a previous process could have left before checking reach.
-				// Replay takes already-pinned attempts; the sweep must also check a role it resolves now.
 				seedExec(t, f.database, "owed mention attempts", `update comment_deliveries
 					set state = 'pending', claimed_at = null, error = null, resolve_error = null, envelope_id = null,
 					    created_at = now() - interval '2 minutes',
@@ -206,8 +202,6 @@ func TestFollowerMentionReachUsesTheRecordedWriter(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// This writer could write on the private issue when the comment was made. Once
-		// their grant is gone, reach to the comment's own project still follows the owner.
 		privatePath := "/api/v1/issues/" + privateTestProject + "-1/comments"
 		comment := decodeMentionedComment(t, dispatchRequest(t, handler, http.MethodPost, privatePath, map[string]any{
 			"body":     "Please review.",

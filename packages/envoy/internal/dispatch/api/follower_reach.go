@@ -24,8 +24,6 @@ func (s *server) followerReached(r *http.Request, own owner, sessionID string) (
 	return s.followerSessionReachAtWrite(r.Context(), viewer, own, sessionID)
 }
 
-// Filter the rendered lists, not the stored rows: an authorized writer can still reach a
-// follower omitted from another reader's answer.
 func (s *server) filterAskFollowers(ctx context.Context, viewer func(context.Context) (model.Viewer, error), lists ...*[]model.AskFollower) error {
 	if s.deps.Envoy == nil {
 		return nil

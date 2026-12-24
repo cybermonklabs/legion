@@ -18,31 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// INFRA's issue history. Each issue is a life from its opening to its close (or to the history's
-// end for an open one), split into the six Legion roles' stretches in their order: architect,
-// planner, implementer, tester, reviewer, merger. An open issue's status says how many of them it
-// reached. Every event of the issue is by the session of the role whose stretch holds it, titled
-// `Legion <role> · <KEY>`, which is what makes it that role's phase work
-// (legion.RoleSessionWorks), or now and then by a helper session whose title Legion does not
-// read; a child's first event is its filing by its root's architect. Each worked issue carries the
-// handoffs of the stretches it finished, and an issue of the last observedDays the phase, slot and
-// claim observations Dispatch recorded of its daemon's state (legion_observations).
-
-// roles are the Legion roles in the order an issue's life passes through them.
 var roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
-// roleCount is how many roles there are; an issue's stretches are an array of one more.
 const roleCount = 6
 
-// rolePhases is the phase the daemon reports, and legion_observations records, as each role's
-// stretch begins, and handoffPhases the handoff each role writes as its stretch ends ("" for none).
 var (
 	rolePhases    = []string{legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting, legion.PhaseReviewing, legion.PhaseMerging}
 	handoffPhases = []string{"", "plan", "implement", "test", "review", ""}
 )
 
-// openStatuses are the statuses of an open issue, with how many roles' stretches each reached and
-// how often an open issue holds it.
 var openStatuses = []struct {
 	status  string
 	reached int
@@ -52,24 +36,19 @@ var openStatuses = []struct {
 	{"in_progress", 3, 0.25}, {"testing", 4, 0.05}, {"needs_review", 5, 0.10},
 }
 
-// helperSessions is how many sessions Legion does not run write a share of the events.
 const helperSessions = 50
 
-// helperShare is the share of an issue's middle events a helper session writes.
 const helperShare = 0.15
 
-// plannedIssue is one issue of the history before it is written.
 type plannedIssue struct {
 	number   int
 	key      string
-	parent   int // index into the history's issues, -1 for a root
+	parent   int
 	repo     string
 	opened   time.Time
 	closed   *time.Time
 	status   string
 	priority *int16
-	// reached is how many roles' stretches the issue reached, and stretch[r] when role r's
-	// stretch begins, stretch[reached] when the last one ends: its close, or the history's end.
 	reached  int
 	stretch  [roleCount + 1]time.Time
 	claimed  bool
@@ -78,71 +57,45 @@ type plannedIssue struct {
 	observed bool
 }
 
-// end is when the issue's last stretch ends.
 func (p plannedIssue) end() time.Time { return p.stretch[p.reached] }
 
-// title is the issue's title, which copyIssues writes to its row and every issue event's payload
-// carries (eventSource.payload).
 func (p plannedIssue) title() string {
 	return fmt.Sprintf("Infrastructure work item %d: %s", p.number, text(p.key, 40))
 }
 
-// infraHistory is INFRA's issues, in opening order (so in number order), which the delivery
-// history names.
 type infraHistory struct {
 	issues []plannedIssue
 }
 
-// newRand is the random source of one part of the load: one PCG stream per part, so a change to
-// one part's draws leaves every other part's history as it was.
 func newRand(seed uint64, part string) *rand.Rand {
 	hash := fnv.New64a()
 	hash.Write([]byte(part))
 	return rand.New(rand.NewPCG(seed, hash.Sum64()))
 }
 
-// lasting is a log-normal duration around median: most near it, a few far longer.
 func lasting(rng *rand.Rand, median time.Duration, sigma float64) time.Duration {
 	return time.Duration(float64(median) * math.Exp(sigma*rng.NormFloat64()))
 }
 
-// helperActor is the actor JSON of helper session n, whose title Legion does not read as one of
-// its own.
 func helperActor(n int) string {
 	return fmt.Sprintf(`{"kind":"session","id":"s-helper-%02d","origin":{"session_title":"Dispatch helper %02d"}}`, n, n)
 }
 
-// sessionActor is the actor JSON of a Legion role's session working issue, carrying the title
-// Dispatch learns the session by: every reader of the phase-work rule resolves a session's newest
-// title (delivery.ResolveSessionTitles) from the session's own events, whose insert records it
-// (migration 20261117100015's trigger), so the title belongs on the actor of each event. It is
-// the shape legiontest.SessionActor writes, held here because a file of this package that is not a
-// test imports no seeder of the test rigs (internal/textcheck's
-// TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram).
 func sessionActor(role, issue string) string {
 	return fmt.Sprintf(`{"kind":"session","id":"s-%s-%s","origin":{"session_title":%q}}`,
 		role, issue, "Legion "+role+" · "+issue)
 }
 
-// commentNamespace is the uuid namespace every comment id this history writes is derived under
-// (commentID). It is the value legiontest's rig derives its comment ids under, so a load writes the
-// ids it wrote while this package read them from there.
 var commentNamespace = uuid.MustParse("cd835789-4cf8-41e1-9b33-90c563970371")
 
-// commentID is the id of the comment that the comment event at seq of issue writes: a uuid
-// derived from the issue's key and seq under commentNamespace, so every load of one history
-// writes the same one, and a reader that casts a comment's id to uuid, as the keyword fill does,
-// can read it.
 func commentID(issue string, seq int32) string {
 	return uuid.NewSHA1(commentNamespace, fmt.Appendf(nil, "%s/%d", issue, seq)).String()
 }
 
-// words is the text every body is cut from.
 var words = strings.Fields(`the change keeps the reader's page within its budget while the day rows
 	fold every series of the window and the compare range from stored parts so no read of the page
 	reads the population again and each section of the method names the rule the code computes`)
 
-// text is a body of about length bytes, the same for one key on every run.
 func text(key string, length int) string {
 	hash := fnv.New64a()
 	hash.Write([]byte(key))
@@ -158,8 +111,6 @@ func text(key string, length int) string {
 	return body.String()
 }
 
-// planInfra draws INFRA's issues: when each opens and closes, its status, priority, owner, tree,
-// repository and how many events it carries.
 func planInfra(spec Spec) infraHistory {
 	rng := newRand(spec.Seed, "infra issues")
 	count := spec.scaled(issues, 12)
@@ -177,8 +128,6 @@ func planInfra(spec Spec) infraHistory {
 		life[i] = min(max(lasting(rng, 40*time.Hour, 1.0), time.Hour), 60*24*time.Hour)
 	}
 
-	// The open issues: an issue that could not have closed by the end is open, and the rest of
-	// the open ones lean to the recent, as a backlog's do.
 	open := count - int(math.Round(float64(count)*closedShare))
 	score := make([]float64, count)
 	for i, issue := range planned {
@@ -198,7 +147,6 @@ func planInfra(spec Spec) infraHistory {
 		isOpen[i] = true
 	}
 
-	// Exactly p0Share of the issues are P0; the rest P1 to P3 or none.
 	p0 := map[int]bool{}
 	for _, i := range rng.Perm(count)[:int(math.Round(float64(count)*p0Share))] {
 		p0[i] = true
@@ -224,7 +172,6 @@ func planInfra(spec Spec) infraHistory {
 		case u < 0.70:
 			issue.repo = repos[2]
 		}
-		// About a third of the issues are children of a recent root, one level down.
 		if len(roots) > 0 && rng.Float64() < 0.35 {
 			recent := roots[max(0, len(roots)-30):]
 			issue.parent = recent[rng.IntN(len(recent))]
@@ -241,7 +188,6 @@ func planInfra(spec Spec) infraHistory {
 					break
 				}
 			}
-			// An open P0 is mostly in hand; one in ten has no owner, which unowned-p0 counts.
 			if p0[i] && rng.Float64() < 0.9 {
 				issue.status, issue.reached = "in_progress", 3
 			}
@@ -254,7 +200,6 @@ func planInfra(spec Spec) infraHistory {
 		if issue.closed != nil {
 			end = *issue.closed
 		}
-		// The stretches split the life by random weights, the implementer's the heaviest.
 		weights := make([]float64, issue.reached)
 		total := 0.0
 		for r := range weights {
@@ -271,8 +216,6 @@ func planInfra(spec Spec) infraHistory {
 		issue.observed = !issue.opened.Before(spec.Now.Add(-observedDays * 24 * time.Hour))
 	}
 
-	// The events, 62 an issue on average and exactly that many in all, each issue holding at
-	// least its creation, its close and one event a stretch.
 	totalEvents := count * eventsPerIssue
 	weights := make([]float64, count)
 	weightSum := 0.0
@@ -301,20 +244,16 @@ func planInfra(spec Spec) infraHistory {
 	return infraHistory{issues: planned}
 }
 
-// plannedEvent is one event of the history, compact, so the whole log can be put in time order
-// before it is written.
 type plannedEvent struct {
-	at     int64 // unix nanoseconds
+	at     int64
 	issue  int32
 	seq    int32
 	kind   uint8
-	role   int8 // -1 for a helper session
+	role   int8
 	helper int8
-	// filing is an issue.created written by the parent's architect.
 	filing bool
 }
 
-// The kinds of event the history writes.
 const (
 	kindCreated uint8 = iota
 	kindComment
@@ -324,8 +263,6 @@ const (
 
 var kindNames = []string{"issue.created", "comment.created", "issue.updated", "issue.closed"}
 
-// planEvents draws every event of every issue and puts the log in time order, as the event log of
-// a live project holds it.
 func planEvents(spec Spec, history infraHistory) []plannedEvent {
 	rng := newRand(spec.Seed, "infra events")
 	total := 0
@@ -352,7 +289,6 @@ func planEvents(spec Spec, history infraHistory) []plannedEvent {
 		life := issue.end().Sub(issue.opened)
 		role, marked := 0, -1
 		for j := range middle {
-			// Evenly through the life, so every stretch the life reached holds some of them.
 			at := issue.opened.Add(time.Duration(float64(life) * (float64(j) + 0.5 + 0.4*(rng.Float64()-0.5)) / float64(middle)))
 			for role+1 < issue.reached && !at.Before(issue.stretch[role+1]) {
 				role++
@@ -375,11 +311,6 @@ func planEvents(spec Spec, history infraHistory) []plannedEvent {
 	return planned
 }
 
-// writeInfra writes INFRA's project, whose default repository is the first of repos, its issues,
-// events, handoffs and observations, and its legion_settings row, which names the daemon
-// spec.StateURL names, and answers the history. The project names alice as its default assignee,
-// the column every project fills (store migration 20261111210103); no count the load prints
-// reads it.
 func writeInfra(ctx context.Context, pool *store.Pool, spec Spec) (infraHistory, error) {
 	history := planInfra(spec)
 	if _, err := pool.Exec(ctx, `
@@ -405,7 +336,6 @@ func writeInfra(ctx context.Context, pool *store.Pool, spec Spec) (infraHistory,
 	return history, nil
 }
 
-// copyRows writes rows into table's columns with one COPY.
 func copyRows(ctx context.Context, pool *store.Pool, table string, columns []string, rows pgx.CopyFromSource) error {
 	if _, err := pool.CopyFrom(ctx, pgx.Identifier{table}, columns, rows); err != nil {
 		return fmt.Errorf("copy the rows of %s: %w", table, err)
@@ -446,8 +376,6 @@ func copyIssues(ctx context.Context, pool *store.Pool, history infraHistory) err
 		"claimed_at"}, pgx.CopyFromRows(rows))
 }
 
-// eventSource streams the planned events into COPY, building each row's JSON as it goes, so the
-// log is never held as text whole.
 type eventSource struct {
 	history infraHistory
 	events  []plannedEvent
@@ -478,17 +406,6 @@ func (s *eventSource) Values() ([]any, error) {
 	return s.values, nil
 }
 
-// payload is the payload of event, an event of issue. It holds what this history's readers read
-// (an issue event's status and a filing's tree, and a comment's body) and the fields that
-// Dispatch's own event of that kind carries and that the keyword fill reads (textversions'
-// versionRules): an issue event's key and the issue's title, the one copyIssues writes, as api's
-// newIssueEventPayload writes them; and a comment's id (commentID) and issue_key. The
-// fill stops at the first event that lacks a field it needs, an issue event's title or a comment's
-// id or body, and tries that event again, at most a minute apart. It needs no key nor issue_key:
-// where the payload lacks one, issueKeyOf and postVersion read the event's own (events.issue_key).
-// Load writes the fill's cursor at the loaded log's newest event (keywordFillCaughtUp), but a
-// fill that reads the log from its start, as one does after its cursor is reset, would never get
-// past the first event without the fields it needs.
 func (s *eventSource) payload(event plannedEvent, issue plannedIssue) string {
 	var fields string
 	switch event.kind {
@@ -515,14 +432,11 @@ func (s *eventSource) payload(event plannedEvent, issue plannedIssue) string {
 
 func (s *eventSource) Err() error { return nil }
 
-// copyEvents writes the event log in time order. An event is written as published, since every
-// one of them is history a live server published long ago, and none asks to be notified again.
 func copyEvents(ctx context.Context, pool *store.Pool, spec Spec, history infraHistory) error {
 	return copyRows(ctx, pool, "events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at", "created_at"},
 		&eventSource{history: history, events: planEvents(spec, history)})
 }
 
-// copyHandoffs writes the handoff of each stretch a worked issue finished that writes one.
 func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) error {
 	var rows [][]any
 	for _, issue := range history.issues {
@@ -539,10 +453,6 @@ func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) e
 	return copyRows(ctx, pool, "handoffs", []string{"issue_key", "phase", "version", "body", "author", "created_at"}, pgx.CopyFromRows(rows))
 }
 
-// copyObservations writes what Dispatch recorded of each observed issue's daemon state
-// (legion_observations): the phase as each stretch begins (and done at its close), the slot the
-// issue holds from its implementer's stretch to its close, so it waits for one while admitted, and
-// each role's claim, working through its stretch and idle once it ends.
 func copyObservations(ctx context.Context, pool *store.Pool, history infraHistory) error {
 	var rows [][]any
 	observe := func(issue, field, value string, at time.Time) {

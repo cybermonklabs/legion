@@ -34,7 +34,6 @@ func newCopyReach(ctx context.Context, deps Deps, event model.Event, sends bool)
 	return &copyReach{ctx: ctx, event: event, writerJudge: deps.WriterJudge, logger: deps.log(), sends: sends}
 }
 
-// Stored routes can outlive the writer's access, so a copy uses the event's author and current policy.
 func (c *copyReach) allows(subject, way string) (bool, error) {
 	if c == nil {
 		return true, nil
@@ -52,7 +51,6 @@ func (c *copyReach) allows(subject, way string) (bool, error) {
 		return false, nil
 	}
 	if strings.Contains(id, ".") {
-		// Only role subjects can name a single destination with a project prefix.
 		if _, _, legacy := contracts.CanonicalRole(id); kind != "role" || legacy {
 			return false, nil
 		}
@@ -62,7 +60,6 @@ func (c *copyReach) allows(subject, way string) (bool, error) {
 		return verdict.allowed, verdict.err
 	}
 	if c.judge == nil {
-		// The API's pool must not inherit the scan's mark, which another batch may hold.
 		c.judge = c.writerJudge(poolguard.ForConcurrentWorker(c.ctx), c.event.Actor, c.event.IssueKey, c.event.ArtifactID)
 		c.judged = make(map[model.Route]copyVerdict)
 	}

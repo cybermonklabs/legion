@@ -1,10 +1,5 @@
 package supervise
 
-// A project pause's stop names the pod it stopped the role in and when (PauseStop.PodUID, At), and
-// a stop whose transaction the store did not take is published on the claim's view while the
-// machine owes it (ClaimView.OwedStops, Machine.OwedPauseStops): the daemon counts such a stop as a
-// hold of the pod, and as covering that pod, without waiting on the decision in flight.
-
 import (
 	"context"
 	"slices"
@@ -15,18 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// viewProbe reads the claim's published view (Machine.View) at each call the machine makes out of
-// a decision that the test hooks, and keeps every view that shows the claim stopped by a pause:
-// suspended by the release's source, as a pause's stop leaves it. A view read there is the last
-// one the machine published before that call, so a stopped claim published without its owed stop
-// is seen at the next call after that publish.
 type viewProbe struct {
 	m       func() *Machine
 	mu      sync.Mutex
 	stopped []probedView
 }
 
-// probedView is one view the probe kept, and the call it was read at.
 type probedView struct {
 	at   string
 	view ClaimView
@@ -52,18 +41,6 @@ func (p *viewProbe) views() []probedView {
 	return slices.Clone(p.stopped)
 }
 
-// A pause's stop of an idle claim whose transaction fails with a lost connection (SQLSTATE 08006)
-// leaves the store with neither the stop's row nor the hold of the pod, and the machine owes the
-// write (persistStop). Every view that shows the claim stopped carries the stop in OwedStops, the
-// first one too, with the pod of the claim's process, read before the stop let it go, and the
-// machine's clock at the stop; the probe reads the view at the clean stop of the Envoy session,
-// which the record's acts send once the failed write has been tried (recorded), and the test reads
-// it again once the decision has ended. OwedPauseStops answers the same stops, as a copy. The
-// repair's transaction lands, and the stop leaves the view.
-//
-// The control is persistStop as it stood before the stop was put on the owed mark ahead of the
-// publish: the answer's publish showed the claim stopped while the mark was still empty, and the
-// probe at the clean stop reads a stopped claim with no owed stop.
 func TestAPauseStopWhoseTransactionFailsIsPublishedOwedWithItsPod(t *testing.T) {
 	t.Parallel()
 	const pod = "pod-of-the-stopped-role"
@@ -139,16 +116,10 @@ func TestAPauseStopWhoseTransactionFailsIsPublishedOwedWithItsPod(t *testing.T) 
 	}
 }
 
-// exactStop is whether got is want in every field, the moment compared as a moment.
 func exactStop(got, want PauseStop) bool {
 	return got.Pause == want.Pause && got.LaunchOwed == want.LaunchOwed && got.PodUID == want.PodUID && got.At.Equal(want.At)
 }
 
-// A pause's stop of a claim that records no process names the pod the issue's Sandbox holds, as
-// the runtime reads it (runtime.IssuePodReader): the pod the role would have run in. A Sandbox
-// that holds no pod, and an issue the runtime cannot read, name none, and the stop covers whatever
-// pod the issue has. The claim here is a released one a rule resumes while the project is paused:
-// the pause's gate holds the launch and stops the claim in its next decision, a launch owed.
 func TestAPauseStopOfAClaimWithNoProcessNamesTheIssuesLivePod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -186,10 +157,6 @@ func TestAPauseStopOfAClaimWithNoProcessNamesTheIssuesLivePod(t *testing.T) {
 	}
 }
 
-// The pod a pause's stop names is the first of three that can be named (pauseStopPod): the pod of
-// the claim's process, from the locator read before the stop let it go; else the pod the claim's
-// launch waits on, for its round (Machine.awaitsPod); else the issue's live pod as the runtime
-// reads it. A process in no pod names none of its own, and the next is asked.
 func TestAPauseStopNamesItsProcesssPodThenTheAwaitedPodThenTheIssuesPod(t *testing.T) {
 	t.Parallel()
 	tmux := runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: testToken, Incarnation: "41:7",

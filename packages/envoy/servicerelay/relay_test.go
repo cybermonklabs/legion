@@ -565,7 +565,6 @@ func newServer(t *testing.T, useTLS bool, handler http.HandlerFunc, certificates
 	}
 	s.Config.ErrorLog = log.New(io.Discard, "", 0)
 	if useTLS {
-		// httptest's certificate names 127.0.0.1 and ::1, not the whole loopback block.
 		l, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)

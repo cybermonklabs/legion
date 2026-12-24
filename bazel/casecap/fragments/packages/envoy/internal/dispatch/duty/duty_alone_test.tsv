@@ -1,0 +1,2 @@
+["TestHoldExpiryMatchesTheDatabaseClock"]	600
+["TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail"]	600

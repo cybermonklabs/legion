@@ -44,8 +44,6 @@ func TestFollowerRoleReachRequiresEveryImplicatedProject(t *testing.T) {
 	f := newFollowerReachFixtureWithRoles(t, false, issueRole, controllerRole)
 	seedFollowerRoleProjects(t, f)
 
-	// The issue role names PRIV in its claim and OTHR in its issue key. The controller
-	// role names CTK in its claim and both OTHR and PRIV in the configured daemon state.
 	viewers := []struct {
 		name, actor                 string
 		grants                      []string
@@ -133,7 +131,6 @@ func TestFollowerRoleReachRequiresEveryImplicatedProject(t *testing.T) {
 
 func seedFollowerRoleProjects(t *testing.T, f followerReachFixture) {
 	t.Helper()
-	// Nobody sees SIDE. The all-implicated-projects control still runs the visibility check.
 	createTestProject(t, f.handler, "CTK", "SIDE")
 	createInteractionIssue(t, f.handler, "OTHR", "Cross-project claim", "before")
 	ctx := t.Context()
@@ -144,7 +141,6 @@ func seedFollowerRoleProjects(t *testing.T, f followerReachFixture) {
 			return err
 		})
 	}
-	// The production Legion state reader normalizes both daemon names to ctk.
 	for _, mapping := range []struct{ key, daemon string }{{"OTHR", "C/TK"}, {"PRIV", "ct\u212a"}} {
 		if _, err := legion.PutSettings(ctx, f.database.Pool, mapping.key, "http://localhost/state", by); err != nil {
 			t.Fatal(err)

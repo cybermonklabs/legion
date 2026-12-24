@@ -33,7 +33,6 @@ func followerActorNamesSession(actor model.Actor, session string) bool {
 func redactFollowerActor(actor model.Actor, session string) model.Actor {
 	switch {
 	case actor.Kind == "session" && actor.ID == session:
-		// The envelope requires an actor object. A zero actor identifies no writer.
 		return model.Actor{}
 	case actor.Act != nil && actor.Act.Session == session:
 		actor.Act = nil
@@ -49,8 +48,6 @@ func (s *server) followerTopicVisible(ctx context.Context, session string) (bool
 	if err != nil || !hidden[session] {
 		return err == nil, err
 	}
-	// Reads hide a session both when it is private and when the listener cannot answer.
-	// Confirm a denial with the error-preserving check before dropping a stored copy.
 	allowed, err := s.writerJudge(ctx, public, nil, nil)(model.Route{Kind: "session", ID: session})
 	if err != nil {
 		return false, err
@@ -83,8 +80,6 @@ func (s *server) publicAskSessions(ctx context.Context, sessions []string) ([]st
 	return visible, nil
 }
 
-// projectFollowerEvents replaces payloads and actors only in the caller-owned event slice.
-// The fetched JSON and actors may be shared with the relay and are never changed in place.
 func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event, view func(context.Context) (model.Viewer, error)) (present, changed bool, err error) {
 	if s.deps.Envoy == nil {
 		return false, false, nil
@@ -181,7 +176,6 @@ func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event
 			case by.Kind == "session" && by.ID == payload.session:
 				delete(fields, "by")
 			case by.Act != nil && by.Act.Session == payload.session:
-				// Keep the author and their other fields, not the acting session attribution.
 				var author map[string]json.RawMessage
 				if err := json.Unmarshal(raw, &author); err != nil {
 					return present, changed, fmt.Errorf("decode follower event %d by: %w", event.ID, err)
@@ -205,8 +199,6 @@ func (s *server) projectFollowerEvents(ctx context.Context, events []model.Event
 	return present, changed, nil
 }
 
-// readEventResponse shapes the private copy of a page that an HTTP handler is about to write.
-// A page that names followers must not be kept under an event-sequence validator.
 func (s *server) readEventResponse(w http.ResponseWriter, r *http.Request, who model.Actor, events []model.Event) (bool, bool) {
 	ctx := r.Context()
 	present, _, err := s.projectFollowerEvents(ctx, events, func(ctx context.Context) (model.Viewer, error) {
@@ -225,8 +217,6 @@ func (s *server) readEventResponse(w http.ResponseWriter, r *http.Request, who m
 	return present, true
 }
 
-// Resolve the cache key's sight even when the sight gate has not needed the viewer yet.
-// A reader that loses access must not reuse a full event page for the same event sequence.
 func (s *server) withIssueEventViewer(w http.ResponseWriter, r *http.Request, who model.Actor) (*http.Request, bool) {
 	if s.deps.Envoy == nil {
 		return r, true
@@ -239,8 +229,6 @@ func (s *server) withIssueEventViewer(w http.ResponseWriter, r *http.Request, wh
 	return r, true
 }
 
-// Only follower-free pages enter this cache, so a hit also proves the metadata validator can
-// answer 304. On a miss the handler must inspect the page before comparing its validator.
 func (s *server) writeCachedIssueEventPage(w http.ResponseWriter, r *http.Request, key listAnswerKey) bool {
 	cache := s.listAnswers
 	if s.deps.Envoy == nil {
@@ -260,9 +248,6 @@ func (s *server) writeCachedIssueEventPage(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-// writeProjectedEventPage revalidates against this request's projection, never against issue
-// metadata or another reader's saved bytes. In particular, membership or roster changes need
-// not append an issue event.
 func (s *server) writeProjectedEventPage(w http.ResponseWriter, r *http.Request, encoded listAnswerBytes, trees bool) {
 	w.Header().Set("Cache-Control", taggedAnswerCacheControl)
 	hash := sha256.New()

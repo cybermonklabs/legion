@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { Status } from "./Status";
 
-// The rings from the approved status foundation, not the older status icons.
 const ISSUE_RINGS = [
   ["triage", "Triage", ["circle:6.25:2.45 1.83", "circle:1.75"]],
   ["icebox", "Icebox", ["circle:6.25:2.45 1.83", "M5 8h6"]],

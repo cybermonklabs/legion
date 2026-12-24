@@ -106,7 +106,6 @@ func TestFollowerTopicRedactionPublicOwnerCopies(t *testing.T) {
 			{"thread.follower_removed", hidden, false, true, false},
 			{"thread.follower_removed", visible, true, false, false},
 			{"ask.follower_added", visible, true, true, true},
-			// This event also names the private session, but is not a follower event.
 			{"subscription.removed", hidden, true, true, false},
 		} {
 			writer := participant

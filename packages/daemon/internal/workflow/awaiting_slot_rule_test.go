@@ -15,22 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The spec's rule, restored: a root enters awaiting_person only while it holds an admission
-// row, so only a root whose design gate has never opened, whose architect is writing the spec
-// and holds the whole of the tree's work (dispatch://INFRA-980, "Which issue needs a slot",
-// line 65).
-//
-// A root whose gate has opened waits for its children instead. While it holds its row, the row
-// alone cannot tell the two apart: rule 0 reads the row to say the daemon has started this root
-// at all, and AtWork is what says its architect still has work of its own to hand over. (Such a
-// root gives its row back while an open child holds its first phase, as any started issue that
-// waits on another issue does, blockers.waitsOf; this test reads the decision with the row held.)
-// Sending such a root into
-// awaiting_person takes every first-phase member of its tree out of the waiting line
-// (record.Waiting drops the members of a root waiting on a person), so the children it is
-// waiting for can never start; the controller is told of a wait the root has no work for; and
-// the next pass answers the wait as an approval, because the gate is open, which clears what
-// the architect handed to the person.
 func TestARootWhoseGateHasOpenedEntersNoWaitOnAPerson(t *testing.T) {
 	t.Parallel()
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Phase: phase.Admitted,
@@ -44,9 +28,6 @@ func TestARootWhoseGateHasOpenedEntersNoWaitOnAPerson(t *testing.T) {
 		t.Fatalf("the decision for a root whose gate has opened = %+v, want it left where it stands: its architect has no work of its own to hand over, and its children are waiting for their rows", decision)
 	}
 
-	// The control: the same root before its gate ever opened, where the architect is writing the
-	// spec, is not stopped by this rule — whatever the rest of the rules then decide, rule 0 is
-	// not what answers it.
 	writing := opened
 	writing.ApprovedVersion, writing.EverOpened = nil, false
 	if decision := decideAwait(awaitView{Root: root, Slotted: true, Gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: writing}}); decision.Why == neverStarted {
@@ -54,17 +35,8 @@ func TestARootWhoseGateHasOpenedEntersNoWaitOnAPerson(t *testing.T) {
 	}
 }
 
-// neverStarted is rule 0's answer for a root the daemon has not started, word for word as
-// workflow's decideAwait writes it (awaiting_reconcile.go). Two facts say the daemon started a
-// root: the row it holds, and the mark of a row a pass took back for a wait on another issue
-// (record.Issue.ReleasedForWaitAt, blockers.waitsOf). The row says the daemon started the issue
-// rather than that a worker of it has work, since an issue keeps its row while it waits on a
-// person as well, and while it waits on its review (record.KeepsSlot).
 const neverStarted = "the daemon has not started it, so it holds no admission slot"
 
-// A root that gave its row back to wait on its open child was started, though it holds no row:
-// rule 0 keeps it out of a wait on a person because its gate has opened, and says so, never
-// that the daemon has not started it. The debug log of ReconcileAwaiting prints this reason.
 func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 	t.Parallel()
 	view := awaitRootView()
@@ -80,16 +52,6 @@ func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 	}
 }
 
-// A root re-admitted and still waiting in line for its row holds none, so it enters no wait on
-// a person however its hand-back stands. Re-admission clears the mark (record.Store.StartHandout),
-// but the architect of the generation before is live until the linger's queued suspend runs, and
-// a declaration of its makes the mark non-zero again, so rule 1 does not keep such a root out.
-// Rule 0 does, and only because it reads the root's own row: the row says the daemon started
-// this root, and one that was never promoted holds none. Were it to enter the wait, the next
-// pass would promote it as an answered root rather than through its admission — no lifecycle
-// opened, no issue branch written — and the pass after that would read an in_progress root of
-// no running tree and let it linger (admit's releaseUnslotted). (Round 4, the reviewer's
-// medium finding on rule 0.)
 func TestAQueuedRootWithAHandBackEntersNoWaitOnAPerson(t *testing.T) {
 	t.Parallel()
 	view := awaitRootView()
@@ -99,17 +61,12 @@ func TestAQueuedRootWithAHandBackEntersNoWaitOnAPerson(t *testing.T) {
 		t.Fatalf("the decision for a re-admitted root still waiting in line = %+v, want it left where it stands: the daemon never started it", decision)
 	}
 
-	// The control: the same root once admission promoted it and gave it its row enters the wait.
 	view.Slotted = true
 	if decision := decideAwait(view); decision.Act != actEnter {
 		t.Fatalf("the decision for the same root holding its row = %+v, want it to enter the wait", decision)
 	}
 }
 
-// ReconcileAwaiting reads the admission rows of the record, so the rule above holds of the pass
-// and not only of its decision: over one record holding two roots that have each handed a
-// question to a person, it moves the one the daemon started, which holds a row, and leaves the
-// one still waiting in line, which holds none.
 func TestReconcileAwaitingMovesOnlyTheRootHoldingItsSlot(t *testing.T) {
 	t.Parallel()
 	const slottedKey, queuedKey = "LEGION-208", "LEGION-300"
@@ -146,8 +103,6 @@ func TestReconcileAwaitingMovesOnlyTheRootHoldingItsSlot(t *testing.T) {
 	}
 }
 
-// reconcileRoots runs one ReconcileAwaiting pass over keys, read from the record as they stand,
-// under the root-issues design gate, and returns the roots that entered the wait.
 func reconcileRoots(t *testing.T, pool *pgxpool.Pool, keys ...string) []string {
 	t.Helper()
 	var entered []string
@@ -170,8 +125,6 @@ func reconcileRoots(t *testing.T, pool *pgxpool.Pool, keys ...string) []string {
 	return entered
 }
 
-// seedArchitectWorking records root's architect claim working a task it took, so the root's
-// architect owes nothing (decideAwait's rule 5) and the wait may begin.
 func seedArchitectWorking(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
 	project, err := claim.ProjectToken(root.Project)

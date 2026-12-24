@@ -22,8 +22,6 @@ import (
 func followerProjectionFixture(t *testing.T) followerReachFixture {
 	t.Helper()
 	f := newFollowerReachFixture(t, false)
-	// References, the global log and the live socket admit full members only. This
-	// reader still has no grant to PRIV, unlike the owner using the same routes.
 	seedExec(t, f.database, "a full member without access to PRIV", `update people set member_kind = 'full' where email = $1`, followerReader)
 	return f
 }
@@ -68,8 +66,6 @@ func TestFollowerReadRedactionReferences(t *testing.T) {
 		t.Errorf("v1 reader references = %v after private follow, want unchanged %v", got, baseline)
 	}
 
-	// The owner must see the private edge in the paged route too. Compare the reader's
-	// first page, subsequent offsets and empty end page with the visible graph without it.
 	for _, tc := range []struct {
 		reader string
 		want   []string
@@ -119,7 +115,6 @@ func TestFollowerReadRedactionReferences(t *testing.T) {
 func TestFollowerReadRedactionIssueAndArtifactReferenceScopes(t *testing.T) {
 	t.Parallel()
 	f := followerProjectionFixture(t)
-	// The reader sees TEST because it is public, not because the reader participates in it.
 	seedExec(t, f.database, "remove the public reader's explicit project grant", `
 		delete from project_access where project_key = 'TEST' and principal_kind = 'person' and principal = $1`, followerReader)
 	doc := createProjectDocument(t, f.handler, "TEST", "Follower reference scope", "dispatch://TEST-1")
@@ -157,8 +152,6 @@ func TestFollowerReadRedactionIssueAndArtifactReferenceScopes(t *testing.T) {
 		})
 	}
 
-	// These summaries list citations, not the follower tuples of their owned asks. Require a real
-	// citation as a control; a blank response would not prove that the summaries omit followers.
 	for _, read := range []struct{ path, citation string }{
 		{"/api/v1/issues/TEST-1/references", doc.Slug},
 		{"/api/v2/issues/TEST-1/references?relation=links", doc.Slug},
@@ -181,7 +174,6 @@ func TestFollowerTopicVisibilityUsesPublicProjectsAndRetriesUnansweredChecks(t *
 	t.Parallel()
 	f := followerProjectionFixture(t)
 	visible := f.server.background().FollowerTopicVisible
-	// Check an unanswered read before the successful request fills the stopped-role cache.
 	f.registryUnavailable.Store(true)
 	if got, err := visible(t.Context(), stoppedFollower); got || err == nil {
 		t.Errorf("public view with an unanswered registry = (%t, %v), want a retry", got, err)
@@ -218,7 +210,6 @@ func TestFollowerReadRedactionEventPagesMetadata(t *testing.T) {
 	if followed.Code != http.StatusNoContent {
 		t.Fatalf("session follows the second ask itself: %d %s", followed.Code, followed.Body.String())
 	}
-	// The delegated shape can also name the follower without making it the recorded author.
 	delegated := model.Actor{Kind: "user", ID: followerOwner, Act: &model.ActorAct{Session: privateFollower}}
 	tx, err := f.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -485,7 +476,6 @@ func TestFollowerReadRedactionEvents(t *testing.T) {
 
 	t.Run("issue event page and continuation", func(t *testing.T) {
 		private, public := stored[0], stored[1]
-		// Select the two real events so background issue writes cannot move the page boundary.
 		path := fmt.Sprintf("/api/v2/issues/TEST-1/events?ids=%d,%d&limit=1", private.ID, public.ID)
 		for _, reader := range []string{followerOwner, followerReader} {
 			first := decodeBody[page[followerProjectionEvent]](t, followerProjectionGET(t, f, path, reader))
@@ -562,13 +552,10 @@ func TestFollowerReadRedactionEvents(t *testing.T) {
 		endpoint := "ws" + strings.TrimPrefix(host.URL, "http") + "/ws/live?web_build=dev"
 		owner := openLiveSocketAt(t, gws.DefaultDialer, endpoint, asUser(followerOwner)).servedBy(f.database).read()
 		reader := openLiveSocketAt(t, gws.DefaultDialer, endpoint, asUser(followerReader)).servedBy(f.database).read()
-		// Start after the last known event, then write after both subscriptions are active.
 		last := stored[len(stored)-1].ID
 		subscribeEvents(t, owner, "followers", &last)
 		subscribeEvents(t, reader, "followers", &last)
 		f.mustFollow(t, "/api/v1/asks/"+f.askV2ID, privateFollower, followerOwner)
-		// Append a receipt from a proven session to exercise the stored self-follow shape:
-		// the destination appears in both writer fields as well as in session_id.
 		tx, err := f.database.Pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)

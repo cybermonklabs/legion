@@ -133,7 +133,7 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 
 type askFollowing struct {
 	sessions      []string
-	authorSession string // non-empty only when the ask's recorded author still follows
+	authorSession string
 }
 
 // lookups is what a batch read for the ids its events asked for (loadLookups). Each map of a uuid

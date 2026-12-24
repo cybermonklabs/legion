@@ -10,13 +10,82 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestCookieRequestRecordsLastRequestOnlyWithoutAConfirmer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	keys := auth.SingleSigningKey("test-cookie-key")
+	people := peoplestore.NewPgPeopleStore(database.Pool, keys, nil)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	const login = "push-request@example.test"
+	if err := people.SignIn(ctx, login, "test-refresh-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	generation, err := sessions.EnsureSession(ctx, login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(login, generation, keys, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(t *testing.T) *time.Time {
+		t.Helper()
+		var at *time.Time
+		if err := database.Pool.QueryRow(ctx, `select last_request_at from people where email = $1`, login).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "https://dispatch.example/", nil)
+	request.AddCookie(cookie)
+	withConfirmer := requestIdentityFor(bootConfig{SignInIssuer: "https://id.example"}, keys, people, sessions, &oidc.CodeFlow{}, nil)
+	if got, err := withConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("confirmed cookie login = %q, %v", got, err)
+	}
+	if at := read(t); at != nil {
+		t.Errorf("a cookie with a membership confirmer wrote last_request_at: %s", at)
+	}
+	cache := identity.NewCache(nil)
+	withoutConfirmer := requestIdentityFor(bootConfig{DevSignIn: true}, keys, people, sessions, nil, cache)
+	for _, repeat := range []bool{false, true} {
+		previous := read(t)
+		if got, err := withoutConfirmer.Login(request); got != login || err != nil {
+			t.Fatalf("cookie login = %q, %v", got, err)
+		}
+		if at := read(t); at == nil || repeat && (previous == nil || !at.Equal(*previous)) {
+			t.Errorf("last_request_at after a cookie request (repeat %t) = %v, previous = %v", repeat, at, previous)
+		}
+	}
+	var old time.Time
+	if err := database.Pool.QueryRow(ctx, `update people set last_request_at = now() - interval '2 hours' where email = $1 returning last_request_at`, login).Scan(&old); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := withConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("confirmed cookie login with an old request = %q, %v", got, err)
+	}
+	if at := read(t); at == nil || !at.Equal(old) {
+		t.Errorf("a cookie with a membership confirmer changed the old last_request_at: %v, want %s", at, old)
+	}
+	cache.ForgetLogin(login)
+	if got, err := withoutConfirmer.Login(request); got != login || err != nil {
+		t.Fatalf("cookie login with an old request = %q, %v", got, err)
+	}
+	if at := read(t); at == nil || !at.After(old.Add(time.Hour)) {
+		t.Errorf("an old last_request_at did not advance: %v, previous = %s", at, old)
+	}
+}
 
 func retirePlainRefreshTokensJob(t *testing.T) bootRepairJob {
 	t.Helper()
@@ -30,11 +99,6 @@ func retirePlainRefreshTokensJob(t *testing.T) bootRepairJob {
 	return bootRepairJob{}
 }
 
-// A retirement attempt stops at the repair pass's 30-second bound even when the issuer never
-// answers. Each revocation's own 10-second bound runs on the same fake clock. The issuer receives
-// the second request at 10 s and the third at 20 s. At 30 s the pass ends, the fourth request is
-// never sent, and all four tokens stay in their rows for the next attempt.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 	ctx := context.Background()
@@ -67,11 +131,6 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 		}
 	}()
 	fake.AwaitArmedAt(t, "the retirement's pass bound", bound)
-	// The store main builds revokes through the pool's code flow, which discovers the pool on the
-	// first revocation: without it every token would fail at once with no request made, and the
-	// bounds would end a retirement that waited on nothing. Each revocation arms its own bound on
-	// the fake before it is sent, and the test moves the fake to that bound only once the pool holds
-	// it; the third's bound falls at the retirement's.
 	for held := 1; held <= 3; held++ {
 		testwait.Until(t, fmt.Sprintf("revocation %d to reach the pool that never answers", held), func() (int, bool) {
 			sent := len(pool.RevocationRequests())
@@ -93,9 +152,6 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 		fake.Advance(oidc.TokenTimeout)
 	}
 	testwait.Receive(t, "the retirement to return at its bound", retired)
-	// The bound ends the retirement on the context the revocations run on, so the token after the
-	// held one fails on that context without reaching the pool. A retirement that ignored it would
-	// send the fourth token once the third revocation's own bound passed, and wait out its bound too.
 	if sent := len(pool.RevocationRequests()); sent != 3 {
 		t.Errorf("the pool received %d revocations, want 3: the retirement's bound must end the token after the held one before it is sent", sent)
 	}
@@ -114,9 +170,6 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 	}
 }
 
-// The retirement cannot send a revocation to an undiscovered issuer and leaves each token in
-// its row for the next attempt.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *testing.T) {
 	ctx := context.Background()
@@ -151,10 +204,6 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	}
 }
 
-// A Google outage does not sign anyone out. A signed-in person whose hourly confirmation has
-// lapsed while the sign-in issuer's token endpoint answers 503 is refused 503 SIGNIN_UNAVAILABLE by
-// a page route (/auth/whoami) and by the API (/api/v1/whoami), never 401 or 500; once the issuer
-// answers, the same cookie is served 200 by both after one refresh.
 func TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie(t *testing.T) {
 	t.Parallel()
 	pool := signInPool(t, "dispatch-client", "client-secret")

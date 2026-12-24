@@ -25,7 +25,6 @@ func (s *server) followerSessionReachAtWrite(ctx context.Context, viewer model.V
 	if err != nil || judgeRole == nil {
 		return err == nil, err
 	}
-	// A write must not miss a live claim made after the roster was read.
 	entry, reachErr := s.deps.Envoy.Session(ctx, sessionID)
 	reached, err := checkFollowerLiveRoles(judgeRole, entry.Roles, reachErr)
 	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
@@ -36,7 +35,6 @@ func (s *server) followerSessionReachAtWrite(ctx context.Context, viewer model.V
 	}
 	token, err := s.followerRegistryRole(ctx, sessionID)
 	if errors.Is(err, envoy.ErrUnavailable) || errors.Is(err, envoy.ErrRefilling) {
-		// An unreadable registry must not reveal or remove a follow.
 		return false, nil
 	}
 	if err != nil {
@@ -52,8 +50,6 @@ func (s *server) writerJudge(ctx context.Context, actor model.Actor, issueKey, a
 	return s.writerRouteJudge(ctx, actor, roleJudge)
 }
 
-// A delivery cannot trust a cached roster alone: a session may have taken a protected role in
-// the meantime. Also consult its own short-lived record and the persistent Legion registry.
 func (s *server) writerRouteJudge(
 	ctx context.Context, actor model.Actor, roleJudge func() (func(string) (bool, error), error),
 ) func(model.Route) (bool, error) {
@@ -107,7 +103,6 @@ func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view f
 	if len(sessions) == 0 || s.deps.Envoy == nil {
 		return nil, nil
 	}
-	// Historical follower rows do not confer historical access to a session.
 	ctx = asof.WithoutCut(ctx)
 	viewer, err := view(ctx)
 	if err != nil {
@@ -143,8 +138,6 @@ func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, view f
 			pending = append(pending, id)
 		}
 	}
-	// A follower may be stopped or may now hold a different role from the one it registered as.
-	// Use one budget for the whole list, so the number of followers does not multiply the wait.
 	lookupCtx, cancel := s.clock().WithTimeout(ctx, broadcastResolveTimeout)
 	defer cancel()
 	results := make([]struct {
@@ -243,7 +236,6 @@ func (s *server) followerRoleJudge(ctx context.Context, viewer model.Viewer, iss
 		if !slices.Contains(hidden, project) {
 			return true, nil
 		}
-		// The post's own project already authorized the write.
 		posted, err := postProject()
 		return err == nil && posted == project, err
 	}
