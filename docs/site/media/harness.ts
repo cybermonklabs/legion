@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
@@ -102,7 +102,14 @@ async function runHarness<T>(
     void starting
       .then(
         (started) => started.stop(),
-        () => undefined
+        (error: unknown) => {
+          try {
+            writeSync(
+              2,
+              `docs/site/media/harness.ts: the harness start ended: ${error instanceof Error ? error.message : String(error)}\n`
+            );
+          } catch {}
+        }
       )
       .finally(drop)
       .finally(() => process.exit(130));
