@@ -275,9 +275,7 @@ func (w *sseWriter) event(name string, v any) {
 	if err != nil {
 		panic(err)
 	}
-	w.WriteString("event: " + name + "\ndata: ")
-	w.Write(b)
-	w.WriteString("\n\n")
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
 }
 
 type anthropicUsage struct {
@@ -497,7 +495,7 @@ func chatStreamOf(finishReason string, usage any, deltas ...string) reply {
 	}
 	w.event("chunk", chatChunk(chatDelta(map[string]any{}, finishReason), nil))
 	w.event("chunk", chatChunk([]any{}, usage))
-	w.WriteString("data: [DONE]\n\n")
+	fmt.Fprint(&w, "data: [DONE]\n\n")
 	return reply{body: w.Bytes()}
 }
 
@@ -513,6 +511,6 @@ func chatRefusalStream(refusal string, whole bool) reply {
 		w.event("chunk", chatChunk(chatDelta(map[string]any{}, "stop"), nil))
 	}
 	w.event("chunk", chatChunk([]any{}, chatUsage{Prompt: 2, Completion: 1}.object()))
-	w.WriteString("data: [DONE]\n\n")
+	fmt.Fprint(&w, "data: [DONE]\n\n")
 	return reply{body: w.Bytes()}
 }

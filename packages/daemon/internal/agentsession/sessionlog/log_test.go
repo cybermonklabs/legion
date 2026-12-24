@@ -126,6 +126,18 @@ func (tr *appendTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.T
 
 func (*appendTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (tr *appendTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, b pgx.TraceBatchStartData) context.Context {
+	var sql []string
+	for _, query := range b.Batch.QueuedQueries {
+		sql = append(sql, query.SQL)
+	}
+	tr.queries = append(tr.queries, "batch: "+strings.Join(sql, " ; "))
+	return ctx
+}
+
+func (*appendTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*appendTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
 func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -160,8 +172,9 @@ func TestEachToolStepAppendUsesOneStatementInsideItsTransaction(t *testing.T) {
 			t.Fatalf("%s: got %v, %v; want [%d], nil", ev.Kind, seqs, err, i+1)
 		}
 		q := trace.queries
-		if len(q) != 3 || q[0] != "begin isolation level read committed" || q[2] != "commit" {
-			t.Errorf("%s sent %d statements, want BEGIN, one body statement, COMMIT: %q", ev.Kind, len(q), q)
+		if len(q) != 3 || q[0] != "batch: begin isolation level read committed ; select pg_current_xact_id()::text" ||
+			!strings.Contains(q[1], "public.agentsession_append_event(") || q[2] != "commit" {
+			t.Errorf("%s sent %d round trips, want the opening batch, one append, and COMMIT: %q", ev.Kind, len(q), q)
 		}
 	}
 	if got := actorHead(t, l, sid); got.HeadSeq != 4 || len(got.OpenCalls) != 0 {

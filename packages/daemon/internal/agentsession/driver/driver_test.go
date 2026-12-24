@@ -783,13 +783,9 @@ func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
 		event.CancelRequested{DeliveryID: "cancel"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for !toolwrap.GroupGone(pgid) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the cancelled tool's process group %d was still running after five seconds", pgid)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, fmt.Sprintf("cancelled tool process group %d to exit", pgid), func() bool {
+		return toolwrap.GroupGone(pgid)
+	})
 	end := r.await(sid, "the turn to end", turnEnded(1))
 	if got := decode[event.TurnEnded](t, end).Code; got != event.CodeCancelled || end.Epoch != start.Epoch || refused.Load() != 1 {
 		t.Fatalf("turn ended %s at epoch %d (started %d), %d refused commands; want cancelled at original epoch, one refusal", got, end.Epoch, start.Epoch, refused.Load())
@@ -1007,7 +1003,7 @@ func TestNoModelCallStartsBetweenTheCostLimitAndItsCancel(t *testing.T) {
 	r.start("second", func(c *Config) { c.CompactAt = 1; c.CostLimit = 1.5 })
 	r.send(sid, "d2", "second")
 	end := r.await(sid, "turn 2 to end", turnEnded(2))
-	time.Sleep(1500 * time.Millisecond)
+	r.awaitRelease(sid)
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit {
 		t.Fatalf("turn 2 ended %s with usage $%.2f, want cost_limit; log %v", b.Code, b.Usage.CostUSD, kinds(r.events(sid)))
 	}
@@ -1495,7 +1491,7 @@ func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
 	}
 	close(release)
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
-	time.Sleep(1500 * time.Millisecond)
+	r.awaitRelease(sid)
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
 		t.Errorf("turn 1 ended %s, want cancelled", b.Code)
 	}
@@ -1533,7 +1529,7 @@ func TestAFailedCompactionStartsNoModelCall(t *testing.T) {
 	r.start("second", func(c *Config) { c.CompactAt = 1 })
 	r.send(sid, "d2", "two")
 	end := r.await(sid, "turn 2 to end", turnEnded(2))
-	time.Sleep(1500 * time.Millisecond)
+	r.awaitRelease(sid)
 	got := kinds(r.events(sid))
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeContextOverflow {
 		t.Errorf("turn 2 ended %s, want context_overflow; log %v", b.Code, got)
@@ -1579,7 +1575,7 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 	}
 	close(release)
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
-	time.Sleep(500 * time.Millisecond)
+	r.awaitRelease(sid)
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
 		t.Errorf("turn 1 ended %s, want cancelled", b.Code)
 	}
@@ -2165,7 +2161,7 @@ func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 			b.Code, b.InputSeqs, first, kinds(r.events(sid)))
 	}
 	r.await(sid, "turn 2 to end", turnEnded(2))
-	time.Sleep(1500 * time.Millisecond)
+	r.awaitRelease(sid)
 	var starts [][]int64
 	for _, ev := range r.events(sid) {
 		if ev.Kind == event.KindTurnStarted {
@@ -3162,7 +3158,7 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		}
 		return say("both started"), nil
 	}
-	d, _ := r.start("driver", nil)
+	d, stop := r.start("driver", nil)
 	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}})
 	r.send(parent, "d1", "start two")
 	r.await(parent, "turn 1 to end", turnEnded(1))
@@ -3193,16 +3189,49 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		if b := decode[event.SessionEnded](t, r.await(child, "child "+child.String()+" to end", kind(event.KindSessionEnded))); b.Code != event.CodeClosed {
 			t.Errorf("child %s ended %s, want closed", child, b.Code)
 		}
+		r.awaitRelease(child)
 	}
 	for _, ev := range r.events(parent) {
 		if ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceChildEnd {
 			t.Errorf("the ended parent took a child's end at seq %d", ev.Seq)
 		}
 	}
+	r.awaitRelease(parent)
 	testwait.Eventually(t, "the driver to let every session go", func() bool { return d.Held() == 0 })
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if n := d.Held(); n != 0 {
-			t.Fatalf("the driver took %d sessions again after every one ended: one still owes work", n)
+	stop()
+
+	// A fresh Wake runs its first sweep before delivering the next commit notice. Leave
+	// one unrelated session unfinished to prove the sweep can find work in this database.
+	pending := r.session(sessionlog.SessionSpec{Agent: "lead"})
+	r.send(pending, "probe", "leave this turn pending")
+	marker := r.session(sessionlog.SessionSpec{Agent: "lead"})
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	wakes, err := r.log.Wake(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, _, err := r.log.AppendInput(ctx, marker, testOwner, mustEvent(t, event.KindInput, event.AuthorGateway,
+		event.Input{DeliveryID: "sweep-done", Source: event.SourceACP, Items: []event.Item{event.Text(event.RoleUser, "quiet marker")}}),
+		sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPending := false
+	for {
+		n := testwait.Receive(t, "the initial sweep followed by the quiet commit notice", wakes)
+		switch {
+		case n.Session == pending && n.Seq == 0:
+			sawPending = true
+		case n.Session == marker && n.Seq == 0:
+			// The marker append may commit while the initial sweep is running.
+		case n.Session == marker && n.Seq == seq:
+			if !sawPending {
+				t.Fatalf("the initial sweep did not find the pending session %s", pending)
+			}
+			return
+		default:
+			t.Fatalf("the wake stream yielded %v before the quiet marker; want only the pending session %s", n, pending)
 		}
 	}
 }

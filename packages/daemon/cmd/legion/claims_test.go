@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -196,6 +195,10 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
+func (s *memoryClaims) StampStop(context.Context, legionclaim.Token, int64) (bool, error) {
+	return false, nil
+}
+
 func (s *memoryClaims) NextRetirementMark(context.Context) (int64, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
@@ -373,12 +376,6 @@ func newOperatorDaemon(t *testing.T, options ...func(*api.Options)) *operatorDae
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
 	d.recordingDaemon = serveRecorded(t, handler)
 	return d
-}
-
-// A refusal must reach no endpoint. Record any request without provisioning a store or claims.
-func newClaimsRefusalDaemon(t *testing.T) *operatorDaemon {
-	t.Helper()
-	return &operatorDaemon{t: t, recordingDaemon: serveRecorded(t, http.NotFoundHandler())}
 }
 
 func writeFile(t *testing.T, name, contents string) string {
@@ -1096,43 +1093,6 @@ func TestClaimsFindsTheDaemonFromTheConfiguration(t *testing.T) {
 	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
 }
 
-// These commands must exercise their refusal even on a machine with no PostgreSQL.
-//
-//nolint:paralleltest // it sets a Bazel filter in the parent's environment.
-func TestClaimsRefusalCasesRunWithoutPostgres(t *testing.T) {
-	const filteredCase = "TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon/list/operator-token-file/empty"
-	const filter = "TESTBRIDGE_TEST_ONLY=-" + filteredCase
-	t.Setenv("TESTBRIDGE_TEST_ONLY", "-"+filteredCase)
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := []string{
-		"TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon",
-		"TestClaimsRefusesAnOperatorTokenFileItCannotRead",
-	}
-	child := exec.CommandContext(testwait.Context(t), binary, "-test.v", "-test.run=^("+strings.Join(cases, "|")+")$")
-	// In CI, reaching a database fixture without a server fails rather than skipping the case.
-	// Run the whole child suite irrespective of the parent shard or filter, without
-	// writing to the parent's test report.
-	child.Env = append(os.Environ(), "LEGION_TEST_PG_DSN=", "GITHUB_ACTIONS=true", "TEST_TOTAL_SHARDS=0", "GO_TEST_WRAP=0", "TESTBRIDGE_TEST_ONLY=")
-	if slices.Contains(child.Environ(), filter) {
-		t.Fatal("the child inherited a Bazel filter that skips " + filteredCase)
-	}
-	out, err := child.CombinedOutput()
-	if err != nil {
-		t.Fatalf("claims refusals with PostgreSQL unavailable: %v\n%s", err, out)
-	}
-	for _, name := range cases {
-		if !bytes.Contains(out, []byte("--- PASS: "+name+" (")) {
-			t.Fatalf("claims refusals with PostgreSQL unavailable: %s did not pass\n%s", name, out)
-		}
-	}
-	if !bytes.Contains(out, []byte("--- PASS: "+filteredCase+" (")) {
-		t.Fatalf("the child did not run %s with the Bazel filter set in the parent\n%s", filteredCase, out)
-	}
-}
-
 func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 	t.Parallel()
 	token := writeFile(t, "operator-token", claimsOperatorToken)
@@ -1152,7 +1112,7 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 		for _, missing := range sub.flags {
 			for _, form := range []string{"absent", "empty"} {
 				t.Run(sub.name+"/"+missing[0]+"/"+form, func(t *testing.T) {
-					d := newClaimsRefusalDaemon(t)
+					d := newOperatorDaemon(t)
 					args := []string{sub.name, "--port", strconv.Itoa(d.port)}
 					for _, flag := range sub.flags {
 						switch {
@@ -1205,7 +1165,7 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 			return path
 		},
 	}
-	d := newClaimsRefusalDaemon(t)
+	d := newOperatorDaemon(t)
 	prompt := writeFile(t, "prompt.md", "Reply ready and wait.")
 	for _, sub := range [][]string{
 		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", prompt},

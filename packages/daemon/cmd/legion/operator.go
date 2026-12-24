@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -80,7 +79,7 @@ func (c *operatorCall) name() string { return c.cmd.CommandPath() }
 func (c *operatorCall) check(required ...string) (code int, ok bool) {
 	for _, name := range required {
 		if c.flags.Lookup(name).Value.String() == "" {
-			return cli.Refuse(c.cmd, "--%s is required", name), false
+			return refuse(c.cmd, "--%s is required", name), false
 		}
 	}
 	if c.wait != nil && *c.wait > 0 {

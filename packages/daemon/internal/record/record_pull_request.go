@@ -49,6 +49,7 @@ type PullRequest struct {
 	NullMergeableSince time.Time
 	EvidenceReadAt     time.Time
 	StateReadAt        time.Time
+	MergeReadFence     time.Time
 	ConflictingHead    string
 	ConflictRead       *ConflictRead
 	MergeForward       *MergeForward

@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
-	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -52,7 +51,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
 	flags.StringVar(&given.agentSecretsBin, shimwire.AgentSecretsBinFlag, "", "the agent-secrets binary that generates the key and renews the lease")
-	cmd.RunE = cli.Runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
 	cmd.AddCommand(newWorkerShimHostCommand(stdout, stderr))
@@ -72,7 +71,7 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	}
 	argv, err := afterDash(cmd, args)
 	if err != nil {
-		return cli.Refuse(cmd, "%v", err)
+		return refuse(cmd, "%v", err)
 	}
 	cfg, err := workerShimConfig(set, given, argv)
 	if err == nil && podSafety {

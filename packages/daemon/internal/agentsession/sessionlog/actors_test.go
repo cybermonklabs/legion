@@ -317,6 +317,16 @@ func (tr *actorWriteTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q p
 
 func (*actorWriteTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (tr *actorWriteTrace) TraceBatchStart(ctx context.Context, c *pgx.Conn, b pgx.TraceBatchStartData) context.Context {
+	for _, query := range b.Batch.QueuedQueries {
+		tr.TraceQueryStart(ctx, c, pgx.TraceQueryStartData{SQL: query.SQL})
+	}
+	return ctx
+}
+
+func (*actorWriteTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (*actorWriteTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
 func TestActorCheckInTheWriteTransaction(t *testing.T) {
 	t.Parallel()
 	l := migratedActorLog(t)

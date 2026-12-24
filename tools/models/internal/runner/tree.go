@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -46,9 +45,6 @@ func (s *session) quintTree(ctx context.Context, model manifest.Model, opts tree
 func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
 	if ctx.Err() != nil {
 		return "", context.Cause(ctx)
-	}
-	if s.clock != nil {
-		defer s.clock.preparedTree(time.Now())
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
 	if model.Kind == "quint" {

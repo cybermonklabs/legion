@@ -86,9 +86,9 @@ func (q *search) witnessBatch(ctx context.Context, tree string, props []manifest
 	return batch
 }
 
-func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool, needs func(manifest.Property) (wait <-chan struct{}, needed func() bool)) map[string]report.Row {
+func (q *search) baseline(ctx context.Context, tree string, props []manifest.Property, follows bool, needs func(manifest.Property) (wait <-chan struct{}, needed func() bool)) {
 	if interruptErr(ctx) != nil {
-		return nil
+		return
 	}
 	if needs == nil {
 		needs = func(manifest.Property) (<-chan struct{}, func() bool) { return nil, nil }
@@ -232,7 +232,6 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		}
 		q.record(row)
 	}
-	return rows
 }
 
 func (q *search) holdReruns(holds []manifest.Property, held time.Duration, one func(context.Context, manifest.Property) searchBatch) func(context.Context, int) searchBatch {
