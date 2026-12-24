@@ -67,6 +67,21 @@ func TestACustomImplementationStepCanPrepareItsTaskCopy(t *testing.T) {
 	lacks(t, "coder", text, "read-only inspection")
 }
 
+func TestTheFirstStepOfAMergingTaskWithNoImplementerPreparesItsBranch(t *testing.T) {
+	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
+	stored := wordsPlan(t, map[string]string{"a": "implementer reviewer", "b": "tester reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Tasks[0].State = record.TaskPassed
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a"}
+	tester := branchOfferText(t, issue, stored, stepPlace(1))
+	taskAfterCopyOffer(t, "tester", tester,
+		"Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n",
+		"`legion working-copy --branch legion/LEGION-208.b --from head-a`")
+	lacks(t, "tester", tester, "read-only inspection")
+	lacks(t, "reviewer", branchOfferText(t, issue, stored, stepPlace(2)), "legion working-copy")
+}
+
 func TestTheDefaultPlannerGetsNoBranchPreparationOffer(t *testing.T) {
 	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
 	stored := wordsPlan(t, map[string]string{"default": "planner implementer"}, textTask{id: "default"})

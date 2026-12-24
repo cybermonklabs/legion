@@ -131,7 +131,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	unreadJudged := s.deployment
 	unreadJudged.Unread = unread
-	if refusals := plan.RefusalsBeforePlanComparison(given, unreadJudged); len(refusals) > 0 {
+	if refusals := plan.Refusals(given, unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
@@ -144,7 +144,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		readJudged := s.deployment
 		readJudged.Unread = unresolved
-		if refusals := plan.RefusalsBeforePlanComparison(given, readJudged, roleFiles...); len(refusals) > 0 {
+		if refusals := plan.Refusals(given, readJudged, roleFiles...); len(refusals) > 0 {
 			s.writeRefusal(w, r, intake.PlanRefused(refusals))
 			return
 		}

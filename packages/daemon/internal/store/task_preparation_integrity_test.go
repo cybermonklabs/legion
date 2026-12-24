@@ -1,15 +1,11 @@
 package store
 
 import (
-	_ "embed"
-	"strings"
+	"slices"
 	"testing"
 )
 
-//go:embed task_preparation_precheck.sql
-var taskPreparationPrecheck string
-
-func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T) {
+func TestTaskPreparationUpgradeKeepsEveryPlanTaskWithNoImplementer(t *testing.T) {
 	t.Parallel()
 	const version = taskPreparationRemovedVersion
 	for _, tc := range []struct {
@@ -25,23 +21,22 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 		headLength int
 		used       bool
 		multi      bool
-		refuse     bool
 	}{
 		{name: "clean database"},
-		{name: "waiting reviewer", phase: "admitted", task: "review", gen: 1, role: "reviewer", refuse: true},
-		{name: "waiting tester", phase: "admitted", task: "test", gen: 1, role: "tester", refuse: true},
-		{name: "held owner acceptance", phase: "held", task: "accept", gen: 1, role: "acceptance", refuse: true},
-		{name: "registered before admission", task: "review", gen: 0, role: "reviewer", refuse: true},
+		{name: "waiting reviewer", phase: "admitted", task: "review", gen: 1, role: "reviewer"},
+		{name: "waiting tester", phase: "admitted", task: "test", gen: 1, role: "tester"},
+		{name: "held owner acceptance", phase: "held", task: "accept", gen: 1, role: "acceptance"},
+		{name: "registered before admission", task: "review", gen: 0, role: "reviewer"},
 		{name: "prepared plan", phase: "admitted", task: "review", gen: 1, role: "reviewer", prep: true},
 		{name: "custom pass or fail step with one input and no merge", phase: "admitted", task: "check", gen: 1, role: "checker", used: true},
-		{name: "custom pass or fail step that merges the issue", phase: "admitted", task: "check", gen: 1, role: "checker", refuse: true},
-		{name: "custom pass or fail step that reads two inputs", phase: "admitted", task: "check", gen: 1, role: "checker", used: true, multi: true, refuse: true},
+		{name: "custom pass or fail step that merges the issue", phase: "admitted", task: "check", gen: 1, role: "checker"},
+		{name: "custom pass or fail step that reads two inputs", phase: "admitted", task: "check", gen: 1, role: "checker", used: true, multi: true},
 		{name: "reviewer already started", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true},
-		{name: "reviewer saved restart has no pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, refuse: true},
-		{name: "reviewer saved restart has a closed pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "closed", refuse: true},
+		{name: "reviewer saved restart has no pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true},
+		{name: "reviewer saved restart has a closed pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "closed"},
 		{name: "reviewer saved restart has an open pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "open"},
 		{name: "reviewer saved restart has an open pull request with a 64-digit head", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "open", headLength: 64},
-		{name: "reviewer saved restart has an open pull request with a malformed head", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "open", headLength: 63, refuse: true},
+		{name: "reviewer saved restart has an open pull request with a malformed head", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "open", headLength: 63},
 		{name: "finished issue", phase: "done", task: "review", gen: 1, role: "reviewer"},
 		{name: "historical generation", phase: "admitted", task: "review", gen: 2, role: "reviewer"},
 	} {
@@ -118,32 +113,14 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 						key, tc.gen, tc.pull, headLength)
 				}
 			}
-			var name string
-			var count int
-			if err := st.Pool().QueryRow(ctx, taskPreparationPrecheck).Scan(&name, &count); err != nil {
-				t.Fatalf("run the operator's precheck: %v", err)
-			}
-			want := 0
-			if tc.refuse {
-				want = 1
-			}
-			if name != "pull request preparation required" || count != want {
-				t.Errorf("operator's precheck = %q, %d tasks; want the preparation check to count %d", name, count, want)
-			}
+			const tasks = `select row(task, state, running_kind, position, step_wait)::text from plan_tasks where issue = 'LEGION-208' order by generation, task`
+			before := rowsAsText(t, st, tasks)
 			applied, err := st.pool.pg.Migrate(ctx, migrationsThrough(t, version))
-			if !tc.refuse {
-				if err != nil || applied != 1 {
-					t.Fatalf("upgrade applied %d migrations, error %v; want its task-preparation migration to commit", applied, err)
-				}
-				return
+			if err != nil || applied != 1 {
+				t.Fatalf("upgrade applied %d migrations, error %v; want its task-preparation migration to commit", applied, err)
 			}
-			if err == nil || applied != 0 || !strings.Contains(err.Error(), "pull request preparation required") ||
-				!strings.Contains(err.Error(), key) || !strings.Contains(err.Error(), tc.task) {
-				t.Fatalf("upgrade applied %d migrations, error %v; want a preparation stop naming %s task %s", applied, err, key, tc.task)
-			}
-			var recorded bool
-			if err := st.Pool().QueryRow(ctx, `select exists(select 1 from schema_version where version = $1)`, version).Scan(&recorded); err != nil || recorded {
-				t.Fatalf("the refused upgrade recorded its version: %t, error %v", recorded, err)
+			if after := rowsAsText(t, st, tasks); !slices.Equal(after, before) {
+				t.Fatalf("the upgrade changed the plan's tasks from %v to %v, want each kept as it was", before, after)
 			}
 		})
 	}

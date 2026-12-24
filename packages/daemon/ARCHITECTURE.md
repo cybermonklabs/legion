@@ -213,15 +213,16 @@ The daemon is one pipeline, and each stage has one home:
   the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   The daemon's delivery of a task changes no working copy.
   The daemon queues no standalone issue-branch creation or reset.
-  The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
+  The step that prepares the task's branch runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
+  That step is the task's implementer, or, in a task with no implementation step that merges or joins several inputs, its first step.
   The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
-  A next change's implementer on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
+  On a next change, that step on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
   The commit is the merged pull request's final head, not the merge or squash commit.
   The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors.
   It refuses to move the working copy if the move would leave unpushed work behind.
   The command reports branch creation and reset failures to the agent.
   The issue record and `legion state` show no branch refusal.
-  The tester and reviewer reuse the working copy the implementer prepared.
+  The later steps reuse the working copy that step prepared.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.

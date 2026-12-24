@@ -130,10 +130,11 @@ type StartAt struct {
 	ImplementationRole bool   `json:"implementationRole,omitempty"`
 }
 
-// RolePreparesNextChange permits the built-in implementer and a recorded custom implementation
-// role. A saved delivery from before the role mark cannot give a reader the writer's command.
+// RolePreparesNextChange permits the built-in implementer and a step recorded as the one that
+// prepares its task's branch. A saved delivery from before the mark cannot give a reader the
+// writer's command.
 func RolePreparesNextChange(role claim.Role, implementationRole bool) bool {
-	return role == claim.RoleImplementer || (implementationRole && claim.IsPlanRoleName(role))
+	return role == claim.RoleImplementer || (implementationRole && claim.IsRole(role))
 }
 
 // HasBranchStart reports whether this delivery gives its worker the next-change command.
