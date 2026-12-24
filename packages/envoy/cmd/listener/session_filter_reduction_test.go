@@ -174,7 +174,7 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 				tc.premise(t)
 			}
 			for _, topic := range tc.topics {
-				if hasWildcardToken(topic) && bus.ReachesPrivateStreamSubject(session, topic, nil) {
+				if bus.HasWildcardToken(topic) && bus.ReachesPrivateStreamSubject(session, topic, nil) {
 					t.Fatalf("%s reaches a private subject by itself; the row needs wildcards that pass the rule alone", topic)
 				}
 			}
@@ -183,7 +183,7 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 			// name the subjects that topic names, and no reduction of the filter's wildcards.
 			var literalForms []string
 			for _, topic := range filter {
-				if !hasWildcardToken(topic) {
+				if !bus.HasWildcardToken(topic) {
 					literalForms = append(literalForms, contracts.TopicForms(topic)...)
 				}
 			}

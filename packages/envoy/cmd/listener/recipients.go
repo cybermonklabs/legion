@@ -193,7 +193,7 @@ type topicFact struct {
 	// matches says the topic, in one of its forms (contracts.TopicForms, as the stores' matchers
 	// read a topic), contains the subject.
 	matches bool
-	// wildcard says the topic has a `*` or `>` token (hasWildcardToken).
+	// wildcard says the topic has a `*` or `>` token (bus.HasWildcardToken).
 	wildcard bool
 	// weighed says private and takes are read, which the judgment does only for a topic whose
 	// filtering it needs (recipientJudgment.filtered).
@@ -222,7 +222,7 @@ func (j recipientJudgment) fact(topic string) topicFact {
 	if !read {
 		fact = topicFact{
 			matches:  slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return bus.SubjectContains(form, j.subject) }),
-			wildcard: hasWildcardToken(topic),
+			wildcard: bus.HasWildcardToken(topic),
 		}
 		j.facts[topic] = fact
 	}
@@ -303,7 +303,7 @@ func carriedFor(sessionID string, topics []string, subject string) bool {
 func mayLeaveOut(topics []string) bool {
 	wildcards := 0
 	for _, topic := range topics {
-		if hasWildcardToken(topic) {
+		if bus.HasWildcardToken(topic) {
 			wildcards++
 		}
 		if !strings.HasPrefix(topic, bus.NotificationTopicPrefix) || wildcards >= 2 {

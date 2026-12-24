@@ -2201,8 +2201,8 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 //   - a role lane or the exception lane of one (bus.RoleLane): the stream never stores either, and
 //     a role message reaches its holder as a forward on the holder's agent subject;
 //   - a topic with a `*` or `>` token that reaches a private stream subject other than the
-//     session's own (wildcardReachesAnotherSession), such as notifications.> or
-//     notifications.agent.*.<another session>, which would hand the session another's messages. A
+//     session's own, such as notifications.> or notifications.agent.*.<another session>, which
+//     would hand the session another's messages. A
 //     registration never stores one (store.MergedTopics), but an earlier build's row can still
 //     hold one until a write of the row drops it. A literal topic is never of this kind, so a
 //     controller notice lane the session holds stays;
@@ -2211,8 +2211,8 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 //     *.team.foo, which matches notifications.team.foo too, would merge with a notification topic
 //     it overlaps (notifications.team.*) into a filter over every subject;
 //   - every wildcard topic that fed a filter of the reduction of the rest
-//     (bus.SessionConsumerReduction) that reaches another session's private subjects
-//     (leaveOutLeakingMerges): the reduction replaces two overlapping filters neither contains with
+//     (bus.SessionConsumerReduction) that reaches another session's private subjects: the
+//     reduction replaces two overlapping filters neither contains with
 //     their common prefix and `>`, so two wildcards that each pass the private rule alone, such as
 //     notifications.envoy.exceptions.foo.* and notifications.envoy.exceptions.*.bar, which an
 //     earlier build's row may hold, would reduce to notifications.envoy.exceptions.>.
@@ -2225,14 +2225,17 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 // topic of a row or a known-session record an earlier build stored (recipientCounts), and the
 // durable path skips such a session for a message it matches only through one, with the same line
 // once per session and topic in fanoutLeftOutLogWindow (skipLeftOutInterest).
+//
+// The rules are built in bus.SessionTopicFilter, so a reader outside the listener that rebuilds a
+// session's filter from its topics builds this one.
 func sessionConsumerFilter(sessionID string, topics []string) []string {
-	filter, _ := sessionFilter(sessionID, topics)
+	filter, _ := bus.SessionTopicFilter(sessionID, topics)
 	return filter
 }
 
 // sessionFilter is sessionConsumerFilter of topics, and the topics of topics it leaves out by its
 // fourth and fifth kinds, each with what made it go: those outside bus.NotificationTopicPrefix in
-// the order of topics, then those leaveOutLeakingMerges leaves out, in the order it finds them.
+// the order of topics, then those of the fifth kind in the order the reduction finds them.
 //
 // A topic of GitHub's lane whose kind token is a wildcard (notifications.github.acme.widgets.>)
 // is followed as the filters of each kind but those a session gets only by naming them
@@ -2241,114 +2244,27 @@ func sessionConsumerFilter(sessionID string, topics []string) []string {
 // the lane, and the Event Streams events are ones a session would not read, so a session follows
 // either kind only by naming it (notifications.github.acme.widgets.ci.>, ….stream.>).
 func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut) {
-	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
-	expanded := make([]string, 0, len(filter))
-	for _, topic := range filter {
-		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			expanded = append(expanded, topic)
-			continue
-		}
-		expanded = append(expanded, contracts.GithubSessionTopics(topic)...)
-	}
-	return expanded, leftOut
+	filter, leftOut := bus.SessionTopicFilter(sessionID, topics)
+	return filter, filterLeftOutsOf(leftOut)
 }
 
 // sessionFilterLeftOut is what sessionFilter leaves out of topics, read without its GitHub
 // expansion, which leaves nothing out.
 func sessionFilterLeftOut(sessionID string, topics []string) []filterLeftOut {
-	_, leftOut := sessionFilterUnexpanded(sessionID, topics)
-	return leftOut
+	_, leftOut := bus.SessionTopicFilterUnexpanded(sessionID, topics)
+	return filterLeftOutsOf(leftOut)
 }
 
-// sessionFilterUnexpanded is sessionFilter with its topics of GitHub's lane as the row spells
-// them, before contracts.GithubSessionTopics expands their wildcard kind.
-func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []filterLeftOut) {
-	filter := make([]string, 0, len(topics)+1)
-	filter = append(filter, contracts.LegacyAgentSubject(sessionID))
-	var leftOut []filterLeftOut
-	for _, topic := range topics {
-		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {
-			continue
-		}
-		if bus.IsTaskSubagentAgentTopic(topic) && bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
-			continue
-		}
-		if !strings.HasPrefix(topic, bus.NotificationTopicPrefix) {
-			leftOut = append(leftOut, filterLeftOut{topic: topic})
-			continue
-		}
-		filter = append(filter, topic)
+// filterLeftOutsOf is leftOut in the listener's own form, nil for none.
+func filterLeftOutsOf(leftOut []bus.SessionFilterLeftOut) []filterLeftOut {
+	if len(leftOut) == 0 {
+		return nil
 	}
-	filter, merges := leaveOutLeakingMerges(sessionID, filter)
-	return filter, append(leftOut, merges...)
-}
-
-// wildcardReachesAnotherSession reports whether topic, a topic of sessionID's interest row, has a
-// `*` or `>` token and reaches a private stream subject that is not the session's own
-// (bus.ReachesPrivateStreamSubject, read with no roles). The session's own agent subject in the
-// new form under a wildcard project (notifications.agent.*.<session>) is its own and does not. A
-// literal topic never does here: the rule read with no roles counts a controller notice lane as
-// private whatever the session holds, and the row keeps such a lane only while its claim names the
-// session (store.MergedTopics), which is the rule's own reading with the session's roles.
-func wildcardReachesAnotherSession(sessionID, topic string) bool {
-	return hasWildcardToken(topic) && bus.ReachesPrivateStreamSubject(sessionID, topic, nil)
-}
-
-// hasWildcardToken reports whether topic has a `*` or `>` token.
-func hasWildcardToken(topic string) bool {
-	tokens := strings.Split(topic, ".")
-	return slices.Contains(tokens, "*") || slices.Contains(tokens, ">")
-}
-
-// leaveOutLeakingMerges is filter without the wildcard topics that fed a filter of its reduction
-// (bus.SessionConsumerReduction, the filter set the consumer carries, forms of each topic
-// included) that has a wildcard token and reaches a private stream subject other than
-// sessionID's own, and those topics with what made each go. The reduction tracks, for each filter
-// it makes, the topics whose forms went into it (bus.ReducedSessionFilter.Fed): a filter that is
-// one topic's form as it came is that topic's own, and one the reduction merged was fed by every
-// topic a form of which went into that merge or a merge before it. So a merge that reaches
-// another session takes out exactly the wildcard topics that fed it, through a chain of merges and
-// through a topic's other form (contracts.TopicForms) alike, and a topic the merged filter only
-// contains, such as notifications.envoy.exceptions.notifications.github.> beside the pair
-// notifications.envoy.exceptions.foo.* and notifications.envoy.exceptions.*.bar, fed nothing and
-// stays.
-//
-// A literal topic is never left out: it overlaps another topic only when that one contains it,
-// so it merges with nothing as it is spelled, and the only wildcard forms a literal has, the old
-// form of an agent subject or of its exception lane read under every project
-// (notifications.agent.*.<session>), name only the subjects that literal names. Such a form that
-// reaches another session, the form of another session's agent subject an earlier build's row
-// left, is that literal's own filter and leaves nothing out. Every merge has a wildcard topic
-// among what fed it, since two literals' forms never overlap without one containing the other.
-//
-// Each pass reduces the filter, leaves out every topic so found, and reduces again, until a pass
-// finds none: each pass that finds one leaves out at least one wildcard topic, so the loop ends,
-// and a row with no such filter is reduced once and left as it is.
-func leaveOutLeakingMerges(sessionID string, filter []string) ([]string, []filterLeftOut) {
-	var leftOut []filterLeftOut
-	for {
-		var found []filterLeftOut
-		isFound := func(topic string) bool {
-			return slices.ContainsFunc(found, func(left filterLeftOut) bool { return left.topic == topic })
-		}
-		for _, reduced := range bus.SessionConsumerReduction(filter) {
-			if !hasWildcardToken(reduced.Subject) || !bus.ReachesPrivateStreamSubject(sessionID, reduced.Subject, nil) {
-				continue
-			}
-			for _, topic := range reduced.Fed {
-				if !hasWildcardToken(topic) || isFound(topic) {
-					continue
-				}
-				mates := slices.DeleteFunc(slices.Clone(reduced.Fed), func(other string) bool { return other == topic })
-				found = append(found, filterLeftOut{topic: topic, merged: reduced.Subject, mates: mates})
-			}
-		}
-		if len(found) == 0 {
-			return filter, leftOut
-		}
-		leftOut = append(leftOut, found...)
-		filter = slices.DeleteFunc(slices.Clone(filter), isFound)
+	out := make([]filterLeftOut, len(leftOut))
+	for i, left := range leftOut {
+		out[i] = filterLeftOut{topic: left.Topic, merged: left.Merged, mates: left.Mates}
 	}
+	return out
 }
 
 // filterLeftOut is a topic of a session's interest row that its consumer filter leaves out by the

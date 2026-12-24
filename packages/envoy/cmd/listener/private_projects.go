@@ -619,7 +619,7 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 		}
 		return false, nil
 	}
-	if !hasWildcardToken(topic) || !reachesProject(topic, "*") {
+	if !bus.HasWildcardToken(topic) || !reachesProject(topic, "*") {
 		return false, nil
 	}
 	unnamed, err := h.unnamed()
