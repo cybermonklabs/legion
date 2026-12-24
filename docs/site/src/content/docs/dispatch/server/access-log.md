@@ -18,7 +18,7 @@ A request that sent GitHub any call of a pull request's history read (its commit
 
 A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id`, an id the request makes for the lines of its own work, among the optional fields, once it has read the checks of the issue's Verification document and their results.
 A read of an issue with no Verification document, a read that fails before then and a read at a cut (`as_of`) write none.
-A result's record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`) writes one where it reads its commit's pull requests through from GitHub.
+A result's record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`) writes one where it starts a read-through of its commit's pull requests: where Dispatch reads GitHub for results, the check's issue resolves to a repository, and the read of its stored heads finds no open or merged pull request headed at the commit that is credited to the issue or that the issue links in a repository it does not resolve to.
 A merge bot gate read, which has no request, makes an id of its own where a request's read would write `log_id`.
 Where Dispatch reads results through the secrets broker, a request whose work takes a broker token for GitHub writes one too.
 

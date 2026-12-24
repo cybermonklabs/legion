@@ -45,7 +45,8 @@ var _ = declareRoute(routeDecl{
 		"The answer is unknown if Dispatch cannot read the repository and has no comparison basis. A check CI proves with no subjects answers unknown (read_failed) if its CI is unread. " +
 		"A before_merge check whose heads a failed discovery of a result commit's pull requests in this read (below) could add to also answers unknown for read_failed, whatever its subjects answer, but an answer of unknown for pass_and_fail stands, each subject keeping its own state, and each of its results in its ci_repo, where it carries one, at a commit no basis names stands unknown for read_failed, except a result of a repository the issue links a pull request in that Dispatch's GitHub App cannot see, which stands unknown for repository_unreadable. " +
 		"For a check, such a failed discovery answers read_failed in place of no_pull_request_on_branches, since the head it missed could be on a branch the check applies to. " +
-		"For a branch check with no known eligible merge, a failed discovery in a repository the check " +
+		"For an after_merge check with no known eligible merge, or a default_branch check with no attributed " +
+		"or linked merged pull request in the repositories it uses, a failed discovery in a repository the check " +
 		"uses for merge selection leaves pass_stands and every result in its ci_repo, where it carries one, " +
 		"unknown for read_failed, even where it has no result. An unreadable linked repository keeps " +
 		"repository_unreadable. A default_branch check uses the issue's own repository alone where its " +

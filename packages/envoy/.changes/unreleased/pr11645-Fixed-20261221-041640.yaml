@@ -29,8 +29,12 @@ body: |-
 
   A results read whose caller leaves before its 40 s deadline, as the Legion daemon's 10 s reads
   do, keeps the answers of the reads of its result commits' pull requests that were under way: they
-  run on to the deadline, and each that lands whole is stored, so the next read asks GitHub nothing
-  for it. No such read starts after the caller left, and a read with a read-only token keeps none.
+  run on to the deadline, and a pass of at most 30 s after them tries to store each answer that
+  landed whole and that the read had not taken itself, unless its commit has open or merged heads
+  stored and each is complete or credited to the issue, or a hold on this server covers the
+  commit; a commit whose answer it stores complete costs a later read no GitHub read of its pull
+  requests while that hold stands. No such read starts after the caller left, and a read with a
+  read-only token keeps none.
 
   A results read whose planned read of a commit's pull requests starts while a writer's planned
   read of it on the same server is under way, or has landed with an answer its deadline did not
