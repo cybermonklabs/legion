@@ -12,7 +12,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -36,6 +35,5 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/natscred",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
