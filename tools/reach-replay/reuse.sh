@@ -143,10 +143,14 @@ run_phase() {
   stamp "$label $phase"
   git diff --stat | tail -3
   git diff | head -20
+  local started=$SECONDS rc
   bazel test --config=ci --run_under="$RUN_UNDER" --keep_going --test_output=summary --noshow_progress \
     --build_event_json_file="$file.bep.json" --target_pattern_file="$OUT/$label-population.txt" \
     > "$file.log" 2>&1
-  echo "$label $phase bazel exit $?"
+  rc=$?
+  local elapsed=$((SECONDS - started))
+  printf '%s\t%s\t%s\n' "$phase" "$rc" "$elapsed" >> "$OUT/$label-phases.tsv"
+  echo "$label $phase bazel exit $rc elapsed ${elapsed}s"
   tail -5 "$file.log"
   python3 "$COUNT" count "$file.bep.json" "$OUT/$label-external.txt" "$OUT/$label-population.txt" > "$file.count.txt"
   head -3 "$file.count.txt"
@@ -158,6 +162,7 @@ measure() {
   stamp "checkout $label $sha"
   echo "sha $sha" > "$status"
   : > "$OUT/$label-edits.tsv"
+  : > "$OUT/$label-phases.tsv"
   if ! checkout "$sha"; then
     echo "checkout failed: $sha"
     echo "checkout fetch of $sha failed" >> "$status"
@@ -210,7 +215,7 @@ measure() {
   run_phase "$label" positive
   git checkout -q -- .bazelrc
   python3 "$COUNT" summary "$OUT" "$label" > "$OUT/$label-summary.txt"
-  up "$OUT/$label-summary.txt" "$OUT/$label-edits.tsv" "$status"
+  up "$OUT/$label-summary.txt" "$OUT/$label-edits.tsv" "$OUT/$label-phases.tsv" "$status"
 }
 
 # CHECK=1: no build and no query. The bazel client prints the version the base's .bazelversion
