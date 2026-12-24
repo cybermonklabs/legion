@@ -900,19 +900,30 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		events = append(events, answered)
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
 				update message_deliveries set reply_id = $3, state = 'sent', error = null
 				where message_id = $1 and attempt = $2
 			`, message.ID, input.Attempt, reply.ID)
-			return queueAnsweredDelivery(b, answeredDelivery{
+			if err := queueAnsweredDelivery(b, answeredDelivery{
 				session: attempt.SessionID, was: attempt.State,
-			}, actor, answered.CreatedAt, answered.ID)
+			}, actor, answered.CreatedAt, answered.ID); err != nil {
+				return err
+			}
+			if attempt.State != model.DeliveryStatePending {
+				return nil
+			}
+			sent := attempt
+			sent.State, sent.Error = model.DeliveryStateSent, nil
+			return s.deps.Events.QueueAppend(b, messageDeliveryReceipt(message, actor, sent, ""), func(receipt model.Event) {
+				events = append(events, receipt)
+			})
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
+		response, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `

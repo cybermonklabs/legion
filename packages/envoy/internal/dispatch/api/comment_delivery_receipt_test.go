@@ -203,9 +203,9 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 
 // A sender that dies between its send and its settle leaves the attempt pending, and the session
 // that frame reached has to be able to answer it still: the row names that session before the
-// send, so the answer is accepted whether or not the sender ever comes back. The attempt's own
-// receipt is owed by the sender that died and nobody else pays it, but the answer is not lost
-// and the reply is not refused for the life of the comment.
+// send, so the answer is accepted whether or not the sender ever comes back. The answer moves the
+// attempt out of pending and appends the receipt the sender that died never did, and the reply is
+// not refused for the life of the comment.
 //
 // A client that gives up no longer strands the attempt - a request's own send outlives its
 // connection - so the row a dead sender leaves is written here directly, and nothing in this

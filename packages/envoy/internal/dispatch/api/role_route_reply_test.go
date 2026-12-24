@@ -825,7 +825,9 @@ func TestAReplyWhoseRouteReadFailsIsNotRefused(t *testing.T) {
 
 // A pending attempt's committed session intent permits its recipient to reply to a mention
 // or message, or accept a direct message as its turn, before the relay runs. Another session
-// cannot answer or accept it.
+// cannot answer or accept it. A reply moves the attempt out of pending, so it commits the
+// attempt's receipt with its own event: no relay runs here, and the post's own intent is listed
+// as pending until a receipt for its attempt says otherwise.
 func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_pending_a", "ses_pending_b"
@@ -838,19 +840,23 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 			t.Fatalf("the mentioned session's reply to its pending attempt: status=%d body=%s, want 201",
 				response.Code, response.Body.String())
 		}
-		if reply := decodeBody[roleRouteCommentReply](t, response); reply.Body != "Re-ran: 2 passed." ||
-			reply.Author.Kind != "session" || reply.Author.ID != addressed {
+		reply := decodeBody[roleRouteCommentReply](t, response)
+		if reply.Body != "Re-ran: 2 passed." || reply.Author.Kind != "session" || reply.Author.ID != addressed {
 			t.Fatalf("the stored reply = %#v, want the mentioned session's own", reply)
 		}
 		if _, _, replyID := rig.commentAttempt(t, mine); replyID == nil {
 			t.Fatal("the mention's attempt holds no reply after the session it names answered it")
 		}
+		requireReplyReceipts(t, rig.database, "comment", mine.ID, reply.ID, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: addressed, replyID: reply.ID, inReplyCommit: true,
+		})
 		theirs := rig.pendingMention(t, "session:"+addressed, "And the second spec?")
 		replyRefused(t, "another session's reply to a pending mention",
 			rig.replyComment(t, theirs, other, map[string]any{"body": "Not mine to answer."}))
 		if _, _, replyID := rig.commentAttempt(t, theirs); replyID != nil {
 			t.Fatalf("the refused mention's attempt holds reply %s, want none", *replyID)
 		}
+		requireReplyReceipts(t, rig.database, "comment", theirs.ID, "")
 	})
 
 	t.Run("the targeted session replies, and no other session does", func(t *testing.T) {
@@ -860,19 +866,23 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 			t.Fatalf("the targeted session's reply to its pending attempt: status=%d body=%s, want 201",
 				response.Code, response.Body.String())
 		}
-		if reply := decodeBody[roleRouteMessageReply](t, response); reply.Body != "Half-way; the seed is next." ||
-			reply.Author.Kind != "session" || reply.Author.ID != addressed {
+		reply := decodeBody[roleRouteMessageReply](t, response)
+		if reply.Body != "Half-way; the seed is next." || reply.Author.Kind != "session" || reply.Author.ID != addressed {
 			t.Fatalf("the stored reply = %#v, want the targeted session's own", reply)
 		}
 		if _, _, replyID := rig.messageAttempt(t, mine); replyID == nil {
 			t.Fatal("the message's attempt holds no reply after the session it was sent to answered it")
 		}
+		requireReplyReceipts(t, rig.database, "message", mine.ID, reply.ID, replyReceipt{
+			state: model.DeliveryStateSent, sessionID: addressed, inReplyCommit: true,
+		})
 		theirs := rig.pendingDirect(t, addressed, "And the seed?")
 		replyRefused(t, "another session's reply to a pending direct message",
 			rig.replyMessage(t, theirs, other, map[string]any{"body": "Not mine to answer."}, false))
 		if _, _, replyID := rig.messageAttempt(t, theirs); replyID != nil {
 			t.Fatalf("the refused message's attempt holds reply %s, want none", *replyID)
 		}
+		requireReplyReceipts(t, rig.database, "message", theirs.ID, "")
 	})
 
 	t.Run("the targeted session accepts, and no other session does", func(t *testing.T) {
@@ -893,4 +903,36 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 				refused.Code, refused.Body.String())
 		}
 	})
+}
+
+type replyReceipt struct {
+	state, sessionID, replyID string
+	inReplyCommit             bool
+}
+
+func requireReplyReceipts(t *testing.T, database *store.Store, kind, postID, replyID string, want ...replyReceipt) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select r.payload ->> 'state', coalesce(r.payload ->> 'session_id', ''), coalesce(r.payload ->> 'reply_id', ''),
+		       coalesce(r.created_at = a.created_at, false)
+		from events r
+		left join events a on a.type = $4 and a.payload ->> 'id' = $5
+		where r.type = $1 and r.payload ->> $2 = $3 and (r.payload ->> 'attempt')::int = 1
+		order by r.id
+	`, kind+".delivery", kind+"_id", postID, kind+".answered", replyID)
+	if err != nil {
+		t.Fatalf("read the %s receipts of %s: %v", kind, postID, err)
+	}
+	receipts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (replyReceipt, error) {
+		var receipt replyReceipt
+		err := row.Scan(&receipt.state, &receipt.sessionID, &receipt.replyID, &receipt.inReplyCommit)
+		return receipt, err
+	})
+	if err != nil {
+		t.Fatalf("read the %s receipts of %s: %v", kind, postID, err)
+	}
+	if !slices.Equal(receipts, want) {
+		t.Fatalf("the %s.delivery receipts of attempt 1 of %s = %+v, want %+v, each committed with the reply's %s.answered",
+			kind, postID, receipts, want, kind)
+	}
 }

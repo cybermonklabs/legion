@@ -414,19 +414,12 @@ func (s *server) supersedeCommentDelivery(
 				comment.ID, bound.Target, claim.attempt, claim.claimedAt, mentionSupersededError,
 			))
 		},
-		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
-			var mine bool
-			answered, err := scanCommentDelivery(tx.QueryRow(ctx, `
-				select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
-				from comment_deliveries
-				where comment_id = $1 and target = $2 and attempt = $3
-			`, comment.ID, bound.Target, claim.attempt, claim.claimedAt), &mine)
-			return answered, mine, answered.ReplyID, err
+		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
+			return loadCommentDelivery(ctx, tx, comment.ID, bound.Target, claim.attempt)
 		},
 		func(settled model.CommentDelivery) model.Event {
 			return commentDeliveryReceipt(comment, actor, settled)
 		},
-		nil,
 	)
 }
 
@@ -1088,6 +1081,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if attempt.SessionID != nil {
 		answered.session = *attempt.SessionID
 	}
+	published := []model.Event{event}
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		refs.QueueStamp(b, graphstore.KindComment, reply.ID)
 		if !plan.stored.unprojected {
@@ -1101,7 +1095,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 				return err
 			}
 		}
-		return queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID)
+		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
+			return err
+		}
+		if attempt.State != model.DeliveryStatePending {
+			return nil
+		}
+		sent := attempt
+		sent.State, sent.Error, sent.ReplyID = model.DeliveryStateSent, nil, &reply.ID
+		return s.deps.Events.QueueAppend(b, commentDeliveryReceipt(comment, actor, sent), func(receipt model.Event) {
+			published = append(published, receipt)
+		})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1110,7 +1114,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.publish(r.Context(), published...)
 	s.storeBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
 	WriteJSON(w, http.StatusCreated, commentWriteResponse{shapedComment: newShapedComment(reply, wantsDisplayTrees(r)), AskWaitingOn: waitingOn})
 }

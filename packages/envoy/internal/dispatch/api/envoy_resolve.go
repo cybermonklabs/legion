@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -182,9 +181,8 @@ func settleDeliveryAttempt[T any](
 	s *server,
 	reported T,
 	settle func(context.Context, pgx.Tx) (T, error),
-	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
+	read func(context.Context, pgx.Tx) (T, error),
 	receiptOf func(T) model.Event,
-	stated func(b *store.WriteBatch, attempt T) error,
 ) (T, error) {
 	var zero T
 	tx, err := s.begin(ctx)
@@ -195,38 +193,22 @@ func settleDeliveryAttempt[T any](
 	if err := s.deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
 		return zero, err
 	}
-	var attempt T
-	wrote := false
-	if settle != nil {
-		attempt, err = settle(ctx, tx)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return zero, err
-		}
-		wrote = err == nil
-	}
-	if !wrote {
-		settled, mine, replyID, err := answered(ctx, tx)
+	attempt, err := settle(ctx, tx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		settled, err := read(ctx, tx)
 		if err != nil {
 			return zero, err
 		}
-		if !mine || replyID == nil {
-			if err := tx.Commit(ctx); err != nil {
-				return zero, err
-			}
-			return settled, nil
+		if err := tx.Commit(ctx); err != nil {
+			return zero, err
 		}
-		attempt = settled
+		return settled, nil
 	}
-	var event model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if err := s.deps.Events.QueueAppend(b, receiptOf(attempt), func(written model.Event) { event = written }); err != nil {
-			return err
-		}
-		if stated == nil || !wrote {
-			return nil
-		}
-		return stated(b, attempt)
-	}); err != nil {
+	if err != nil {
+		return zero, err
+	}
+	event, err := s.appendEvent(ctx, tx, receiptOf(attempt))
+	if err != nil {
 		return zero, err
 	}
 	if err := tx.Commit(ctx); err != nil {

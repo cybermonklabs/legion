@@ -236,14 +236,14 @@ func (c *commentRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	return c.settled(row, true), err
 }
 
-func (c *commentRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (settledAttempt, bool, error) {
-	var mine bool
-	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
-		from comment_deliveries
+func (c *commentRelay) readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (string, *string, error) {
+	var state string
+	var failure *string
+	err := tx.QueryRow(ctx, `
+		select state, error from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
-	`, c.intent.PostID, c.intent.Target, claim.attempt, claim.claimedAt), &mine)
-	return c.settled(row, false), mine, err
+	`, c.intent.PostID, c.intent.Target, claim.attempt).Scan(&state, &failure)
+	return state, failure, err
 }
 
 func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledAttempt {
@@ -252,8 +252,8 @@ func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledA
 		session = *row.SessionID
 	}
 	return settledAttempt{
-		state: row.State, error: row.Error, replied: row.ReplyID != nil, sessionID: session,
-		createdAt: row.CreatedAt, receipt: commentDeliveryReceipt(c.comment, c.actor, row), reached: reached,
+		state: row.State, sessionID: session, createdAt: row.CreatedAt,
+		receipt: commentDeliveryReceipt(c.comment, c.actor, row), reached: reached,
 	}
 }
 
