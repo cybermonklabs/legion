@@ -505,24 +505,32 @@ The daemon publishes on its own NATS connection, the one its intake uses, throug
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
 NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
 `notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
-receives the stream's acknowledgements on `_INBOX.>`. Each pass first reads ClickHouse's durable
+receives the stream's acknowledgements on `_INBOX.>`. Each message stays in an in-memory buffer
+until the stream acknowledges it. Each pass first reads ClickHouse's durable
 `clickhouse-notifications` (the grant's consumer info on `ENVOY_NOTIFICATIONS`). Until a filter
-covers `notifications.envoy.github_rate.>`, it buffers each minute's message in memory, then
-publishes the buffered messages with their original read times and sequence numbers when the
-durable reads the lane. The buffer holds at most 1,024 messages and 16 MiB of accounted data; when
-full, it drops the oldest messages, logs one WARN and leaves their sequence numbers as gaps. On a
+covers `notifications.envoy.github_rate.>`, it buffers each minute's message, then publishes the
+buffered messages in order with their original read times and sequence numbers when the durable
+reads the lane. A message the stream does not take stays buffered with every message after it, and
+the next pass sends it again under the same message id, so the stream keeps one copy even where it
+stored the first send and its acknowledgement was lost. The buffer holds at most 1,024 messages and
+16 MiB of accounted data; when full, it drops the oldest messages and leaves their sequence numbers
+as gaps. It logs one WARN when it starts dropping (`github rate message buffer full; dropped
+messages leave gaps in their seq`), and one WARN with the count once the buffer is empty again or
+the daemon stops (`github rate messages dropped from a full buffer; each is a gap in its seq`). On a
 normal stop the daemon keeps publishing until its API has drained and its workflow's loops have
 ended, so the GitHub calls they make are in its last messages. It then waits up to five seconds
 for the durable, and no later than the end of its stop budget, 10 seconds after the stop began,
-and publishes the buffered messages and a final `leaving` message for each live scope. If the
-durable is still not ready at that bound, it logs how many buffered and `leaving` messages it did
-not send and exits without publishing.
+and publishes the buffered messages and a final `leaving` message for each live scope, sending
+again once a second what the stream does not take. If the durable is still not ready at that
+bound, it logs how many buffered and `leaving` messages it did not send and exits without
+publishing; a message the stream still has not taken at that bound is counted in one WARN
+(`github rate shutdown could not deliver all messages`).
 The daemon logs one WARN when it starts waiting (`github rate messages buffered until their reader
 reads them`) and one INFO when it publishes. A hub whose `ENVOY_NOTIFICATIONS` does not carry
 `notifications.envoy.github_rate.>` stores nothing, and one whose daemon grant lacks that
-subject refuses each publish. A message the stream does not take is not sent again; the daemon logs one WARN when its
-messages start failing (`github rate messages not published; each is a gap in its seq`) and one
-INFO when they are taken again (`github rate messages published again`). Calls counted under a
+subject refuses each publish. The daemon logs one WARN when its messages start failing (`github
+rate messages not published; they stay buffered and are sent again`) and one INFO when they are
+taken again (`github rate messages published again`). Calls counted under a
 scope outside the set are in no message: each pass lets them go, and the daemon names each such
 scope once at WARN (`github rate calls of a scope outside the process's set are not published`).
 
@@ -774,7 +782,7 @@ Dispatch read them, delete the files, then install every App from
   conversation, which the session database holds. The daemon releases an idle pod only when a read
   of its workspace finds no unpushed work, and saves and restores nothing. The daemon-launched
   controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
-  A microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
+  A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
   goes when the issue leaves the workflow or when the daemon resets it after a failed init
   container (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
@@ -1175,8 +1183,8 @@ What each part is for:
   Both names are compared without case, wherever the daemon compares a repository name. The
   daemon also writes each pair's `to` over its `from` in its stored records, once: at boot, for
   every issue that has no live pod then (under tmux, no workspace under the old name), and when an
-  issue's pod ends, for that issue. Under `runtime.kubernetes.sandbox.microvm.keep_volume: true`,
-  an idle release keeps the issue's Sandbox and its volume for the issue's next pod. That pod
+  issue's pod ends, for that issue. When the issue has a kept checkout volume, an idle release
+  keeps the issue's Sandbox and its volume for the issue's next pod. That pod
   mounts the volume, and the workspace on it is under the old name. So such an issue keeps its old
   name until no kept volume is left. The pass at the issue's close, or a later boot, writes it then.
   Until it does, the pass's `left` count can stay above 0.

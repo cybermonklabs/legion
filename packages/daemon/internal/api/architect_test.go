@@ -140,7 +140,7 @@ type statusRecorder struct {
 	reviewReads      map[string]int
 	written          []writtenHandoff
 	handoffErr       error
-	beforeHandoff    func(write dispatch.HandoffWrite)
+	beforeHandoff    any
 	readFails        map[string]error
 	plans            map[string]dispatch.DocumentVersion
 	planErr          error
@@ -516,8 +516,15 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 }
 
 func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	if r.beforeHandoff != nil {
-		r.beforeHandoff(write)
+	switch act := r.beforeHandoff.(type) {
+	case nil:
+	case func():
+		r.beforeHandoff = nil
+		act()
+	case func(dispatch.HandoffWrite):
+		act(write)
+	default:
+		panic(fmt.Sprintf("unsupported beforeHandoff hook: %T", act))
 	}
 	if r.handoffErr != nil {
 		return dispatch.Handoff{}, r.handoffErr
