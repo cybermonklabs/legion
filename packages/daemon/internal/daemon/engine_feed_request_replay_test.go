@@ -120,13 +120,13 @@ func TestEngineJournalPreservesAnAttemptWaitingForAWake(t *testing.T) {
 		}
 		wait := record.EngineWait{ID: "engine-journal-wake", AttemptID: id, Issue: "TEST-215", SessionID: "waking-worker",
 			RunEpoch: 2, ModeEpoch: 1, WaitingOn: "next instruction", Deadline: now, DeclaredAt: now}
-		if _, registered, err := record.RegisterEngineWait(ctx, tx, wait); err != nil || !registered {
+		if _, registered, err := record.RegisterEngineWait(ctx, tx, w.dispatchProject, wait); err != nil || !registered {
 			return fmt.Errorf("register wait: registered=%v, error=%v", registered, err)
 		}
-		if err := record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: id, WaitID: wait.ID}, now); err != nil {
+		if err := record.MarkEngineWaitFact(ctx, tx, w.dispatchProject, record.EngineWaitKey{AttemptID: id, WaitID: wait.ID}, now); err != nil {
 			return err
 		}
-		if settled, err := record.ResolveEngineWait(ctx, tx, id, wait.ID, now); err != nil || !settled {
+		if settled, err := record.ResolveEngineWait(ctx, tx, w.dispatchProject, id, wait.ID, now); err != nil || !settled {
 			return fmt.Errorf("resolve wait: settled=%v, error=%v", settled, err)
 		}
 		return nil

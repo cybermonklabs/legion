@@ -46,16 +46,16 @@ func seedEngineWait(t *testing.T, ctx context.Context, w *workflowRuntime, attem
 		if _, _, err := record.RunSessionAttempt(ctx, tx, a.ID, 1, session, wait.DeclaredAt); err != nil {
 			return err
 		}
-		if _, accepted, err := record.RegisterEngineWait(ctx, tx, wait); err != nil || !accepted {
+		if _, accepted, err := record.RegisterEngineWait(ctx, tx, w.dispatchProject, wait); err != nil || !accepted {
 			t.Fatalf("declare wait: accepted %v, error %v", accepted, err)
 		}
 		if !ready {
 			return nil
 		}
-		if err := record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: a.ID, WaitID: wait.ID}, at); err != nil {
+		if err := record.MarkEngineWaitFact(ctx, tx, w.dispatchProject, record.EngineWaitKey{AttemptID: a.ID, WaitID: wait.ID}, at); err != nil {
 			return err
 		}
-		if woken, err := record.ResolveEngineWait(ctx, tx, a.ID, wait.ID, at); err != nil || !woken {
+		if woken, err := record.ResolveEngineWait(ctx, tx, w.dispatchProject, a.ID, wait.ID, at); err != nil || !woken {
 			t.Fatalf("resolve deadline: woken %v, error %v", woken, err)
 		}
 		return nil
@@ -73,6 +73,7 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 		SourceSession string `json:"source_session"`
 		Text          string `json:"message"`
 		ID            string `json:"idempotency_key"`
+		Attempt       string `json:"recipient_attempt"`
 		ConnectedOnly bool   `json:"connected_only"`
 	}
 	requests := make(chan sentWake, 2)
@@ -137,7 +138,8 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 	}
 	sent := <-requests
 	if sent.Target != wait.SessionID || sent.Source != "agent" || sent.SourceSession != "legion-daemon:TEST" || !sent.ConnectedOnly ||
-		sent.ID != "engine-wait:"+wait.AttemptID+":"+wait.ID || sent.Text != "Your wait ended. Read your work record in Dispatch." {
+		sent.Attempt != wait.AttemptID || sent.ID != "engine-wait:"+wait.AttemptID+":"+wait.ID ||
+		sent.Text != "Your wait ended. Read your work record in Dispatch." {
 		t.Fatalf("wrong exact-session wake: %d requests, %+v", len(requests), sent)
 	}
 	if len(facts) != 2 {
@@ -247,6 +249,7 @@ func TestEngineWakeRetriesOnlyWhileItsExactAttemptCanReceive(t *testing.T) {
 			type message struct {
 				Target        string `json:"target_session"`
 				Key           string `json:"idempotency_key"`
+				Attempt       string `json:"recipient_attempt"`
 				ConnectedOnly bool   `json:"connected_only"`
 			}
 			sent := make(chan message, 5)
@@ -346,7 +349,7 @@ func TestEngineWakeRetriesOnlyWhileItsExactAttemptCanReceive(t *testing.T) {
 			if len(sent) != 4 || len(facts) != 1 {
 				t.Fatalf("after reconnect sent %d wakes and %d running facts, want four tries and one fact", len(sent), len(facts))
 			}
-			want := message{Target: wait.SessionID, Key: "engine-wait:" + wait.AttemptID + ":" + wait.ID, ConnectedOnly: true}
+			want := message{Target: wait.SessionID, Key: "engine-wait:" + wait.AttemptID + ":" + wait.ID, Attempt: wait.AttemptID, ConnectedOnly: true}
 			for range 4 {
 				if got := <-sent; got != want {
 					t.Fatalf("wake changed across retry: %+v, want %+v", got, want)
@@ -357,5 +360,179 @@ func TestEngineWakeRetriesOnlyWhileItsExactAttemptCanReceive(t *testing.T) {
 				t.Fatalf("wrong committed wake fact: %+v", fact)
 			}
 		})
+	}
+}
+
+func TestEngineWaitPassSkipsOtherProjectsAndClosedOrStaleRuns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project, status, mode string
+		runEpoch, modeEpoch         int64
+	}{
+		{"another project", "OTHER", "in_progress", "a2", 2, 1},
+		{"closed issue", "TEST", "done", "a2", 2, 1},
+		{"unknown status", "TEST", "", "a2", 2, 1},
+		{"old run", "TEST", "in_progress", "a2", 3, 1},
+		{"old mode epoch", "TEST", "in_progress", "a2", 2, 2},
+		{"legacy mode", "TEST", "in_progress", "a1", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, _, _ := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassFacts)
+			waiting := seedEngineWait(t, ctx, w, "00000000-0000-4000-8000-000000000012", "waiting-fact", false)
+			due := seedEngineWait(t, ctx, w, "00000000-0000-4000-8000-000000000013", "due-wait", false)
+			notSent := seedEngineWait(t, ctx, w, "00000000-0000-4000-8000-000000000014", "waiting-wake", true)
+			sent := seedEngineWait(t, ctx, w, "00000000-0000-4000-8000-000000000015", "wake-fact", true)
+			at := w.clockNow()
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := record.MarkEngineWaitFact(ctx, tx, w.dispatchProject, record.EngineWaitKey{AttemptID: due.AttemptID, WaitID: due.ID}, at); err != nil {
+					return err
+				}
+				if began, _, err := record.BeginEngineWake(ctx, tx, w.dispatchProject, sent); err != nil || !began {
+					return fmt.Errorf("prepare delivered wake: %t, %w", began, err)
+				}
+				if err := record.DeliverEngineWake(ctx, tx, w.dispatchProject, sent, at); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `update engine_issues set project = $2, status = $3, mode = $4,
+					run_epoch = $5, mode_epoch = $6 where issue_key = $1`, waiting.Issue, tc.project, tc.status, tc.mode, tc.runEpoch, tc.modeEpoch)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var facts []engineevent.EngineSessionFactRequest
+			w.engineFacts = sessionFactWriter(func(_ context.Context, _ string, req engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+				facts = append(facts, req)
+				return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+			})
+			wakes := make(chan struct{}, 4)
+			listener := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
+					http.NotFound(rw, req)
+					return
+				}
+				wakes <- struct{}{}
+				_, _ = rw.Write([]byte(`{"event_id":"wake-event"}`))
+			}))
+			t.Cleanup(listener.Close)
+			w.outbox.notices = notify.New(listener.URL, "")
+			if deadline, err := w.settleEngineWaits(ctx, make(engineDeliveryRetries)); err != nil || deadline != nil {
+				t.Errorf("ineligible waits scheduled a deadline/retry at %v: %v", deadline, err)
+			}
+			if err := w.deliverEngineWake(ctx, notSent); err != nil {
+				t.Errorf("recheck previously listed wake: %v", err)
+			}
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if resolved, err := record.ResolveEngineWait(ctx, tx, w.dispatchProject, due.AttemptID, due.ID, at); err != nil || resolved {
+					t.Errorf("recheck previously listed deadline: resolved=%t, error=%v", resolved, err)
+				}
+				if err := record.MarkEngineWaitFact(ctx, tx, w.dispatchProject, record.EngineWaitKey{AttemptID: waiting.AttemptID, WaitID: waiting.ID}, at); err != nil {
+					return err
+				}
+				return record.MarkEngineWakeFact(ctx, tx, w.dispatchProject, record.EngineWaitKey{AttemptID: sent.AttemptID, WaitID: sent.ID}, at)
+			}); err != nil {
+				t.Errorf("recheck previously listed fact receipts: %v", err)
+			}
+			if len(facts) != 0 || len(wakes) != 0 {
+				t.Errorf("ineligible waits posted %d session facts and sent %d turns, want neither", len(facts), len(wakes))
+			}
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				for _, want := range []struct {
+					wait                 record.EngineWait
+					state                string
+					waitFact, wake, fact bool
+				}{
+					{waiting, "open", false, false, false},
+					{due, "open", true, false, false},
+					{notSent, "woken", true, false, false},
+					{sent, "woken", true, true, false},
+				} {
+					var state string
+					var waitFact, wake, fact bool
+					if err := tx.QueryRow(ctx, `select state, fact_recorded_at is not null,
+						delivered_at is not null, wake_fact_recorded_at is not null from declared_waits where attempt_id = $1 and wait_id = $2`,
+						want.wait.AttemptID, want.wait.ID).Scan(&state, &waitFact, &wake, &fact); err != nil {
+						return err
+					}
+					if state != want.state || waitFact != want.waitFact || wake != want.wake || fact != want.fact {
+						t.Errorf("ineligible %s changed: state=%s wait fact=%t delivered=%t wake fact=%t; want %s/%t/%t/%t",
+							want.wait.SessionID, state, waitFact, wake, fact, want.state, want.waitFact, want.wake, want.fact)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSupersededEngineWaitDoesNotPostItsWaitingFact(t *testing.T) {
+	t.Parallel()
+	w, _, _ := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	old := seedEngineWait(t, ctx, w, "00000000-0000-4000-8000-000000000012", "architect-session", false)
+	next := old
+	next.ID = "new-wait"
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, accepted, err := record.RegisterEngineWait(ctx, tx, w.dispatchProject, next); err != nil || !accepted {
+			t.Fatalf("replace the wait: accepted=%t, %v", accepted, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var facts []engineevent.EngineSessionFactRequest
+	w.engineFacts = sessionFactWriter(func(_ context.Context, _ string, req engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+		facts = append(facts, req)
+		return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+	})
+	if err := w.recordEngineWaitFact(ctx, record.EngineWaitKey{AttemptID: old.AttemptID, WaitID: old.ID}); err != nil || len(facts) != 0 {
+		t.Errorf("overtaken declaration posted %d waiting facts, want none: %v", len(facts), err)
+	}
+	if err := w.recordEngineWaitFact(ctx, record.EngineWaitKey{AttemptID: next.AttemptID, WaitID: next.ID}); err != nil || len(facts) != 1 {
+		t.Errorf("the replacement declaration did not post exactly one fact: sent %d, error %v", len(facts), err)
+	}
+}
+
+func TestEngineWakeFactsRecheckIssueAfterListing(t *testing.T) {
+	t.Parallel()
+	w, _, _ := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	now := w.clockNow()
+	w.now = func() time.Time { return now }
+	first := seedEngineWait(t, ctx, w, "00000000-0000-4000-8000-000000000012", "first-session", true)
+	second := seedEngineWait(t, ctx, w, "00000000-0000-4000-8000-000000000013", "second-session", true)
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, wait := range []record.EngineWait{first, second} {
+			if began, _, err := record.BeginEngineWake(ctx, tx, w.dispatchProject, wait); err != nil || !began {
+				return fmt.Errorf("prepare delivered wake: %t, %w", began, err)
+			}
+			if err := record.DeliverEngineWake(ctx, tx, w.dispatchProject, wait, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var facts []string
+	w.engineFacts = sessionFactWriter(func(ctx context.Context, issue string, req engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+		facts = append(facts, req.SessionAttempt)
+		if req.SessionAttempt == first.AttemptID {
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `update engine_issues set status = 'done' where issue_key = $1`, issue)
+				return err
+			}); err != nil {
+				return engineevent.EngineHTTPAnswer{}, err
+			}
+		}
+		return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+	})
+	if err := w.recordEngineWakeFacts(ctx, make(engineDeliveryRetries)); err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 || facts[0] != first.AttemptID {
+		t.Fatalf("posted wake facts %v, want only %s from before closure", facts, first.AttemptID)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -602,7 +603,11 @@ func TestLegacyArchitectWaitStillNeedsAnOpenPhase(t *testing.T) {
 }
 
 func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
-	h, _, _ := newEntryHarness(t)
+	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, func(o *Options) {
+		o.DispatchProject = testDispatchProject
+		o.PluginRelaunchable = true
+	})
 	const issue = "LEGION-208"
 	seedIssueAt(t, h, issue, phase.Planning)
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
@@ -619,7 +624,7 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	}
 	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
 		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
-		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
+		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened", ID: "1A000000-0000-4000-8000-000000000003"}}}
 	refusedSaying(t, h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil), http.StatusConflict,
 		"WAIT_NOT_OPEN_PHASE", "the claim has no attempt in the current run; nothing was recorded")
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -640,6 +645,24 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	foreign.SessionID = "unrelated-session"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", foreign, nil),
 		claim.SameAgentRefusal.Status, claim.SameAgentRefusal.Message)
+	t.Run("wrong secret", func(t *testing.T) {
+		wrong := req
+		wrong.Secret = "wrong"
+		wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", wrong, nil),
+			claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+	})
+	t.Run("stale claim", func(t *testing.T) {
+		endTurn(t, h, architect.token)
+		stale := DaemonAPIVersion() - 1
+		h.makeStale(t, architect.token, architect.session, architect.secret, stale)
+		c := architect.claimNow(t)
+		if c.State == supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != stale {
+			t.Fatalf("stale test left a claim that can be served: state=%q update round=%q contract=%d", c.State, c.UpdateRound, c.PluginContract)
+		}
+		refusal := claim.StalePluginContract(stale, DaemonAPIVersion())
+		wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil), refusal.Status, refusal.Message)
+		h.makeStale(t, architect.token, architect.session, architect.secret, DaemonAPIVersion())
+	})
 	blank := req
 	blank.WaitingOn = " "
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", blank, nil), http.StatusBadRequest, "WAIT_TEXT_REQUIRED")
@@ -688,16 +711,33 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		t.Fatalf("24-hour wake time = %v, want %v", answer.Wait.WakeAt, want)
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var idOnDisk string
+		if err := tx.QueryRow(ctx, `select ends_on->0->>'id' from declared_waits where wait_id = $1`,
+			req.WaitID).Scan(&idOnDisk); err != nil || idOnDisk != "1a000000-0000-4000-8000-000000000003" {
+			t.Errorf("stored predicate obligation ID = %q, error %v; want its canonical spelling", idOnDisk, err)
+		}
 		const id = "00000000-0000-4000-8000-000000000001"
-		if err := record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: id, WaitID: req.WaitID}, at); err != nil {
+		if err := record.MarkEngineWaitFact(ctx, tx, testDispatchProject, record.EngineWaitKey{AttemptID: id, WaitID: req.WaitID}, at); err != nil {
 			return err
 		}
-		if woke, err := record.ResolveEngineWait(ctx, tx, id, req.WaitID, answer.Wait.WakeAt); err != nil || !woke {
+		if woke, err := record.ResolveEngineWait(ctx, tx, testDispatchProject, id, req.WaitID, answer.Wait.WakeAt); err != nil || !woke {
 			t.Fatalf("expire declared wait: woke %t, %v", woke, err)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	tooSoon := req
+	tooSoon.WaitID = "second-report"
+	if got := refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", tooSoon, nil), http.StatusConflict,
+		"WAIT_NOT_OPEN_PHASE"); got != "the current attempt is not ready to declare a new wait; nothing was recorded" {
+		t.Errorf("refusal did not explain that the wanted attempt is not ready: %q", got)
+	}
+	exact := req
+	exact.EndsOn = []record.WaitPredicate{{Type: "work.obligation_opened", ID: "1a000000-0000-4000-8000-000000000003"}}
+	canonicalReplay := h.request(http.MethodPost, "/legion/v1/claims/wait", exact, nil)
+	if canonicalReplay.Code != http.StatusOK {
+		t.Errorf("retry using the canonical predicate ID = %d: %s", canonicalReplay.Code, canonicalReplay.Body)
 	}
 	replay := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if replay.Code != http.StatusOK {
@@ -713,5 +753,62 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	reused := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if got := refused(t, reused, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "waitId is already taken; declare the wait with a new waitId" {
 		t.Fatalf("reused wait ID refusal: %q", got)
+	}
+	if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("replayed or refused declaration left %d waits, want one: %v", count, err)
+	}
+}
+
+func TestTypedArchitectWaitRefusesClosedOrForeignIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, project, status string }{
+		{"closed", "LEGION", "done"},
+		{"foreign", "OTHER", "in_progress"},
+		{"current", "LEGION", "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, func(o *Options) {
+				o.DispatchProject = testDispatchProject
+			})
+			const issue = "LEGION-208"
+			seedIssueAt(t, h, issue, phase.Planning)
+			architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+			at := time.Now().UTC()
+			ctx := t.Context()
+			if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: tc.project, Status: tc.status,
+					Mode: "a2", Revision: 10, RunEpoch: 1, ModeEpoch: 1, AppliedEventSeq: 10}); err != nil {
+					return err
+				}
+				attempt := record.SessionAttempt{ID: "10000000-0000-4000-8000-000000000001", Issue: issue, Role: "architect",
+					Revision: 10, RunEpoch: 1, ModeEpoch: 1, Claim: string(architect.token), IntentAt: at}
+				if _, _, err := record.WantSessionAttempt(ctx, tx, attempt); err != nil {
+					return err
+				}
+				if _, _, err := record.StartSessionAttempt(ctx, tx, attempt.ID, 1, architect.session); err != nil {
+					return err
+				}
+				_, _, err := record.RunSessionAttempt(ctx, tx, attempt.ID, 1, architect.session, at)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
+				WaitingOn: "worker report", WaitID: "after-report", WakeAt: at.Add(time.Hour).Format(time.RFC3339),
+				EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
+			res := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
+			wantStatus, wantCount := http.StatusConflict, 0
+			if tc.name == "current" {
+				wantStatus, wantCount = http.StatusOK, 1
+			}
+			if res.Code != wantStatus {
+				t.Errorf("wait returned %d, want %d: %s", res.Code, wantStatus, res.Body)
+			}
+			var count int
+			if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != wantCount {
+				t.Fatalf("stored %d waits, want %d: %v", count, wantCount, err)
+			}
+		})
 	}
 }
