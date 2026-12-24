@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,5 +116,64 @@ func TestAClaimsWaitEndsAtTheEventItNamesAndWakesItsSessionOnce(t *testing.T) {
 	applyOwned(t, pool, engine, "event:12", news(engineevent.EventWorkObligationOpened, 12))
 	if got := wakes(); got != 1 {
 		t.Fatalf("two events the wait names queued %d wakes, want one", got)
+	}
+}
+
+func TestAnA2RootWhoseGateOpensGetsNoA1PlannerStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		engine   dispatch.EngineState
+		planners int
+	}{
+		{"an A2 root", dispatch.EngineState{RunEpoch: 1, Mode: dispatch.ModeA2, ModeEpoch: 2}, 0},
+		{"control: an A1 root", dispatch.EngineState{}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedGatedTree(t, pool)
+			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4)})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				_, err := record.NewStore().PutIssueEngine(t.Context(), tx, gatedRoot, tc.engine)
+				return err
+			})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				root, err := record.NewStore().Issue(ctx, tx, gatedRoot)
+				if err != nil {
+					return err
+				}
+				return engine.StartFirstPhase(ctx, tx, *root, nil)
+			})
+			queued := queuedRows(t, pool)
+			plans := 0
+			for _, row := range queued {
+				if _, ok := row.payload.(record.PlanRecord); ok {
+					plans++
+				}
+			}
+			if got := startsOf(queued, claim.RolePlanner); len(got) != tc.planners || plans != tc.planners {
+				t.Fatalf("the open gate queued %d planner starts and %d default plans, want %d of each", len(got), plans, tc.planners)
+			}
+		})
+	}
+}
+
+func TestAnA2ArchitectStartsWithCustodyAndNoA1Task(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Repo: "sjawhar/legion", DefaultBranch: "main",
+		GitHubRepo: "sjawhar/legion", Phase: phase.Planning, Status: "in_progress", DispatchStatus: "in_progress", Generation: 1,
+		Engine: dispatch.EngineState{RunEpoch: 1, Mode: dispatch.ModeA2, ModeEpoch: 2}}
+	seedIssue(t, pool, issue)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.startArchitect(ctx, tx, issue, false) })
+	queued := queuedRows(t, pool)
+	architect := startsOf(queued, claim.RoleArchitect)
+	if len(architect) != 1 {
+		t.Fatalf("queued %d architect starts, want one", len(architect))
+	}
+	if start := queued[architect[0]].payload.(record.SuperviseRequest); !strings.Contains(start.Task, "custody of LEGION-208 in A2") || start.Phase != "" {
+		t.Fatalf("the architect's start is %#v, want the A2 custody task and no phase", start)
 	}
 }
