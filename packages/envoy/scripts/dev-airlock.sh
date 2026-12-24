@@ -661,6 +661,8 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   BROKER_BANNER+="  broker $n:            api ${BROKER_API_ADDRS[n]}, proxy ${BROKER_PROXY_ADDRS[n]}, pid ${BROKER_PIDS[n]}, log ${BROKER_LOGS[n]}"
 done
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
+BROKER_BANNER+=$'\n'"  dev-airlock-stands:  pid $STANDS_PID, log $STANDS_LOG"
+BROKER_BANNER+=$'\n'"  api front:           pid $API_FRONT_PID, log $API_FRONT_LOG"
 
 cat <<EOF
 

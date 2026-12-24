@@ -13,6 +13,8 @@ Usage: memscan.py <ready file> <needles file> <out file> <working directory> <co
 
 import json, os, subprocess, sys, time
 
+if len(sys.argv) < 6 or not all(sys.argv[1:6]):
+    sys.exit(__doc__.strip().splitlines()[-1])
 ready, needles_file, out_file = sys.argv[1], sys.argv[2], sys.argv[3]
 cwd, cmd = sys.argv[4], sys.argv[5:]
 needles = [bytes.fromhex(line.strip()) for line in open(needles_file) if line.strip()]
