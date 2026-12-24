@@ -43,6 +43,7 @@ Its report names each call it converts, pins or refuses, and why.
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
 Dispatch Go targets that clone the current `storetest.Open` database select `postgres_dispatch`.
+The Dispatch event-store proof clones this prepared PostgreSQL database for each case and still starts with an empty ClickHouse store to check its boot migrations.
 The `PostgresSnapshot` action builds the template from the embedded migrations and the test's PostgreSQL distribution, then archives the stopped cluster.
 Every shard unpacks the same archive into its own writable directory, and `storetest` refuses an absent or stale template instead of migrating a replacement.
 The Dispatch autovacuum and `pg_stat_statements` variants use the same archive with their own startup settings.
