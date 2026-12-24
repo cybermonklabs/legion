@@ -2,7 +2,7 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
-def postgres_server(name, args = [], scram_iterations = 1, visibility = None):
+def postgres_server(name, args = [], scram_iterations = 1, cluster = None, visibility = None):
     """An itest_service of a PostgreSQL 18 server, a new cluster on the port svcinit assigns it.
 
     The settings are those of CI's job services (pg_server.sh says which). The port is svcinit's
@@ -19,24 +19,37 @@ def postgres_server(name, args = [], scram_iterations = 1, visibility = None):
       scram_iterations: the iterations of the SCRAM verifier initdb stores for postgres's password:
         1, where every client authenticates by one HMAC (pg_server.sh says why), or 4096 for a
         server whose clients include Bun's SQL client, which refuses fewer.
+      cluster: a postgres_cluster (bazel/postgres/cluster.bzl) whose copy the server starts on, in
+        place of a new cluster (pg_cluster_server.sh): the cluster holds what its writer wrote, and
+        its verifier and settings are those pg_server.sh gives a new cluster, so scram_iterations
+        is not read.
       visibility: the service's visibility.
     """
+    data = [
+        "//bazel/postgres:bin_pg_isready",
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:locale_ctype",
+    ]
+    env = {
+        "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
+        "PORT": "$${PORT}",
+        "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "SCRAM_ITERATIONS": str(scram_iterations),
+    }
+    exe = "//bazel/postgres:pg_server"
+    if cluster:
+        data.extend([cluster, "@tar//:tar"])
+        env.pop("SCRAM_ITERATIONS")
+        env["CLUSTER"] = "$(rlocationpath %s)" % cluster
+        env["CLUSTER_TAR"] = "$(rlocationpath @tar//:tar)"
+        exe = "//bazel/postgres:pg_cluster_server"
     itest_service(
         name = name,
         args = args,
         autoassign_port = True,
-        data = [
-            "//bazel/postgres:bin_pg_isready",
-            "//bazel/postgres:bin_postgres",
-            "//bazel/postgres:locale_ctype",
-        ],
-        env = {
-            "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
-            "PORT": "$${PORT}",
-            "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-            "SCRAM_ITERATIONS": str(scram_iterations),
-        },
-        exe = "//bazel/postgres:pg_server",
+        data = data,
+        env = env,
+        exe = exe,
         health_check = "//bazel/postgres:pg_ready",
         health_check_args = [
             "$${PORT}",

@@ -98,6 +98,11 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 			require.Contains(t, expected, violation[2], "the server refused what a grant needs: %s", violation[0])
 		}
 	})
+	t.Parallel()
+}
+
+func TestDispatchPermissionsWithoutTheDeliveryConsumerCreateOnRealServers(t *testing.T) {
+	dispatch := buildEnvoyCommand(t, "dispatch")
 	t.Run("without the delivery consumer create Dispatch leaves only that intake unbound", func(t *testing.T) {
 		grant := core.DispatchPermissions(dispatchMachineID)
 		before := len(grant.Publish.Allow)

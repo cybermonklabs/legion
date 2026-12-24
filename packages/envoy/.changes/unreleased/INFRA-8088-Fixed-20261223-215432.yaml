@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `//packages/envoy/infra/core:core_natslive_test` no longer runs out of its 60 s deadline while its Dispatch tests build and copy Dispatch's storetest template. Those two tests run alone in `core_natslive_dispatch_permissions_test` and `core_natslive_dispatch_without_delivery_create_test`, and `core_natslive_test` skips them. All three run on the new service `postgres_dispatch_template`, whose server starts on a copy of `//bazel/postgres:dispatch_template_cluster`: a PostgreSQL cluster that a build step makes, in which `storetest.Run` already built Open's template, so each test finds it and makes one copy. The second test, `without the delivery consumer create Dispatch leaves only that intake unbound`, now runs under `TestDispatchPermissionsWithoutTheDeliveryConsumerCreateOnRealServers` rather than `TestDispatchPermissionsOnRealServers`. Every other target keeps its server and its inputs.
+time: 2026-12-23T21:54:32Z
+custom:
+  Issue: INFRA-8088

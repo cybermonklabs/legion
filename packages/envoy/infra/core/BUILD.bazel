@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -106,11 +106,22 @@ go_test(
     ],
 )
 
+_DISPATCH_PERMISSIONS = "TestDispatchPermissionsOnRealServers"
+
+_DISPATCH_WITHOUT_DELIVERY_CREATE = "TestDispatchPermissionsWithoutTheDeliveryConsumerCreateOnRealServers"
+
 # keep
 go_tagged_test(
     name = "core_natslive_test",
     size = "small",
     of = "core_test",
+    args = [
+        "-test.skip",
+        anchored([
+            _DISPATCH_PERMISSIONS,
+            _DISPATCH_WITHOUT_DELIVERY_CREATE,
+        ]),
+    ],
     data = glob(["testdata/**"]) + [
         ":core",
         "//bazel/tools:nats_server_2_15_4",
@@ -139,7 +150,27 @@ go_tagged_test(
         ]),
         "TESTNATS_SERVER_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
     },
-    services = ["postgres"],
+    services = ["postgres_dispatch_template"],
     tag = "natslive",
     tags = ["resources:memory:2100"],
+)
+
+# keep
+go_test_part(
+    name = "core_natslive_dispatch_permissions_test",
+    of = "core_natslive_test",
+    args = [
+        "-test.run",
+        anchored([_DISPATCH_PERMISSIONS]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "core_natslive_dispatch_without_delivery_create_test",
+    of = "core_natslive_test",
+    args = [
+        "-test.run",
+        anchored([_DISPATCH_WITHOUT_DELIVERY_CREATE]),
+    ],
 )
