@@ -1,5 +1,5 @@
 INSERT INTO events.pull_request_credit_events (project,event_id,issued_at,repo,number,to_issue,written_at)
-SELECT concat('P',toString(number % 20)),1000000+number,toDateTime64('2026-12-10 09:00:00',3,'UTC'),concat('zz/noise-repository-',toString(number % 50)),10000+number,concat('P',toString(number % 20),'-',toString(10000+number)),now64(3)
+SELECT concat('P',toString(number % 20)),1000000+number,toDateTime64('2026-12-10 09:00:00',3,'UTC'),concat('zz/noise-repository-',toString(number % 50)),10000+number,concat('P',toString(number % 20),'-',toString(10000+number)),toDateTime64('2026-12-10 09:00:00',3,'UTC')
 FROM numbers(20000) SETTINGS max_block_size = 262144, max_insert_block_size = 262144, min_insert_block_size_rows = 262144, max_threads = 1;
 
 INSERT INTO events.pull_request_head_events (repository,number,fact_key,head_sha,received_at)
