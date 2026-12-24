@@ -360,6 +360,7 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS + FENCE_READ_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_test.tsv",
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
@@ -405,7 +406,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_test.tsv",
 )
 
 # keep
@@ -416,9 +416,9 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
     data = [],
     package_test_files = False,
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
 )
 
 # keep
@@ -429,8 +429,8 @@ go_test_part(
         "-test.run",
         anchored(FENCE_READ_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_fence_reads_test.tsv",
     data = [],
     package_test_files = False,
     services = ["postgres"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_fence_reads_test.tsv",
 )

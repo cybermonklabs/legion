@@ -549,6 +549,8 @@ func TestOrdinaryEditsInEveryTypedBlockKindAreStoredAndRelayed(t *testing.T) {
 		"decision":    ":::decision{#block}\nBody.\n:::\n",
 		"callout":     ":::callout{#block kind=\"note\"}\nBody.\n:::\n",
 		"plan_role":   ":::plan_role{#block}\nBody.\n:::\n",
+		"component":   ":::component{#block}\nBody.\n:::\n",
+		"conclusion":  ":::conclusion{#block}\nBody.\n:::\n",
 		"reading":     "::::decision{#decision}\nWe ship.\n\n:::reading{#block}\nBody.\n:::\n::::\n",
 	}
 	for _, typ := range manifest.Types {

@@ -240,6 +240,7 @@ bun_test(
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n",
     bun_args = ["--update-timings"],
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
@@ -257,13 +258,15 @@ bun_test(
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
-    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
 )
 
 _RIG_CAP = go_case_cap(
     "bun_test",
     {"LEGION_GO_RIG_ADAPTER": "$(rlocationpath @rules_go//go/tools/bzltestutil/caprunner)"},
-    ["//bazel/go:wrapper.sh", "@rules_go//go/tools/bzltestutil/caprunner"],
+    [
+        "//bazel/go:wrapper.sh",
+        "@rules_go//go/tools/bzltestutil/caprunner",
+    ],
     "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     mixed = True,
 )
@@ -274,6 +277,7 @@ bun_test(
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data,
     deadline = 300,
@@ -295,7 +299,6 @@ bun_test(
         "x86_64",
     ],
     tools = _GO_TOOLS,
-    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
 )
 
 bun_test(
