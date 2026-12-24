@@ -28,6 +28,7 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import {
   type DaemonRestartRetry,
+  DEFECT_WITHDRAW_REASONS,
   LegionDaemonApiError,
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
@@ -421,6 +422,52 @@ export const REPORT_WORK_DESCRIPTION =
   "the revision you read, the pull requests you worked on, and a link. Your work is reported when " +
   "Dispatch answers recorded. If the answer was lost, retry with the same arguments.";
 
+const A2_ARCHITECT_OPS = [
+  "declare_wait",
+  "read_build",
+  "report_defect",
+  "withdraw_defect",
+] as const;
+const A2_WORKER_OPS = ["report", "declare_wait", "read_build", "report_defect"] as const;
+
+export function a2LegionOperations(architect: boolean) {
+  return architect ? A2_ARCHITECT_OPS : A2_WORKER_OPS;
+}
+
+export function a2LegionParameters(host: unknown, architect: boolean) {
+  const api = zodSchemaApi(host);
+  const phase = phaseOpParameters(host);
+  return {
+    op: api.enum(a2LegionOperations(architect)),
+    waiting_on: phase.waiting_on,
+    wake_at: phase.wake_at,
+    ...typedWaitParameters(host),
+    issue: api.string().optional(),
+    defect: api.string().optional(),
+    evidence_link: api.string().optional(),
+    task_id: api.string().optional(),
+    check: api.string().optional(),
+    ...(architect
+      ? { reason: api.enum(DEFECT_WITHDRAW_REASONS).optional() }
+      : reportWorkParameters(host)),
+  };
+}
+
+export function a2LegionDescription(architect: boolean) {
+  return (
+    (architect ? "" : `${REPORT_WORK_DESCRIPTION} `) +
+    "Call declare_wait with a new waitId and a nonempty endsOn list. " +
+    "Reuse the waitId only to retry the same declaration after a lost reply. " +
+    "Use read_build to inspect builds. " +
+    "Call report_defect with issue, defect (what failed) and evidence_link. " +
+    "Name the task_id or check if the defect concerns one. Dispatch returns a defect_id. " +
+    (architect
+      ? "Call withdraw_defect with issue, defect (the defect_id) and reason: fixed, invalid or duplicate. "
+      : "") +
+    "If you lose the reply, retry the same call with the same arguments."
+  );
+}
+
 export function createWorkReporter() {
   const reports = new Map<string, Promise<string>>();
   return async function reportWork(
@@ -435,8 +482,8 @@ export function createWorkReporter() {
       LEGION_SESSION_ATTEMPT: attempt,
       LEGION_REVIEW_ROUND_ID: round,
     } = env;
-    const runEpoch = Number(env.LEGION_RUN_EPOCH);
-    const modeEpoch = Number(env.LEGION_MODE_EPOCH);
+    const runEpoch = Number(env["LEGION_RUN_EPOCH"]);
+    const modeEpoch = Number(env["LEGION_MODE_EPOCH"]);
     if (
       !request ||
       !attempt ||
@@ -719,6 +766,7 @@ export interface PhaseOpRuntime {
   readonly daemon: LegionDaemonClient;
   readonly claim: ClaimCapability;
   readonly engineWait?: boolean;
+  readonly dispatch?: () => Promise<DispatchClient | undefined>;
   readonly build: PluginBuild;
   readonly env?: NodeJS.ProcessEnv;
   readonly handoffReport: HandoffReporter;
@@ -803,6 +851,26 @@ export async function executePhaseOp(
   input: unknown
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
+  const env = runtime.env ?? process.env;
+  if (
+    env["LEGION_ISSUE_MODE"] === "a2" &&
+    typeof input === "object" &&
+    input !== null &&
+    "op" in input
+  ) {
+    const { op, ...args } = input;
+    if (op === "report_defect" || op === "withdraw_defect") {
+      if (op === "withdraw_defect" && claim.role !== "architect") {
+        throw new Error("Only the A2 architect can use withdraw_defect");
+      }
+      const dispatch = await runtime.dispatch?.();
+      if (dispatch === undefined) throw new Error("This session has no Dispatch connection");
+      const session = { dispatch, env };
+      return op === "report_defect"
+        ? daemon.reportDefect(args, session)
+        : daemon.withdrawDefect(args, session);
+    }
+  }
   const parsed = PhaseOpArguments.safeParse(input);
   if (!parsed.success) {
     const issues = parsed.error.issues;

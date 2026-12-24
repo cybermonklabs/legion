@@ -11,7 +11,7 @@ import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
+import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
 
 const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -303,6 +303,21 @@ const DEFECT_REPORT = {
   defect: "The merged widget drops its last row: `bun test widget` fails on row 12.",
   head: "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b",
 }
+
+test("the Claude A2 legion tool exposes only the operations its role holds", () => {
+  expect(
+    legionToolDefinition({ LEGION_ISSUE_MODE: "a2", LEGION_ROLE: "merger" }).inputSchema,
+  ).toMatchObject({
+    properties: { op: { enum: ["report", "declare_wait", "read_build", "report_defect"] } },
+  })
+  expect(
+    legionToolDefinition({ LEGION_ISSUE_MODE: "a2", LEGION_ROLE: "architect" }).inputSchema,
+  ).toMatchObject({
+    properties: {
+      op: { enum: ["declare_wait", "read_build", "report_defect", "withdraw_defect"] },
+    },
+  })
+})
 
 test("report_defect does not close the phase", async () => {
   const { client, requests } = await daemon()

@@ -2673,6 +2673,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         daemon,
         claim: () => claim?.capability(),
         env: process.env,
+        dispatch: () => userTurnDispatchClient(identity, configFile, COMMAND_WAITING_MS),
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
       }

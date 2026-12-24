@@ -41,6 +41,75 @@ def row($n; $name; $observed; holds):
   elif (try holds catch false) then "PASS row \($n): \($name)"
   else "FAIL row \($n): \($name)" end;
 
+def answered($request; $answer):
+  [events("request.answered")[] | select(.payload.request_id == $request and
+    .payload.request_kind == "work_decision" and .payload.answer == $answer)] | sole;
+
+def e5_rows($proof; $work; $pr; $architect):
+  (role_requests("right"; "implementer") | sole) as $author |
+  (role_requests("right"; "tester") | sole) as $tester |
+  (role_requests("right"; "reviewer") | map(select(.session_id != null)) | sole) as $reviewer |
+  (reports($author) | sole) as $self |
+  (reports($tester) | sole) as $independent |
+  $self.evidence.end_commit as $head |
+  ([events("work.obligation_opened")[] | select(.payload.source_kind == "pull_request" and
+    .payload.kind == "attester_missing" and .payload.source_id == ($issue + ":right:" + ($head // "")))] | sole) as $owed |
+  $proof.independent_before as $before |
+  $proof.independent_after as $after |
+  (role_requests("right"; "merger") | sole) as $merger |
+  (events("defect.recorded") | sole) as $defect |
+  (events("defect.withdrawn") | sole) as $withdrawn |
+  answered($proof.defect_close; "refused") as $held |
+  answered($proof.child_verified; "refused") as $refused |
+  answered($proof.child_cancelled; "committed") as $cancel |
+  ([$work.decisions[]? | select(.decision_id == $cancel.payload.result.decision_id) |
+    .actions[]? | select(.kind == "close")] | sole) as $action |
+  (issue_events($proof.child_events // []; "issue.status_changed") |
+    map(select(.payload.new_status == "done")) | sole) as $child_close |
+  (events("issue.status_changed") | map(select(.payload.new_status == "done")) | sole) as $root_close |
+  [
+    row(6; "the author's pass holds the PR until a fresh tester passes its exact head";
+      (all([$before,$after,$author,$tester,$self,$independent][]; observed));
+      $before.block_id == ("independent_pass:" + $repo + "#" + ($pr.right.number | tostring)) and
+      $after.block_id == $before.block_id and
+      all([$before, $after][]; any(.compared_with[]; .repo == $repo and
+        .pull_request == $pr.right.number and .commit == $head)) and
+      $before.pass_stands.answer == "no" and $before.pass_stands.reason == "no_result" and
+      $after.pass_stands.answer == "yes" and
+      $self.outcome == "pass" and ($self | report_head($pr.right.number; $head)) and
+      $owed != null and event_for("work.report_recorded"; $author.request_id).seq <= $owed.seq and
+      $tester.session_id != $author.session_id and $tester.current_attempt != $author.current_attempt and
+      ($tester | start(.).seq) > $owed.seq and
+      (action($work; $tester) | .agent_key == null and .checkout.commit == $head) and
+      $independent.outcome == "pass" and ($independent | report_head($pr.right.number; $head)) and
+      event_for("work.report_recorded"; $tester.request_id).seq < start($reviewer).seq and
+      event_for("work.report_recorded"; $tester.request_id).seq < start($merger).seq),
+    row(7; "the worker's Dispatch defect holds verified close until the architect withdraws it";
+      (all([$proof.defect_close,$work.session_requests,$issue_events[0]][]; observed));
+      $defect != null and $withdrawn != null and $held != null and $merger != null and
+      $defect.payload.state == "open" and $defect.payload.task_id == "right" and
+      $defect.payload.reporter.session == $merger.session_id and
+      any(events("work.obligation_opened")[]; .payload.kind == "defect" and
+        .payload.source_id == $defect.payload.defect_id and .seq < $held.seq) and
+      $defect.seq < $held.seq and $held.actor.id == $architect and
+      $held.payload.reason == "close_basis_unmet" and
+      ($held.payload.result.unmet | map([.condition,.ref])) == [["defect",$defect.payload.defect_id]] and
+      $withdrawn.payload.defect_id == $defect.payload.defect_id and
+      $withdrawn.payload.state == "withdrawn" and $withdrawn.actor.id == $architect and
+      $root_close != null and $held.seq < $withdrawn.seq and $withdrawn.seq < $root_close.seq),
+    row(8; "the current parent cannot verify an undelivered child, but can cancel it with a reason";
+      (all([$proof.child,$proof.child_events,$proof.child_verified,$proof.child_cancelled,$issue_events[0]][]; observed));
+      $proof.child != $issue and $refused != null and $cancel != null and $child_close != null and
+      $refused.actor.id == $architect and $cancel.actor.id == $architect and $refused.seq < $cancel.seq and
+      $refused.payload.reason == "close_basis_unmet" and
+      any($refused.payload.result.unmet[]; .condition == "delivery") and
+      $cancel.payload.result.decision_id == $proof.child_cancelled and
+      $action.target_issue == $proof.child and $action.result == "cancelled" and ($action.reason | observed) and
+      $child_close.payload.writer_kind == "architect" and $child_close.payload.request_id == $proof.child_cancelled and
+      $child_close.payload.reason == "cancelled_by_parent" and
+      (issue_events($proof.child_events; "pull_request.finalized") | length) == 0)
+  ];
+
 $record[0] as $work
 | $overlap[0] as $live
 | $keyed[0] as $copy
@@ -78,8 +147,15 @@ $record[0] as $work
     ($pr.left.number != $pr.right.number) and ($work.delivery_set.pull_requests | length) == 2 and
     ([events("work.obligation_opened")[] | .payload.obligation_id] | unique) ==
       ($work.obligations | map(.obligation_id) | sort) and
-    all($work.obligations[]; . as $owed | .state == "decided" and
-      ([events("work.obligation_decided")[] | select(.payload.obligation_id == $owed.obligation_id)] | length) == 1) and
+    all($work.obligations[]; . as $owed |
+      if $owed.kind == "pull_request_unbound" then
+        $owed.state == "cancelled" and $owed.cancel_reason == "premise_stale" and
+        ([events("work.obligation_cancelled")[] | select(.payload.obligation_id == $owed.obligation_id and
+          .payload.reason == "premise_stale")] | length) == 1
+      else
+        $owed.state == "decided" and
+        ([events("work.obligation_decided")[] | select(.payload.obligation_id == $owed.obligation_id)] | length) == 1
+      end) and
     all($work.tasks[]; .task_id as $task | $pr[$task] as $gh |
       (role_requests($task; "implementer") | sort_by(start(.).seq) | first) as $builder |
       (role_requests($task; "retro") | sole) as $retro | (role_requests($task; "merger") | sole) as $merge |
@@ -208,5 +284,6 @@ $record[0] as $work
       any(role_requests($task; "tester")[]; . as $tester | any(reports($tester)[]; . as $report | .outcome == "pass" and
         report_head($pr[$task].number; $tested) and content_result($tester; $task; $tested; $report))) and
       ([role_requests($task; "tester")[] | select((action($work; .).checkout.commit) == $pr.right.head.sha and $task == "right")] | length) == 0))
-] as $rows
-| $rows[], (if all($rows[]; startswith("PASS ")) then "PASS architect-a2-e3" else error("architect-a2-e3 evidence did not pass all five rows") end)
+]
+| . + (if $e5 == [null] then [] else e5_rows($e5[0]; $work; $pr; $architect) end) as $rows
+| $rows[], (if all($rows[]; startswith("PASS ")) then "PASS architect-a2-e3" else error("architect-a2-e3 evidence did not pass all rows") end)

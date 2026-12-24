@@ -4,6 +4,8 @@ import path from "node:path";
 import * as legionApi from "@legion/contracts/legion-api";
 import { LegionReadyRequest } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import {
   callReadyWithRetry,
@@ -987,6 +989,168 @@ test("reportDefect and withdrawDefect post the contract's requests to the defect
     );
   }
   expect(unsent.requests).toEqual([]);
+});
+
+test("an A2 defect uses its session's Dispatch credential and retries the same request without a daemon grant", async () => {
+  const writes: { path: string; body: Record<string, unknown>; wire: string }[] = [];
+  const request = "e115361e-9b32-48bd-a1d2-15ffe72d7132";
+  const defect = "9d7b9264-b393-4207-a541-41a80ec69108";
+  const token = fixtureSecret("defect");
+  const dispatch = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(token),
+    Object.assign(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const path = new URL(String(input)).pathname;
+        expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${token}`);
+        if (init?.method === "GET") {
+          expect(path).toBe("/api/v1/issues/LEGION-208");
+          return Response.json({ last_seq: 7 });
+        }
+        const wire = String(init?.body);
+        writes.push({ path, body: JSON.parse(wire), wire });
+        if (writes.length === 1) throw new TypeError("fetch failed");
+        return Response.json({
+          answer: "committed",
+          result: path.endsWith("/withdraw")
+            ? { state: "withdrawn" }
+            : { defect_id: defect, obligation_id: request },
+        });
+      },
+      { preconnect: fetch.preconnect }
+    )
+  );
+  const unused = daemon(() => {
+    throw new Error("A2 must not call the daemon");
+  });
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: unused.fetch,
+  });
+  const engine = {
+    dispatch,
+    env: {
+      LEGION_ISSUE_MODE: "a2",
+      LEGION_ROLE: "implementer",
+      LEGION_RUN_EPOCH: "3",
+      LEGION_MODE_EPOCH: "2",
+      LEGION_SESSION_REQUEST_ID: request,
+    },
+  };
+  const input = {
+    issue: "LEGION-208",
+    defect: "The final row is missing.",
+    evidence_link: "https://example.com/proof",
+    check: "row-count",
+  };
+  await expect(client.reportDefect(input, engine)).rejects.toThrow("may have reached Dispatch");
+  await expect(client.reportDefect(input, engine)).resolves.toEqual({
+    defect_id: defect,
+    obligation_id: request,
+  });
+  expect(writes).toHaveLength(2);
+  expect(writes[0]?.wire).toBe(writes[1]?.wire);
+  expect(writes[1]?.path).toBe("/api/v2/issues/LEGION-208/defects");
+  expect(writes[1]?.body).toEqual({
+    request_id: expect.any(String),
+    run_epoch: 3,
+    mode_epoch: 2,
+    authority_epoch: null,
+    expected_revision: 7,
+    session_request_id: request,
+    task_id: null,
+    check_id: "row-count",
+    summary: input.defect,
+    evidence_link: input.evidence_link,
+  });
+  await expect(
+    client.withdrawDefect(
+      {
+        issue: "LEGION-208",
+        defect,
+        reason: "fixed",
+      },
+      engine
+    )
+  ).resolves.toEqual({ state: "withdrawn" });
+  expect(writes[2]?.path).toBe(`/api/v2/issues/LEGION-208/defects/${defect}/withdraw`);
+  expect(writes[2]?.body).toEqual({
+    request_id: expect.any(String),
+    run_epoch: 3,
+    mode_epoch: 2,
+    authority_epoch: null,
+    expected_revision: 7,
+    reason: "fixed",
+  });
+  expect(unused.requests).toEqual([]);
+});
+
+test("an A2 architect reads current authority for a defect and surfaces Dispatch's refusal", async () => {
+  const writes: Record<string, unknown>[] = [];
+  let refused = true;
+  const dispatch = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(fixtureSecret("arch")),
+    Object.assign(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const path = new URL(String(input)).pathname;
+        if (init?.method === "GET")
+          return Response.json(
+            path.endsWith("/work-record")
+              ? { run_epoch: 5, mode_epoch: 4, authority_epoch: 9 }
+              : { last_seq: 12 }
+          );
+        const body = JSON.parse(String(init?.body));
+        writes.push(body);
+        return Response.json(
+          refused
+            ? {
+                answer: "refused",
+                reason: "writer_not_permitted",
+                request_id: body.request_id,
+                request_kind: "defect",
+                current_revision: 12,
+                result: null,
+              }
+            : {
+                answer: "committed",
+                result: {
+                  defect_id: "9d7b9264-b393-4207-a541-41a80ec69108",
+                  obligation_id: null,
+                },
+              },
+          { status: refused ? 403 : 200 }
+        );
+      },
+      { preconnect: fetch.preconnect }
+    )
+  );
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: daemon(() => {
+      throw new Error("no daemon request expected");
+    }).fetch,
+  });
+  const engine = { dispatch, env: { LEGION_ISSUE_MODE: "a2", LEGION_ROLE: "architect" } };
+  const input = {
+    issue: "LEGION-208",
+    defect: "The final row is missing.",
+    evidence_link: "https://example.com/proof",
+  };
+  await expect(client.reportDefect(input, engine)).rejects.toThrow("writer_not_permitted");
+  refused = false;
+  await expect(client.reportDefect(input, engine)).resolves.toMatchObject({ obligation_id: null });
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({
+    run_epoch: 5,
+    mode_epoch: 4,
+    authority_epoch: 9,
+    expected_revision: 12,
+    session_request_id: null,
+    task_id: null,
+    check_id: null,
+  });
+  expect(writes[1]?.request_id).not.toBe(writes[0]?.request_id);
 });
 
 test("a refused plan surfaces its code and every reason in its sentence", async () => {

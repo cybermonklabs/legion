@@ -66,7 +66,7 @@ function transcript() {
     ["left-review", "left", "reviewer", first, "fail", 7, 12],
     ["left-test", "left", "tester", first, "pass", 8, 13],
     ["left-fix", "left", "implementer", fixed, "done", 16, 27],
-    ["right-review", "right", "reviewer", right, "pass", 21, 24],
+    ["right-review", "right", "reviewer", right, "pass", 26, 29],
     ["right-test", "right", "tester", right, "pass", 22, 25],
     ["left-review-again", "left", "reviewer", fixed, "pass", 30, 33],
     ["left-test-again", "left", "tester", fixed, "pass", 31, 34],
@@ -501,6 +501,10 @@ type Transcript = ReturnType<typeof transcript>;
 function judge(change?: (evidence: Transcript) => void) {
   const evidence = transcript();
   change?.(evidence);
+  return runJudge({ ...evidence, e5: [null] });
+}
+
+function runJudge(evidence: object) {
   const { exitCode, stdout, stderr } = Bun.spawnSync([
     "jq",
     "-ner",
@@ -528,6 +532,208 @@ function judge(change?: (evidence: Transcript) => void) {
   ]);
   return { exitCode, rows: stdout.toString(), errors: stderr.toString() };
 }
+
+function deliveryControls() {
+  const child = "SNEXAMPLE-2";
+  const defect = "rig-defect";
+  const e5 = {
+    independent_before: {
+      block_id: `independent_pass:${repo}#42`,
+      pass_stands: { answer: "no", reason: "no_result" },
+      compared_with: [{ repo, pull_request: 42, commit: right }],
+    },
+    independent_after: {
+      block_id: `independent_pass:${repo}#42`,
+      pass_stands: { answer: "yes" },
+      compared_with: [{ repo, pull_request: 42, commit: right }],
+    },
+    child,
+    child_events: [
+      event("issue.status_changed", 11, {
+        new_status: "done",
+        writer_kind: "architect",
+        writer: architect.id,
+        reason: "cancelled_by_parent",
+        request_id: "cancel-child",
+      }),
+    ],
+    child_verified: "verify-child",
+    child_cancelled: "cancel-child",
+    defect_close: "close-with-defect",
+  };
+  const initial = transcript();
+  const work = initial.record[0];
+  for (const report of work.reports) {
+    if (report.request_id === "right-implement") {
+      report.outcome = "pass";
+    }
+  }
+  const cancel = {
+    action_id: "action-cancel-child",
+    kind: "close",
+    target_issue: child,
+    result: "cancelled",
+    reason: "The fixture child has no delivery.",
+  };
+  const events = initial.issue_events[0];
+  const attester = event("work.obligation_opened", 20, {
+    obligation_id: "attester",
+    kind: "attester_missing",
+    source_kind: "pull_request",
+    source_id: `${issue}:right:${right}`,
+  });
+  const opened = event("work.obligation_opened", 57, {
+    obligation_id: "defect-owed",
+    kind: "defect",
+    source_id: defect,
+  });
+  const defectRecorded = event("defect.recorded", 56, {
+    defect_id: defect,
+    task_id: "right",
+    reporter: { session: "session-right-merger" },
+    state: "open",
+  });
+  const defectWithdrawn = event("defect.withdrawn", 60, {
+    defect_id: defect,
+    state: "withdrawn",
+    reason: "invalid",
+  });
+  const held = event("request.answered", 59, {
+    request_id: e5.defect_close,
+    request_kind: "work_decision",
+    answer: "refused",
+    reason: "close_basis_unmet",
+    result: { unmet: [{ condition: "defect", ref: defect }] },
+  });
+  events.push(
+    attester,
+    opened,
+    defectRecorded,
+    defectWithdrawn,
+    held,
+    event("work.obligation_decided", 23, { obligation_id: "attester" }),
+    event("work.obligation_decided", 58, { obligation_id: "defect-owed" }),
+    event("issue.status_changed", 62, {
+      new_status: "done",
+      writer_kind: "architect",
+      reason: "close",
+    }),
+    event("work.obligation_opened", 17, { obligation_id: "unbound-right" }),
+    event("work.obligation_cancelled", 20, {
+      obligation_id: "unbound-right",
+      reason: "premise_stale",
+    }),
+    event("request.answered", 9, {
+      request_id: e5.child_verified,
+      request_kind: "work_decision",
+      answer: "refused",
+      reason: "close_basis_unmet",
+      result: { unmet: [{ condition: "delivery" }] },
+    }),
+    event("request.answered", 10, {
+      request_id: e5.child_cancelled,
+      request_kind: "work_decision",
+      answer: "committed",
+      result: { decision_id: e5.child_cancelled },
+    })
+  );
+  const unbound = {
+    obligation_id: "unbound-right",
+    kind: "pull_request_unbound",
+    state: "cancelled",
+    cancel_reason: "premise_stale",
+  };
+  work.obligations.push(
+    { obligation_id: "attester", state: "decided" },
+    { obligation_id: "defect-owed", state: "decided" },
+    unbound
+  );
+  work.decisions.push({
+    decision_id: e5.child_cancelled,
+    record_revision: 10,
+    actions: [cancel] as never[],
+  });
+  return { ...initial, e5: [e5], attester, defectRecorded, defectWithdrawn, held, cancel, unbound };
+}
+
+test("records independent-pass recovery, the defect close hold, and the child close refusal and cancellation", () => {
+  const { attester, defectRecorded, defectWithdrawn, held, cancel, unbound, ...evidence } =
+    deliveryControls();
+  const good = runJudge(evidence);
+  expect(good.errors, good.rows).toBe("");
+  expect(good.exitCode).toBe(0);
+  for (const row of [6, 7, 8]) expect(good.rows).toContain(`PASS row ${row}:`);
+
+  for (const [row, plant, restore] of [
+    [
+      1,
+      () => {
+        unbound.cancel_reason = "run_ended";
+      },
+      () => {
+        unbound.cancel_reason = "premise_stale";
+      },
+    ],
+    [
+      6,
+      () => {
+        attester.payload.source_id += "-wrong-head";
+      },
+      () => {
+        attester.payload.source_id = `${issue}:right:${right}`;
+      },
+    ],
+    [
+      7,
+      () => {
+        defectRecorded.payload.reporter.session = "session-left-merger";
+      },
+      () => {
+        defectRecorded.payload.reporter.session = "session-right-merger";
+      },
+    ],
+    [
+      7,
+      () => {
+        held.payload.result.unmet[0].condition = "delivery";
+      },
+      () => {
+        held.payload.result.unmet[0].condition = "defect";
+      },
+    ],
+    [
+      7,
+      () => {
+        defectWithdrawn.payload.defect_id = "unrelated-defect";
+      },
+      () => {
+        defectWithdrawn.payload.defect_id = "rig-defect";
+      },
+    ],
+    [
+      8,
+      () => {
+        cancel.target_issue = issue;
+      },
+      () => {
+        cancel.target_issue = evidence.e5[0].child;
+      },
+    ],
+  ] as const) {
+    plant();
+    const result = runJudge(evidence);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.rows).toContain(`FAIL row ${row}:`);
+    for (const other of [6, 7, 8]) {
+      if (other !== row) expect(result.rows).toContain(`PASS row ${other}:`);
+    }
+    restore();
+  }
+  evidence.e5[0].child_events = [];
+  const empty = runJudge(evidence);
+  expect(empty.exitCode).not.toBe(0);
+  expect(empty.rows).toContain("UNKNOWN row 8:");
+});
 
 const controls: [number, string, (evidence: Transcript) => void][] = [
   [

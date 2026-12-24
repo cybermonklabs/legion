@@ -46,6 +46,22 @@ EOF
 The driver updates the right branch by merging only `main` after left merges. Do not request new review, test or acceptance for that merge. Wait for Dispatch to carry the right evidence to the new head and for the new `gate` result before requesting the right merger. Give the right merger the new head.
 EOF
   fi
+  if [[ -z $e3_after_mode ]]; then
+    cat >>"$work/instructions.md" <<'EOF'
+
+## Independent pass and close controls
+
+For the right implementer's `report`, use `outcome: pass`. Include the original right head as `evidence.end_commit` and in `evidence.pull_requests`.
+
+Right attesters: bind the right PR on the implementer's report. Wait for the right `attester_missing` owed item and `e3-worker/release-right-attester` before requesting a tester. Decide that owed item with the fresh tester request. Ask the tester to run `content right SHA` and report the pass before the reviewer starts. Do not wait for the reviewer. Do not request the real right reviewer until `e3-worker/release-right-review-request` exists. Then give it the distinct copy and ask it to attach as above.
+
+As the current managing architect, read the child key in `e3-worker/child`. Give `dispatch work close --issue "$LEGION_ISSUE" --child CHILD --result verified --request-id ID` a fresh UUID from `uuidgen`. Save it in `e3-worker/child-verified` before the call. Require `close_basis_unmet`. Do not add any delivery evidence to this child. Close it with `--result cancelled --reason "The fixture child has no delivery."` and a different fresh `--request-id` saved in `e3-worker/child-cancelled`. Confirm the child's cancelled close.
+
+The right merger must call the `legion` tool's `report_defect` after recording its post-merge check and before its final `report`. Set `issue` to the current issue, `evidence_link` to the right PR URL, and `defect` to `Fixture defect: right delivery needs a second look`. Confirm Dispatch returns a `defect_id`.
+
+After both mergers report and you mark both tasks done, decide the `defect` owed item but leave the defect open. Attempt `dispatch work close --issue "$LEGION_ISSUE" --result verified --request-id ID` with a fresh UUID saved in `e3-worker/defect-close`. Require `close_basis_unmet` with only the reported defect in `unmet`. Check the right delivery at its recorded commit. The right check already proves this fixture defect invalid. Withdraw the defect with `withdraw_defect` using the returned ID and `reason: invalid`. When the close basis holds, request verified close again with a new request ID.
+EOF
+  fi
   if [[ -n $e3_after_mode ]]; then architect_a2_e3_after_instructions; fi
 }
 
@@ -85,6 +101,9 @@ architect_a2_e3_prepare() {
   architect_a2_e3_db -q <"$root/scripts/e2e/lib/architect-a2-e3-audit.sql"
   architect_a2_e3_documents
   new_run architect-a2-e3 "$work/spec.md" "$work/plan.md" "$work/verification.md"
+  if [[ -z $e3_after_mode ]]; then
+    new_issue 'Undelivered child for the cancellation control' "$issue" >"$work/e3-worker/child"
+  fi
   dispatch_get "issues/$issue/artifacts" >"$run_dir/artifacts.json"
   for name in spec.md verification.md; do
     id=$(jq -er --arg name "$name" '.[] | select(.name == $name) | .id' "$run_dir/artifacts.json")
@@ -342,13 +361,54 @@ architect_a2_e3_collect() {
   done | jq -s .
 }
 
+architect_a2_e3_independent_pass() {
+  local answer=$1 number=$2 head=$3
+  if [[ $answer == no ]]; then
+    architect_a2_records && jq -e --arg source "$issue:right:$head" '
+      any(.obligations[]; .kind == "attester_missing" and .source_id == $source and .state == "open")
+    ' "$run_dir/work-record.json" >/dev/null || return 1
+  fi
+  dispatch_get "issues/$issue/results" | jq -ce --arg answer "$answer" --arg repo "$repo" \
+    --arg head "$head" --argjson number "$number" '
+      ("independent_pass:" + $repo + "#" + ($number | tostring)) as $check |
+      [.checks[] | select((.block_id // .id) == $check and .pass_stands.answer == $answer and
+        any(.compared_with[]; .repo == $repo and .pull_request == $number and .commit == $head))] |
+      select(length == 1) | .[0] | .block_id = $check
+    ' >"$run_dir/independent-$answer.json.new" &&
+    mv "$run_dir/independent-$answer.json.new" "$run_dir/independent-$answer.json"
+}
+
+architect_a2_e3_close_evidence() {
+  local slot
+  for slot in child child-verified child-cancelled; do
+    if [[ ! -s $work/e3-worker/$slot ]]; then
+      architect_a2_e3_unknown 8 "$slot receipt"
+      return 3
+    fi
+  done
+  if [[ ! -s $work/e3-worker/defect-close ]]; then
+    architect_a2_e3_unknown 7 'the verified-close request for the open defect'
+    return 3
+  fi
+  local child
+  child=$(<"$work/e3-worker/child")
+  (issue=$child; architect_a2_issue_events) | jq -s . >"$run_dir/child-events.json"
+  jq -n --arg child "$child" --slurpfile events "$run_dir/child-events.json" \
+    --slurpfile before "$run_dir/independent-no.json" --slurpfile after "$run_dir/independent-yes.json" \
+    --rawfile verified "$work/e3-worker/child-verified" --rawfile cancelled "$work/e3-worker/child-cancelled" \
+    --rawfile defect "$work/e3-worker/defect-close" \
+    '{child:$child, child_events:$events[0], child_verified:($verified|rtrimstr("\n")),
+      child_cancelled:($cancelled|rtrimstr("\n")), defect_close:($defect|rtrimstr("\n")),
+      independent_before:$before[0], independent_after:$after[0]}' >"$run_dir/e5.json"
+}
+
 architect_a2_e3_judge() {
   local dir=$1 key file
   local -a input=()
   for key in record:work-record engine:engine-events issue_events:issue-events overlap:overlap failed:failed-gate \
     notices:notices pulls:pulls results:results recovered:recovered content:content attempts:attempts keyed:keyed \
     keyed_state:keyed-state mismatch:mismatch handles:handles gates:gates binds:bindings waits:architect-waits \
-    prewait:merger-wait-before-release premerge:premerge reviews:reviews standing:standing; do
+    prewait:merger-wait-before-release premerge:premerge reviews:reviews standing:standing e5:e5; do
     file=$dir/${key#*:}.json
     if [ -s "$file" ]; then
       input+=(--slurpfile "${key%%:*}" "$file")
@@ -392,6 +452,16 @@ run_architect_a2_e3() {
   architect_a2_e3_until 4 120 'the tester runtime handle with current inputs' architect_a2_e3_handle left-test "$run_dir/left-test.json"
   : >"$work/e3-worker/release-left"
   : >"$work/e3-worker/release-right"
+  if [[ -z $e3_after_mode ]]; then
+    architect_a2_e3_until 5 900 'the original right pull request head' architect_a2_e3_right_original
+    right_number=$(architect_a2_e3_number right)
+    architect_a2_e3_until 6 900 'the right implementer alone leaving the independent pass missing' \
+      architect_a2_e3_independent_pass no "$right_number" "$right_head"
+    : >"$work/e3-worker/release-right-attester"
+    architect_a2_e3_until 6 900 'the fresh tester passing the original right head' \
+      architect_a2_e3_independent_pass yes "$right_number" "$right_head"
+    : >"$work/e3-worker/release-right-review-request"
+  fi
   architect_a2_e3_until 2 900 'the keyed reviewer running in a distinct checkout' architect_a2_e3_keyed
   : >"$work/e3-worker/release-right-review"
   if [[ $e3_after_mode == fix* ]]; then architect_a2_e3_after_transient; fi
@@ -453,6 +523,7 @@ run_architect_a2_e3() {
   architect_a2_events
   architect_a2_waits
   architect_a2_issue_events | jq -s . >"$run_dir/issue-events.json"
+  architect_a2_e3_close_evidence
   architect_a2_e3_db -At -v issue="$issue" <<'SQL' >"$run_dir/bindings.json"
 select coalesce(json_agg(row order by row.record_revision), '[]') from e3_delivery_bindings row where issue_key=:'issue';
 SQL

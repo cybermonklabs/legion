@@ -1,6 +1,11 @@
 import { messageFor } from "@legion/envoy-client/errors"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import {
+  a2LegionDescription,
+  a2LegionOperations,
+  a2LegionParameters,
+  createWorkReporter,
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
@@ -15,10 +20,19 @@ import pkg from "../package.json" with { type: "json" }
 import { markUpdateAnswered } from "./update-answered-marker"
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir)
+const reportWork = createWorkReporter()
 
 export const LEGION_TOOL_NAME = "legion"
 
-export function legionToolDefinition() {
+export function legionToolDefinition(env: NodeJS.ProcessEnv = process.env) {
+  if (env["LEGION_ISSUE_MODE"] === "a2") {
+    const architect = env["LEGION_ROLE"] === "architect"
+    return {
+      name: LEGION_TOOL_NAME,
+      description: a2LegionDescription(architect),
+      inputSchema: z.toJSONSchema(z.object(a2LegionParameters(z, architect))),
+    }
+  }
   return {
     name: LEGION_TOOL_NAME,
     description: legionToolDescription({
@@ -38,6 +52,7 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   readonly claim: () => ClaimCapability | undefined
   readonly env?: PhaseOpRuntime["env"]
+  readonly dispatch?: () => Promise<DispatchClient | undefined>
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
   readonly branchHead: PhaseOpRuntime["branchHead"]
   readonly onWaitDeclared?: (id: string) => void | Promise<void>
@@ -54,11 +69,25 @@ export async function executeLegionTool(
       "this session has no Legion claim yet: the pane registers with the daemon once its first turn starts",
     )
   }
+  const env = runtime.env ?? process.env
+  const a2 = env["LEGION_ISSUE_MODE"] === "a2"
+  if (a2) {
+    const op = z
+      .object({ op: z.enum(a2LegionOperations(claim.role === "architect")) })
+      .parse(input).op
+    if (op === "report") {
+      const dispatch = await runtime.dispatch?.()
+      if (dispatch === undefined) throw new Error("This session has no Dispatch connection")
+      return reportWork(dispatch, claim.issue, env, input as Record<string, unknown>)
+    }
+  }
   return executePhaseOp(
     {
       daemon: runtime.daemon,
       claim,
       build: BUILD,
+      engineWait: a2,
+      ...(runtime.dispatch === undefined ? {} : { dispatch: runtime.dispatch }),
       handoffReport: runtime.handoffReport,
       branchHead: runtime.branchHead,
       ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),

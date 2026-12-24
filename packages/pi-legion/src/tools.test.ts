@@ -249,22 +249,24 @@ const toolFor = (active: LegionToolSession, env?: NodeJS.ProcessEnv) =>
     session: () => active,
   });
 
-test("an A2 architect can declare a wait and read the build", () => {
+test("an A2 architect can declare a wait, read the build, and report or withdraw a defect", () => {
   const tool = toolFor(claimSession("architect"), {
     LEGION_ISSUE_MODE: "a2",
     LEGION_ROLE: "architect",
   });
   const op = z.toJSONSchema(tool.parameters as z.ZodType).properties?.op;
-  expect(op).toMatchObject({ enum: ["declare_wait", "read_build"] });
+  expect(op).toMatchObject({
+    enum: ["declare_wait", "read_build", "report_defect", "withdraw_defect"],
+  });
 });
 
-test("an A2 worker can report, declare a wait and read the build", () => {
+test("an A2 worker can report work or a defect, declare a wait, and read the build", () => {
   const tool = toolFor(claimSession("implementer"), {
     LEGION_ISSUE_MODE: "a2",
     LEGION_ROLE: "implementer",
   });
   const op = z.toJSONSchema(tool.parameters as z.ZodType).properties?.op;
-  expect(op).toMatchObject({ enum: ["report", "declare_wait", "read_build"] });
+  expect(op).toMatchObject({ enum: ["report", "declare_wait", "read_build", "report_defect"] });
 });
 
 test.each([
