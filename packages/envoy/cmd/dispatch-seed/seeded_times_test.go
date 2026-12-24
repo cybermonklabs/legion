@@ -195,16 +195,16 @@ func assertNoSeededTimeAfterTheRead(t *testing.T, database *store.Store) {
 		readAt.UTC().Format(time.RFC3339Nano), read[heldAsColumn], read[heldInJSON], read[heldAsText],
 		foundSeeded[heldAsColumn], foundSeeded[heldInJSON], foundSeeded[heldAsText])
 	if newest != nil {
-		t.Logf("the newest time is %s, %s of %s.%s", newest.newest.UTC().Format(time.RFC3339Nano), newest.hold,
+		t.Logf("the newest finite time is %s, %s of %s.%s", newest.newest.UTC().Format(time.RFC3339Nano), newest.hold,
 			newest.table, newest.column)
 	}
 	if newestSeeded == nil {
 		t.Fatal("no column of the tables checksums samples holds a time, so the read read none of the seed's rows")
 	}
-	t.Logf("the newest time the seed chose is %s, %s of %s.%s", newestSeeded.newest.UTC().Format(time.RFC3339Nano),
+	t.Logf("the newest finite time the seed chose is %s, %s of %s.%s", newestSeeded.newest.UTC().Format(time.RFC3339Nano),
 		newestSeeded.hold, newestSeeded.table, newestSeeded.column)
 	if end := baseTime.Add(seedSpan); newestSeeded.newest.Before(end) {
-		t.Fatalf("the newest time the seed chose is %s, before the span's end %s, where the seed dates rows at every scale, so the read missed them",
+		t.Fatalf("the newest finite time the seed chose is %s, before the span's end %s, where the seed dates rows at every scale, so the read missed them",
 			newestSeeded.newest.UTC().Format(time.RFC3339), end.Format(time.RFC3339))
 	}
 	if foundSeeded[heldAsColumn] == 0 {
