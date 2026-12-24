@@ -110,6 +110,10 @@
                 "name": "role-homes"
               },
               {
+                "mountPath": "/var/run/legion/roles/.broker-keys",
+                "name": "role-broker-keys"
+              },
+              {
                 "mountPath": "/var/run/legion/roles/.credentials",
                 "name": "role-secrets",
                 "readOnly": true
@@ -538,6 +542,13 @@
                 }
               ]
             }
+          },
+          {
+            "emptyDir": {
+              "medium": "Memory",
+              "sizeLimit": "6Mi"
+            },
+            "name": "role-broker-keys"
           },
           {
             "name": "agent-secrets-exchange",
