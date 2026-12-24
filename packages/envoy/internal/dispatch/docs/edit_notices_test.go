@@ -872,7 +872,7 @@ func TestEditNoticeAPersonsQuestionEditSendsOne(t *testing.T) {
 	service, artifactID, _, settle, _ := blockAskHarness(t)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		_, err := service.SetAskBlockText(ctx, artifactID, "decision", AskBlockEdit{Question: new("Which transport, gRPC or REST?")}, alice)
+		_, err := service.SetAskBlockText(ctx, artifactID, "decision", AskBlockEdit{Question: new("Which transport, gRPC or REST?")}, alice, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("edit the ask block's question: %v", err)

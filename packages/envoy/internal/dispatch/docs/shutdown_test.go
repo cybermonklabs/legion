@@ -256,11 +256,8 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 	}
 
 	appends.armed.Store(true)
-	editLiveTree(t, service, artifactID, replaceRun("before", "first"))
+	typeOver(t, editor, "before", "first")
 	testwait.Receive(t, "the first append to reach the store", first.entered)
-	if err := editor.AwaitText(t, peerMarkdown, "first\n"); err != nil {
-		t.Fatal(err)
-	}
 
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()

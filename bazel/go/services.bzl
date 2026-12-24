@@ -55,6 +55,13 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_commit_ts": struct(
+        label = "//bazel/postgres:server_commit_ts",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_commit_ts",
+        },
+        data = [],
+    ),
     "nats": struct(
         label = "//bazel/nats:server",
         env = {

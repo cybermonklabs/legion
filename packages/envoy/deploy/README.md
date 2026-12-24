@@ -215,7 +215,7 @@ The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-ma
 `scripts/autodeploy.sh` reads the manifest digest and the `org.opencontainers.image.revision`
 annotation from the same image index behind `latest`. It leaves the service unchanged if the
 digest is missing or invalid, or the revision does not match one of the last 30 commits on `main`.
-`release-envoy-listener.yaml` moves `latest` only for commits whose tree a passing CI run tested.
+`release-envoy-listener.yaml` advances `latest` after its own release checks pass, without waiting for CI.
 The deployer creates a `pg_dump`, then pulls and starts `dispatch` by that digest, not by resolving
 the commit tag. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
