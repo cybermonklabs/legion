@@ -150,8 +150,8 @@ func roleRegistryHas(t *testing.T, database *store.Store, id string) bool {
 	return present
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
-	t.Parallel()
 	settings := []struct {
 		value string
 		set   roles.Set
@@ -340,8 +340,8 @@ func roleConnectionCounts(t *testing.T, database *store.Store) map[string]int {
 	return counts
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestARolesSettingWithAnUnknownWordStopsTheBoot(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
 	p := startTaggedRole(t, database, "role-unknown", "web", dispatchOptions{})
@@ -351,8 +351,8 @@ func TestARolesSettingWithAnUnknownWordStopsTheBoot(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	for _, set := range []roles.Set{workerRole, apiRole} {
 		t.Run(set.String(), func(t *testing.T) {
@@ -406,8 +406,8 @@ func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.St
 	}
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	for _, setting := range []string{"api", "rooms", "worker"} {
 		for _, listed := range []bool{true, false} {
@@ -517,8 +517,8 @@ func roleRouteRequest(t *testing.T, p *dispatchProcess, method, path, body strin
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: payload}
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
 	textversionstest.SeedProject(t, database)
@@ -644,8 +644,8 @@ func roleSocketUpgrade(t *testing.T, p *dispatchProcess, path string, session *h
 	}
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	t.Run("shared size", func(t *testing.T) {
 		database := storetest.Open(t)
@@ -804,8 +804,8 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 	})
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
@@ -1224,8 +1224,8 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 
 const resumingSettleDelay = 500 * time.Millisecond
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 3)
 	database := storetest.Open(t)
 	natsServer, natsURL := multiprocessNATS(t)
@@ -2128,8 +2128,8 @@ func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-worker-alone", workerAloneBuild, serverTag)
 	db := storetest.Open(t)
@@ -3203,8 +3203,8 @@ func (r *workerAloneRig) hasIntakeHold(name string) bool {
 	return binding.bound() && len(deliveryOutcomeFor(r.p, name).bound) != 0
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, SettleDelay: 10 * time.Minute}
@@ -3423,8 +3423,8 @@ func requireWorkerDocumentHead(t *testing.T, ctx context.Context, observer *pgx.
 	}
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
 	a := startTaggedRole(t, database, "key-commit-a", "api,rooms", dispatchOptions{})
@@ -3492,8 +3492,8 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 	requireRows(1, 1, 1)
 }
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
 	listener := startFakeListener(t, resumeSession)
@@ -3875,8 +3875,8 @@ const (
 	bm25BeganLine = `msg="dispatch: BM25 count fill began"`
 )
 
+//nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
 func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 4)
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
