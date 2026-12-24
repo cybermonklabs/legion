@@ -100,21 +100,25 @@ func (n *Names) finishFixedDelete(ctx context.Context, sel Selection) (Selection
 func (n *Names) settleDelete(ctx context.Context, sel Selection) (Selection, error) {
 	op := sel.Record.Op
 	if !op.FloorRecorded {
-		next, err := n.recordDeleteFloor(ctx, sel, nil)
+		next, _, err := n.recordDeleteFloor(ctx, sel, nil)
 		if err != nil {
 			return next, err
 		}
 		sel = next
 	}
-	if err := n.deleteOwned(ctx, sel.Logical, op.Old); err != nil {
+	info, deleted, err := n.deleteOwnedRead(ctx, sel.Logical, op.Old)
+	if err != nil {
 		return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
 	}
 	next, err := n.clearDeleted(ctx, sel)
+	if deleted {
+		next.Deleted = &Deletion{Floor: max(sel.Record.Start, 1) - 1, Deleted: true, Info: info}
+	}
 	n.observeErr(OperationRecover, err)
 	return next, err
 }
 
-func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) (Selection, error) {
+func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) (Selection, *jetstream.ConsumerInfo, error) {
 	op := sel.Record.Op
 	record := sel.Record.clone()
 	if info == nil {
@@ -124,22 +128,23 @@ func (n *Names) recordDeleteFloor(ctx context.Context, sel Selection, info *jets
 			info = read
 		case errors.Is(err, ErrNotFound):
 		default:
-			return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
+			return sel, nil, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}
 	}
 	if info != nil {
 		floor, err := n.recordFloor(ctx, sel.Logical, n.cfg.Floor(info))
 		if err != nil {
-			return sel, stepError(sel.Logical, OperationDelete, op.Old, err)
+			return sel, nil, stepError(sel.Logical, OperationDelete, op.Old, err)
 		}
 		record.Start = floor + 1
 	} else if start, ok, err := n.lastFloorStart(ctx, record, op.Old); err != nil {
-		return sel, err
+		return sel, nil, err
 	} else if ok {
 		record.Start = start
 	}
 	record.Op.FloorRecorded = true
-	return n.write(ctx, sel, record)
+	next, err := n.write(ctx, sel, record)
+	return next, info, err
 }
 
 func (n *Names) recordFloor(ctx context.Context, logical string, floor uint64) (uint64, error) {
