@@ -40,7 +40,6 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	if os.Getenv("TEST_SRCDIR") == "" {
 		t.Skip("run //tools/moves/registry:registry_format_test, which gives this test the head's tree and the sealed Bazel, buildozer and buildifier of its module graph")
 	}
-	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
 	fixtureGo(t, "")
 	cache := sealedBazel(t)

@@ -418,7 +418,6 @@ func nativeClockRequireNoDownload(t *testing.T, cache string, cached []string) {
 // finds no difference with the carry that made it; with one file of the carry's output changed,
 // the comparison names that file.
 func TestNativeClockCarriedFixture(t *testing.T) {
-	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{"model/model.go": "package model\n", "clock/clock.go": "package clock\n"})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	head := testrepo.Commit(t, dir, map[string]string{"internal/clock/clock.go": "package clock\n"}, []string{"clock/clock.go"}, "the move")
@@ -516,8 +515,6 @@ func nativeClockTar(t *testing.T, dir, name, out string) {
 
 func nativeClockCarriedCheckout(t *testing.T, carried string) (*nativeCheckout, string, string) {
 	t.Helper()
-	dropPodEnvironment(t)
-	testrepo.Isolate(t)
 	parent := t.TempDir()
 	if err := sealedbazel.Unpack(carried, parent); err != nil {
 		t.Fatal(err)

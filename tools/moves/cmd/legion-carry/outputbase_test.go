@@ -37,8 +37,6 @@ func TestApplyLeavesTheOutputBaseAnRcNames(t *testing.T) {
 		runfiles[name] = filepath.Join(os.Getenv("TEST_SRCDIR"), runfile)
 	}
 	bin := testrepo.LegionCarry(t, ".")
-	dropPodEnvironment(t)
-	testrepo.Isolate(t)
 	work := t.TempDir()
 
 	tools := filepath.Join(work, "tools")
