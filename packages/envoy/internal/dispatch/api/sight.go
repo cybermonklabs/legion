@@ -32,6 +32,8 @@ const (
 	sightProjectSettings
 )
 
+// String is the class as a route's declaration names it, for a refusal of the table and a test's
+// message.
 func (class sightClass) String() string {
 	switch class {
 	case sightPath:
@@ -329,6 +331,8 @@ func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []
 	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
 }
 
+// RestrictedMember reports whether login is a restricted member, for the router's routes beside
+// the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
 func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
 	kind, err := access.MemberKind(ctx, database.Pool, login)
 	return kind == model.MemberRestricted, err
