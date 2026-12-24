@@ -636,7 +636,6 @@ func TestGitFactsCountsAnUpperBoundThatHoldsTheFixOfAPullRequestRebasedThroughAC
 	}
 }
 
-// measureFix measures the fix from the reviewed commit to the later one with the job, after a fetch of both.
 func (x *factsFixture) measureFix(reviewed, later string) (fixCount, bool, error) {
 	x.t.Helper()
 	x.remote.pull(5, later)

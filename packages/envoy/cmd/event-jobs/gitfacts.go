@@ -1085,18 +1085,11 @@ const (
 	upperBoundLines = "upper_bound"
 )
 
-// fixCount is a fix's line counts and their kind: exactLines or upperBoundLines.
 type fixCount struct {
 	lineCounts
 	kind string
 }
 
-// fixLines counts the fix from the reviewed commit to the later one. When the later commit descends from the reviewed
-// one with no merge commit between them, the count is exact: the net diff of the two. Otherwise, after a rebase, a
-// force-push or a merge, it is an upper bound: each commit that one of the two holds and the other does not, except
-// merge commits, counted by its own diff. That takes in every fix commit, every reviewed commit the later one dropped,
-// and every rebased copy and default-branch commit between the two, so only a change made inside a merge commit can be
-// missing from it.
 func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to string) (fixCount, bool, error) {
 	for _, sha := range []string{from, to} {
 		if _, err := j.gitOutput(ctx, read.dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
@@ -1153,9 +1146,6 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 	return fix, true, nil
 }
 
-// countFixLines reads git diff --raw -p -z, or git log --raw -p -z --format=%x00, which starts each commit with NUL
-// bytes, and a newline when the commit changed anything. Each diff's raw records come first and give the exact name of
-// each changed file; each changed line of the patch after them is classified by its file's name.
 func countFixLines(reader *bufio.Reader) (lineCounts, error) {
 	var counts lineCounts
 	names := map[string][]string{}
@@ -1221,9 +1211,6 @@ func countFixLines(reader *bufio.Reader) (lineCounts, error) {
 	return counts, nil
 }
 
-// diffNames reads the raw records git diff --raw -z writes before its patch: each changed file's exact name, keyed by
-// the blobs its patch's index line names. Git writes the patch of a file that turns into a symlink or a submodule, or
-// back, as a deletion and a creation.
 func diffNames(reader *bufio.Reader) (map[string][]string, error) {
 	names := map[string][]string{}
 	for {
