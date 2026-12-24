@@ -186,7 +186,6 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 	}
 }
 
-// tscFixtureSources leaves out node_modules, which holds the 23 MB compiler and which no change writes.
 func tscFixtureSources(t *testing.T, root string) map[string]string {
 	t.Helper()
 	sources := map[string]string{}
