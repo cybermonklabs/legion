@@ -141,6 +141,7 @@ func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.
 	t.Parallel()
 	ranOut := fmt.Errorf("%w: %s", ciphertoken.ErrBrokerUnreachable, ranOutText)
 	otherCause := fmt.Errorf("%w: the introspection's context ended", ciphertoken.ErrBrokerUnreachable)
+	unwrapped := errors.New(ranOutText)
 	carried := flight{active: true, validFor: 8 * time.Second, hasValid: true}
 	bare := flight{active: true}
 	inactive := flight{validFor: 8 * time.Second, hasValid: true}
@@ -157,6 +158,7 @@ func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.
 		{"three ran-out refusals of four", []flight{carried}, []error{ranOut, ranOut, ranOut, nil}, false},
 		{"two introspections, each request refused as run out", []flight{carried, carried}, []error{ranOut, ranOut, ranOut, ranOut}, false},
 		{"an inactive answer, each request refused as run out", []flight{inactive}, []error{ranOut, ranOut, ranOut, ranOut}, false},
+		{"ran-out text on refusals that are not the broker unreachable", []flight{carried}, []error{unwrapped, unwrapped, unwrapped, unwrapped}, false},
 	} {
 		if got := exhaustedPassed(row.flights, row.errs, len(row.errs)); got != row.passed {
 			t.Errorf("%s: exhaustedPassed = %t, want %t", row.name, got, row.passed)
