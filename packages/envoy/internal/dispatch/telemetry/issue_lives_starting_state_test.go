@@ -89,6 +89,19 @@ var (
 	startingStarts    = "TL-38\t12-18 10:00\nTL-39\t12-18 12:00"
 )
 
+func TestIssueLivesStartingStates(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), startingStateVersion); err != nil {
+		t.Fatalf("apply the migrations before %d: %v", startingStateVersion, err)
+	}
+	store.GrantReaders(t)
+	store.StartReader(t)
+	runStoreCases(t, store,
+		storeCase{"TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates", theMigrationStoresAgainTheTimelinesOfDoneStartingStates},
+		storeCase{"TestAStatusFirstSeenOnALaterWriteIsNoMove", aStatusFirstSeenOnALaterWriteIsNoMove},
+	)
+}
+
 // TestAStatusFirstSeenOnALaterWriteIsNoMove: an issue's first status, where the event that carries
 // it is not its issue.created, is its starting state and no move. TL-31, whose first stored event
 // is a write of its priority on 12-19 with the whole issue done, has as done_at its closed_at
@@ -102,8 +115,8 @@ var (
 // write, and TL-40, first seen in_progress by a claim and moved back into in_progress later, have no
 // first start in events.first_starts, while TL-38, created in the store, and TL-39, first seen
 // open, keep their move into in_progress as their first start.
-func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
-	store := migratedStore(t)
+func aStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T, store *telemetrytest.Store) {
+	store.MigrateSchema(t)
 	holdTimelineRefreshes(t, store)
 	holdTreeFactsRefresh(t, store)
 	startingStates(t).send(store)
@@ -134,17 +147,12 @@ func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
 // Control: the migration's statements but the mark and the snapshot leave the stored rows as they
 // were after a timeline refresh, and the first starts as the old snapshot gave them, though the live
 // view gives the new done_at.
-func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
-	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+func theMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T, store *telemetrytest.Store) {
 	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
-		t.Fatalf("apply the migrations before %d: %v", startingStateVersion, err)
-	}
-	store.GrantReaders(t)
-	store.StartReader(t)
 	holdTimelineRefreshes(t, store)
 	holdTreeFactsRefresh(t, store)
 	startingStates(t).send(store)
+	backdateTimelineChanges(t, store)
 	settleTimeline(t, store)
 	refreshTreeFacts(t, store)
 	before := "day\t2026-12-19\t6\nweek\t2026-12-14\t6"
@@ -220,5 +228,20 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	refreshTreeFacts(t, store)
 	if got := timelineRows(t, store, startingStartsQuery); got != startingStarts {
 		t.Errorf("events.first_starts after a tree facts refresh:\n got %s\nwant %s", got, startingStarts)
+	}
+}
+
+func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	first := store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes")
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{
+		"INSERT INTO events.timeline_changes (changed_at, project, issue_key, reconciled) " +
+			"SELECT changed_at - INTERVAL 1 HOUR, project, issue_key, reconciled FROM events.timeline_changes",
+		"DELETE FROM events.timeline_changes WHERE changed_at >= '" + first + "'",
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
 	}
 }
