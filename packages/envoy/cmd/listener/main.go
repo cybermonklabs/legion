@@ -1044,6 +1044,7 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	brokerTokenAuth.registerGauges(met)
 	missing := &missingBuckets{}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 

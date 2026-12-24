@@ -117,7 +117,6 @@ trap 'rm -rf -- "$work"' EXIT
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
-  # Pin selection, hashing and upload must read the same patch bytes.
   cp -- "$patch" "$work/change.patch"
   patch="$work/change.patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
@@ -335,7 +334,6 @@ daemon_go_modules() {
       graph_root="$tree/$dir/go.mod"
     fi
     if [[ -z ${staged_graphs["$graph_root"]+seen} ]]; then
-      # Resolve older .mod files in this graph before combining files from all steps.
       GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
         go -C "$tree/$dir" mod graph > "$work/module-graph" || return 1
       : > "$work/module-replacements.json" || return 1
@@ -347,7 +345,6 @@ daemon_go_modules() {
         done < "$work/module-uses"
       fi
       printf '%s\n' "$want" >> "$work/module-replacements.json" || return 1
-      # Go checks go.work first, then takes the last matching workspace module.
       jq -cs 'reverse | map([.Replace[]? | [.Old.Path, (.Old.Version // ""), .New.Path, (.New.Version // "")]])' \
         "$work/module-replacements.json" | python3 -c '
 import json, sys
@@ -383,7 +380,6 @@ for path, version in {effective(node) for node in nodes}:
         return 1
       }
   done
-  # Go uses the zip hash to reuse a cached zip without rehashing it.
   {
     jq -r --arg prefix "$cache_dir/" '
       (.Info, .GoMod, .Zip, (.Zip | select(. != null) + "hash"))
@@ -395,9 +391,6 @@ for path, version in {effective(node) for node in nodes}:
   } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
   tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list"
 }
-# daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
-# of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
-# daemon_go_nats_build, in a shell of its own so the runner's functions stay out of this one.
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_nats_copy() {
   [ "${1##*/}" = nats-server ] || return 1
@@ -675,7 +668,6 @@ check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
   $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
   {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
 ' "$out/run.json") || exit 3
-# Use the patched test index, not the staged checker's presence or the report's absence.
 if [ -n "$check_steps" ]; then
   checker=packages/envoy/scripts/database-skips.sh
   tested_checker=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- "$checker") || exit 3

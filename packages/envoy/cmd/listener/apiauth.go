@@ -364,10 +364,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			}
 		}
 		if auth.brokers != nil && presented {
-			var spend *proofSpend
 			if r.ContentLength == 0 && (len(auth.edgeProjects) > 0 || viaTrustedProxy) {
-				spend = &proofSpend{}
+				spend := &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
+				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
 			caller, err := auth.brokers.verify(r)
 			if err != nil {
@@ -377,12 +377,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, auth.refusals, err)
 				return
 			}
-			switch {
-			case caller.Held:
+			if caller.Held {
 				refuseHeldBrokerToken(w, auth.logger, r, auth.refusals, caller)
-				return
-			case auth.brokers.lapsed(caller):
-				refuseLapsedBrokerToken(w, auth.logger, r, auth.refusals)
 				return
 			}
 			if caller.Delegated && (r.Method != http.MethodPost || r.URL.EscapedPath() != sendRoute) {
@@ -405,9 +401,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
-			}
-			if spend != nil {
-				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
 			admit(w, r.WithContext(ctx), credentialBroker)
 			return
@@ -544,6 +537,8 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
 		refusals.writeError(w, r, refusedTokensOpening, http.StatusServiceUnavailable, "service starting")
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		refuseLapsedBrokerToken(w, r, refusals)
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		retryAfter := 1
 		if wait, named := ciphertoken.RetryAfter(err); named {
@@ -576,10 +571,7 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 		"Dispatch holds %s; they work again once Dispatch confirms them", held)})
 }
 
-func refuseLapsedBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, refusals *registrationRefusals) {
-	logger.Warn("listener: broker token rejected",
-		slog.String("reason", relaySocketReasonDeadlinePassed),
-		slog.String("path", r.URL.Path))
+func refuseLapsedBrokerToken(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
 	w.Header().Set("Retry-After", "60")
 	refusals.writeJSON(w, r, refusedMembershipLapsed, http.StatusServiceUnavailable, listenerwire.APIError{Code: "BROKER_UNAVAILABLE",
 		Error: "whether this token's person may still act could not be read; try again in a minute"})
@@ -601,6 +593,8 @@ func brokerTokenReason(err error) string {
 		return "not_a_session"
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		return "rate_limited"
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		return relaySocketReasonDeadlinePassed
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		return "unavailable"
 	}
