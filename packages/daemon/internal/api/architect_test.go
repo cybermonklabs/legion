@@ -144,7 +144,7 @@ type statusRecorder struct {
 	reviewReads      map[string]int
 	written          []writtenHandoff
 	handoffErr       error
-	beforeHandoff    func(write dispatch.HandoffWrite)
+	beforeHandoff    any
 	readFails        map[string]error
 	listFails        error
 	plans            map[string]dispatch.DocumentVersion
@@ -440,11 +440,11 @@ func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }
 
-func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error {
-	r.taken = append(r.taken, "PostMessage "+key)
+func (r *statusRecorder) PostComment(_ context.Context, key, _, _ string) error {
+	r.taken = append(r.taken, "PostComment "+key)
 	return nil
 }
-func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (r *statusRecorder) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 
@@ -529,8 +529,15 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 }
 
 func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	if r.beforeHandoff != nil {
-		r.beforeHandoff(write)
+	switch act := r.beforeHandoff.(type) {
+	case nil:
+	case func():
+		r.beforeHandoff = nil
+		act()
+	case func(dispatch.HandoffWrite):
+		act(write)
+	default:
+		panic(fmt.Sprintf("unsupported beforeHandoff hook: %T", act))
 	}
 	if r.handoffErr != nil {
 		return dispatch.Handoff{}, r.handoffErr
@@ -629,7 +636,7 @@ func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) 
 func (r *statusRecorder) ArtifactToken(context.Context, string, string) (dispatch.DocumentToken, error) {
 	return dispatch.DocumentToken{}, dispatch.ErrDocumentNotFound
 }
-func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _, _ string) (string, error) {
+func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _ string, _ dispatch.DocumentToken) (string, error) {
 	r.taken = append(r.taken, "UploadArtifactOver "+key)
 	return name, nil
 }

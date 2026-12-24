@@ -23,6 +23,7 @@ cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
 # Cache lookups can wait in parallel; keep the default local CPU and RAM scheduling budgets.
 {
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
+  echo "common --repo_contents_cache=/tmp/legion-bazel/repository-contents"
   echo "common --downloader_config=$config"
   echo "common --jobs=64"
 } > "$HOME/.bazelrc"

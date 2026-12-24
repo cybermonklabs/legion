@@ -140,7 +140,15 @@ func pair(s stat, a, b func(stat) float64, d int) string {
 	return num(a(s), d) + " / " + num(b(s), d)
 }
 
+func triplet(s stat, a, b, c func(stat) float64, d int) string {
+	if s.N == 0 {
+		return "-"
+	}
+	return num(a(s), d) + " / " + num(b(s), d) + " / " + num(c(s), d)
+}
+
 func p50(s stat) float64  { return s.P50 }
+func p95(s stat) float64  { return s.measuredP95() }
 func p99(s stat) float64  { return s.P99 }
 func smax(s stat) float64 { return s.Max }
 
@@ -238,6 +246,8 @@ func renderTables(steps []stepData) string {
 	mentionsTable(&md, steps)
 	editorsTable(&md, steps)
 	roomsTable(&md, steps)
+	holdPartsTable(&md, steps)
+	holdCheckTable(&md, steps)
 	routesTable(&md, steps)
 	recoveryTable(&md, steps)
 	recoveryWindowsTable(&md, steps)
@@ -779,9 +789,9 @@ func xidHoldsTable(md *markdown, steps []stepData) {
 
 func editorsTable(md *markdown, steps []stepData) {
 	md.line("\n## Editors\n")
-	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the marker's row in doc_updates, ±10 ms.\n")
+	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the commit of the marker's row in doc_updates.\n")
 	columns := []string{"step", "editors on documents (with one editor)", "updates/s target / sent", "updates sent / acknowledged / refused",
-		"updates not sent", "relay ms p50 / p99", "durable ms p50 / p99 (found / markers)", "connects / connect failures", "closes by code"}
+		"updates not sent", "relay ms p50 / p95 / p99", "durable ms p50 / p99 / max (found / markers)", "connects / connect failures", "closes by code"}
 	md.header(columns...)
 	var single, notes []string
 	counted := func(m map[string]int) string {
@@ -807,7 +817,11 @@ func editorsTable(md *markdown, steps []stepData) {
 		}
 		durable := "-"
 		if e.DurableNote == "" {
-			durable = fmt.Sprintf("%s (%s / %s)", pair(e.DurableMs, p50, p99, 0), num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
+			max := "-"
+			if e.DurableMs.N > 0 {
+				max = num(e.DurableMs.Max, 0)
+			}
+			durable = fmt.Sprintf("%s / %s (%s / %s)", pair(e.DurableMs, p50, p99, 0), max, num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
 		} else {
 			notes = append(notes, fmt.Sprintf("%s: durable latency %s", s.label(), e.DurableNote))
 		}
@@ -822,7 +836,7 @@ func editorsTable(md *markdown, steps []stepData) {
 		md.row(s.label(), fmt.Sprintf("%s on %s (%s)", num(float64(e.Editors), 0), num(float64(e.Docs), 0), num(float64(len(e.SingleEditorDocs)), 0)),
 			num(e.TargetPerS, 1)+" / "+num(e.SentPerS, 1),
 			fmt.Sprintf("%s / %s / %s", num(float64(e.Sent), 0), num(float64(e.Acknowledged), 0), num(float64(e.Refused), 0)),
-			counted(e.NotSent), pair(e.RelayMs, p50, p99, 0), durable,
+			counted(e.NotSent), triplet(e.RelayMs, p50, p95, p99, 0), durable,
 			num(float64(e.Connects), 0)+" / "+counted(e.ConnectFailures), closeText)
 	}
 	if len(single) > 0 {

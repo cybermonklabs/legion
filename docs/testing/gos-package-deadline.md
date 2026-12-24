@@ -96,8 +96,9 @@ Envoy's Go tests run the same way: each package's tests are the targets of its `
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
 `bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
 
-To check the whole store package as CI does, run all six store race targets with the remote runner.
-`store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_6` each run one of the other shards.
+To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test` and `store_drop_index_wait_test`, which run separately.
+`store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
+Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
 Each target runs under the race detector and starts its own PostgreSQL server.
 The whole-package `--go packages/envoy ./internal/dispatch/store --race` command instead runs the store tests in one process under Go's package deadline.
 Keep `--go` with `--run` for a named test.
@@ -109,8 +110,14 @@ Set `owner` to the login or team responsible for the run.
 ```sh
 (
   set -e
-  for target in store_test store_test_shard_2 store_test_shard_3 \
-      store_test_shard_4 store_test_shard_5 store_test_shard_6; do
+  shard_count=30
+  set -- store_test
+  shard=2
+  while [ "$shard" -le "$shard_count" ]; do
+    set -- "$@" "store_test_shard_$shard"
+    shard=$((shard + 1))
+  done
+  for target in "$@" store_down_files_test store_drop_index_wait_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"
   done
