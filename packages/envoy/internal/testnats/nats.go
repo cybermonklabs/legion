@@ -643,6 +643,13 @@ func startAuthenticated(t testing.TB, config string, serverArgs []string, authen
 
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
+	return startCleanedBy(t, t.Cleanup, parent, config, serverArgs, authentication, options...)
+}
+
+// startCleanedBy is startIn handing the server's cleanup to cleanup rather than to t, for a caller
+// that runs it beside other servers' (Cluster).
+func startCleanedBy(t testing.TB, cleanup func(func()), parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
+	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
 		settings = options[0]
@@ -685,7 +692,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	}
 	server.relay = newRelay(tcpListener, server.address, true, settings.announce)
 	registerServer(address, server)
-	t.Cleanup(func() {
+	cleanup(func() {
 		unregisterServer(address)
 		server.cleanup(t)
 		server.relay.Close(t)

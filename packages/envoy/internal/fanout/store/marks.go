@@ -136,6 +136,14 @@ func (m *Marks) Identity() MarksIdentity {
 	return m.current
 }
 
+// Opened is the mark stores' identity the adapter opened with: once Identity differs from it, the
+// adapter refuses every write.
+func (m *Marks) Opened() MarksIdentity {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.opened
+}
+
 // connection is the pinned client now, with the mark stores' identity read again on it where it is
 // a new client or bucketCheckEvery has passed since the last read.
 func (m *Marks) connection(ctx context.Context) (*bus.Client, error) {
@@ -429,6 +437,17 @@ func (m *Marks) DeleteHeld(ctx context.Context, sid string, seq uint64) error {
 		return err
 	}
 	return m.deleteAt(ctx, client, js, marksStream, m.opened.Marks, native.HeldKeyPrefix+sid, seq)
+}
+
+// DeleteRecordAt deletes mark.<sid>'s one message at seq (deleteAt) and writes no copy: the
+// reconcile's delete of a record whose copy is a tombstone already, or of one a repair of
+// envoy_session_marks alone brought back with neither a copy nor a tombstone.
+func (m *Marks) DeleteRecordAt(ctx context.Context, sid string, seq uint64) error {
+	client, js, err := m.writeConnection(ctx)
+	if err != nil {
+		return err
+	}
+	return m.deleteAt(ctx, client, js, marksStream, m.opened.Marks, native.MarkRecordKeyPrefix+sid, seq)
 }
 
 // PutFence puts fanout-fence in envoy_session_marks, a plain put every owner makes, and answers its

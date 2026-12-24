@@ -1,0 +1,104 @@
+// Command catchupmain is envoy-catchup as the joined rig runs it: cmd/catchup's program, which
+// binds no reader of the sessions' verified transition history (its unboundHistory answers every
+// read failed, so it admits no native registration), with catchuptest.Histories bound in its place,
+// which answers every session as one created native. It is test code: only markcheck's cases build
+// it (cmdtest.BuildCommand), from source, in their own go test run.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/serviceboot"
+)
+
+func main() {
+	// Register before the settings, the health listener or a NATS connection can hold the start.
+	ctx, stop := serviceboot.SignalContext(context.Background())
+	code := run(ctx, os.Args[1:], os.Environ(), os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// run is cmd/catchup's program on args and environ, logging to stderr, with its exit codes: 2 when
+// its arguments or settings are refused, 1 when its health port cannot be opened, the service
+// refused to start, its health server failed, or its drain did not end within the table's drain
+// limit, and 0 after a drain that ended within it. parent's end begins the drain.
+func run(parent context.Context, args, environ []string, stderr io.Writer) int {
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	slog.SetDefault(logger)
+	flags := flag.NewFlagSet("envoy-catchup", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		logger.Error("catch-up arguments refused", "error", "unexpected argument")
+		return 2
+	}
+	values, err := catchup.ReadSettings(environ)
+	if err != nil {
+		logger.Error("catch-up settings refused", "error", err)
+		return 2
+	}
+	service, err := catchup.New(catchup.Config{Settings: values, Logger: logger, ProfileHistory: catchuptest.NewHistories()})
+	if err != nil {
+		logger.Error("catch-up settings refused", "error", err)
+		return 2
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(int(values.HealthPort))))
+	if err != nil {
+		logger.Error("catch-up health listen failed", "setting", catchup.HealthPortSetting, "error", err)
+		return 1
+	}
+	health := &http.Server{Handler: service.Handler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	served := make(chan error, 1)
+	go func() {
+		if err := health.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			served <- err
+		}
+	}()
+	logger.Info("catch-up started", "health_listen", listener.Addr().String())
+
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	started := make(chan error, 1)
+	go func() { started <- service.Start(ctx) }()
+	failed := false
+	for {
+		select {
+		case err := <-started:
+			if err == nil {
+				// Start answers once, and a nil channel is never ready, so the loop waits on for the
+				// stop or the health server's failure.
+				started = nil
+				continue
+			}
+			failed = ctx.Err() == nil
+		case <-ctx.Done():
+		case err := <-served:
+			logger.Error("catch-up health server failed", "error", err)
+			failed = true
+		}
+		break
+	}
+	cancel()
+	if err := serviceboot.Run(ctx, values.DrainLimit, func(ctx context.Context) error {
+		return errors.Join(service.Stop(ctx), health.Shutdown(ctx))
+	}); err != nil {
+		logger.Error("catch-up stop failed", "setting", catchup.DrainLimitSetting, "drain_limit", values.DrainLimit.String(), "error", err)
+		return 1
+	}
+	logger.Info("catch-up stopped")
+	if failed {
+		return 1
+	}
+	return 0
+}

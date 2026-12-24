@@ -43,6 +43,7 @@ go_test(
         "resolver_live_test.go",
         "rig_live_test.go",
     ],
+    data = ["testdata/served-series.txt"],  # keep
     deadline = 600,  # keep
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
     # them (go_test's tagged): without the tag it holds no test.
@@ -71,4 +72,10 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
 )

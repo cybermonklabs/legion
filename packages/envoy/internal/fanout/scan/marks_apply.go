@@ -202,6 +202,14 @@ func (l *marksLoop) apply(ctx context.Context, job *markJob) {
 	case Held:
 		p.log.Info("a mark waits under a hold of the mark state; the owner's retry decides it", "session", job.sid, "seq", job.src.Seq, "gate", g)
 		l.setBack(job)
+		if g.Full {
+			l.answer(ctx, job, l.answerKey(ctx), native.MarkAnswer{Refused: &native.MarkRefused{Reason: native.MarkRefusalFull}})
+		}
+		return
+	}
+	if l.sessionHeld(job.sid) {
+		p.log.Info("a mark of a session the reconcile holds waits; the owner's retry decides it", "session", job.sid, "seq", job.src.Seq)
+		l.setBack(job)
 		return
 	}
 	s, err := l.markStore(ctx)
@@ -245,7 +253,8 @@ type markRead struct {
 }
 
 // readMark reads sid's record and copy. A record or copy that does not decode is an error: an
-// undecodable key applies nothing.
+// undecodable key applies nothing, and a record that does not decode holds its session
+// (holdUndecodable).
 func (l *marksLoop) readMark(ctx context.Context, s MarkStore, sid string) (markRead, error) {
 	var read markRead
 	var err error
@@ -258,6 +267,7 @@ func (l *marksLoop) readMark(ctx context.Context, s MarkStore, sid string) (mark
 	if read.copy.Found {
 		c, err := native.DecodeMarkCopy(read.copy.Value)
 		if err != nil {
+			l.holdUndecodable(ctx, s, sid)
 			return markRead{}, err
 		}
 		read.decoded = &c
@@ -267,6 +277,7 @@ func (l *marksLoop) readMark(ctx context.Context, s MarkStore, sid string) (mark
 	case read.record.Found:
 		rec, err := native.DecodeMarkRecord(read.record.Value)
 		if err != nil {
+			l.holdUndecodable(ctx, s, sid)
 			return markRead{}, err
 		}
 		read.cur = marks.Record{MarkRecord: rec}
@@ -484,6 +495,7 @@ func markWrite(sid string, read markRead, rec native.MarkRecord, create bool) (s
 // the copy is written back and the mark answered refused: full; otherwise as put says.
 func (l *marksLoop) writeMark(ctx context.Context, s MarkStore, key []byte, job *markJob, read markRead, rec native.MarkRecord, create bool) bool {
 	p := l.p
+	rec = l.dropGoneEntries(ctx, s, job.sid, rec)
 	w, err := markWrite(job.sid, read, rec, create)
 	if err != nil {
 		p.log.Error("a mark's record or copy does not encode; it is settled with no answer", "session", job.sid, "error", err)
@@ -546,6 +558,7 @@ func (l *marksLoop) writeBack(ctx context.Context, s MarkStore, job *markJob, re
 // is stored on the owner's lane and then the mark's.
 func (l *marksLoop) writeEnd(ctx context.Context, s MarkStore, key []byte, job *markJob, read markRead, rec native.MarkRecord, revision uint64, end native.EndAnswer, mark native.MarkAnswer) bool {
 	p := l.p
+	rec = l.dropGoneEntries(ctx, s, job.sid, rec)
 	copyValue, err := native.EncodeMarkCopy(native.MarkCopy{Record: &rec})
 	var record []byte
 	if err == nil {
@@ -578,7 +591,7 @@ func (l *marksLoop) writeEnd(ctx context.Context, s MarkStore, key []byte, job *
 // end is applied to the record the leader read shows (endOverLanded) and written at its revision.
 func (l *marksLoop) writePendingEnd(ctx context.Context, s MarkStore, key []byte, job *markJob, read markRead, d marks.WritePendingEnd) bool {
 	p := l.p
-	rec := d.Write
+	rec := l.dropGoneEntries(ctx, s, job.sid, d.Write)
 	copyValue, err := native.EncodeMarkCopy(native.MarkCopy{Record: &rec})
 	var record []byte
 	if err == nil {

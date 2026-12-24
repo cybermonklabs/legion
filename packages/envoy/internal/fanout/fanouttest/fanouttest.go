@@ -15,6 +15,7 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -88,6 +89,9 @@ type Options struct {
 	// PresenceAge is envoy_presence's age, which a test that lets a presence lapse by stream time
 	// sets, at least 30 seconds in a record run; 0 for its fixed settings' own, none.
 	PresenceAge time.Duration
+	// Owners are the rig's owners beyond nativeaccounts.RigOwner (RigConfig.Owners), whose lane
+	// durables Stores makes too where Marks is set.
+	Owners []string
 }
 
 // LivenessEvery is the renewal interval (store.Config.LivenessEvery) of an owner whose liveness
@@ -229,7 +233,9 @@ func Stores(t testing.TB, ops Operators, options Options) []topology.Store {
 	ProvisionReaders(t, ops, options.Partitions)
 	if options.Marks {
 		ProvisionEndReaders(t, ops, options.Partitions)
-		ProvisionOwnerLane(t, ops)
+		for _, owner := range append([]string{nativeaccounts.RigOwner}, options.Owners...) {
+			ProvisionOwnerLane(t, ops, owner)
+		}
 	}
 	return stores
 }
@@ -258,6 +264,9 @@ type Users struct {
 	// Sessions are the session users of RigConfig.Sessions, in nativeaccounts.SessionAccount, by
 	// session id, each taking native.SessionInboxPrefix and its id as its inbox prefix.
 	Sessions map[string]testnats.CatchupUser
+	// Owners are the stand-ins of RigConfig.Owners, by owner token, each in its own account
+	// (nativeaccounts.OwnerAccountOf).
+	Owners map[string]testnats.CatchupUser
 	// operators are the operator users, one in each store account, by account.
 	operators map[string]testnats.CatchupUser
 	// ready is the public key of the no_auth_user a check of every member's JetStream connects as.
@@ -296,6 +305,10 @@ func newUsers(t testing.TB, config RigConfig) Users {
 	for _, sid := range config.Sessions {
 		u.Sessions[sid] = user(native.SessionInboxPrefix + sid)
 	}
+	u.Owners = map[string]testnats.CatchupUser{}
+	for _, owner := range config.Owners {
+		u.Owners[owner] = user("")
+	}
 	_, u.ready = testnats.User(t)
 	u.catchupExpiry = time.Now().Add(catchupTokenLife)
 	u.catchupToken = testnats.CatchupToken(t, u.catchupExpiry)
@@ -324,6 +337,10 @@ func (u Users) authorization(t testing.TB) string {
 	for sid, user := range u.Sessions {
 		sessions = append(sessions, nativeaccounts.Session{ID: sid, NKey: user.Public})
 	}
+	var owners []nativeaccounts.Owner
+	for _, owner := range slices.Sorted(maps.Keys(u.Owners)) {
+		owners = append(owners, nativeaccounts.Owner{Token: owner, NKey: u.Owners[owner].Public})
+	}
 	accounts, err := nativeaccounts.Accounts(nativeaccounts.Layout{
 		FanoutAccount: nativeaccounts.FanoutAccount,
 		Durables:      u.durables,
@@ -335,6 +352,7 @@ func (u Users) authorization(t testing.TB) string {
 		Ready:         u.ready,
 		Sessions:      sessions,
 		Owner:         u.Owner.Public,
+		Owners:        owners,
 		EndTool:       u.EndTool.Public,
 		Callout:       &nativeaccounts.Callout{Issuer: u.callout.IssuerPublic, XKey: u.callout.XKeyPublic, Service: u.callout.ServicePublic},
 		Placement:     u.placement,
@@ -432,6 +450,9 @@ type RigConfig struct {
 	// Sessions are the ids of the sessions whose users the rig holds (Users.Sessions), each
 	// publishing only its own direct subjects and reading only its own live subjects.
 	Sessions []string
+	// Owners are the owner tokens of the rig's owners beyond nativeaccounts.RigOwner, each with a
+	// stand-in user of its own (Users.Owners) in an account of its own.
+	Owners []string
 }
 
 // StartRig starts a rig of config and returns once it is ready.

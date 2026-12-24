@@ -5,7 +5,7 @@ It must fail TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -429,7 +429,12 @@
+@@ -438,7 +438,12 @@
  		return nil, err
  	}
  	p.marks.loadViews(ctx)
@@ -16,6 +16,6 @@ It must fail TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint:
 +		return nil, err
 +	}
 +	p.seen, p.settled = status.LastSequence, status.LastSequence
+ 	p.activateFrontier(ctx, rec.Checkpoint)
  	if rec.Checkpoint != nil && rec.Checkpoint.RecoveryID != "" && rec.Checkpoint.RestoredThrough != nil {
  		p.restore = listenerwire.RecoveryLink{RecoveryID: rec.Checkpoint.RecoveryID, RestoredThrough: *rec.Checkpoint.RestoredThrough}
- 	}

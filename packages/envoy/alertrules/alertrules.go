@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -44,9 +45,14 @@ type Param struct {
 	Reason string
 }
 
-// Values are a caller's parameter values, by rule name and then by parameter name: two rules may
-// name a parameter alike, and a value sets the parameter of one rule alone.
+// Values are a caller's values, by rule name and then by parameter name: two rules may name a
+// parameter alike, and a value sets the parameter of one rule alone. The key For sets the rule's
+// for, in seconds, in place of the duration the file gives it.
 type Values map[string]map[string]float64
+
+// For is the key of a rule's Values that sets its for, in seconds, so a test configuration shortens
+// a rule's hold as it shortens a threshold. No parameter takes this name.
+const For = "for"
 
 // Group is a render: one Prometheus rule group, each rule an alerting rule.
 type Group struct {
@@ -155,6 +161,9 @@ func Parse(data []byte) (File, error) {
 			if !parameterName.MatchString(param) {
 				problems = append(problems, fmt.Errorf("rule %q has a parameter named %q, and a parameter's name is a lower-case letter or an underscore, then lower-case letters, digits or underscores", name, param))
 			}
+			if param == For {
+				problems = append(problems, fmt.Errorf("rule %q has a parameter named %q, the name of alertrules.For, the key of a rule's alertrules.Values that sets its for", name, param))
+			}
 			if p.Value == nil {
 				problems = append(problems, fmt.Errorf("parameter %q of rule %q has no value", param, name))
 			}
@@ -188,9 +197,10 @@ func Parse(data []byte) (File, error) {
 }
 
 // Render is the file as one Prometheus rule group, each placeholder replaced by its parameter's
-// production value, or by the value values gives that parameter of that rule. It refuses, naming
-// each, a value for a rule the file does not have and a value for a parameter its rule does not
-// have, whatever another rule names.
+// production value, or by the value values gives that parameter of that rule, and each rule's for
+// the file's, or the one values gives the rule under For. It refuses, naming each, a value for a
+// rule the file does not have, a value for a parameter its rule does not have, whatever another
+// rule names, and a for that is no whole number of milliseconds, 0 or more.
 func (f File) Render(values Values) (Group, error) {
 	var problems []error
 	for _, ruleName := range slices.Sorted(maps.Keys(values)) {
@@ -200,6 +210,12 @@ func (f File) Render(values Values) (Group, error) {
 			continue
 		}
 		for _, param := range slices.Sorted(maps.Keys(values[ruleName])) {
+			if param == For {
+				if _, ok := promDuration(values[ruleName][For]); !ok {
+					problems = append(problems, fmt.Errorf("rule %q's for is %v seconds, and a for is a whole number of milliseconds, 0 or more", ruleName, values[ruleName][For]))
+				}
+				continue
+			}
 			if _, ok := f.Rules[i].Params[param]; !ok {
 				problems = append(problems, fmt.Errorf("a value for parameter %q of rule %q, which that rule does not have", param, ruleName))
 			}
@@ -218,10 +234,14 @@ func (f File) Render(values Values) (Group, error) {
 		if r.Owner != "" {
 			annotations["owner"] = r.Owner
 		}
+		hold := r.For
+		if seconds, ok := values[r.Name][For]; ok {
+			hold, _ = promDuration(seconds)
+		}
 		g.Rules = append(g.Rules, AlertingRule{
 			Alert:       r.Name,
 			Expr:        expr,
-			For:         r.For,
+			For:         hold,
 			Annotations: annotations,
 		})
 	}
@@ -262,6 +282,32 @@ func (r Rule) expand(values map[string]float64) (string, error) {
 	}
 	b.WriteString(r.Expr[last:])
 	return b.String(), nil
+}
+
+// promDuration writes seconds as a Prometheus duration in hours, minutes, seconds and
+// milliseconds, the finest unit Prometheus reads; it refuses seconds that are negative, not a
+// number or no whole number of milliseconds, and any past 2^53 milliseconds, where a float64 no
+// longer holds each whole number.
+func promDuration(seconds float64) (string, bool) {
+	ms := seconds * 1000
+	if !(ms >= 0 && ms < 1<<53) || ms != math.Trunc(ms) {
+		return "", false
+	}
+	left := int64(ms)
+	if left == 0 {
+		return "0s", true
+	}
+	var b strings.Builder
+	for _, u := range []struct {
+		name string
+		ms   int64
+	}{{"h", 3_600_000}, {"m", 60_000}, {"s", 1000}, {"ms", 1}} {
+		if n := left / u.ms; n > 0 {
+			b.WriteString(strconv.FormatInt(n, 10) + u.name)
+			left -= n * u.ms
+		}
+	}
+	return b.String(), true
 }
 
 type placeholder struct {

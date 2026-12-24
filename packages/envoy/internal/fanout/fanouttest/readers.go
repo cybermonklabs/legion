@@ -78,24 +78,24 @@ func ProvisionEndReaders(t testing.TB, ops Operators, partitions uint32) {
 	}
 }
 
-// OwnerLaneConsumer is the lane durable of nativeaccounts.RigOwner's owner on ENVOY_NOTIFICATIONS
+// OwnerLaneConsumer is the lane durable of owner's owner on ENVOY_NOTIFICATIONS
 // (nativeaccounts.OwnerLaneDurable), filtered to its lane alone, every message acknowledged one
 // by one, from the stream's first message.
-func OwnerLaneConsumer() jetstream.ConsumerConfig {
+func OwnerLaneConsumer(owner string) jetstream.ConsumerConfig {
 	return jetstream.ConsumerConfig{
-		Durable:       nativeaccounts.OwnerLaneDurable(nativeaccounts.RigOwner),
-		FilterSubject: native.OwnerWakePrefix + nativeaccounts.RigOwner,
+		Durable:       nativeaccounts.OwnerLaneDurable(owner),
+		FilterSubject: native.OwnerWakePrefix + owner,
 		DeliverPolicy: jetstream.DeliverAllPolicy,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 	}
 }
 
-// ProvisionOwnerLane makes the owner's lane durable (OwnerLaneConsumer) as the operator of
-// ENVOY_NOTIFICATIONS' account, which the rig makes where Options.Marks is set: the owner's grant
-// reads through it and creates no consumer.
-func ProvisionOwnerLane(t testing.TB, ops Operators) {
+// ProvisionOwnerLane makes owner's lane durable (OwnerLaneConsumer) as the operator of
+// ENVOY_NOTIFICATIONS' account, which the rig makes for each of its owners where Options.Marks is
+// set: the owner's grant reads through it and creates no consumer.
+func ProvisionOwnerLane(t testing.TB, ops Operators, owner string) {
 	t.Helper()
-	config := OwnerLaneConsumer()
+	config := OwnerLaneConsumer(owner)
 	if _, err := ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, config); err != nil {
 		t.Fatalf("make the owner's lane durable %s as provisioning does: %v", config.Durable, err)
 	}

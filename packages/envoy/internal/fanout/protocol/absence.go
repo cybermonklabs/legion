@@ -11,9 +11,10 @@ import (
 // while an owner is active, from the newest presence record the owner read or the context's
 // head's stored time, and only once the owner has read the presence bucket to its tail in its
 // activation. A new activation starts each clock again from its first tick, so an owner outage
-// pauses it. At AbsenceLimit the context owes its owner's retirement request, naming the head
-// key's revision the owner read: the catch-up service commits the retirement only while the head
-// key still holds that revision, and the core decides no retirement itself.
+// pauses it. At the bound (Config.AbsenceBound, AbsenceLimit by default) the context owes its
+// owner's retirement request, naming the head key's revision the owner read: the catch-up service
+// commits the retirement only while the head key still holds that revision, and the core decides no
+// retirement itself.
 //
 // A marked session's mark view decides whether its contexts owe it: a pending view holds every
 // one; beside a standing mark a context past the bound is read (WriteReadReleased) and retires
@@ -57,7 +58,7 @@ func (p *Partition) PresenceTailRead() {
 }
 
 // Tick advances each registered context's absence clock to now on the active-owner stream-time
-// clock, and answers the retirement requests the contexts absent for AbsenceLimit owe: one for
+// clock, and answers the retirement requests the contexts absent for the bound owe: one for
 // each revision of the context's head key the owner read, the release reads of the held contexts
 // beside a standing mark, and the marked sessions' re-wakes and lapse wakes. Before the presence
 // tail is read, a tick counts nothing and moves each clock's mark to now.
@@ -122,14 +123,14 @@ func (p *Partition) absenceDue(key ContextKey, st ContextState, now time.Time) a
 	case Standing:
 		from, released := p.released[key]
 		if !released {
-			if absence >= AbsenceLimit {
+			if absence >= p.absenceBound() {
 				return absenceReadsRelease
 			}
 			return absenceOwesNothing
 		}
 		absence = p.absenceSince(key.Session, absence, from, now)
 	}
-	if absence >= AbsenceLimit {
+	if absence >= p.absenceBound() {
 		return absenceRetires
 	}
 	return absenceOwesNothing
@@ -159,6 +160,14 @@ func (p *Partition) rewake() time.Duration {
 		return p.cfg.RewakeInterval
 	}
 	return RewakeInterval
+}
+
+// absenceBound is the absence after which a context owes its retirement request.
+func (p *Partition) absenceBound() time.Duration {
+	if p.cfg.AbsenceBound > 0 {
+		return p.cfg.AbsenceBound
+	}
+	return AbsenceLimit
 }
 
 // RetirementOwed reports whether session sid's context cid still owes the retirement request

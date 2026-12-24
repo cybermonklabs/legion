@@ -218,4 +218,43 @@ func TestTheOwnerCheckReadsEachContextsAuthority(t *testing.T) {
 			t.Errorf("the mark beside a fenced absent head sent no read of the leader's information of %s", first)
 		}
 	})
+	t.Run("the owner's end (a) beside a head with no decode", func(t *testing.T) {
+		t.Parallel()
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_end_a_unknown", 0)
+		w.plantStanding(t, sid, 1)
+		p, proxy := w.startVia(t, w.marksConfig("fanout-a", marksOn()), nil)
+		awaitGate(t, p)
+		_, release := fanouttest.UndecodedAuthorityHead(t, w.ops, proxy, sid, fanouttest.Unanswered, authOf(t, nativeaccounts.RigOwner, 1))
+		t.Cleanup(release)
+		w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+		if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseA, 1) {
+			t.Errorf("while the head stays undecoded the end (a) is answered %+v, want ended (a) at N 1", answer)
+		}
+		w.awaitEnded(t, sid, native.MarkEndCaseA, 1)
+	})
+	t.Run("the owner's end (b) beside a head with no decode", func(t *testing.T) {
+		t.Parallel()
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_end_b_unknown", 0)
+		registered := w.owned(t, sid, ctxN(2), 1)
+		w.plantStanding(t, sid, 1)
+		p, proxy := w.startVia(t, w.marksConfig("fanout-a", marksOn()), nil)
+		awaitGate(t, p)
+		w.awaitRegistered(t, registered)
+		lost, release := fanouttest.UndecodedAuthorityHead(t, w.ops, proxy, sid, fanouttest.Unanswered, authOf(t, nativeaccounts.RigOwner, 1))
+		t.Cleanup(release)
+		w.putOwnerEnd(t, sid, native.MarkEndCaseB, 1, 1)
+		if answer := w.awaitEndAnswer(t, sid, ownerEndKey(t, sid)); !endedBy(answer, native.MarkEndCaseB, 1) {
+			t.Errorf("while the head stays undecoded the end (b) is answered %+v, want ended (b) at N 1", answer)
+		}
+		w.awaitEnded(t, sid, native.MarkEndCaseB, 1)
+		got := testwait.Until(t, "the registered context's retirement request", func() (map[string][]uint64, bool) {
+			got := w.retirementsOf(t, sid)
+			return got, len(got[registered.Ctx]) > 0
+		})
+		if len(got[lost.Context]) > 0 {
+			t.Errorf("the end (b) requested the loss-mark context's retirement %v, want it left as it was", got)
+		}
+	})
 }

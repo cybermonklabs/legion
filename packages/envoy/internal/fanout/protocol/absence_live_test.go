@@ -81,6 +81,7 @@ func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 	}
 	rows := []struct {
 		name string
+		cfg  protocol.Config
 		ops  []func(*absenceRun)
 		want []string
 	}{
@@ -140,11 +141,17 @@ func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 				register(0), retire(1), tail, tick(1), tick(200),
 			},
 		},
+		{
+			name: "a configured bound of 3 seconds owes the retirement at that bound and not before",
+			cfg:  protocol.Config{AbsenceBound: 3 * time.Second},
+			ops:  []func(*absenceRun){register(0), presence(0), tail, tick(0), tick(2.9 / 3600), tick(3.0 / 3600), tick(1)},
+			want: []string{timeAndSeq(3.0/3600, 1)},
+		},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				run := &absenceRun{t: t, p: onePartition(t, protocol.Config{}), h: newContext(t, sid, ctx, scope("INFRA"))}
+				run := &absenceRun{t: t, p: onePartition(t, row.cfg), h: newContext(t, sid, ctx, scope("INFRA"))}
 				for _, op := range row.ops {
 					op(run)
 				}

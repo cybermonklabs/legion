@@ -1,0 +1,33 @@
+Control mm-service-hook-after-activation of mm-service: the service registers the mark wiring's four
+hooks only after its arm may run (after the hooks freeze), so a partition could activate on the built-in
+answers and every registration of the service's own fails.
+It must fail TestTheMarkHooksAreRegisteredBeforeTheFirstActivation's row "the program's options register
+every hook":
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 240s -run '^TestTheMarkHooksAreRegisteredBeforeTheFirstActivation$/^the_program' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/service.go
++++ b/packages/envoy/internal/fanout/service/service.go
+@@ -276,10 +276,6 @@
+ 	ctx, failRun := context.WithCancelCause(stopped)
+ 	s.failRun = failRun
+ 	if s.marks != nil {
+-		if err := s.registerMarks(); err != nil {
+-			cancel()
+-			return nil, err
+-		}
+ 		s.registerMarkSeries()
+ 		go s.marks.readObject(ctx, func(err error) {
+ 			logger.Warn("fan-out could not read the marks-on object; it reads it again", "setting", MarksOnObjectSetting, "error", err)
+@@ -297,7 +293,11 @@
+ func (s *Service) run(ctx context.Context) {
+ 	err := s.awaitStores(ctx)
+ 	if err == nil {
+-		if err = s.hooks.freeze(); err == nil {
++		if err = s.hooks.freeze(); err == nil && s.marks != nil {
++			// Control mm-service-hook-after-activation: the mark hooks register once the arm may run.
++			err = s.registerMarks()
++		}
++		if err == nil {
+ 			s.report(listenerwire.HealthHealthy, "")
+ 			s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
+ 			err = s.arm.Run(ctx)
