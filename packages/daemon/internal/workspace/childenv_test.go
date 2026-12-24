@@ -2,8 +2,11 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,3 +82,60 @@ func TestHostProvisioningIgnoresAmbientGitCredentialHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestTheRunnerRecordsEachHTTP429GitHubAnsweredItsGit(t *testing.T) {
+	t.Parallel()
+	const retried = "warning: rate limited, waiting 1 seconds before retry\n" +
+		"fatal: rate limited by 'https://github.com/acme/widgets.git/', please try again in 1 seconds\n"
+	const posted = "error: RPC failed; HTTP 429 curl 22 The requested URL returned error: 429\nfatal: the remote end hung up unexpectedly\n"
+	for _, tc := range []struct {
+		name, tool, stderr string
+		argv               []string
+		want               []string
+	}{{
+		name: "git's retries, then its last answer", tool: "git", stderr: retried, argv: []string{"fetch", "origin"},
+		want: []string{
+			`{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport"}`,
+			`{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport","owner":"acme","repository":"widgets"}`,
+		},
+	}, {
+		name: "jj's git, refused a pack", tool: "jj", stderr: posted, argv: []string{"git", "fetch"},
+		want: []string{`{"msg":"github_quota_refusal","source":"git","resource":"git","status":429,"observed_timestamp_seconds":0,"class":"git_transport"}`},
+	}, {
+		name: "a fetch from a remote that is not GitHub", tool: "git", stderr: posted, argv: []string{"fetch", "https://git-cache.example.test/acme/widgets.git"},
+	}, {
+		name: "a refusal that is no rate's", tool: "git", argv: []string{"fetch", "origin"},
+		stderr: "fatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 403\n",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			tool := filepath.Join(dir, tc.tool)
+			if err := execfile.Write(tool, []byte("#!/bin/sh\nprintf '%s' "+shellprefix.Literal(tc.stderr)+" >&2\nexit 128\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var log strings.Builder
+			run := execRunner{start: procgroup.NoReaper, timeout: testTimeout, tools: map[string]string{tc.tool: tool, "git": tool}, refusals: &log}
+			result, err := run.Run(t.Context(), Command{Argv: append([]string{tc.tool}, tc.argv...), Dir: dir, Timeout: testTimeout})
+			if err != nil || result.ExitCode != 128 || result.Stderr != tc.stderr {
+				t.Fatalf("run: exit %d, stderr %q, error %v; want the tool's own exit and output", result.ExitCode, result.Stderr, err)
+			}
+			var got []string
+			for line := range strings.Lines(log.String()) {
+				var receipt map[string]any
+				if err := json.Unmarshal([]byte(line), &receipt); err != nil {
+					t.Fatalf("receipt %q is no JSON line: %v", line, err)
+				}
+				if at, _ := receipt["observed_timestamp_seconds"].(float64); time.Since(time.Unix(int64(at), 0)) > time.Minute {
+					t.Errorf("receipt %q is not stamped with the time the runner read it", line)
+				}
+				got = append(got, observedAtZero.ReplaceAllString(strings.TrimSuffix(line, "\n"), `"observed_timestamp_seconds":0`))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("the runner recorded\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+}
+
+var observedAtZero = regexp.MustCompile(`"observed_timestamp_seconds":\d+`)

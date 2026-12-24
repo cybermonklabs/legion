@@ -42,6 +42,8 @@ if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
   set -- git-credential "$@"
 elif [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
   set -- leak-check pre-push "$@"
+elif [ "$LEGION_TEST_SHIM_GIT" = 1 ]; then
+  set -- git "$@"
 else
   set -- gh "$@"
 fi

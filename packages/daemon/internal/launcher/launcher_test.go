@@ -882,6 +882,29 @@ func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
 	}
 }
 
+func TestARolesGitHubReceiptReachesTheContainersLogAsAWholeJSONLine(t *testing.T) {
+	t.Parallel()
+	const (
+		refusal  = `{"msg":"github_quota_refusal","source":"git","installation":"101","resource":"git","status":429,"observed_timestamp_seconds":1798150151,"class":"git_transport","owner":"acme","repository":"widgets"}` + "\n"
+		calls    = `{"msg":"legion_gh_calls","role":"tester","rest":1}` + "\n"
+		other    = `{"msg":"tool_execution_start","tool":"bash"}` + "\n"
+		broken   = `{"msg":"github_quota_refusal","class":` + "\n"
+		embedded = `bash: {"msg":"github_quota_refusal"}` + "\n"
+	)
+	out := &lockedBuffer{}
+	log := &roleLog{stdout: out, stderr: out}
+	_, stderr := log.writers("tester")
+	for _, line := range []string{refusal, calls, other, broken, embedded} {
+		for chunk := range slices.Chunk([]byte(line), 7) {
+			_, _ = stderr.Write(chunk)
+		}
+	}
+	want := refusal + calls + "tester: " + other + "tester: " + broken + "tester: " + embedded
+	if got := out.String(); got != want {
+		t.Fatalf("the container's log is\n%q\nwant\n%q", got, want)
+	}
+}
+
 func TestALongRoleLineIsCutWhereTheURLRuleReadsEachURLWhole(t *testing.T) {
 	t.Parallel()
 	filler := strings.Repeat("x", maxLogLine-len(" https://planted-user"))

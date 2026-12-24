@@ -3,6 +3,9 @@ package githubrate
 import (
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -95,5 +98,43 @@ func TestARefusalWithAnEmptyRetryAfterIsNoLimit(t *testing.T) {
 	header := http.Header{"Retry-After": {""}}
 	if kind, wait := ClassifyLimit(http.StatusForbidden, header, []byte(`{"message":"Resource not accessible by integration"}`), time.Unix(1800, 0)); kind != NoLimit || wait != 0 {
 		t.Fatalf("a 403 with an empty Retry-After: got kind %v, wait %s; want no limit", kind, wait)
+	}
+}
+
+func TestGitTransportRefusalsCountsEachHTTP429GitPrintsForGitHub(t *testing.T) {
+	widgets := GitTransportRefusal{Owner: "acme", Repository: "widgets"}
+	for _, row := range []struct {
+		fixture string
+		want    []GitTransportRefusal
+	}{
+		{"git-429-ls-remote-get.txt", []GitTransportRefusal{widgets}},
+		{"git-429-clone-post.txt", []GitTransportRefusal{{}}},
+		{"git-429-push-post.txt", []GitTransportRefusal{{}}},
+		{"git-429-ls-remote-retry2.txt", []GitTransportRefusal{{}, widgets}},
+		{"git-429-other-host.txt", nil},
+	} {
+		t.Run(row.fixture, func(t *testing.T) {
+			stderr, err := os.ReadFile(filepath.Join("testdata", row.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := GitTransportRefusals(stderr); !slices.Equal(got, row.want) {
+				t.Fatalf("GitTransportRefusals(%q) = %+v, want %+v", stderr, got, row.want)
+			}
+		})
+	}
+}
+
+func TestGitTransportRefusalsIgnoresAnswersThatAreNoRateRefusal(t *testing.T) {
+	for _, stderr := range []string{
+		"remote: Write access to repository not granted.\nfatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 403\n",
+		"error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500\nfatal: the remote end hung up unexpectedly\n",
+		"warning: HTTP 503, waiting 1 seconds before retry\n",
+		"fatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 4290\n",
+		"",
+	} {
+		if got := GitTransportRefusals([]byte(stderr)); len(got) != 0 {
+			t.Errorf("GitTransportRefusals(%q) = %+v, want none", stderr, got)
+		}
 	}
 }
