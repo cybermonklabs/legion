@@ -74,6 +74,32 @@ private theorem sampleStep (base : RuleRunner.State) (n : Nat) {limits : Limits}
     rfl
   rwa [same] at step
 
+/-- An actual clock continuation from a state with no pending urgent
+input, release, or running worker. This does not assert service fairness. -/
+def fixedNativeClockContinuation (base : RuleRunner.State) (transport : RuleRunner.SenderState)
+    {limits : Limits} (configured : base.native.limits = some limits) (quiet : base.native.pendingInput = none)
+    (noRelease : base.native.pendingRelease = none) (gap : base.gap = none) (mode : base.modeIssue = none)
+    (noWorker : ∀ id key, (world base).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) : Runner Original where
+  state := sample base
+  owner _ := .daemon
+  event _ := .fleet .tick
+  sender _ := transport
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    exact ⟨sampleStep base n configured quiet noRelease gap mode noWorker, rfl,
+      Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, sample, quiet]))⟩
+
+theorem fixedNativeClockStartsAt (base : RuleRunner.State) (transport : RuleRunner.SenderState)
+    {limits : Limits} (configured : base.native.limits = some limits) (quiet : base.native.pendingInput = none)
+    (noRelease : base.native.pendingRelease = none) (gap : base.gap = none) (mode : base.modeIssue = none)
+    (noWorker : ∀ id key, (world base).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
+    (fixedNativeClockContinuation base transport configured quiet noRelease gap mode noWorker).state 0 = base :=
+  sampleZero base
+
+#print axioms fixedNativeClockContinuation
+#print axioms fixedNativeClockStartsAt
+
 /-- This continuation takes actual clock edges from the checked abort
 state. Temporal fairness is a separate obligation from these edges. -/
 def lateReverseLegacyClockTail (merge : OpaqueMerge.State) (transport : RuleRunner.SenderState) : Runner Original where
