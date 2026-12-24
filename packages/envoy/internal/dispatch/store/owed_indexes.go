@@ -277,7 +277,7 @@ type owedOutcome struct {
 // OwedIndexLockKey once on a connection of the shared pool (acquireIndexBuildSession), answering
 // ErrOwedIndexBuildHeld where another session holds it, and on that session alone sets
 // application_name to IndexBuildApplication, so a migration run's lock watch gives way to it, and
-// statement_timeout to 0, whatever a role's default, which its builds and drops keep. It ends that
+// statement_timeout to 0, whatever a role's default. It ends that
 // session as the search build ends its own (finishIndexBuildSession): the key freed, the connection
 // closed and never given back to the pool, so no pooled session carries the name.
 //

@@ -964,7 +964,7 @@ func TestAJobsBuildRunsOnPastItsContext(t *testing.T) {
 // database whose default statement_timeout is 1 s, while the job's drop of t_k's leftover waits for
 // H's lock on t and then while its build of t_k waits for H2's snapshot, the one session of the
 // database that carries IndexBuildApplication is that drop's and that build's; each waits 2 s and
-// succeeds, which a statement_timeout of 1 s would end. Once the call has answered, no session of
+// succeeds. Once the call has answered, no session of
 // the database carries the name and no idle connection of the store's pool does. The control is a
 // job that sets the name on a pooled connection it gives back.
 func TestTheJobsApplicationNameLeavesWithItsConnection(t *testing.T) {
