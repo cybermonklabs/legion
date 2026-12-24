@@ -1033,3 +1033,49 @@ func TestGhTargetOfRefusesRecursionAndUnreadCloneFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestGhTargetOfRefusesAGistItCannotKeepFromItsFiles(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		saved := savedGhHelpOf(t, version)
+		help := func(path []string) (string, error) {
+			if slices.Equal(path, []string{"gist", "new"}) {
+				path = []string{"gist", "create"}
+			}
+			return saved(path)
+		}
+		for _, argv := range [][]string{
+			{"gist", "create", "notes.md"},
+			{"gist", "new", "notes.md", "--desc", "notes"},
+			{"gist", "create", "-"},
+		} {
+			if _, err := TargetOf(argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil || !strings.Contains(err.Error(), "`gh gist create` posts files to a gist") {
+				t.Errorf("TargetOf(%q) at gh %s = %v, want gist create refused at the route, as the shared check refuses it, so the refusal holds under the deployment's rules alone", argv, version, err)
+			}
+		}
+	}
+}
+
+func TestGhTargetOfKeepsTheKeyFileGhSends(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"2.98.0", "2.104.0"} {
+		help := savedGhHelpOf(t, version)
+		for _, tc := range []struct {
+			argv []string
+			want []leakguard.GhFileArgument
+		}{
+			{[]string{"repo", "deploy-key", "add", "key.pub", "-R", "acme/widgets", "--title", "a key"}, []leakguard.GhFileArgument{{Index: 3, Path: "key.pub", Option: "<key-file>"}}},
+			{[]string{"-R", "acme/widgets", "repo", "deploy-key", "add", "--allow-write", "keys/deploy.pub"}, []leakguard.GhFileArgument{{Index: 6, Path: "keys/deploy.pub", Option: "<key-file>"}}},
+			{[]string{"repo", "deploy-key", "add", "-", "-R", "acme/widgets"}, nil},
+			{[]string{"ssh-key", "add", "id.pub", "--title", "a key"}, []leakguard.GhFileArgument{{Index: 2, Path: "id.pub", Option: "<key-file>"}}},
+			{[]string{"ssh-key", "add", "--type", "signing", "id.pub"}, []leakguard.GhFileArgument{{Index: 4, Path: "id.pub", Option: "<key-file>"}}},
+			{[]string{"gpg-key", "add", "key.asc"}, []leakguard.GhFileArgument{{Index: 2, Path: "key.asc", Option: "<key-file>"}}},
+			{[]string{"gpg-key", "add", "--title", "a key"}, nil},
+		} {
+			target, err := TargetOf(tc.argv, nil, help, noGitRepository, ghroutetest.OwnersOwnDirectories)
+			if err != nil || !slices.Equal(target.FileArguments, tc.want) {
+				t.Errorf("TargetOf(%q) at gh %s = %+v, %v; want the file arguments %+v: gh reads the key file at its path, as the shared check does", tc.argv, version, target.FileArguments, err, tc.want)
+			}
+		}
+	}
+}
