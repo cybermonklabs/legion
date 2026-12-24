@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  `dispatch issue-update` refuses `--include-parent` and `--no-include-parent` before sending a
+  request (exit 2). Dispatch accepts but ignores `include_parent` from older HTTP clients.
+  Reopen the issue with a plain status change: Dispatch moves its closed ancestors in listed
+  projects to `in_progress`.
+time: 2026-12-15T21:04:09Z
+custom:
+  Issue: INFRA-3570

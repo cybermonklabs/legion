@@ -21,12 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A project document's owner is the artifact itself, and the upload has to take its owner lock
-// before the document's room lock. A settlement holds that owner lock and then takes the room; an
-// upload that took the room first - locking no owner until the event it appends at the end - would
-// close a cycle with it, which Postgres breaks with `deadlock detected`, a 500 from this path under
-// load. Holding the owner lock here must therefore stop the upload before the room lock, leaving
-// the room free to take behind it.
 func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -56,7 +50,6 @@ func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 			"name": "Notes", "content": "# Notes\n\nsecond\n", "precondition": base,
 		}, "alice")
 	}()
-	// The upload blocks on the owner lock this transaction holds, and on nothing else.
 	waitForDatabaseLocks(t, settling, 1)
 
 	if _, err := settling.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, document.ID); err != nil {
@@ -72,16 +65,6 @@ func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 	}
 }
 
-// An upload of a project document holding a copied ask block and an answer to the block's source
-// meet on the copy's pending-settlement row, and both take it before their events. The upload
-// takes it with its document write (appendUpdateTxClass), before it appends its event; the answer
-// takes it under the project's copy lock (docs.SettleCopiesOf), before it appends its own. The test
-// holds the upload between its document write and its event and the answer just before its event,
-// lets the answer reach the row, then lets the upload's event go first and the answer's after it:
-// both finish. Their events share no lock: each append locks only its own owner's row, the copy
-// for the upload and the source for the answer. So even an upload that took the row only at its
-// commit (Ledger.Commit's recordLatestEditSource), after its event, would wait for the answer and
-// then finish; what fails this test is a lock the two come to share in opposite orders.
 func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTheirEvents(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -110,15 +93,8 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		t.Fatalf("read the source ask: %v", err)
 	}
 	copied := createProjectDocument(t, handler, "COPY", "Copy", "Kept\n\n"+block)
-	// The copy settles as a copy of the source's ask, and no document owes a settlement once it has.
-	// From here the document clock stands still until the last wait: a settlement the upload or the
-	// answer arms waits for that wait, so the two requests and the test's holds are all that meet on
-	// the copy's pending row.
 	awaitCopyShows(t, ctx, handler, database, documents, copied.ID, `state="open" copied_from="`+ask+`"`)
 
-	// Each hold is an advisory lock the test takes, which a trigger makes one statement wait for: the
-	// upload's version insert, after its document write and before its event, and the answer's write
-	// of its ask row, after it marked the copy owed and before its event.
 	const holdUpload, holdAnswer = int64(4815162343), int64(4815162344)
 	for _, statement := range []string{
 		`create function dispatch_test_hold() returns trigger language plpgsql as $$
@@ -174,14 +150,10 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 			"text": "eu-west-1",
 		}, "alice")
 	})
-	// The answer waits on the copy's pending row the upload holds; had the upload not taken it, the
-	// answer would mark it and wait before its own event instead.
 	awaitLockWaits(t, ctx, database, "the answer to reach the copy's pending row", func(waiting func(string) int) bool {
 		return answer.finished() || waiting(markingCopy)+waiting(writingAnswer) > 0
 	})
 	release(uploadHold)
-	// The upload's event goes first: the upload commits, or it waits on the row the answer marked
-	// while the answer waits before its event.
 	awaitLockWaits(t, ctx, database, "the upload to finish or wait on the copy's pending row", func(waiting func(string) int) bool {
 		return upload.finished() || (waiting(markingCopy) > 0 && waiting(writingAnswer) > 0)
 	})
@@ -201,7 +173,6 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	awaitCopyShows(t, ctx, handler, database, documents, copied.ID, `state="answered" answered_by="alice"`)
 }
 
-// pendingRequest is a request a test runs on a goroutine of its own.
 type pendingRequest struct {
 	done     chan struct{}
 	response *httptest.ResponseRecorder
@@ -232,10 +203,6 @@ func (r *pendingRequest) String() string {
 	return fmt.Sprintf("status=%d body=%s", r.response.Code, strings.TrimSpace(r.response.Body.String()))
 }
 
-// awaitLockWaits waits until reached holds, given how many sessions of the test's database wait on
-// a lock whose statement matches a LIKE pattern (storetest.CountLockWaits); what names the fact.
-// Its one bound is the test binary's deadline (testwait.Until), and its give-up prints each count
-// reached read at its last try.
 func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, what string, reached func(waiting func(like string) int) bool) {
 	t.Helper()
 	testwait.Until(t, what, func() ([]string, bool) {
@@ -253,11 +220,6 @@ func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, wh
 	})
 }
 
-// awaitCopyShows waits for the text of copy as an agent reads it (agentText), whose asks member
-// shows each ask block's state, read from the store, to hold want, with no document owing a
-// settlement. It moves documents, the server's document clock, to each settlement deadline within
-// reach (awaitSettledOn), so the settlements the copy and its source owe run in the wait. Its one
-// bound is the shared wait's, and its give-up prints what it read last.
 func awaitCopyShows(t *testing.T, ctx context.Context, handler http.Handler, database *store.Store, documents *clocktest.Fake, copy, want string) {
 	t.Helper()
 	awaitSettledOn(t, fmt.Sprintf("the copy's text to hold %s with nothing owed (owed, then the text)", want), func() (string, bool) {
@@ -310,10 +272,6 @@ func (asks blockAsks) requireOpen(t *testing.T, artifactID, blockID, question st
 	}
 }
 
-// The upload holds the document's owner lock across the room lock it then waits for, so that lock
-// must not block the key share a durable writer holding the room takes on the same row through
-// doc_updates' foreign key: while the owner lock was a `for update` row lock that key share
-// conflicted and the two deadlocked. The owner's advisory lock takes no row lock at all.
 func TestProjectDocumentUploadOwnerLockLeavesTheForeignKeyFree(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -343,7 +301,6 @@ func TestProjectDocumentUploadOwnerLockLeavesTheForeignKeyFree(t *testing.T) {
 			"name": "Notes", "content": "# Notes\n\nsecond\n", "precondition": base,
 		}, "alice")
 	}()
-	// The upload takes the owner lock, then waits here for the room.
 	waitForDatabaseLocks(t, appending, 1)
 
 	if _, err := appending.Exec(ctx, `

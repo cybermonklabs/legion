@@ -1,13 +1,31 @@
 """The machinery of a ci.yaml run: its routes, the targets job's selection, the legs and their
 evidence, the graph checks, the change base and fetches, and the Go and Bun records a leg keeps.
 
+Also the log guard for a step's network commands, the writer of a step's own workflow commands and
+the helper that writes its file commands.
+
 Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
+CI_LEG_TEST_DATA = [
+    "base-tool.sh",
+    "ci-leg.sh",
+    "dispatch-browser-runtime-inputs.sh",
+    "leg-evidence.sh",
+    "leg-failed-targets.sh",
+    "test-lib.sh",
+    "//packages/dispatch:browser_target_rows_reader",
+    "//tools:bazelci_testdata_leg",
+    "//tools/bazelci/cmd/bazel-cache",
+]
+
+CI_LEG_TEST_ENV = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"}
+
 def ci_run_targets():
     """Declares the targets."""
+
     # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
     # refusal of the targets job's selection by name, the change base in the checkout (a checkout
     # that is shallow, or whose history does not hold base.txt's commit as an ancestor of HEAD,
@@ -20,20 +38,15 @@ def ci_run_targets():
     # real reader, so the FLAKY control is that reader's judgment of the captured flaky shape. The
     # ordinary step's own `run:` text, read from ci.yaml, is signalled as the runner signals it at
     # the step's timeout-minutes.
-    harness_test(
+    tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
-        data = [
-            "ci-leg.sh",
+        data = CI_LEG_TEST_DATA + [
             "fetch-main-history.sh",
-            "leg-evidence.sh",
-            "leg-failed-targets.sh",
-            "test-lib.sh",
-            "//tools:bazelci_testdata_leg",
-            "//tools/bazelci/cmd/bazel-cache",
             "//:.github/workflows/ci.yaml",
         ],
-        env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["bun", "pyyaml"],
+        env = CI_LEG_TEST_ENV,
     )
 
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
@@ -75,6 +88,7 @@ def ci_run_targets():
         ],
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
+
     # Job test-arm64: the CI run reading (ci_run_reading.py) as a command, over a stand-in gh and a
     # stand-in Bazel: a run's jobs, runner-minutes, queue entry and Bazel test targets read from its
     # logs; two runs of one tree, and the refusal to call two trees' overlap reruns; UNKNOWN, never
@@ -155,10 +169,16 @@ def ci_run_targets():
         src = "named-go-test.test.sh",
         data = [
             "named-go-test.sh",
+            "go_build_tags.py",
+            "go_name_lists.py",
             "test-lib.sh",
             "workflow_expressions.py",
             "//:.github/workflows/e2e.yaml",
+            "//bazel:bazel_patterns.py",
+            "//packages/envoy/scripts:database-skips.sh",
+            "//scripts/e2e/lib:daemon-go-job-envoy.py",
             "//scripts/e2e/lib:daemon-go-job-run.sh",
+            "//scripts/e2e/lib:daemon-go-skip-report.jq",
         ],
         tools = [
             "jq",
@@ -167,8 +187,9 @@ def ci_run_targets():
     )
 
     # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
-    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
-    harness_test(
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set, and the local
+    # code-rule vet's cache key.
+    tool_harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
         data = [
@@ -176,7 +197,9 @@ def ci_run_targets():
             "go_build_tags.py",
             "test-lib.sh",
             "//bazel/go:defs.bzl",
+            "//packages/envoy/scripts:code-rules-vet.sh",
         ],
+        tools = ["go_sdk", "jq"],
     )
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers
@@ -186,7 +209,7 @@ def ci_run_targets():
     # block comment and a raw string write, a test after a string's escaped backslash and a rune's
     # escaped quote, and a failed query. go_build_tags.py lists the fixture's test files with the
     # go on PATH.
-    harness_test(
+    tool_harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
         data = [
@@ -195,6 +218,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
         ],
+        tools = ["go_sdk"],
     )
 
     # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
@@ -234,9 +258,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the wrapper and the reader of the bun test reports. It runs the Bun on PATH
-    # over test files of its own.
-    harness_test(
+    # Run the report wrapper and reader with the pinned Bun and fixture tests.
+    tool_harness_test(
         name = "bun_test_reports_test",
         src = "bun_test_reports.test.sh",
         data = [
@@ -246,6 +269,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//:.bun-version",
         ],
+        tools = ["bun"],
     )
 
     # Job test-arm64: the machine watch. It starts the watch in a user, mount and PID namespace of
@@ -268,11 +292,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: the build cache prune of the cache fills. It builds a scratch module with the
-    # host go, under a GOCACHE and GOMODCACHE of its own. Its real-go cases hold the marking of the
-    # Go the job installs from the daemon's go.mod, and the cache fills' prunes rest on the Go of
-    # Envoy's go.mod too.
-    harness_test(
+    # Build a scratch module with the pinned Go SDK and private Go caches.
+    tool_harness_test(
         name = "go_cache_working_set_test",
         src = "go-cache-working-set.test.sh",
         data = [
@@ -281,13 +302,13 @@ def ci_run_targets():
             "//packages/daemon:go.mod",
             "//packages/envoy:go.mod",
         ],
+        tools = ["go_sdk"],
     )
 
     # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
     # comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git
-    # remote). Its verdict-name case reads the merge bot's verdict names (ready.go),
-    # merge-bot-check's staging verdict and the merge bot runtime stand-in's job list. It reads
-    # ci.yaml with the declared PyYAML.
+    # remote). Its verdict-name case reads the merge bot's verdict names for the split and one-job
+    # workflows and the split runtime stand-in's job list. It reads the workflows with PyYAML.
     tool_harness_test(
         name = "workflow_expressions_test",
         src = "workflow-expressions.test.sh",
@@ -297,8 +318,9 @@ def ci_run_targets():
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
             "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
-            "//packages/envoy/cmd/merge-bot-check:staging.go",
+            "//packages/envoy/internal/contracts:ci_ok.go",
             "//packages/envoy/internal/dispatch/mergebot:ready.go",
+            "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
         ],
         tools = ["pyyaml"],
     )
@@ -310,8 +332,8 @@ def ci_run_targets():
     # or, on a named or release dispatch, fails the run, the jobs each route starts with each test
     # job at its most legs (targets.py's JOBS), the steps an empty leg runs, every step and
     # composite-action step a merge group runs that the merge bot's staging push runs too, each step
-    # that push runs, the runner's own included, placed as setup (mergebot's stagingSetupSteps) or as
-    # work, and the gate's outputs, from gate.sh over the stand-in GitHub, through ci.yaml's wiring.
+    # that push or the captured one-job workflow's push runs, including runner steps, placed as setup
+    # or work, and the gate's outputs through ci.yaml's wiring with a stand-in for GitHub.
     # It reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "ci_route_test",
@@ -332,6 +354,79 @@ def ci_run_targets():
             "//.github/actions:tree",
             "//:github_workflows",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
+            "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
+        ],
+        tools = ["pyyaml"],
+    )
+
+    # Job test-arm64: ci-log-guard.sh under bash and dash, over a stand-in client that plants each
+    # workflow command form on both streams, read in the runner's four stream orders; and each
+    # inline copy of the guard that a step of any workflow or action file defines, found with the
+    # declared PyYAML, driven the same way, each npm publish step whole, its own workflow commands
+    # through the writer beside the guard (ci-log-command). The data holds every workflow and action
+    # file.
+    tool_harness_test(
+        name = "ci_log_guard_test",
+        src = "ci-log-guard.test.sh",
+        data = [
+            "ci-log-parse.py",
+            "test-lib.sh",
+            ":ci_log_command",
+            "//:github_workflows",
+            "//.github/actions:tree",
+        ],
+        tools = ["pyyaml"],
+    )
+
+    # Job test-arm64: the step writer, ci-log-command, run alone and through ci-log-command.sh: its
+    # frame and escaping, the cut at the one write's limit, the plain command with no token file,
+    # and its refusal of a bad token, sink or writer; and each run-step template of
+    # ci-log-templates.txt: the writer it embeds is ci-log-command, a planted workflow command on
+    # either stream stays inert in each of the runner's read orders (ci-log-parse.py), and each
+    # failure of its prelude stops the step before its script runs.
+    harness_test(
+        name = "ci_log_command_test",
+        src = "ci-log-command.test.sh",
+        data = [
+            "ci-log-command.test.py",
+            "ci-log-parse.py",
+            "ci-log-templates.txt",
+            "test-lib.sh",
+            ":ci_log_command",
+        ],
+    )
+
+    # Job test-arm64: ci_log_command.py's emit: the plain command on standard error with no token
+    # file, the framed command on the sink with one, and its refusal of a missing or failed writer.
+    harness_test(
+        name = "ci_log_command_python_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "ci_log_command_test",
+        ],
+        data = [
+            "ci_log_command_test.py",
+            ":ci_log_command",
+        ],
+    )
+
+    # Job test-arm64: ci-file-command.sh under bash and dash, its records read with the runner's
+    # env and PATH file rules, each refusal beside a control that writes; the real file-command step
+    # bodies the test's rows name, with planted values and helper-removed controls; and each write
+    # in a step of a workflow or action file in its list of converted files, found with the
+    # declared PyYAML. The rows and the list draw from every workflow and action file, which the
+    # data holds.
+    tool_harness_test(
+        name = "ci_file_command_test",
+        src = "ci-file-command.test.sh",
+        data = [
+            "ci-file-command.sh",
+            "ci-file-command.test.py",
+            "ci-log-templates.txt",
+            ":ci_log_command",
+            "//:github_workflows",
+            "//.github/actions:tree",
         ],
         tools = ["pyyaml"],
     )

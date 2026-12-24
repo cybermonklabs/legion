@@ -10,8 +10,9 @@ The quality report runs in `pr-title`; the sections here describe checks that ou
 
 Each lint check is a Bazel test selected by the build graph.
 On a pull request the legs run the reached checks that are sandboxed and whose timeout is short or moderate, and `pr-title` runs Biome itself ([lint that decides](#lint-that-decides)); a merge group requests every check, and Bazel's cache answers each one whose inputs did not change.
-The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), whole-tree ShellCheck (`//.github/scripts:shellcheck_tree`, one cached ShellCheck action for each shell file, `bazel/shellcheck.bzl`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
-Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
+The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), whole-tree ShellCheck (`//.github/scripts:shellcheck_tree`, one cached ShellCheck action for each shell file, `bazel/shellcheck.bzl`), the check that refuses a new `time.Sleep` in an in-scope Envoy test file (`//.github/scripts:check_test_sleeps`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
+The Go formatting targets run `bazel/go/gofmt-check.sh` with Bazel's Go SDK formatter over the declared Go files of daemon, envoy, envoy infra, tools, the skill-scenario rig, the e2e library and the GitHub actions.
+The formatter is a Bazel input; the tests do not use the runner's `gofmt`.
 The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)).
 The test inventory is a whole-graph check in the `targets` job or a test leg.
 
@@ -61,14 +62,23 @@ The wrapper also exits 2 when Biome fails, prints no summary line, or checked no
 Each of these exits 1, naming the file:
 
 - Biome reports a sleep in a test file the list does not name;
+
 - an entry is out of order, names no tracked test file in scope, lies outside the boundary, has the wrong category, or has no reason of eight words, or a pending entry's reason does not name its pull request;
+
 - the plugin does not report its canary under a configuration whose overrides name it, or no canary can go under that configuration;
+
 - Biome does not read a test file in scope: a verbose lint run must list each one under `Files processed:`, so a `files.includes` force-ignore, a `.gitignore` line or a linter turned off fails by the file's name;
+
 - no plugin override of a test file's configuration includes it, or the linter is off for it;
+
 - a plugin override leaves out a directory, a glob or a force-ignore, other than the root's four scope paths, or the root's override does not leave out one of them;
+
 - a `!` entry names a path the list does not hold, or sits in another configuration than the one that holds its file, or a listed file has other than one `!` entry;
+
 - a comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` that names `lint`, `lint/plugin` or `lint/plugin/no-test-sleep` among its categories, read with TypeScript's parser so that a string holds none;
+
 - a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;
+
 - a key of the list that the list at the base does not hold.
 
 The canary is there because Biome 2.5.15's clean run does not show that the plugin ran: it can skip a configured plugin without a diagnostic (fixed in 2.6.7), and it reports a plugin that fails to run as info and exits 0 (fixed in 2.6.5).
@@ -86,12 +96,12 @@ It holds every file of the module, the script and `.github/scripts/go-vet-tool.s
 The analyzers' own tests are the `go_test` targets of the packages under `internal/lint`, of the kind `go_analysis_test`, which Gazelle writes there and which run analysistest with the declared go.
 A census test among them, which stats each module file or package directory its analyzer's data names (`linttest.RequireFiles`, `RequirePackages`), holds in its data the `go_files` of each package that holds one (storewriters holds the `test_files`, since it lists each driver's directory for a `_test.go` file), not the whole module, so an edit to a package of `packages/envoy` that is neither in its data nor among its Go dependencies reruns none of them: an entry in a package the data does not hold fails as a file missing from the module, and the fix is that package's `go_files` in the test's `BUILD.bazel`.
 
-The vet starts from an empty Go build cache, the one the declared go keeps under the test's own `TEST_TMPDIR` (`bazel/tools/with-tools.sh`), and it must.
-go vet keys a package's vet result on the package's compile, which hashes only the files the build compiles, with the vet tool, its flags and the facts of the packages it imports.
-Some analyzers also read the files the build leaves out (`pass.IgnoredFiles`), so a cache that held an earlier tree's results could pass a new finding in such a file.
+For local vet on a shared development box, use the [Envoy development recipe](../../packages/envoy/README.md#development), which adds the content of build-excluded files to the key Go already derives from the analyzer binary.
+The supplemental Bazel test instead keeps its Go cache within the sandbox under `TEST_TMPDIR` (`bazel/tools/with-tools.sh`).
+That cache never holds results from a different source tree, where files not in a package's compile but read by its analyzers (`pass.IgnoredFiles`) may differ.
 The tag sets share that one cache within the run, and `code-rules` runs through `go-vet-tool.sh`, as the darwin vet does, which keeps the multichecker's `-tags` flag out of each package's vet key (that script says why), so a package that two sets build alike is compiled and vetted once.
 
-The target is tagged `exclusive`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
+The target is tagged `exclusive-if-local`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
 So Bazel runs it alone, after the leg's other tests.
 
 ## Why every buildx step skips the builder's teardown
@@ -184,10 +194,14 @@ When the report cannot read when the job started, from the job's record or its R
 Each of them that the change selects is a FAILED row that names why, "could not run: the job's start is unknown, so the time its limit leaves is too", so the conclusion is failure.
 Such a row used to read "skipped" and the conclusion stayed success, so a change whose linters never ran read as clean (#9835).
 
-How long the job waited for its runner sheds no tool. The report used to skip its whole-tree tools when that wait passed 5 minutes (`--busy-limit`), and since #9835 each skipped tool failed the report: #10129's report at `a2b322a8` failed "tsc: could not run: the job waited 7m14s for a runner, above the 5m limit" (run 50122985791), on a change it never ran tsc on.
+How long the job waited for its runner sheds no tool.
+The report used to skip its whole-tree tools when that wait passed 5 minutes (`--busy-limit`), and since #9835 each skipped tool failed the report: #10129's report at `a2b322a8` failed "tsc:
+could not run: the job waited 7m14s for a runner, above the 5m limit" (run 50122985791), on a change it never ran tsc on.
 That wait says how full the shared runner pool was when the job was queued, not anything about the change, and the job's own limit counts from its start (`--job-timeout`, from the record's `started_at`), so a long wait does not shorten the time the tools have.
 The report therefore runs every selected tool whatever the wait, inside the job's limit and its own 14-minute deadline, and its conclusion is the change's (INFRA-7852).
-The cost is the relief the skip gave the pool: while the pool is full, a `pr-title` job now holds its `ubuntu-24.04-arm` runner for up to the report's 14 minutes more. The skip fired on 3 of the 113 reports #9835 sampled.
+The cost is the relief the skip gave the pool:
+while the pool is full, a `pr-title` job now holds its `ubuntu-24.04-arm` runner for up to the report's 14 minutes more.
+The skip fired on 3 of the 113 reports #9835 sampled.
 
 Within one report, the TypeScript adapter reuses successful Plan-time `tsc --showConfig` discovery when Run reads the same prepared side root, compiler path and program.
 Run queries configurations missing from that side's discovery; a plan that discovers no configurations leaves Run to query them all.

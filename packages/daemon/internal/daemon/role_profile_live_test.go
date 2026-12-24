@@ -1,59 +1,5 @@
 //go:build e2e
 
-// The driver of the two role-profile live proofs: scripts/e2e/role-profile-tmux.sh runs it in a
-// Legion pod under the tmux runtime, with the implementer on Claude Code through worker_backends;
-// scripts/e2e/role-profile-kind.sh runs it in a container on a throwaway kind cluster's network,
-// under the Agent Sandbox runtime and gVisor, on the worker image of the checkout's own commit.
-// Each script builds it with `-tags e2e` and names its runtime in LEGION_E2E_ROLE_RUNTIME.
-//
-// Each first model request holds the current prompts, skill row, agents and tools.
-// The daemon boots on five scratch repositories: plain role files, replace mode, overlay mode,
-// absent role files, and this repository's own role files. No project selects a prompt catalog.
-//
-// Each leg seeds one tree through the daemon's own start path (startRoles, the
-// workflow engine's StartArchitect and StartPromotedWorker, as admission's promotion starts them):
-// its root's architect and its planner, the architect of a child (a sub-architect, whose claim a
-// previous daemon began launching), and on five more children in their phases the implementer, the
-// tester, the reviewer, the merger and the implementer's retro; the daemon launches its controller
-// itself (`controller: daemon`). The proof holds each start row the outbox would run
-// (overrides.holdOutbox) and lets one through at a time, suspending each role through the
-// operator's API once its first request is read, so at most three agents run at once on the
-// pod or the node: the controller, the role under read, and for a moment the one before it.
-//
-// The runtime is the production one. Under kubernetes it is the daemon's own factory, image probe
-// included. Under tmux it is tmux.New on the configuration's own options (tmuxOptions), launchers
-// (resolveLaunchers) and the daemon's environment, with one difference from boot's factory: the
-// pane runs the `legion` this checkout builds, where boot names its own executable, which in a
-// test is this binary (tmuxRuntime would hand it os.Executable).
-//
-// Each launch's model is one HTTP stand-in of the driver's (role_profile_requests_live_test.go),
-// which records the whole body of every request and answers each turn with one text block. A
-// request is the launch whose own role topic the daemon's addressing names first (ownTopic), or
-// the controller where it holds the controller's composition; its main request is a turn that
-// offers tools, which no token count, side question, summary or title request is. Every request
-// is written to the evidence the moment it arrives.
-//
-// What each launch's first main request is held to:
-//
-//   - its prompt holds runtime.ComposePrompt of the role parts, backend part, repository role
-//     file, addressing and deployment instructions, byte for byte;
-//   - replace mode keeps only Working with Legion, overlay mode matches plain files, and an
-//     absent repository file adds no text;
-//   - its listed skills of Legion's and the community packages are its whole role row under Oh My
-//     Pi, and the visible skills of its generated plugins under Claude Code, and other sources
-//     remain visible;
-//   - its task tool offers the canonical shipped agent definitions;
-//   - it offers no `ask` (Oh My Pi) or `AskUserQuestion` (Claude Code), holds no superpowers start
-//     text, and holds the dispatch-first text.
-//
-// And beyond those: the reviewer loads thermonuclear-code-quality through its own `read` tool in
-// its launched session. The controller reads its default repository's skill references through
-// its own read tool. A peer's message sent to the controller's session reaches its model, as a
-// person's message does.
-// Under tmux, ordinary sessions provide controls for the superpowers start text and ask tool.
-// The ordinary architect reads the pinned simplification skill and dispatches its complete
-// package persona through the offered generic task agent; that child's own request proves receipt.
-// A final fresh tmux-side session, not a daemon role, observes native pi-legion package removal.
 package daemon
 
 import (
@@ -110,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -117,42 +64,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The variables the scripts hand the driver beyond the live proofs' own (LEGION_E2E_NATS_URL,
-// LEGION_E2E_DAEMON_LOG, LEGION_OMP_PATH, LEGION_TEST_PG_DSN). The scripts and their pages
-// (scripts/e2e/docs/role-profile-tmux.md and scripts/e2e/docs/role-profile-kind.md) describe the runs.
 const (
 	roleProfileRuntimeEnv  = "LEGION_E2E_ROLE_RUNTIME"
 	roleProfileControlEnv  = "LEGION_E2E_ROLE_PROFILE_CONTROL"
 	roleProfileListenerEnv = "LEGION_E2E_LISTENER_BIN"
 )
 
-// roleProfileStructureAudit is the skill the reviewer loads by name, its list not showing it.
 const roleProfileStructureAudit = "thermonuclear-code-quality"
 
 const roleProfileSimplificationSkill = "ce-simplify-code"
 
-// The pinned runtime bundles task as its generic agent; no package-specific agent is invented.
 const roleProfileGenericTaskDescription = "General-purpose subagent with full capabilities for delegated multi-step tasks"
 
-// Each launch's wait for its first request: a pane's start (paneReady) under tmux, and a pod's
-// creation, its workspace-init and its launcher's start of the role on a kind node.
 var roleProfileFirstRequest = map[string]time.Duration{"tmux": 6 * time.Minute, "kubernetes": 15 * time.Minute}
 
-// roleProfileLegSpec is the one boot: its name in the report and the catalog it runs.
 type roleProfileLegSpec struct {
-	name      string
-	profile   string
-	loadSkill bool
-	// copy is the copy of the scratch repository the stand-in GitHub serves the leg's daemon
-	// (role_profile_repository_live_test.go).
-	copy roleProfileCopy
-	// readsSkills has the stand-in answer the controller's first turns with its reads of its
-	// repository skills' reference files (controllerSkills).
+	name        string
+	profile     string
+	loadSkill   bool
+	copy        roleProfileCopy
 	readsSkills bool
-	// launches names the launches the leg reads, nil for every one of roleProfileRoles; every
-	// other start stays held. The controller and the sub-architect start at the boot, so a list
-	// names both.
-	launches []string
+	launches    []string
 }
 
 var roleProfileLegs = []roleProfileLegSpec{
@@ -165,8 +97,6 @@ var roleProfileLegs = []roleProfileLegSpec{
 		launches: []string{"controller", "sub-architect", "root-architect", "planner", "implementer", "reviewer"}},
 }
 
-// roleProfileRole is one launch of a leg: its name in the report, the issue it is on (1 is the
-// tree's root, 0 is none), its role, the row of the skill table it takes, and its issue's phase.
 type roleProfileRole struct {
 	slug  string
 	issue int
@@ -175,7 +105,6 @@ type roleProfileRole struct {
 	phase phase.Phase
 }
 
-// roleProfileRoles is every launch of a leg, in the order the proof reads them.
 var roleProfileRoles = []roleProfileRole{
 	{slug: "controller", role: claim.RoleController, row: "controller"},
 	{slug: "sub-architect", issue: 2, role: claim.RoleArchitect, row: "architect", phase: phase.Planning},
@@ -188,9 +117,8 @@ var roleProfileRoles = []roleProfileRole{
 	{slug: "retro", issue: 7, role: claim.RoleImplementer, row: "implementer", phase: phase.Retro},
 }
 
-// TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive is the proof (the file's header).
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRoleProfileRun(t)
 	defer r.writeReport()
@@ -216,82 +144,56 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 	}
 }
 
-// ---- the run ----------------------------------------------------------------------------------------
-
-// roleProfileRun is one run of the proof: what every leg shares — the store, the run's services
-// and the expectations read from the checkout — and what the stand-in attributes requests by.
 type roleProfileRun struct {
-	t        *testing.T
-	runtime  string
-	tmux     bool
-	root     string
-	evidence string
-	work     string
-	control  string
-	// host is the address every launch reaches the run's services at, and bind the one they
-	// listen on: loopback under tmux, the driver container's own address on the kind network
-	// (with every interface bound) under kubernetes.
-	host, bind string
-	dsn        string
-	st         *store.Store
-	natsURL    string
-	listener   string
-	envoyToken string
-	standin    *roleProfileStandin
-	front      *roleProfileDispatch
-	github     string
-	repo       ghrepo.Repository
-	branch     string
-	head       string
-	// repoSuffix tells this run's repository role files (repoRole) and skills from any other
-	// run's; repoReads is each read of a role file the daemon made, and treeReads each of a tree
-	// or a blob, under mu.
-	repoSuffix string
-	repoReads  []string
-	treeReads  []string
-	// The scratch repository (role_profile_repository_live_test.go): its skills, its objects, each
-	// copy of it, and the copy the stand-in GitHub serves now, under mu.
-	skills  []roleProfileRepoSkill
-	scratch *roleProfileScratch
-	copies  map[roleProfileCopy]roleProfileCopyTree
-	serving roleProfileCopy
-	// instructions is the deployment's instructions file every leg's legion.yaml names.
+	t                 *testing.T
+	runtime           string
+	tmux              bool
+	root              string
+	evidence          string
+	work              string
+	control           string
+	host, bind        string
+	dsn               string
+	st                *store.Store
+	natsURL           string
+	listener          string
+	envoyToken        string
+	standin           *roleProfileStandin
+	front             *roleProfileDispatch
+	github            string
+	repo              ghrepo.Repository
+	branch            string
+	head              string
+	repoSuffix        string
+	repoReads         []string
+	treeReads         []string
+	skills            []roleProfileRepoSkill
+	scratch           *roleProfileScratch
+	copies            map[roleProfileCopy]roleProfileCopyTree
+	serving           roleProfileCopy
 	instructions      string
 	operatorTokenFile string
 	envoyTokenFile    string
 	dispatchTokenFile string
 	expect            *roleProfileExpectations
 
-	omp, legion, home, profile            string
-	claude, bun, claudePlugins, claudeKey string
-	claudeModel                           string
-	tmuxDir, hostTmux                     string
-	// paneTmp is the TMPDIR every pane is told: a directory short enough for the unix socket a
-	// Claude Code pane's `legion claude-bridge` binds below it (legion-claude-<n>/inbox.sock),
-	// which the run's own work directory, deep under the test's temporary directory, is not.
-	paneTmp string
-	// Under kubernetes: the cluster and the head's worker image, and the session database's URL
-	// every pod's Oh My Pi opens.
+	omp, legion, home, profile                 string
+	claude, bun, claudePlugins, claudeKey      string
+	claudeModel                                string
+	tmuxDir, tmuxLinkDir                       string
+	paneTmp                                    string
 	kubeconfig, kubeContext, image, sessionDSN string
 	kube                                       kubernetes.Interface
 	sandboxes                                  dynamic.ResourceInterface
 
-	mu sync.Mutex
-	// registered is each claim the leg running now holds, by token, and controller its
-	// controller: what the stand-in attributes a request to. controllerTexts is the controller's
-	// composition under each profile, and the rebuilt one's cut for a repository file that says
-	// `mode: replace`, which tells its request from a host's side request.
+	mu              sync.Mutex
 	registered      map[string]*roleProfileClaim
 	controller      *roleProfileClaim
 	controllerTexts []string
-	// controlName is the control running now ("" for none), and controlRequests each control's
-	// turns.
 	controlName     string
 	controlRequests map[string][]*roleProfileRequest
 	results         []*roleProfileResult
-	// pulls is the reviewer's issue of each pull request a leg's seed recorded open for a reviewer,
-	// by its number: the pull requests the stand-in GitHub answers (serveGitHub).
-	pulls map[int]string
+	pulls           map[int]string
 }
 
 func newRoleProfileRun(t *testing.T) *roleProfileRun {
@@ -335,7 +237,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.dsn = testDSN(t)
 	ctx := context.Background()
 	var err error
-	if r.st, err = store.Open(ctx, r.dsn); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -346,8 +248,6 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.envoyToken = "role-profile-" + randomSuffix(t)
 	r.envoyTokenFile = r.secretFile("envoy-token", r.envoyToken)
 	r.dispatchTokenFile = r.secretFile("dispatch-token", "role-profile-dispatch-"+randomSuffix(t))
-	// The deployment's instructions: the proof's own text, which every launch's prompt ends with
-	// (runtime.ComposePrompt), so the read knows where the daemon's contribution stops.
 	r.instructions = filepath.Join(r.work, "instructions.md")
 	writeProofFile(t, r.instructions, "Role profile proof "+randomSuffix(t)+": these are the deployment's instructions, which every role's prompt ends with.\n")
 
@@ -377,7 +277,6 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	return r
 }
 
-// roleProfileEnv is the variable name, which the run's script sets.
 func roleProfileEnv(t *testing.T, name string) string {
 	t.Helper()
 	value := os.Getenv(name)
@@ -387,21 +286,17 @@ func roleProfileEnv(t *testing.T, name string) string {
 	return value
 }
 
-// kindBrokerFromEnv is the broker the kind proof's script started (lib/kind-broker.sh):
-// LEGION_E2E_BROKER_URL and LEGION_E2E_BROKER_TOKEN_FILE.
 func kindBrokerFromEnv(t *testing.T) kindBroker {
 	t.Helper()
 	return kindBroker{URL: roleProfileEnv(t, "LEGION_E2E_BROKER_URL"), TokenFile: roleProfileEnv(t, "LEGION_E2E_BROKER_TOKEN_FILE")}
 }
 
-// secretFile writes body into a 0600 file of the run's own named name, and answers its path.
 func (r *roleProfileRun) secretFile(name, body string) string {
 	path := filepath.Join(r.work, name)
 	writeProofFile(r.t, path, body+"\n")
 	return path
 }
 
-// heldPort holds a free TCP port on the IPv4 address bind and answers it with its listener.
 func heldPort(t *testing.T, bind string) (*net.TCPListener, int) {
 	t.Helper()
 	listener, err := net.Listen("tcp4", net.JoinHostPort(bind, "0"))
@@ -411,9 +306,6 @@ func heldPort(t *testing.T, bind string) (*net.TCPListener, int) {
 	return listener.(*net.TCPListener), listener.Addr().(*net.TCPAddr).Port
 }
 
-// startNATS runs the nats-server LEGION_E2E_NATS_BIN names, with JetStream, on every interface,
-// for the pods to reach at host, and answers its URL. Under tmux the run's script starts one
-// (scripts/e2e/lib/live-daemon-proof.sh) and this is not called.
 func (r *roleProfileRun) startNATS() string {
 	t := r.t
 	bin := roleProfileEnv(t, rigNATSBinEnv)
@@ -443,7 +335,6 @@ func (r *roleProfileRun) startNATS() string {
 	return "nats://" + address
 }
 
-// roleProfileDialable is whether a TCP connection to address opens within the bound.
 func roleProfileDialable(address string, within time.Duration) bool {
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
@@ -456,10 +347,6 @@ func roleProfileDialable(address string, within time.Duration) bool {
 	return false
 }
 
-// startListener runs the Envoy listener this checkout builds (LEGION_E2E_LISTENER_BIN), the one
-// every launch registers with and the switch's message travels through, on a port held for it and
-// handed over as its descriptor (ENVOY_LISTEN_FD), as testenvoy.Start does, bound where the
-// launches reach it, with the run's bearer.
 func (r *roleProfileRun) startListener() {
 	t := r.t
 	bin := roleProfileEnv(t, roleProfileListenerEnv)
@@ -476,10 +363,6 @@ func (r *roleProfileRun) startListener() {
 		"ENVOY_MACHINE_ID=role-profile-proof", "NATS_URLS=" + r.natsURL, "ENVOY_API_TOKEN=" + r.envoyToken,
 	}
 	if !r.tmux {
-		// Under Kubernetes NATS_URLS names the nats-server this run started (startNATS) at r.host,
-		// the bridge address the pods dial, which the listener's connect reads as another machine's
-		// and refuses without the opt-in (packages/envoy/internal/bus/reach.go). Under tmux it is the
-		// script's loopback server, and the guard stays on.
 		cmd.Env = append(cmd.Env, "ENVOY_ALLOW_REMOTE_NATS=1")
 	}
 	if run := os.Getenv(rigRunEnv); run != "" {
@@ -492,7 +375,10 @@ func (r *roleProfileRun) startListener() {
 	if err != nil {
 		t.Fatalf("start the listener %s: %v", bin, err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() })
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		testwait.Returns(t, "the listener to exit after its interrupt", func() { _ = cmd.Wait() })
+	})
 	r.listener = "http://" + net.JoinHostPort(r.host, strconv.Itoa(port))
 	deadline := time.Now().Add(90 * time.Second)
 	for {
@@ -515,18 +401,6 @@ func (r *roleProfileRun) startListener() {
 	fmt.Printf("   the listener this checkout builds serves at %s, on the run's NATS %s\n", r.listener, r.natsURL)
 }
 
-// serveGitHub is GitHub's REST root as the daemon reads it: the issues' one repository, at its
-// default branch's head, holding the files, trees and blobs of the copy of the scratch repository
-// the running leg is served (serveRepoRole, serveTree, serveBlob); each issue branch the workflow
-// creates there is taken; the pull request a leg's seed recorded for each reviewer's issue (pulls),
-// open on its issue's branch at that head, on the default branch at that same head, mergeable and
-// clean, which a reviewer's launch reads the base it reviews against from (readReviewBase), while
-// every other worker's pull request stays unanswered, as GitHub's 404; the GraphQL root
-// knows no pull request; and, under kubernetes, the shared leak check's tarball every pod's
-// launcher installs (liveLeakCheckMembers). Nothing else is answered, and nothing reaches
-// github.com through it: the workspaces' clones are git's own, of the public repository, so each
-// holds that head, and a reviewer's launch, whose base and head are that one commit, fetches no
-// review object.
 func (r *roleProfileRun) serveGitHub() string {
 	t := r.t
 	repo := "/repos/" + r.repo.String()
@@ -541,7 +415,6 @@ func (r *roleProfileRun) serveGitHub() string {
 	}
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
-		// The number and the issue of the pull request a GET names, where the seed recorded it.
 		var number int
 		var key string
 		if rest, isPull := strings.CutPrefix(path, repo+"/pulls/"); isPull && req.Method == http.MethodGet {
@@ -579,8 +452,6 @@ func (r *roleProfileRun) serveGitHub() string {
 	}})
 }
 
-// prepareTmux builds what a pane runs: this checkout's `legion`, its two Oh My Pi plugins in a
-// profile of the run's own routed to the stand-in, and the key command Claude Code's settings name.
 func (r *roleProfileRun) prepareTmux() {
 	t := r.t
 	r.omp = roleProfileEnv(t, liveOmpPathEnv)
@@ -597,20 +468,13 @@ func (r *roleProfileRun) prepareTmux() {
 		t.Fatal(err)
 	}
 	r.tmuxDir = shortTempDir(t)
-	program, err := hosttool.Path("tmux")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.hostTmux = tmuxOnlyDir(t, program)
+	r.tmuxLinkDir, _ = hosttool.LinkDir(t, "tmux")
 	r.paneTmp = testtmp.Dir(t, "legion-claude-4294967295/inbox.sock")
 	r.expect.readClaude(t, r.claudePlugins)
 	fmt.Printf("   Oh My Pi %s with this checkout's plugins in profile %s; Claude Code %s, its plugins %s, model %s\n",
 		r.omp, r.profile, r.claude, r.claudePlugins, r.claudeModel)
 }
 
-// writeProfile writes the run's Oh My Pi profile files into home: the stand-in's providers and
-// the overlay that routes every model role to it. An Oh My Pi build's `plugin install` need not
-// make the profile's agent directory (the worker image's 18.18.6 does not), so it is made first.
 func (r *roleProfileRun) writeProfile(home string) {
 	t := r.t
 	agent := filepath.Join(home, ".omp", "profiles", r.profile, "agent")
@@ -621,8 +485,6 @@ func (r *roleProfileRun) writeProfile(home string) {
 	writeProofFile(t, filepath.Join(agent, "config.yml"), roleProfileOverlay(roleProfileModel)+"startup:\n  setupWizard: false\n")
 }
 
-// roleProfileModels is the Oh My Pi providers file every launch's Oh My Pi reads: Anthropic's
-// provider on the stand-in, serving the roles' model and the controls' model.
 func roleProfileModels(url string) string {
 	return fmt.Sprintf(`# Written by packages/daemon/internal/daemon/role_profile_live_test.go.
 providers:
@@ -637,8 +499,6 @@ providers:
 `, url, roleProfileModel, roleProfileControlModel)
 }
 
-// roleProfileOverlay is the settings every launch runs under: each model role on model, no
-// provider the stand-in does not serve, and no retry onto another model.
 func roleProfileOverlay(model string) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "# Written by packages/daemon/internal/daemon/role_profile_live_test.go.\nenabledModels:\n  - anthropic/%s\n  - anthropic/%s\n",
@@ -650,13 +510,10 @@ func roleProfileOverlay(model string) string {
 	return body.String()
 }
 
-// prepareKubernetes reads the cluster the script made and puts the pods' model route in it: the
-// ConfigMap the run's legion.yaml mounts in every pod (roleProfileFile.Kubernetes).
 func (r *roleProfileRun) prepareKubernetes() {
 	t := r.t
 	r.kubeconfig, r.kubeContext = roleProfileEnv(t, "LEGION_E2E_KUBECONFIG"), roleProfileEnv(t, "LEGION_E2E_KUBE_CONTEXT")
 	r.image, r.sessionDSN = roleProfileEnv(t, "LEGION_E2E_IMAGE"), roleProfileEnv(t, "LEGION_E2E_SESSION_DSN")
-	// The proof creates Sandboxes, so it runs only on the kind cluster its script made.
 	if !strings.HasPrefix(r.kubeContext, "kind-") {
 		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>)", r.kubeContext)
 	}
@@ -683,10 +540,8 @@ func (r *roleProfileRun) prepareKubernetes() {
 		r.kubeContext, r.image, roleProfileNamespace, roleProfileRouteConfigMap)
 }
 
-// roleProfileRouteConfigMap is the ConfigMap holding the kind proof's model route.
 const roleProfileRouteConfigMap = "role-profile-route"
 
-// apply creates object in the cluster, or replaces the one there.
 func (r *roleProfileRun) apply(object any) {
 	t := r.t
 	ctx := context.Background()
@@ -708,17 +563,11 @@ func (r *roleProfileRun) apply(object any) {
 	}
 }
 
-// hideStructureAudit is the negative control `hidden-skill`: the run's installed pi-envoy loses
-// its thermonuclear-code-quality skill before any role starts, so the reviewer's load of it must
-// fail. A run of this control fails at the reviewer's check, and nowhere it does not say.
 func (r *roleProfileRun) hideStructureAudit() {
 	t := r.t
 	if !r.tmux {
 		t.Fatalf("the hidden-skill control removes the skill from the run's own Oh My Pi profile, which only the tmux proof installs")
 	}
-	// Oh My Pi installs a plugin as a link into the profile's node_modules, to the directory the
-	// install named (installProofPlugins' unpacked pack), so the skill is looked for below each
-	// installed pi-envoy's real directory.
 	installed, err := filepath.Glob(filepath.Join(r.home, ".omp", "profiles", "*", "plugins", "node_modules", "@sjawhar", "pi-envoy"))
 	if err != nil {
 		t.Fatal(err)
@@ -750,9 +599,6 @@ func (r *roleProfileRun) hideStructureAudit() {
 	fmt.Printf("   control hidden-skill: removed %s\n", strings.Join(removed, ", "))
 }
 
-// ---- a leg --------------------------------------------------------------------------------------
-
-// roleProfileLeg is one boot of the daemon on one setting.
 type roleProfileLeg struct {
 	run      *roleProfileRun
 	spec     roleProfileLegSpec
@@ -764,46 +610,30 @@ type roleProfileLeg struct {
 	cfg      config.Config
 	d        *daemon
 	claims   []*roleProfileClaim
-	// expected is the rebuilt composer used by every launch.
 	expected *prompts.Composer
 
-	mu       sync.Mutex
-	released map[string]bool
-	// piped is each pane of the leg's tmux server whose output keepPanes writes.
-	piped map[string]bool
-	// misses counts the launches in a row that sent no first request, so a leg whose launches all
-	// fail stops waiting for each in turn.
-	misses int
-	// home and claudePlugins hold this checkout's plugins for the leg's panes.
-	home, claudePlugins string
-	// instructions is the deployment's instructions as the daemon copies them for the leg's
-	// project (config.WriteDeploymentInstructions: a heading naming the project, a blank line and
-	// the file), which every launch's prompt ends with, and deployment that copy's text.
+	mu                       sync.Mutex
+	released                 map[string]bool
+	piped                    map[string]bool
+	misses                   int
+	home, claudePlugins      string
 	instructions, deployment string
-	// configPath is the leg's legion.yaml.
-	configPath string
+	configPath               string
 }
 
-// roleProfileClaim is one launch of a leg.
 type roleProfileClaim struct {
 	leg *roleProfileLeg
 	roleProfileRole
-	token   claim.Token
-	issue   string
-	tree    string
-	backend runtime.Backend
-	// requests is every main request of the launch, in order; result what the report says of it.
-	requests []*roleProfileRequest
-	// simplification belongs only to the ordinary architect launch that reads the package persona.
+	token          claim.Token
+	issue          string
+	tree           string
+	backend        runtime.Backend
+	requests       []*roleProfileRequest
 	simplification *roleProfileSimplification
 	result         *roleProfileResult
-	// contribution is where checkPrompts found the daemon's text in the first request.
-	contribution *roleProfileContribution
-	// promptFile is the text of the prompt file the daemon wrote for the launch whose first
-	// request the driver read (runtime.WriteSystemPrompt), "" where none could be read.
-	promptFile string
-	// captureDone means no later capture needs this role's process.
-	captureDone bool
+	contribution   *roleProfileContribution
+	promptFile     string
+	captureDone    bool
 }
 
 type roleProfileSimplification struct {
@@ -813,7 +643,6 @@ type roleProfileSimplification struct {
 
 func (c *roleProfileClaim) name() string { return c.leg.spec.name + " " + c.slug }
 
-// first is the launch's first main request, nil while it has sent none.
 func (c *roleProfileClaim) first() *roleProfileRequest {
 	c.leg.run.mu.Lock()
 	defer c.leg.run.mu.Unlock()
@@ -823,7 +652,6 @@ func (c *roleProfileClaim) first() *roleProfileRequest {
 	return c.requests[0]
 }
 
-// count is how many main requests the launch has sent.
 func (c *roleProfileClaim) count() int {
 	c.leg.run.mu.Lock()
 	defer c.leg.run.mu.Unlock()
@@ -883,7 +711,6 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 	return l
 }
 
-// roleProfileComposer snapshots the same rebuilt parts the daemon composes.
 func roleProfileComposer(t *testing.T) *prompts.Composer {
 	t.Helper()
 	c, err := prompts.New(t.TempDir())
@@ -893,10 +720,8 @@ func roleProfileComposer(t *testing.T) *prompts.Composer {
 	return c
 }
 
-// issue is the key of the leg's issue numbered n.
 func (l *roleProfileLeg) issue(n int) string { return l.project + "-" + strconv.Itoa(n) }
 
-// claim is the leg's launch named slug.
 func (l *roleProfileLeg) claim(slug string) *roleProfileClaim {
 	for _, c := range l.claims {
 		if c.slug == slug {
@@ -907,12 +732,10 @@ func (l *roleProfileLeg) claim(slug string) *roleProfileClaim {
 	return nil
 }
 
-// reads is whether the leg reads its launch named slug (roleProfileLegSpec.launches).
 func (l *roleProfileLeg) reads(slug string) bool {
 	return slices.ContainsFunc(l.claims, func(c *roleProfileClaim) bool { return c.slug == slug })
 }
 
-// drive is the leg, check by check.
 func (l *roleProfileLeg) drive() {
 	r := l.run
 	name := l.spec.name
@@ -932,8 +755,6 @@ func (l *roleProfileLeg) drive() {
 	r.check(name+"-no-role-offers-ask-or-holds-a-start-text-its-profile-drops", l.checkTools)
 }
 
-// boot writes the leg's file, loads it as `legion start` does, seeds the leg, registers the
-// leg's launches with the stand-in and boots the daemon.
 func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 	r := l.run
 	t := r.t
@@ -1000,8 +821,6 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 	c.note("the daemon serves at %s under runtime %s; its log is %s", l.cfg.DaemonURL, l.cfg.Runtime.Name, filepath.Join(l.dir, "daemon.log"))
 }
 
-// bindAll is the address the daemon's API is bound at: loopback under tmux, every interface
-// under kubernetes, where the pods reach it at host (daemon_url) and the driver at loopback.
 func (r *roleProfileRun) bindAll() string {
 	if r.tmux {
 		return "127.0.0.1"
@@ -1009,11 +828,10 @@ func (r *roleProfileRun) bindAll() string {
 	return "0.0.0.0"
 }
 
-// The daemon's launcher directory must precede host tools so panes use its boot-resolved tools.
 func (l *roleProfileLeg) daemonEnviron() []string {
 	r := l.run
 	environ := []string{
-		"PATH=" + workerbin.Path(r.hostTmux+string(os.PathListSeparator)+os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
+		"PATH=" + workerbin.Path(r.tmuxLinkDir+string(os.PathListSeparator)+os.Getenv("PATH"), l.cfg.StateDir), "HOME=" + l.home, "OMP_PROFILE=" + r.profile, "TMUX_TMPDIR=" + r.tmuxDir,
 		"TMPDIR=" + r.paneTmp, "XDG_STATE_HOME=" + filepath.Join(r.work, "xdg-state"), "TERM=xterm-256color",
 		liveOmpPathEnv + "=" + r.omp, "LEGION_CLAUDE_PATH=" + r.claude, "LEGION_BUN_PATH=" + r.bun,
 		claudePluginDirEnv + "=" + l.claudePlugins,
@@ -1026,14 +844,11 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 	return environ
 }
 
-// tmuxRuntime is the tmux runtime boot's factory (tmuxRuntime, daemon_tmux.go) builds, from the
-// same options (tmuxOptions) and launchers (resolveLaunchers, Oh My Pi's included), with the pane's
-// `legion` this checkout's rather than this test binary. It hands no gh bundle source: the panes
-// of this proof push nothing, as a daemon with no GitHub Apps hands none.
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository,
+		_ func() bool) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {
 			return nil, err
@@ -1069,10 +884,6 @@ func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (stri
 	}
 }
 
-// claudeSettings writes each Claude Code launch's settings before its claim exists, as an
-// operator's route does (scripts/e2e/clean-session-stop-tmux.sh): the daemon makes a claim's
-// Claude Code directory only where it is missing, and Claude Code reads its model and its key
-// command there.
 func (l *roleProfileLeg) claudeSettings() {
 	r := l.run
 	for _, c := range l.claims {
@@ -1088,8 +899,6 @@ func (l *roleProfileLeg) claudeSettings() {
 	}
 }
 
-// Phase copies alone give the production start path no stored task or run identity.
-// Seed the same plan and run rows as a phase transition before starting each role.
 func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 	r := l.run
 	t := r.t
@@ -1190,8 +999,6 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		root, sub, l.issue(3), l.issue(7))
 }
 
-// hold is the leg's outbox hold (overrides.holdOutbox): a start row of a role the proof has not
-// let through yet is put back, so the leg runs one launch at a time.
 func (l *roleProfileLeg) hold(row record.OutboxRow) bool {
 	if row.Kind != record.OutboxKindSupervise {
 		return false
@@ -1205,14 +1012,12 @@ func (l *roleProfileLeg) hold(row record.OutboxRow) bool {
 	return !l.released[row.Issue+"/"+string(request.Role)]
 }
 
-// release lets c's start row through the outbox's hold.
 func (l *roleProfileLeg) release(c *roleProfileClaim) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.released[c.issue+"/"+string(c.role)] = true
 }
 
-// register makes l the leg the stand-in attributes requests to.
 func (r *roleProfileRun) register(l *roleProfileLeg) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1226,12 +1031,6 @@ func (r *roleProfileRun) register(l *roleProfileLeg) {
 	}
 }
 
-// ---- reading each launch ------------------------------------------------------------------------
-
-// captureFresh reads the controller and sub-architect, then the held starts the leg names. The
-// plain leg also reads the controller's repository skills and probes the controller's peer and
-// person routing, and its loadSkill has the architect dispatch the simplification persona and the
-// reviewer load the structure audit, the reads the stand-in scripts for that leg alone (scripted).
 func (l *roleProfileLeg) captureFresh() {
 	r := l.run
 	name := l.spec.name
@@ -1286,10 +1085,6 @@ func (l *roleProfileLeg) captureFresh() {
 	}
 }
 
-// awaitFirst waits for c's first main request, sent after the stand-in's request numbered mark,
-// within the runtime's bound; a launch that fails meanwhile ends the wait naming its claim as the
-// daemon lists it. Two launches in a row that send none stop the leg's waiting: what failed them
-// is the evidence's to show, and each later wait would spend its whole bound on the same cause.
 func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, mark int) {
 	r := l.run
 	if l.misses >= 2 {
@@ -1302,7 +1097,7 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 	if r.tmux {
 		stop, done := make(chan struct{}), make(chan struct{})
 		go func() { defer close(done); l.keepPanes(stop) }()
-		defer func() { close(stop); <-done }()
+		defer func() { close(stop); testwait.Receive(r.t, "the pane keeper to stop", done) }()
 	}
 	for time.Now().Before(deadline) {
 		if first := w.first(); first != nil && first.seq > mark {
@@ -1328,7 +1123,6 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 	}
 }
 
-// awaitCount waits for c's main requests to number n.
 func (l *roleProfileLeg) awaitCount(c *roleProfileCheck, w *roleProfileClaim, n int) {
 	deadline := time.Now().Add(3 * time.Minute)
 	for w.count() < n {
@@ -1340,7 +1134,6 @@ func (l *roleProfileLeg) awaitCount(c *roleProfileCheck, w *roleProfileClaim, n 
 	}
 }
 
-// awaitState waits for the daemon to list c in one of states, and answers whether it did.
 func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, states ...string) bool {
 	bound := roleProfileFirstRequest[l.run.runtime]
 	deadline := time.Now().Add(bound)
@@ -1361,7 +1154,6 @@ func (l *roleProfileLeg) awaitState(c *roleProfileCheck, w *roleProfileClaim, st
 	return false
 }
 
-// listed is token as the operator's claim listing shows it now, nil where it shows none.
 func (l *roleProfileLeg) listed(token claim.Token) map[string]any {
 	status, body := l.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
 	if status != http.StatusOK {
@@ -1381,9 +1173,6 @@ func (l *roleProfileLeg) listed(token claim.Token) map[string]any {
 	return nil
 }
 
-// checkLaunchProfile reads the actual launch's immutable row and the operator's listing.
-// Root architects also have a state-route answer; controllers have only the operator answer.
-// It runs after the launch's first real model request, not against a constructed response.
 func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileClaim) {
 	held := l.listed(w.token)
 	want := runtime.RebuiltRoleProfile
@@ -1409,20 +1198,15 @@ func (l *roleProfileLeg) checkLaunchProfile(c *roleProfileCheck, w *roleProfileC
 	c.note("%s actual launch %d: operator and immutable row name profile %s", w.slug, generation, profile)
 }
 
-// session is the session the daemon lists for token, "" for none.
 func (l *roleProfileLeg) session(token claim.Token) string {
 	session, _ := l.listed(token)["session"].(string)
 	return session
 }
 
-// deliver gives c a task of the proof's own through the operator's API, the route that revives a
-// suspended claim (supervise's deliverResuming).
 func (l *roleProfileLeg) deliver(c *roleProfileCheck, w *roleProfileClaim) {
 	l.operator(c, w, "deliver", api.DeliverRequest{Task: "Role profile proof " + randomSuffix(l.run.t) + ": end your turn."})
 }
 
-// suspend ends c's process through the operator's API and waits, bounded, for the daemon to list
-// it suspended, so the next launch runs alone.
 func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
 	if !l.operator(c, w, "suspend", nil) {
 		return
@@ -1441,8 +1225,6 @@ func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
 	c.note("%s was not listed suspended within 3m of the operator's suspend; the next launch runs beside it", w.token)
 }
 
-// releaseCapturedIssue keeps a shared issue Sandbox until every selected role on it has finished
-// capture and suspension. Requests and prompt copies remain available for the later checks.
 func (l *roleProfileLeg) releaseCapturedIssue(w *roleProfileClaim) {
 	if l.run.runtime != "kubernetes" || w.issue == "" {
 		return
@@ -1458,7 +1240,6 @@ func (l *roleProfileLeg) releaseCapturedIssue(w *roleProfileClaim) {
 	}
 }
 
-// Only metadata and status are kept: pod and Sandbox specs can carry launch credentials.
 type roleProfileKubernetesObjectEvidence struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
@@ -1466,8 +1247,6 @@ type roleProfileKubernetesObjectEvidence struct {
 	Status     any    `json:"status"`
 }
 
-// roleProfileKeepKubernetesRead distinguishes an unavailable API read from a successful empty
-// list. A filesystem error is returned to prevent deletion without saved evidence.
 func roleProfileKeepKubernetesRead(path string, value any, readErr error) error {
 	if readErr != nil {
 		return os.WriteFile(path+".error.txt", []byte(readErr.Error()+"\n"), 0o600)
@@ -1480,8 +1259,6 @@ func roleProfileKeepKubernetesRead(path string, value any, readErr error) error 
 	return errors.Join(err, file.Close())
 }
 
-// keepPodLog records an unavailable stream beside the log. Once a stream opens, any copy or
-// close failure is recorded when possible and returned to prevent deletion of incomplete evidence.
 func (r *roleProfileRun) keepPodLog(ctx context.Context, path, pod, container string, previous bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -1506,9 +1283,6 @@ func (r *roleProfileRun) keepPodLog(ctx context.Context, path, pod, container st
 	return nil
 }
 
-// keepKubernetesEvidence runs before every cleanup, not only after a known failure: the later
-// request assertions can fail after an issue's pod is gone. API failures are saved as reasons;
-// evidence-file failures are returned before anything is deleted.
 func (l *roleProfileLeg) keepKubernetesEvidence(ctx context.Context, issue string, options metav1.ListOptions) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -1617,9 +1391,6 @@ func (l *roleProfileLeg) keepKubernetesEvidence(ctx context.Context, issue strin
 	return nil
 }
 
-// deleteSandboxes deletes only this leg's project, narrowed to issue when nonempty, and waits for
-// both the Sandboxes and their pods to disappear. Only prepareKubernetes supplies both clients:
-// other live proofs also use a roleProfileRun as a tools container without owning this lifecycle.
 func (l *roleProfileLeg) deleteSandboxes(ctx context.Context, issue string) error {
 	r := l.run
 	if r.runtime != "kubernetes" || r.kube == nil || r.sandboxes == nil {
@@ -1681,8 +1452,6 @@ func (l *roleProfileLeg) deleteSandboxes(ctx context.Context, issue string) erro
 	return nil
 }
 
-// operator posts op on c's claim through the operator's API and answers whether the daemon took
-// it (200, 201 or 202).
 func (l *roleProfileLeg) operator(c *roleProfileCheck, w *roleProfileClaim, op string, body any) bool {
 	status, answer := l.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(w.token)+"/"+op, body, true)
 	if status != http.StatusOK && status != http.StatusAccepted && status != http.StatusCreated {
@@ -1692,8 +1461,6 @@ func (l *roleProfileLeg) operator(c *roleProfileCheck, w *roleProfileClaim, op s
 	return true
 }
 
-// stop stops the daemon before deleting the leg's remaining Kubernetes Sandboxes, including its
-// controller and repository cache. Under tmux it ends the project's private server as before.
 func (l *roleProfileLeg) stop() {
 	r := l.run
 	if l.d != nil {
@@ -1707,7 +1474,6 @@ func (l *roleProfileLeg) stop() {
 	}
 }
 
-// killTmux ends the private tmux server named socket under the run's socket directory.
 func (r *roleProfileRun) killTmux(socket string) {
 	cmd := r.tmuxCommand(socket, "kill-server")
 	_ = cmd.Run()
@@ -1719,13 +1485,6 @@ func (r *roleProfileRun) tmuxCommand(socket string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// ---- the switch -------------------------------------------------------------------------------
-
-// switchMessage sends the controller one peer message through the real listener, from the root
-// architect's own session to the controller's session, then, on the same route and after it, a
-// person's message. The controller's inbound filter keeps both: a request another agent addresses
-// to the controller reaches its model, as a person's message does. The check passes once a request
-// of the controller's model has shown each of them.
 func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *roleProfileClaim) {
 	r := l.run
 	target, from := l.session(controller.token), l.session(source.token)
@@ -1777,8 +1536,6 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	}
 }
 
-// listenerSend posts body to the listener's send route with the run's bearer, and answers the
-// status it answered.
 func (r *roleProfileRun) listenerSend(body map[string]any) int {
 	encoded, _ := json.Marshal(body)
 	req, err := http.NewRequest(http.MethodPost, r.listener+"/v1/messages/send", bytes.NewReader(encoded))
@@ -1797,10 +1554,6 @@ func (r *roleProfileRun) listenerSend(body map[string]any) int {
 	return response.StatusCode
 }
 
-// reviewerLoad holds the reviewer's load of the structure audit: the stand-in answered its first
-// turn with a call of its own `read` tool on skill://thermonuclear-code-quality, and its next
-// request carries that call's result, which is no error and holds every line of the skill's own
-// body. The skill is listed in neither request: its SKILL.md hides it.
 func (l *roleProfileLeg) reviewerLoad(c *roleProfileCheck) {
 	reviewer := l.claim("reviewer")
 	first := reviewer.first()
@@ -1849,8 +1602,6 @@ func (l *roleProfileLeg) reviewerLoad(c *roleProfileCheck) {
 	c.note("the reviewer's own read of skill://%s answered every one of its %d lines (request #%d, %s)", roleProfileStructureAudit, len(l.run.expect.auditLines), next.seq, next.file)
 }
 
-// simplificationPersona proves the skill's generic-subagent interface, not a named reviewer
-// agent or a model's judgment. The stand-in forwards the actual read result, never a stored prompt.
 func (l *roleProfileLeg) simplificationPersona(c *roleProfileCheck) {
 	r := l.run
 	w := l.claim("root-architect")
@@ -1900,7 +1651,6 @@ func (l *roleProfileLeg) simplificationPersona(c *roleProfileCheck) {
 	}
 	evidence["dispatchRequest"], evidence["call"] = dispatch.file, proof.call
 	evidence["briefSHA256"] = textDigest(proof.brief)
-	// A successful dispatch result alone can echo the assignment. Require the child's own request.
 	deadline := time.Now().Add(3 * time.Minute)
 	var resultRequest, child *roleProfileRequest
 	for time.Now().Before(deadline) {
@@ -1956,9 +1706,6 @@ func (l *roleProfileLeg) simplificationPersona(c *roleProfileCheck) {
 	c.note("the ordinary architect read %s and its dispatch instructions and complete persona; generic task received that read result in request #%d (%s)", roleProfileSimplificationSkill, child.seq, child.file)
 }
 
-// ---- the checks of each first request ------------------------------------------------------------
-
-// rolePaths is the composition of c's role under composer: its parts, then its backend's.
 func (l *roleProfileLeg) rolePaths(c *roleProfileClaim, composer *prompts.Composer) []string {
 	t := l.run.t
 	var paths []string
@@ -1985,10 +1732,6 @@ func (l *roleProfileLeg) rolePaths(c *roleProfileClaim, composer *prompts.Compos
 	return paths
 }
 
-// addressingPrefix is how the daemon's addressing of c opens: the controller's design gate
-// sentence, and for every other launch its own role topic, its owner's (the tree's architect: each
-// launch's issue is the root or a child of it) and the controller's (addressingFragment, with the
-// repository's sentence left off, which runs after it).
 func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	if c.role == claim.RoleController {
 		return DesignGateFragment(l.cfg.Gates.Steps())
@@ -2000,7 +1743,6 @@ func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, ghrepo.Repository{}, "", nil, nil)
 }
 
-// composed is runtime.ComposePrompt of paths alone.
 func (l *roleProfileLeg) composed(paths []string) string {
 	text, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
 	if err != nil {
@@ -2009,11 +1751,6 @@ func (l *roleProfileLeg) composed(paths []string) string {
 	return text
 }
 
-// checkPrompts holds each first request's system prompt to the composition of its role under the
-// leg's profile (cut to its Working with Legion section where its file says `mode: replace`,
-// launchPaths), its backend's part, its repository role file, its addressing and the deployment's
-// instructions, as runtime.ComposePrompt joins them, and finds no composition of the other profile
-// in it.
 func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 	r := l.run
 	for _, w := range l.claims {
@@ -2023,7 +1760,6 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 			continue
 		}
 		paths := l.launchPaths(w)
-		// What the daemon composes, as the launch's harness puts it in its request (sent).
 		rolePart := w.sent(l.composed(paths))
 		blocks := first.req.systemBlocks()
 		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w))
@@ -2040,7 +1776,6 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 			}
 			continue
 		}
-		// The selected repository copy can omit a file, which adds no repository part.
 		var repositoryRole string
 		if body, held := l.roleFile(w.role); held {
 			repositoryRole = body
@@ -2062,11 +1797,6 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 	}
 }
 
-// checkSkills holds the skills each first request lists that are Legion's or a community
-// package's to the leg's selection for the role's row: under Oh My Pi the whole row (ompRow), and
-// under Claude Code the skills of the role's generated plugins that their SKILL.md leaves visible
-// (claudeRow). The scratch repository's skills, which the controller of its default repository is
-// offered (controllerSkills), are kept apart from the other sources' (otherSkills).
 func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 	e := l.run.expect
 	for _, w := range l.claims {
@@ -2101,9 +1831,6 @@ func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 	}
 }
 
-// searchable is what a Claude Code request offers beside the daemon's own text: its tools and
-// its system prompt with the daemon's contribution taken out, where a skill a prompt names is no
-// skill the request lists.
 func (l *roleProfileLeg) searchable(w *roleProfileClaim, first *roleProfileRequest) string {
 	system := first.req.systemText()
 	if found, err := locateContribution(first.req.systemBlocks(), l.composed(l.launchPaths(w)), l.deployment, l.addressingPrefix(w)); err == nil {
@@ -2111,8 +1838,6 @@ func (l *roleProfileLeg) searchable(w *roleProfileClaim, first *roleProfileReque
 	}
 	var text strings.Builder
 	text.WriteString(system)
-	// Claude Code lists the skills and the agent types it offers in the system reminders of the
-	// user message its session's start sends, not in its tools.
 	text.WriteString("\n" + latestSessionText(first.req))
 	for _, tool := range first.req.tools() {
 		text.WriteString("\n" + tool.Name + "\n" + tool.Description + "\n" + string(tool.InputSchema))
@@ -2120,8 +1845,6 @@ func (l *roleProfileLeg) searchable(w *roleProfileClaim, first *roleProfileReque
 	return text.String()
 }
 
-// checkAgents requires the same source-derived canonical catalog on both harnesses.
-// Generated output may not turn an omitted canonical definition into an expected absence.
 func (l *roleProfileLeg) checkAgents(c *roleProfileCheck) {
 	e := l.run.expect
 	for _, w := range l.claims {
@@ -2132,8 +1855,6 @@ func (l *roleProfileLeg) checkAgents(c *roleProfileCheck) {
 		selected := e.canonicalAgents()
 		catalog := ""
 		if w.backend == runtime.BackendClaude {
-			// Claude Code lists the agent types its Agent tool offers in its session start's
-			// system reminders (latestSessionText), not in the tool's description.
 			catalog = latestSessionText(first.req)
 			for _, tool := range first.req.tools() {
 				catalog += " " + tool.Description
@@ -2160,8 +1881,6 @@ func (l *roleProfileLeg) checkAgents(c *roleProfileCheck) {
 	}
 }
 
-// checkTools holds what each first request offers and carries: no ask tool, no superpowers start
-// text, and the dispatch-first text under each profile.
 func (l *roleProfileLeg) checkTools(c *roleProfileCheck) {
 	e := l.run.expect
 	for _, w := range l.claims {
@@ -2190,8 +1909,6 @@ func (l *roleProfileLeg) checkTools(c *roleProfileCheck) {
 	}
 }
 
-// otherSkills compares other sources within one harness, excluding the controller's repository
-// skills, which controllerSkills checks independently.
 func (r *roleProfileRun) otherSkills(c *roleProfileCheck) {
 	reference := map[string][]string{}
 	for _, result := range r.results {
@@ -2211,12 +1928,6 @@ func (r *roleProfileRun) otherSkills(c *roleProfileCheck) {
 	}
 }
 
-// ---- the controls ---------------------------------------------------------------------------------
-
-// controls shows each absence the reads hold is one they can see: an ordinary Oh My Pi session
-// loading superpowers' own extension, from the release pi-legion bundles, holds that package's
-// start text in its first request; and a session with Oh My Pi's default tools, in a terminal,
-// offers `ask`, which Oh My Pi builds for a session with a terminal alone.
 func (r *roleProfileRun) controls(c *roleProfileCheck) {
 	t := r.t
 	overlay := filepath.Join(r.work, "control.yml")
@@ -2279,9 +1990,6 @@ func (r *roleProfileRun) controls(c *roleProfileCheck) {
 	r.setControl("")
 }
 
-// packageRemoved is a separate ordinary session after every daemon leg and ordinary control
-// stopped. Native uninstall removes the installed link; the proof removes its unpacked target.
-// Neither task settings nor extension/catalog suppression can explain the observed absence.
 func (r *roleProfileRun) packageRemoved(c *roleProfileCheck) {
 	t := r.t
 	const packageName = "@sjawhar/pi-legion"
@@ -2345,7 +2053,7 @@ func (r *roleProfileRun) packageRemoved(c *roleProfileCheck) {
 		return
 	}
 	legion, envoy := before[packageName], before["@sjawhar/pi-envoy"]
-	unpacked := filepath.Join(r.work, "pi-legion") // installProofPlugins' unpack destination.
+	unpacked := filepath.Join(r.work, "pi-legion")
 	target, targetErr := filepath.EvalSymlinks(legion.Path)
 	expectedTarget, expectedErr := filepath.EvalSymlinks(unpacked)
 	home, homeErr := filepath.EvalSymlinks(r.home)
@@ -2444,14 +2152,12 @@ func (r *roleProfileRun) packageRemoved(c *roleProfileCheck) {
 		packageName, legion.Path, unpacked, request.seq, len(expected), request.file)
 }
 
-// setControl names the control whose requests the stand-in records now.
 func (r *roleProfileRun) setControl(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.controlName = name
 }
 
-// awaitControl waits for the first turn of the control name after the request numbered mark.
 func (r *roleProfileRun) awaitControl(name string, mark int) *roleProfileRequest {
 	deadline := time.Now().Add(3 * time.Minute)
 	for time.Now().Before(deadline) {
@@ -2468,10 +2174,6 @@ func (r *roleProfileRun) awaitControl(name string, mark int) *roleProfileRequest
 	return nil
 }
 
-// ---- the stand-in's attribution and the evidence ----------------------------------------------------
-
-// attribute names the launch or control a request came from and records a main request on its
-// launch, and answers the tool call the stand-in scripts for it (scripted).
 func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -2486,9 +2188,6 @@ func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock 
 		}
 		return nil
 	}
-	// Only a child's received user assignment identifies it: a parent can carry the same persona
-	// in assistant tool arguments or tool-result text without ever having dispatched a subagent.
-	// The user text is parsed only once a launch that dispatches the persona is registered.
 	if request.kind == "turn" && len(request.req.Tools) > 0 {
 		user, parsed := "", false
 		for _, parent := range r.registered {
@@ -2523,9 +2222,6 @@ func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock 
 	return r.scripted(c, request)
 }
 
-// scripted reuses the launched process's read tool for repository references, the hidden audit
-// and the simplification skill's own files. The architect then dispatches the actual complete
-// persona read through the native generic task agent. attribute calls this under r.mu.
 func (r *roleProfileRun) scripted(c *roleProfileClaim, request *roleProfileRequest) *anthropicBlock {
 	var path string
 	switch n := len(c.requests); {
@@ -2578,8 +2274,6 @@ func (r *roleProfileRun) scripted(c *roleProfileClaim, request *roleProfileReque
 	return &block
 }
 
-// writeRequest keeps request's whole body in the evidence and appends its requests.tsv line.
-// attribute calls it under r.mu before publishing the completed attribution to readers.
 func (r *roleProfileRun) writeRequest(request *roleProfileRequest) {
 	who := "other"
 	switch {
@@ -2600,7 +2294,6 @@ func (r *roleProfileRun) writeRequest(request *roleProfileRequest) {
 	}
 }
 
-// roleProfileResult is what the report says of one launch.
 type roleProfileResult struct {
 	Runtime          string              `json:"runtime"`
 	Leg              string              `json:"leg"`
@@ -2626,7 +2319,6 @@ type roleProfileResult struct {
 	Failures         []string            `json:"failures,omitempty"`
 }
 
-// writeReport writes report.json, every launch's result, to the evidence.
 func (r *roleProfileRun) writeReport() {
 	encoded, err := json.MarshalIndent(r.results, "", "  ")
 	if err == nil {
@@ -2644,11 +2336,6 @@ func (r *roleProfileRun) writeReport() {
 	fmt.Printf("   report: %d launches, %d with a failure: %s\n", len(r.results), failed, filepath.Join(r.evidence, "report.json"))
 }
 
-// ---- the checks' printing ----------------------------------------------------------------------------
-
-// roleProfileCheck is one check of the run as it prints: `== name`, its notes, each failure as a
-// FAIL line, and `ok name` where none failed. A failure fails the test and the run goes on to the
-// next check, so one run reports every launch.
 type roleProfileCheck struct {
 	r      *roleProfileRun
 	name   string
@@ -2678,14 +2365,12 @@ func (c *roleProfileCheck) fail(format string, args ...any) {
 	c.r.t.Errorf("%s: %s", c.name, message)
 }
 
-// failFor is fail for one launch, which its result also records.
 func (c *roleProfileCheck) failFor(w *roleProfileClaim, format string, args ...any) {
 	message := fmt.Sprintf(format, args...)
 	w.result.Failures = append(w.result.Failures, c.name+": "+message)
 	c.fail("%s: %s", w.name(), message)
 }
 
-// intersect is each of a that b holds, in a's order; subtract each of a that b does not.
 func intersect(a, b []string) []string {
 	var both []string
 	for _, item := range a {
@@ -2706,20 +2391,12 @@ func subtract(a, b []string) []string {
 	return left
 }
 
-// ---- the Dispatch the daemon and the panes reach ----------------------------------------------------
-
-// roleProfileDispatch is the Dispatch every leg names: the daemon's own calls, which its client
-// marks with its user agent (dispatch.Client, `legion-daemon/…`), reach the leg's board
-// (liveDispatch), and a pane's are recorded to the evidence and answered 404, as no record of
-// theirs is any check's.
 type roleProfileDispatch struct {
 	url string
 	log *os.File
 
-	mu    sync.Mutex
-	board *liveDispatch
-	// project is the board's project, which Dispatch's project list names with repo as its
-	// default repository: where the controller's repository role file is read.
+	mu            sync.Mutex
+	board         *liveDispatch
 	project, repo string
 }
 
@@ -2730,7 +2407,6 @@ func serveRoleProfileDispatch(t *testing.T, r *roleProfileRun) *roleProfileDispa
 	return d
 }
 
-// use makes board, of project, the one the daemon's calls reach.
 func (d *roleProfileDispatch) use(board *liveDispatch, project string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -2757,29 +2433,19 @@ func (d *roleProfileDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request
 	_, _ = io.WriteString(w, `{"code":"NOT_FOUND","error":"the role-profile proof's Dispatch answers the daemon alone"}`)
 }
 
-// ---- what the proof expects, read from the checkout ------------------------------------------------
-
-// roleProfileExpectations is every expectation the proof reads from the files that ship it: the
-// role skill table, canonical agent definitions, start markers and controller compositions,
-// including replace mode, and Claude Code's generated plugins under tmux.
 type roleProfileExpectations struct {
-	rows        map[string]map[string][]string
-	ours        []string
-	base        map[string]roleProfileAgent
-	superpowers string
-	// superpowersMarker is the line superpowers' own Oh My Pi extension opens its start text with
-	// (BOOTSTRAP_MARKER), dispatchFirstMarker the one the dispatch-first context opens with.
+	rows                                   map[string]map[string][]string
+	ours                                   []string
+	base                                   map[string]roleProfileAgent
+	superpowers                            string
 	superpowersMarker, dispatchFirstMarker string
 	auditLines                             []string
 	controllerTexts                        []string
-	// claude is the Claude Code catalog: claudeUniverse every `<plugin>:<skill>` the generated
-	// plugins hold, and claudePlugins their root.
-	claudeUniverse      []string
-	simplificationReads []roleProfilePackageRead
-	claudePlugins       string
+	claudeUniverse                         []string
+	simplificationReads                    []roleProfilePackageRead
+	claudePlugins                          string
 }
 
-// These are the pinned skill's own files, read both from the checkout and by the launched role.
 type roleProfilePackageRead struct {
 	path, url, text string
 }
@@ -2856,10 +2522,7 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Oh My Pi's controller holds it as its template's post-render pass leaves it.
 		e.controllerTexts = append(e.controllerTexts, text, ompPromptForm(text))
-		// A rebuilt controller whose repository's file says `mode: replace` holds the composition's
-		// title and its Working with Legion section alone (workingWithLegionOf).
 		cut, err := workingWithLegionOf(text)
 		if err != nil {
 			t.Fatalf("the controller's composition: %v", err)
@@ -2869,7 +2532,6 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 	return e
 }
 
-// readJSON decodes the file at path into into, failing the test where it cannot.
 func readJSON(t *testing.T, path string, into any) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -2881,8 +2543,6 @@ func readJSON(t *testing.T, path string, into any) {
 	}
 }
 
-// roleSkillRows are the rows of the role skill table at root (pi-shared's role-skills.json), each
-// row's skills by their source, the table's "//" note left out.
 func roleSkillRows(t *testing.T, root string) map[string]map[string][]string {
 	t.Helper()
 	var table map[string]json.RawMessage
@@ -2901,9 +2561,6 @@ func roleSkillRows(t *testing.T, root string) map[string]map[string][]string {
 	return rows
 }
 
-// roleProfileSkillDir is where root holds the skills of source: Legion's own in skills/, and a
-// community package's in the release pi-legion bundles under its own node_modules (`bun install`
-// puts it there).
 func roleProfileSkillDir(root, source string) string {
 	if source == "legion" {
 		return filepath.Join(root, "skills")
@@ -2911,15 +2568,10 @@ func roleProfileSkillDir(root, source string) string {
 	return filepath.Join(root, "packages", "pi-legion", "node_modules", source, "skills")
 }
 
-// roleProfileSkillFile is the SKILL.md of source's skill name at root (roleProfileSkillDir).
 func roleProfileSkillFile(root, source, name string) string {
 	return filepath.Join(roleProfileSkillDir(root, source), name, "SKILL.md")
 }
 
-// ompRow is the role's whole skill row: where a skill's release keeps it for a person's command,
-// the shared model-invocation policy (`modelInvoked`, packages/pi-shared/src/role-skills.ts) has
-// pi-legion give the row a SKILL.md that Oh My Pi lists, so the list the model is shown leaves out
-// no skill the row selects.
 func (e *roleProfileExpectations) ompRow(row string) []string {
 	var names []string
 	for _, skills := range e.rows[row] {
@@ -2929,7 +2581,6 @@ func (e *roleProfileExpectations) ompRow(row string) []string {
 	return slices.Compact(names)
 }
 
-// canonicalAgents comes only from pi-legion's unmodified source catalog, for either harness.
 func (e *roleProfileExpectations) canonicalAgents() []roleProfileAgent {
 	agents := make([]roleProfileAgent, 0, len(e.base))
 	for _, name := range slices.Sorted(maps.Keys(e.base)) {
@@ -2938,8 +2589,6 @@ func (e *roleProfileExpectations) canonicalAgents() []roleProfileAgent {
 	return agents
 }
 
-// readClaude reads Claude Code's generated plugins under the claude-envoy build at dir: every
-// `<plugin>:<skill>` they hold, which a request is searched for.
 func (e *roleProfileExpectations) readClaude(t *testing.T, dir string) {
 	t.Helper()
 	e.claudePlugins = dir
@@ -2964,14 +2613,11 @@ func (e *roleProfileExpectations) readClaude(t *testing.T, dir string) {
 	}
 }
 
-// roleProfileSkill is one skill of a generated Claude Code plugin: the name Claude Code gives it,
-// and whether its SKILL.md hides it.
 type roleProfileSkill struct {
 	name   string
 	hidden bool
 }
 
-// claudeSkills is every skill of the plugin at root, named `<plugin>:<skill>` from its manifest.
 func claudeSkills(root string) ([]roleProfileSkill, error) {
 	var manifest struct {
 		Name string `json:"name"`
@@ -2998,7 +2644,6 @@ func claudeSkills(root string) ([]roleProfileSkill, error) {
 	return skills, nil
 }
 
-// claudeRow is the visible skill names of the role's generated plugins.
 func (e *roleProfileExpectations) claudeRow(role claim.Role) []string {
 	var names []string
 	for _, dir := range claudelaunch.RolePluginDirs(e.claudePlugins, role) {
@@ -3013,11 +2658,6 @@ func (e *roleProfileExpectations) claudeRow(role claim.Role) []string {
 	return names
 }
 
-// ---- what the harness and the seams do around the daemon ---------------------------------------
-
-// sent is text as the launch's harness puts it in its request: Oh My Pi renders its whole system
-// prompt, the appended file among it, through its template's post-render pass (ompPromptForm),
-// while Claude Code sends the file the daemon wrote as it is.
 func (c *roleProfileClaim) sent(text string) string {
 	if c.backend == runtime.BackendOmp {
 		return ompPromptForm(text)
@@ -3025,10 +2665,6 @@ func (c *roleProfileClaim) sent(text string) string {
 	return text
 }
 
-// roleProfileTokens is the workflow's App tokens: workflowTokenRecorder's, each lease's git
-// identity with the noreply email GitHub gives the App's bot, as appauth's botIdentity reads it
-// from GET /users/<login>. The daemon hands that identity to the worker shim, which refuses a
-// working copy's adoption that carries no email (shimwire.AdoptWorkingCopy.Validate).
 type roleProfileTokens struct{ *workflowTokenRecorder }
 
 func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -3039,10 +2675,6 @@ func (s roleProfileTokens) Token(ctx context.Context, role appauth.AppRole, owne
 	return lease, err
 }
 
-// keepPanes writes the output of each pane of the leg's tmux server to panes/<leg>-<pane>.log of
-// the evidence, until stop closes: every 20 ms it lists the server's panes, and pipes each new one
-// through tmux's pipe-pane, which the tmux server runs beside the pane rather than inside it, so no
-// pane's process tree changes. A pane that dies before its agent speaks keeps its last words.
 func (l *roleProfileLeg) keepPanes(stop <-chan struct{}) {
 	r := l.run
 	dir := filepath.Join(r.evidence, "panes")
@@ -3076,8 +2708,6 @@ func (l *roleProfileLeg) keepPanes(stop <-chan struct{}) {
 	}
 }
 
-// keepClaudeDir copies a Claude Code launch's own directory (tmux.ClaudeConfigDir: its settings,
-// its state and its debug logs) to claims/<leg>-<launch>/ of the evidence, each file up to 4 MiB.
 func (l *roleProfileLeg) keepClaudeDir(c *roleProfileCheck, w *roleProfileClaim) {
 	from := tmux.ClaudeConfigDir(l.stateDir, w.token)
 	to := filepath.Join(l.run.evidence, "claims", l.spec.name+"-"+w.slug)
@@ -3107,10 +2737,6 @@ func (l *roleProfileLeg) keepClaudeDir(c *roleProfileCheck, w *roleProfileClaim)
 	c.note("%s's Claude Code directory %s: %d files kept in %s (%v)", w.slug, from, kept, to, err)
 }
 
-// keepPromptFile answers the prompt file the daemon wrote for w's current launch
-// (runtime.WriteSystemPrompt, below the state directory's secrets) and copies it to
-// claims/<leg>-<launch>/system-prompt.md of the evidence, so a request that does not carry the
-// composition says whether the daemon wrote it. It answers "" where the file cannot be read.
 func (l *roleProfileLeg) keepPromptFile(w *roleProfileClaim) string {
 	text, err := os.ReadFile(runtime.SecretFilePath(l.stateDir, string(w.token)+"-"+runtime.SystemPromptFile))
 	if err != nil {

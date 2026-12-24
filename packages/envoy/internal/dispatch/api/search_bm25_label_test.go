@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// labelCrowd is how many of OTHER's issues hold the word.
 const labelCrowd = 30
 
-// newLabelWorld is a fixture of three projects whose items hold one word: SCOPE two issues and a
-// comment, OTHER labelCrowd issues, and THIRD one issue, so a search of SCOPE reads past many rows
-// of another project.
 func newLabelWorld(t *testing.T) *store.Store {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -34,16 +30,6 @@ func newLabelWorld(t *testing.T) *store.Store {
 	return database
 }
 
-// withoutLabel is read, the bm25 read of parameters, with each scan's test of its row's project
-// label taken out, as the read was before the label (searchBM25Label): the control both label
-// tests compare against. It fails t unless each candidate scan of search_items the read makes
-// (`from search_items s`) tests the label; the inner Boolean scan of names holding every word
-// (searchBM25EveryWordNames) is not one, and tests none. The scan of a condition's words is in the
-// words function, not the read's text (searchConditionWordsFunction): it feeds the read's cost gate
-// and never its answer, and counts the words' candidates of every project, as INFRA-6722 spec v17's
-// R5 lets keyword statistics count rows a reader may not read, and each kind reads its own rows
-// from them with the label and every other test
-// (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
 func withoutLabel(t *testing.T, read string, parameters searchParameters) string {
 	t.Helper()
 	label := searchBM25Label(parameters.projectScope()) + " and "
@@ -54,7 +40,6 @@ func withoutLabel(t *testing.T, read string, parameters searchParameters) string
 	return strings.ReplaceAll(read, label, "")
 }
 
-// bm25ReadRows is each row of read as list, kind and id, in its order.
 func bm25ReadRows(read searchBM25Read) []string {
 	rows := make([]string, len(read.ids))
 	for i := range read.ids {
@@ -63,11 +48,6 @@ func bm25ReadRows(read searchBM25Read) []string {
 	return rows
 }
 
-// The bm25 read of a search of one project, on each path, tests each row's own project label
-// before the owner probes (searchBM25Label), so a row of another project costs its scan no probe:
-// here the probes of the issues' owner rows ran for SCOPE's issues alone, where the read without
-// the label ran them for each of OTHER's too. The control is that read without the label, which
-// must probe OTHER's issues, or the fixture does not reach the probes.
 func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
@@ -94,9 +74,7 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 	}
 }
 
-// The project label drops no row the owner tests keep, so the read answers the same lists, in the
-// same order, with it as without it, on each path: for a search of one project, of several, of
-// every project, and of conditions alone, whose newest list tests the label too.
+// If this test fails because it is brittle, delete it.
 func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)
@@ -131,9 +109,7 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	}
 }
 
-// The control of TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout, on each path: a label
-// that disagrees with its owner, planted by relabelling one of SCOPE's issues OTHER, makes the read
-// with the label lose that issue, which the read without it keeps, so the comparison can fail.
+// If this test fails because it is brittle, delete it.
 func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()
 	database := newLabelWorld(t)

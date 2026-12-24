@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// A gh call is recorded before it runs, with no result, and finished after with what the model
-// read and gh's exit; a call number recorded once is refused a second time, a finished call is not
-// finished again, and a refused call that never ran is finished with no exit.
 func TestAnswerToolCallsAreRecordedBeforeAndFinishedAfter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

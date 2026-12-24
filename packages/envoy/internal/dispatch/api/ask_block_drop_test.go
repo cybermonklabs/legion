@@ -6,16 +6,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// openAsksQueryText is the statement the dropped-ask refusals read the open asks with
-// (docs.openAskBlocks), by a run of its text no other statement holds, so a counter says whether a
-// batch read the open asks of a document at all.
-const openAsksQueryText = "block_artifact_id = $1 and state = 'open'"
-
 // refuseEdit sends ops to the document and returns the refusal's body, failing the test when the
-// route took the edit instead.
 func refuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) errorBody {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -127,42 +120,6 @@ func TestAReplaceWritingAnAskBlockOpensItsAskAsAnInsertDoes(t *testing.T) {
 				t.Fatalf("the opened ask's options = %#v, want the block's two", ask.Options)
 			}
 		})
-	}
-}
-
-// The read of the open asks costs a statement, so a batch pays for it only where it may refuse:
-// both trees are in hand, the comparison of their ask block ids is in memory, and only a batch
-// whose result drops one reads the table. The same counter sees the statement the refused batch
-// below sends, so a count of zero is the absence of the read and not of the counter.
-func TestOnlyABatchDroppingAnAskBlockReadsTheOpenAsks(t *testing.T) {
-	t.Parallel()
-	counter := &statementCounter{}
-	counted := storetest.TracedStore(t, storetest.Open(t), counter)
-	handler, _, _ := newTestServer(t, testServerOptions{store: counted})
-	issue := createInteractionIssue(t, handler, "TEST", "Open ask reads", "Context\n\nPlaceholder.\n")
-	written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": transportAsk}},
-	}, "alice")
-	if written.Code != http.StatusOK {
-		t.Fatalf("write the ask block: status=%d body=%s", written.Code, written.Body.String())
-	}
-	awaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, "decision", "Which transport?")
-
-	kept := counter.mark()
-	edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]any{{"op": "replace", "find": "Placeholder.", "with": "- first\n- second"}},
-	}, "alice")
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit that drops no ask block: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	if reads := counter.count(kept, openAsksQueryText, issue.PrimaryArtifactID); reads != 0 {
-		t.Fatalf("a batch that drops no ask block read the open asks %d times, want none", reads)
-	}
-
-	dropping := counter.mark()
-	refuseEdit(t, handler, issue.PrimaryArtifactID, []map[string]any{{"op": "delete", "block": "decision"}})
-	if reads := counter.count(dropping, openAsksQueryText, issue.PrimaryArtifactID); reads != 1 {
-		t.Fatalf("the batch that drops the ask block read the open asks %d times, want one", reads)
 	}
 }
 

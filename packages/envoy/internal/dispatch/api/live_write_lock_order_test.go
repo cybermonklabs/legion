@@ -22,13 +22,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// A project document upload and another write to the same document, started together, both
-// finish. The upload is held inside its transactional append, holding whatever it took before
-// it, until the second request has either entered its document operation (it holds the owner
-// row by then) or queued behind a lock. A write that waits for the in-memory writer slot while
-// holding a lock the slot's holder needs is a cycle Postgres cannot see, so both would hang. Each
-// row's fixture - its server, database, document service, gates and probe - is its own, and the
-// probe counts lock waits in that database alone, so the rows run beside one another.
 func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -44,7 +37,6 @@ func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 					"precondition": map[string]string{"document": token},
 				})
 			},
-			// The token predates the upload, which the edit sees committed.
 			want: http.StatusConflict,
 		},
 		{
@@ -123,8 +115,6 @@ func newUploadRaceFixture(t *testing.T) *uploadRaceFixture {
 			Identity:    headerIdentity(database),
 			Clock:       clocktest.Held(),
 		})
-		// The release below runs before the service shuts down, cleanups running last first: a
-		// failed assertion must not leave the upload held inside its transaction.
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 		testcleanup.Add(t, f.persistence.release)
 		f.docs = &engagingDocs{API: service, engaged: make(chan struct{})}
@@ -158,9 +148,6 @@ func (f *uploadRaceFixture) request(ctx context.Context, method, target string, 
 	return response
 }
 
-// waitForWriteToEngage returns once the second request has entered its document operation or
-// waits on a database lock. Its one bound is the test binary's deadline (testwait.Until), and its
-// give-up prints how many backends waited on a lock at its last read.
 func (f *uploadRaceFixture) waitForWriteToEngage(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the second write to enter its document operation or wait on a database lock (the backends waiting on a lock)", func() (int, bool) {
@@ -180,17 +167,12 @@ func (f *uploadRaceFixture) waitForWriteToEngage(t *testing.T) {
 	})
 }
 
-// awaitWithin waits for a request that must not hang. Its one bound is the test binary's deadline
-// (testwait.Receive): a deadlocked pair fails the test by name there. cancel, which cancels every
-// request the test started, is registered as a cleanup after the fixture's, so it runs before them
-// and a deadlocked pair is cut loose before the fixture shuts its services down.
 func awaitWithin(t *testing.T, responses <-chan *httptest.ResponseRecorder, cancel context.CancelFunc, name string) *httptest.ResponseRecorder {
 	t.Helper()
 	testcleanup.Add(t, cancel)
 	return testwait.Receive(t, name+" to answer", responses)
 }
 
-// heldAppendStore holds the next transactional append it sees, once asked to, until release.
 type heldAppendStore struct {
 	*docs.PgVersioned
 	mu       sync.Mutex
@@ -207,8 +189,6 @@ func (s *heldAppendStore) holdNextAppend() {
 	s.releaser = make(chan struct{})
 }
 
-// waitHeld waits for the held append to be reached. Its one bound is the test binary's deadline
-// (testwait.Receive).
 func (s *heldAppendStore) waitHeld(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()
@@ -238,8 +218,6 @@ func (s *heldAppendStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room st
 	return s.PgVersioned.AppendUpdateTx(ctx, tx, room, update, contentChanged)
 }
 
-// engagingDocs reports, once armed, the first edit or anchor mark that reaches the document
-// service: the handler making it has locked the document's owner row by then.
 type engagingDocs struct {
 	docs.API
 	arming  bool

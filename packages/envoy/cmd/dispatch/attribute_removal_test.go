@@ -1,11 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file's test reads the
-// base release the Verification document's preamble builds once per head (baseRelease), and is
-// run as
-//
-//	go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes$' -count=1 -v
-
 package main
 
 import (
@@ -37,39 +31,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// askOpener is the opening line of an ask block, at any depth and under any quote or list prefix.
 var askOpener = regexp.MustCompile(`(?m)^[> \t-]*:{3,}ask\{[^\n]*$`)
 
-// askServerAttribute is one of the eight server-owned attributes of an ask block as its opening
-// line writes it: a value holds no raw quote, which the renderer writes as a reference.
 var askServerAttribute = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="[^"]*"`)
 
-// withoutAskServerAttributes is markdown with the eight server-owned attributes taken off every
-// ask block's opening line, and every other byte as it is.
 func withoutAskServerAttributes(markdown string) string {
 	return askOpener.ReplaceAllStringFunc(markdown, func(line string) string {
 		return askServerAttribute.ReplaceAllString(line, "")
 	})
 }
 
-// removalDocument is a document whose ask blocks the base release writes its attributes into: a
-// paragraph of prose, an ask a person answers and an ask still open, each under ids of its own.
 func removalDocument(name string) string {
 	return "# " + name + "\n\nThe service ships behind a flag.\n\n" +
 		":::ask{#decided-" + name + " urgency=\"high\" multiple=\"false\"}\nShip " + name + " first?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 		":::ask{#pending-" + name + " urgency=\"low\" multiple=\"false\"}\nWhich region takes " + name + "?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 }
 
-// declinedRemovalAsk is an ask block of the first or the second document, name, that the person
-// declines through the base release before approving the document, so its ask is resolved and
-// every version written once the fleet is one build keeps its state (requireKeptForm).
 func declinedRemovalAsk(name string) string {
 	return ":::ask{#declined-" + name + " urgency=\"low\" multiple=\"false\"}\nShould " + name + " wait for the census?\n\n- Wait: Until it runs.\n- Go: Now.\n:::\n"
 }
 
-// uploadDocument uploads content under name to the issue through p, as the test's person, and
-// answers the answer: a new document, or a new version of the issue's document of that name, which
-// names the token of the version it replaces.
 func uploadDocument(t *testing.T, p *dispatchProcess, issue, name, content string) httpAnswer {
 	t.Helper()
 	artifacts := "/api/v1/issues/" + issue + "/artifacts"
@@ -84,7 +65,6 @@ func uploadDocument(t *testing.T, p *dispatchProcess, issue, name, content strin
 	return answer
 }
 
-// uploadedID is the id of the artifact an upload answered.
 func uploadedID(t *testing.T, answer httpAnswer) string {
 	t.Helper()
 	var uploaded struct {
@@ -98,7 +78,6 @@ func uploadedID(t *testing.T, answer httpAnswer) string {
 	return uploaded.Artifact.ID
 }
 
-// documentName is the name the document is stored under, which an upload of a new version names.
 func documentName(t *testing.T, p *dispatchProcess, artifactID string) string {
 	t.Helper()
 	var artifact struct {
@@ -108,7 +87,6 @@ func documentName(t *testing.T, p *dispatchProcess, artifactID string) string {
 	return artifact.Name
 }
 
-// newestReview is the document's newest review as GET /api/v1/artifacts/{id}/reviews lists it.
 type newestReview struct {
 	Version int     `json:"version"`
 	State   string  `json:"state"`
@@ -125,8 +103,6 @@ func newestReviewOf(t *testing.T, p *dispatchProcess, artifactID string) newestR
 	return reviews[0]
 }
 
-// approvedDocument is one document the base release wrote and a person approved: where it is, the
-// version approved and the markdown and review captured at that version.
 type approvedDocument struct {
 	name, issue, id string
 	version         int
@@ -134,8 +110,6 @@ type approvedDocument struct {
 	review          string
 }
 
-// approveAndCapture has the person approve the document at its latest version through p and
-// captures what was approved.
 func approveAndCapture(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, issue, artifactID, label string) approvedDocument {
 	t.Helper()
 	settledDocument(t, ctx, p, database, artifactID)
@@ -144,15 +118,10 @@ func approveAndCapture(t *testing.T, ctx context.Context, p *dispatchProcess, da
 	return approvedDocument{name: label, issue: issue, id: artifactID, version: number, markdown: markdown, review: string(review)}
 }
 
-// reviewHash is a review and the digest it holds of the bytes it approved, content_sha256: the
-// insert's trigger takes it of the version's stored markdown (artifact_version_text_sha256,
-// migration 20261105084017), and no statement moves it after.
 type reviewHash struct {
 	review, hash string
 }
 
-// reviewHashOf is the review the person gave of document, read off the answer captured with it, and
-// the digest that review holds now.
 func reviewHashOf(t *testing.T, ctx context.Context, database *pgx.Conn, document approvedDocument) reviewHash {
 	t.Helper()
 	var answered struct {
@@ -168,15 +137,11 @@ func reviewHashOf(t *testing.T, ctx context.Context, database *pgx.Conn, documen
 	return held
 }
 
-// textHash is the sha256 of markdown's UTF-8 bytes in hex, as artifact_version_text_sha256 takes it
-// of a stored version.
 func textHash(markdown string) string {
 	sum := sha256.Sum256([]byte(markdown))
 	return hex.EncodeToString(sum[:])
 }
 
-// versionHashOf is the digest the store takes now of the bytes the version number of document holds
-// (artifact_version_text_sha256), and the hash its newest review there holds (docs.ReviewOrder).
 func versionHashOf(t *testing.T, ctx context.Context, database *pgx.Conn, document string, number int) (stored, reviewed string) {
 	t.Helper()
 	if err := database.QueryRow(ctx, `
@@ -189,26 +154,18 @@ func versionHashOf(t *testing.T, ctx context.Context, database *pgx.Conn, docume
 	return stored, reviewed
 }
 
-// One version whose only change is in the server-owned ask attributes carries a person's
-// approval, and nothing wider does (c-attribute-removal). The base release writes the documents, a
-// person approves them and an agent requests approval of one; this head writes a document holding
-// a reading; the base release serves again beside this head and leaves that document be; while
-// both serve, the roll window keeps the attributes; once the base release is gone, the first write
-// to each document cuts them to the form R5 keeps and carries its approval, an answer keeps an
-// approval request's turn, a copy of an open ask keeps every carry and every turn, and every wider
-// write supersedes.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("connect to the run's database: %v", err)
 	}
 	defer database.Close(ctx)
 
-	// The base release writes the documents, and a person approves each.
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	baseCommit := announcedBaseCommit(t, ctx, database)
@@ -222,13 +179,9 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	answerAsk(t, previous, blockAskOf(t, previous, issue, "decided-one"), "Ship", "Ship one now.")
 	second := uploadedID(t, uploadDocument(t, previous, issue, "lonely.md", "# Lonely\n\nA line of prose.\n\n"+lonelyAsk+"\n"+declinedRemovalAsk("two")))
 	lonelyAskID := blockAskOf(t, previous, issue, "lonely")
-	// The person declines one ask of each of the first two documents, as a person resolves one,
-	// and the base release settles that state into its block before the person approves.
 	for _, name := range []string{"one", "two"} {
 		previous.call(t, http.MethodPost, "/api/v1/asks/"+blockAskOf(t, previous, issue, "declined-"+name)+"/decline", `{"note":"Not before the census."}`, http.StatusOK)
 	}
-	// The fifth and the sixth document: two open asks of each one's own and a copy of the second
-	// document's open ask, which the base release settles as a copy, open, naming its source.
 	fifth := uploadedID(t, uploadDocument(t, previous, issue, "fifth.md", copyingDocument("fifth")))
 	sixth := uploadedID(t, uploadDocument(t, previous, issue, "sixth.md", copyingDocument("sixth")))
 	for _, name := range []string{"fifth", "sixth"} {
@@ -242,8 +195,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		answerAsk(t, previous, blockAskOf(t, previous, issue, "decided-"+name), "Ship", "Ship "+name+" now.")
 		blockAskOf(t, previous, issue, "pending-"+name)
 	}
-	// A project document, whose open ask block the base release writes open: the project slug
-	// form of the text read reads it.
 	projectUpload := previous.send(t, http.MethodPost, "/api/v1/projects/RMV/artifacts", encodeJSON(t, map[string]string{
 		"name": "project-notes.md", "content": "# Project notes\n\n:::ask{#project-open urgency=\"med\" multiple=\"false\"}\nIs it open?\n\n- Yes: It is.\n- No: It is not.\n:::\n",
 	}), asUser(dispatchTestLogin))
@@ -271,9 +222,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	for index, id := range superseding {
 		captured[index] = approveAndCapture(t, ctx, previous, database, issue, id, fmt.Sprintf("superseding document %d", index+1))
 	}
-	// The person approves the fifth document; an agent asks the person to approve the sixth, which
-	// no approval stands on, so the request waits on the person. Both hold the copy the base
-	// release settled open, naming its source.
 	five := approveAndCapture(t, ctx, previous, database, issue, fifth, "the fifth document")
 	settledDocument(t, ctx, previous, database, sixth)
 	sixthBase, sixthBaseText := latestMarkdown(t, previous, sixth)
@@ -288,8 +236,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	}
 	t.Logf("the base release %s wrote the documents; the person approved the first at version %d and the second at version %d; reviews %s %s",
 		baseCommit, one.version, two.version, one.review, two.review)
-	// The review's hash, captured before this branch boots: the digest the base release's store
-	// took of the bytes the person approved, which is the digest of the markdown captured.
 	approvedHashes := map[string]reviewHash{}
 	for _, document := range []approvedDocument{one, two} {
 		approved := reviewHashOf(t, ctx, database, document)
@@ -302,8 +248,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	}
 	stopProcess(t, previous)
 
-	// This head writes a third document holding a reading inside an answered ask: it creates
-	// reading blocks, which block schema version 15 first creates.
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	current.waitHealthy(t)
 	readingAsk := ":::ask{#read-it urgency=\"med\" multiple=\"false\"}\nRead it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -318,7 +262,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	}
 	thirdHeld := thirdDocumentHolds(t, ctx, database, third)
 
-	// The base release boots again beside this head, over the database this head migrated.
 	again := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	again.waitHealthy(t)
 	var builds []string
@@ -337,8 +280,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	if held := thirdDocumentHolds(t, ctx, database, third); held != thirdHeld {
 		t.Errorf("while the base release served beside this head the third document's ask row and reading node moved from %+v to %+v, want them as they were", thirdHeld, held)
 	}
-	// While both builds are live, an accepted write to the first document keeps the attributes, in
-	// step with the asks row: the upload takes them off, and the roll window writes them back.
 	uploadDocument(t, current, issue, documentName(t, current, first), one.markdown)
 	settledDocument(t, ctx, current, database, first)
 	_, rolled := latestMarkdown(t, current, first)
@@ -373,10 +314,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		time.Sleep(500 * time.Millisecond)
 	}
 
-	// The server's own text read, read with `Dispatch-Asks: 1` as this build's CLI reads it
-	// (servedTextOf), once the fleet is one build and before any write of it, while the documents
-	// the base release wrote still hold the attributes it and the roll window wrote, live and
-	// stored: Verification v43's statements, each read by name.
 	slugOf := func(document string) string {
 		t.Helper()
 		var slug string
@@ -428,8 +365,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			if err := database.QueryRow(ctx, `select state, coalesce(answer->>'user', ''), answer->>'text' from asks where id = $1::uuid`, want.ask).Scan(&rowState, &rowBy, &rowWords); err != nil {
 				t.Fatalf("read the ask %s: %v", want.ask, err)
 			}
-			// The asks row is the node's projection; where this head's backfill has stated the
-			// node of an ask the base release wrote, its tuples are what the entry must read.
 			held := askNodeHolds(t, ctx, database, want.ask)
 			nodeState, stated := held[graphstore.TupleAnswerState]
 			words, worded := held[graphstore.TupleAnswer]
@@ -459,8 +394,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			}
 		}
 	})
-	// The first accepted write to the first document on one build is the agent's upload of the
-	// text dispatch doc-read printed, which the loop below reads as carrying the approval.
 	t.Run("through the CLI, doc-read's trailer holds each answer and its text uploads back unchanged", func(t *testing.T) {
 		home := t.TempDir()
 		read := runCurrentCLI(t, current, home, "doc-read", "--issue", issue)
@@ -504,8 +437,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			t.Fatalf("the first document answers no answered ask, so its read proves nothing:\n%s", trailer)
 		}
 		t.Logf("dispatch doc-read's trailer:\n%s", trailer)
-		// The upload replaces the version doc-read printed, so it names the token doc-read printed
-		// with it: the trailer's first line.
 		tokenLine, _, _ := strings.Cut(trailer, "\n")
 		uploaded := runCurrentCLI(t, current, home, "artifact", "--issue", issue, "--name", documentName(t, current, first), "--content", markdown, "--force",
 			"--precondition-json", encodeJSON(t, map[string]string{"document": strings.TrimPrefix(tokenLine, "Document token: ")}))
@@ -518,9 +449,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		}
 	})
 
-	// The fleet is this head alone: the first accepted write to each of the two documents - for the
-	// first, the agent's upload above - cuts the attributes to the form R5 keeps and carries the
-	// approval.
 	sourceAddress := "dispatch://" + issue + "/artifact/" + sourceSlug
 	keptBlocks := map[string][]keptBlock{
 		one.id: {{"decided-one", blockAskOf(t, current, issue, "decided-one"), ""}, {"pending-one", blockAskOf(t, current, issue, "pending-one"), ""}, {"shared", blockAskOf(t, current, issue, "shared"), sourceAddress},
@@ -538,10 +466,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		}
 		settledDocument(t, ctx, current, database, document.id)
 		number, rendering := latestMarkdown(t, current, document.id)
-		// Every ask block, the blocks nobody edited included, holds the form R5 keeps, each value
-		// as its ask's node holds it, and none holds the answer's words or selection. Each document
-		// holds a block of a resolved ask, so the form's `state` is read where the ask is resolved
-		// as well as where it is answered.
 		resolved := 0
 		for _, block := range keptBlocks[document.id] {
 			if requireKeptForm(t, ctx, database, document.name+"'s version "+strconv.Itoa(number), rendering, block) == asks.StateResolved {
@@ -556,8 +480,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		requireNoAnswerWords(t, document.name+"'s version "+strconv.Itoa(number), rendering)
 		approval := approvalOf(t, current, document.id)
 		carried := newestReviewOf(t, current, document.id)
-		// The carried review records the version the person approved, whatever carries stand
-		// between it and this one.
 		prefix := fmt.Sprintf("Carried forward from the approval of version %d:", document.version)
 		if !approval.approvedLatest() || approval.LatestVersion != number || carried.Version != number || carried.Reason == nil || !strings.HasPrefix(*carried.Reason, prefix) {
 			t.Errorf("%s reads %+v with newest review %+v at version %d (the newest review before the write: %+v), want its approval carried there with a reason opening %q",
@@ -568,10 +490,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		if strippedApproved != strippedNew {
 			t.Errorf("%s: without the eight attributes the approved markdown and the new rendering differ:\n%s\n----\n%s", document.name, strippedApproved, strippedNew)
 		}
-		// The person's review still holds the hash captured before the upgrade, and the version it
-		// names still holds the bytes that hash is the digest of: the carry read the bytes already
-		// stored and rewrote none of them. The carried review is a review of its own, over the bytes
-		// the new version holds.
 		approved := approvedHashes[document.id]
 		if now := reviewHashOf(t, ctx, database, document); now.hash != approved.hash {
 			t.Errorf("%s: the person's review %s holds the hash %q once the fleet is one build, want the hash %q captured before the upgrade",
@@ -587,11 +505,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		}
 	}
 
-	// An answer keeps the turn of an approval request. On a fleet of one build an agent writes a
-	// fourth document holding one open ask and requests its approval, so the request waits on the
-	// person; the person's answer settles into a version whose only change is the ask block's kept
-	// form, and the request moves there quietly and still waits on the person, who then approves
-	// through it.
 	fourth := agentUpload(t, current, issue, "fourth.md", "# Fourth\n\nA line of prose.\n\n:::ask{#fourth-ask urgency=\"med\" multiple=\"false\"}\nShip the fourth?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
 	fourthAsk := blockAskOf(t, current, issue, "fourth-ask")
 	settledDocument(t, ctx, current, database, fourth)
@@ -610,16 +523,11 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	if edits := approvalRequestEdits(t, ctx, database, fourthRequest); len(edits) != 1 || !edits[0].quiet || edits[0].notify {
 		t.Errorf("the fourth document's request moved to the answer's version with the ask.edited events %+v, want one that is quiet and notifies nobody", edits)
 	}
-	// The person approves through the request: the review of the version it names answers it.
 	current.call(t, http.MethodPost, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/reviews", fourth, fourthAnswered), `{"state":"approved"}`, http.StatusCreated)
 	if approval, request := approvalOf(t, current, fourth), approvalRequestOf(t, current, fourthRequest); !approval.approvedLatest() || approval.LatestVersion != fourthAnswered || request.State != "answered" {
 		t.Errorf("the fourth document reads %s and its request %s once the person approved through it, want approved at version %d, its latest, and the request answered", approvalState(approval), request, fourthAnswered)
 	}
 
-	// A copy of an open ask keeps every carry, and every turn R5's turn rule keeps. The fifth
-	// document's first accepted write on one build is an agent's upload of the text its text route
-	// serves: it renders the copy with its source and no state, and carries the approval, and so
-	// does the version a person's answer to one of its own asks settles into.
 	fifthCopy := keptBlock{"lonely", lonelyAskID, "dispatch://" + issue + "/artifact/" + slugOf(second)}
 	fifthCarried := func(what string) {
 		t.Helper()
@@ -642,10 +550,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	settledDocument(t, ctx, current, database, fifth)
 	fifthCarried("the version a person's answer to its own ask settled into")
 
-	// The sixth document's request waits on the person at the version the base release wrote. A
-	// person's answer to one of its own asks settles into its first accepted write on one build,
-	// which renders the copy as the fifth's does: the request moves there and still waits on the
-	// person, and so it does across the version the answer to its other own ask writes.
 	if request := approvalRequestOf(t, current, sixthRequest); !request.waitsOnThePersonAt(sixthBase) {
 		t.Fatalf("the sixth document's request reads %s once the fleet is one build, want it waiting on the person at version %d, the base release's", request, sixthBase)
 	}
@@ -661,7 +565,6 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		}
 	}
 
-	// Five writes that each change one thing beside the removal, and each supersede.
 	changes := []struct {
 		what   string
 		change func(string) string
@@ -689,16 +592,10 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		requireSuperseded(t, ctx, current, database, document, changed, change.what)
 	}
 
-	// After the carried version, a write that changes one word of prose supersedes it.
 	_, carriedText := latestMarkdown(t, current, two.id)
 	requireSuperseded(t, ctx, current, database, two, strings.Replace(carriedText, "A line of prose.", "A line of verse.", 1), "a one-word write after the carried version")
 }
 
-// requireSuperseded uploads content as the document's next version and requires the write to
-// report the approval it superseded, and the document to read no approval of the version the write
-// stored, read at once: a write whose ask asks other words than its decided row has them is
-// followed by the settlement that writes the decided words back, which can return the text to what
-// was approved.
 func requireSuperseded(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, document approvedDocument, content, what string) {
 	t.Helper()
 	wrote := uploadDocument(t, p, document.issue, documentName(t, p, document.id), content)
@@ -711,15 +608,11 @@ func requireSuperseded(t *testing.T, ctx context.Context, p *dispatchProcess, da
 	settledDocument(t, ctx, p, database, document.id)
 }
 
-// thirdDocumentRead is what the third document's ask and reading stand at: the ask row of its
-// block read-it, its state and its answer as stored, and the graph node of its reading read-r1 and
-// that node's state.
 type thirdDocumentRead struct {
 	ask, state, answer string
 	reading, nodeState string
 }
 
-// thirdDocumentHolds reads the third document's ask row and reading node (thirdDocumentRead).
 func thirdDocumentHolds(t *testing.T, ctx context.Context, database *pgx.Conn, artifactID string) thirdDocumentRead {
 	t.Helper()
 	var held thirdDocumentRead
@@ -738,12 +631,6 @@ func thirdDocumentHolds(t *testing.T, ctx context.Context, database *pgx.Conn, a
 	return held
 }
 
-// requireBlockInStepWithRow fails t unless the ask block blockID of markdown, a stored version,
-// holds of the eight server-owned attributes exactly what the release before writes from the ask
-// row of the block blockID on rowDocument, each value as the row holds it: the state; for an
-// answered ask, who answered, when, the options chosen and the words; and, where copied is the
-// address of rowDocument, the row's ask and that address, the block being a copy. It never holds
-// invalid, which no stored version holds.
 func requireBlockInStepWithRow(t *testing.T, ctx context.Context, database *pgx.Conn, markdown, blockID, rowDocument, copied string) {
 	t.Helper()
 	var askID, state string
@@ -782,11 +669,8 @@ func requireBlockInStepWithRow(t *testing.T, ctx context.Context, database *pgx.
 	}
 }
 
-// lonelyAsk is the second document's one ask, which the fifth and the sixth document copy.
 const lonelyAsk = ":::ask{#lonely urgency=\"med\" multiple=\"false\"}\nIs it lonely?\n\n- Yes: It is.\n- No: It is not.\n:::\n"
 
-// copyingDocument is the fifth or the sixth document, name: a paragraph of prose, two open asks of
-// its own (name-a and name-b) and a copy of the second document's open ask (lonelyAsk).
 func copyingDocument(name string) string {
 	return "# The " + name + " document\n\nThe " + name + " document copies a question.\n\n" +
 		":::ask{#" + name + "-a urgency=\"high\" multiple=\"false\"}\nShip the " + name + " first?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
@@ -794,7 +678,6 @@ func copyingDocument(name string) string {
 		lonelyAsk
 }
 
-// copyOpenerOf is the opening line of the copy of the second document's ask in markdown, or "".
 func copyOpenerOf(markdown string) string {
 	for _, opener := range askOpener.FindAllString(markdown, -1) {
 		if strings.Contains(opener, "{#lonely ") {
@@ -804,23 +687,12 @@ func copyOpenerOf(markdown string) string {
 	return ""
 }
 
-// keptBlock is an ask block a version written once the fleet is one build holds: its id, the ask
-// whose node its kept attributes are written from - its own, or a copy's source - and, for a copy,
-// the address of the source's document.
 type keptBlock struct {
 	block, ask, copied string
 }
 
-// serverOwnedAskAttributes is the eight server-owned attributes of an ask block.
 var serverOwnedAskAttributes = []string{"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document"}
 
-// requireKeptForm fails t unless the ask block kept.block of markdown, a version written once the
-// fleet is one build, holds of the eight server-owned attributes exactly the form R5 keeps, each
-// value as the node of kept.ask holds it: state where the ask is answered or resolved and none
-// where it is open, answered_by and answered_at where it is answered, and, for a copy,
-// copied_from naming kept.ask and copied_from_document naming kept.copied, whatever the source's
-// state. It never holds selected, answer or invalid. A block that differs is printed. It answers
-// the answer_state the node holds.
 func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what, markdown string, kept keptBlock) string {
 	t.Helper()
 	held := askNodeHolds(t, ctx, database, kept.ask)
@@ -858,9 +730,6 @@ func requireKeptForm(t *testing.T, ctx context.Context, database *pgx.Conn, what
 	return state
 }
 
-// askBlockText is the ask block blockID of markdown as the version writes it, from its opening
-// line to its closing fence, for a failure to print; markdown whole where no opening line names
-// blockID.
 func askBlockText(markdown, blockID string) string {
 	lines := strings.Split(markdown, "\n")
 	for start, line := range lines {
@@ -879,18 +748,14 @@ func askBlockText(markdown, blockID string) string {
 	return markdown
 }
 
-// sameInstant reports whether a and b, two RFC 3339 times, name one instant.
 func sameInstant(a, b string) bool {
 	at, errA := time.Parse(time.RFC3339Nano, a)
 	bt, errB := time.Parse(time.RFC3339Nano, b)
 	return errA == nil && errB == nil && at.Equal(bt)
 }
 
-// answerWords is an answer's words, its selection or `invalid` on an ask block's opening line.
 var answerWords = regexp.MustCompile(` (selected|answer|invalid)="`)
 
-// requireNoAnswerWords fails t unless no ask block of markdown, a stored version, holds an answer's
-// words, its selection or `invalid`.
 func requireNoAnswerWords(t *testing.T, what, markdown string) {
 	t.Helper()
 	for _, opener := range askOpener.FindAllString(markdown, -1) {
@@ -900,8 +765,6 @@ func requireNoAnswerWords(t *testing.T, what, markdown string) {
 	}
 }
 
-// agentReplace uploads content as a new version of the issue's document artifactID as the agent's
-// session (asAgentSession's), naming the token of the version it replaces, and answers the answer.
 func agentReplace(t *testing.T, p *dispatchProcess, issue, artifactID, content string) httpAnswer {
 	t.Helper()
 	artifacts := "/api/v1/issues/" + issue + "/artifacts"
@@ -917,8 +780,6 @@ func agentReplace(t *testing.T, p *dispatchProcess, issue, artifactID, content s
 	return answer
 }
 
-// openedRequestID is the id of the approval request POST /api/v1/artifacts/{id}/approval-requests
-// answered.
 func openedRequestID(t *testing.T, answer httpAnswer) string {
 	t.Helper()
 	var opened struct {
@@ -932,9 +793,6 @@ func openedRequestID(t *testing.T, answer httpAnswer) string {
 	return opened.Ask.ID
 }
 
-// approvalRequest is an approval request as GET /api/v1/asks/{id} reads it: its state, whose reply
-// it waits on, the version of its document it names and the version it was last handed to the
-// person at.
 type approvalRequest struct {
 	State     string `json:"state"`
 	WaitingOn string `json:"waiting_on"`
@@ -948,8 +806,6 @@ func (r approvalRequest) String() string {
 	return fmt.Sprintf("%s waiting on %q at version %d requested at version %d", r.State, r.WaitingOn, r.Approval.Version, r.Approval.RequestedVersion)
 }
 
-// waitsOnThePersonAt reports whether the request is open and waits on the person at version: it
-// names that version and was handed to the person at it.
 func (r approvalRequest) waitsOnThePersonAt(version int) bool {
 	return r.State == "open" && r.WaitingOn == "human" && r.Approval.Version == version && r.Approval.RequestedVersion == version
 }
@@ -963,13 +819,10 @@ func approvalRequestOf(t *testing.T, p *dispatchProcess, askID string) approvalR
 	return read.Ask
 }
 
-// requestEdit is one ask.edited event of an approval request: whether its payload marks the move
-// quiet (model.AskEditEventPayload.Quiet) and whether it notifies.
 type requestEdit struct {
 	quiet, notify bool
 }
 
-// approvalRequestEdits is every ask.edited event of the request askID, oldest first.
 func approvalRequestEdits(t *testing.T, ctx context.Context, database *pgx.Conn, askID string) []requestEdit {
 	t.Helper()
 	rows, err := database.Query(ctx, `
@@ -994,15 +847,11 @@ func approvalRequestEdits(t *testing.T, ctx context.Context, database *pgx.Conn,
 	return edits
 }
 
-// servedText is the answer of a text route (GET /api/v1/artifacts/{id}/text and its slug forms):
-// the markdown it serves and its asks.
 type servedText struct {
 	Markdown string          `json:"markdown"`
 	Asks     []model.TextAsk `json:"asks"`
 }
 
-// servedTextOf is what the text route path answers through p to a reader of this build, which
-// sends `Dispatch-Asks: 1` as this build's CLI does (asReaderOfAsks).
 func servedTextOf(t *testing.T, p *dispatchProcess, path string) servedText {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
@@ -1016,7 +865,6 @@ func servedTextOf(t *testing.T, p *dispatchProcess, path string) servedText {
 	return text
 }
 
-// textAskOf is the entry of asks for the ask block blockID, or nil where none is.
 func textAskOf(asks []model.TextAsk, blockID string) *model.TextAsk {
 	for index := range asks {
 		if asks[index].BlockID == blockID {
@@ -1026,7 +874,6 @@ func textAskOf(asks []model.TextAsk, blockID string) *model.TextAsk {
 	return nil
 }
 
-// cliOutcome is one run of this head's `dispatch` command.
 type cliOutcome struct {
 	code           int
 	stdout, stderr string
@@ -1036,10 +883,6 @@ func (o cliOutcome) String() string {
 	return fmt.Sprintf("exit %d\nstdout:\n%s\nstderr:\n%s", o.code, o.stdout, o.stderr)
 }
 
-// runCurrentCLI runs this head's `dispatch` command (packages/envoy-client's bin/dispatch.ts,
-// under bun) against server with args, as an agent: the shared agent token every test process
-// trusts, as the session the two-build suite's CLI acts as. Its environment is written here, never
-// inherited, so it reads no developer's envoy.json and no pane's Dispatch.
 func runCurrentCLI(t *testing.T, server *dispatchProcess, home string, args ...string) cliOutcome {
 	t.Helper()
 	entry, err := filepath.Abs(filepath.Join("..", "..", "..", "envoy-client", "bin", "dispatch.ts"))

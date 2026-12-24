@@ -31,13 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// brokerBotRepo is the repository the broker's profiles write to.
 const brokerBotRepo = "cybermonklabs/legion"
 
-// brokerGitHubHost is the GitHub API host the rig's proxy carries the bot's calls to.
 const brokerGitHubHost = "api.github.test"
 
-// brokerBoot is a boot whose merge bot runs brokerBotRepo in mode and takes its profiles from rig.
 func brokerBoot(rig *accountsessiontest.Rig, mode string) bootConfig {
 	return bootConfig{
 		GitHubAPIBase:      "https://" + brokerGitHubHost,
@@ -55,17 +52,12 @@ func brokerApp(t *testing.T) *auth.AppConfig {
 	return &auth.AppConfig{ClientID: "Iv1.merge-bot-broker", PEM: pem}
 }
 
-// brokerGitHub is GitHub behind the rig's proxy as the bot's writes reach it: each call carries
-// the token the proxy swapped in for the grant's placeholder, which names the profile it was
-// issued for (Rig.TokenProfile).
 type brokerGitHub struct {
 	rig   *accountsessiontest.Rig
 	mu    sync.Mutex
 	calls []brokerCall
 }
 
-// brokerCall is one call brokerGitHub took: its method and path, and the profile of the token it
-// carried.
 type brokerCall struct{ what, profile string }
 
 func newBrokerGitHub(rig *accountsessiontest.Rig) *brokerGitHub {
@@ -100,7 +92,6 @@ func (g *brokerGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, answer)
 }
 
-// last is the newest call brokerGitHub took.
 func (g *brokerGitHub) last() brokerCall {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -110,13 +101,6 @@ func (g *brokerGitHub) last() brokerCall {
 	return g.calls[len(g.calls)-1]
 }
 
-// The merge bot as main builds it in land mode takes each write's token from the broker: a
-// staging push's access is the grant of GITHUB_MERGE_BOT_STAGE, or of its _WORKFLOWS profile for
-// a push that changes a workflow file, behind the airlock proxy and its authority; the merge-bot
-// check carries GITHUB_DISPATCH_CHECKS's token; a squash merge or a stack merge carries
-// GITHUB_MERGE_BOT_LAND's, or its _WORKFLOWS profile's for a unit that changes a workflow file.
-// Each grant is a request that names its profile alone, from the one session of the service
-// dispatch-writer.
 func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	github := newBrokerGitHub(rig)
@@ -198,9 +182,6 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 	}
 }
 
-// ownAppGitHub is GitHub as Dispatch's own App reaches it: it answers each repository's
-// installation and each read, mints the installation's tokens and takes the merge bot's writes,
-// keeping each mint and each write.
 type ownAppGitHub struct {
 	mu            sync.Mutex
 	mints, writes []string
@@ -236,18 +217,12 @@ func (g *ownAppGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// counts is how many mints and writes g took.
 func (g *ownAppGitHub) counts() (int, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.mints), len(g.writes)
 }
 
-// A bot built with no broker writes nothing and refuses every access, though it holds a working
-// client of Dispatch's own App: no staging access, check post, squash merge, stack merge or read
-// of a stack merge goes out, and no token of that App is minted for one. The controls: the same
-// App client mints a token and takes each write when a caller asks it to, so a fallback to it
-// would be seen.
 func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 	github := &ownAppGitHub{}
 	_, pem := githubtest.Key(t)
@@ -292,9 +267,6 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 	}
 }
 
-// A repository of the merge window in stage, drain or land mode refuses the start where the
-// GitHub App holds no private key, naming the repository and its mode: the merge window, which
-// runs the bot, needs the key. Off and print start without it, and every mode starts with it.
 func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
 	keyed := brokerApp(t)
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeDrain, mergebot.ModeLand} {
@@ -318,9 +290,6 @@ func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
 	}
 }
 
-// A Dispatch process whose merge window runs a repository in drain mode, and which holds no GitHub
-// App private key, refuses to start, naming the repository, its mode and the key. The control:
-// in print mode the same process starts, the merge window off.
 func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{mergebot.ModeDrain, mergebot.ModePrint} {
@@ -349,10 +318,29 @@ func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	}
 }
 
-// Each writing repository is probed on its own, and a profile's failure counts against the
-// repository it failed on: a land repository starts though GITHUB_MERGE_BOT_LAND, which it needs,
-// fails on a stage repository, which does not, and each profile's line names the repository it
-// is of. The control: the same failure on the land repository refuses the start, naming it.
+func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
+	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain
+	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
+	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
+	process.WaitExit(t, "its step-on boot in drain mode with no App key")
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: start the merge bot"`, "private key") {
+		t.Fatalf("the step-on process with no App key exited %d; want 1, refusing the merge bot:\n%s", code, process.Output.String())
+	}
+	if !process.logged(registeredLine) {
+		t.Fatalf("the step-on process refused its merge bot before it registered, so this test proves nothing:\n%s", process.Output.String())
+	}
+	if got := migrateRead[int](t, db, `select count(*) from server_processes`); got != 0 {
+		t.Errorf("server processes = %d after the refused boot, want none", got)
+	}
+}
+
 func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 	const stageRepo, landRepo = "cybermonklabs/stage-only", brokerBotRepo
 	for _, deniedOn := range []string{stageRepo, landRepo} {
@@ -396,11 +384,6 @@ func TestMergeBotProbesEachRepositoryOnItsOwn(t *testing.T) {
 	}
 }
 
-// echoingProxy is an airlock proxy that repeats the credentials each write carries, the grant's
-// placeholder and the proxy's password and Basic credential, in its answer as mode says: in the
-// body and the status line of a refusal or of a server error, or in a status line the client
-// cannot read. It answers a startup probe's repository read. seen is every credential it
-// repeated.
 type echoingProxy struct {
 	mu   sync.Mutex
 	mode string
@@ -439,11 +422,6 @@ func (p *echoingProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// No error of a land write carries a credential of its grant, where the airlock proxy repeats the
-// placeholder, the proxy password and the Basic credential in a refusal, in a server error or in
-// a status line the client cannot read: the check post, the squash merge, the stack merge and the
-// read of a stack merge alike. A refusal of a merge is still a refusal, and a server error is not.
-// The control: each error says a credential was taken out of it, so the proxy's echo reached it.
 func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	proxy := &echoingProxy{seen: map[string]bool{}}
@@ -494,7 +472,6 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 			proxy.mu.Lock()
 			seen := maps.Clone(proxy.seen)
 			proxy.mu.Unlock()
-			// The rig releases a grant whose proxy password is its placeholder, so two differ.
 			if len(seen) != 2 || seen[""] {
 				t.Fatalf("the proxy repeated %d credentials, an empty one %t; want the placeholder, which is the rig's proxy password, and the Basic credential", len(seen), seen[""])
 			}
@@ -514,12 +491,6 @@ func TestMergeBotWriteErrorsCarryNoGrantCredential(t *testing.T) {
 	}
 }
 
-// While a repository's mode is stage, land or drain, the boot asks the broker once for each of
-// its profiles and reads the repository through each, logs `merge bot profile served` or `merge
-// bot profile refused` naming each, and refuses to start when a profile the mode needs failed,
-// naming it: stage needs the two staging push profiles, land and drain the staging, land and
-// check profiles. A profile the mode does not need may fail: the boot logs it and starts. A
-// writing mode with no broker refuses to start too, and off and print ask the broker nothing.
 func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand, mergebot.ModeDrain} {
 		needed := []string{brokertokens.GITHUB_MERGE_BOT_STAGE, brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS,
@@ -573,11 +544,6 @@ func TestMergeBotRefusesAModeWhoseProfilesAreMissing(t *testing.T) {
 	}
 }
 
-// The land writes go through the broker's transport, and GitHub's API is https, so a stack's
-// merge-async call opens its tunnel with a CONNECT to the airlock proxy. Once the grant has ended
-// the proxy answers that CONNECT 407 GRANT_NOT_LIVE and opens no tunnel, so no request of the call
-// reaches GitHub. The transport reports this as *mergebot.MergeNotSent. The control is a proxy
-// port that refuses the connection, read through the same writer.
 func TestMergeBotStackCallRefusedAtTheConnectIsNeverSent(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	var connects atomic.Int64
