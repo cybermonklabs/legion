@@ -119,7 +119,7 @@ func givenUpRegistry(t *testing.T, client *bus.Client, options ...SessionRegistr
 func givenUpKnownOptions(t testing.TB) []KnownSessionsOption {
 	t.Helper()
 	wait := untilGiveUp(t)
-	return []KnownSessionsOption{WithKnownSessionOpenWait(wait), WithKnownSessionServeWait(wait)}
+	return []KnownSessionsOption{WithKnownSessionOpenWait(wait)}
 }
 
 // watcherOwner is a session registry or a known-session store, whose watcher rebuildWatcher
