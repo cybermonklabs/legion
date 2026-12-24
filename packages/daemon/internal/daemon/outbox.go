@@ -927,7 +927,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
 	switch payload.(type) {
-	case record.ConflictConfirm, record.MergeQueueRead, record.PullRequestBranchRead:
+	case record.ConflictConfirm, record.MergeQueueRead, record.PullRequestBranchRead, record.PullRequestLinkRead:
 		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
 			return err
 		}
@@ -2838,7 +2838,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
 	}
-	if payload.Op == "start" && payload.Role != claim.RoleArchitect {
+	if payload.Op == "start" && (payload.Role != claim.RoleArchitect || payload.News) {
 		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
 			return err
 		}

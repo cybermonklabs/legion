@@ -582,6 +582,57 @@ func TestQueuedLegacyPullConfirmationsDoNotPollA2(t *testing.T) {
 	}
 }
 
+func TestQueuedLinkedPullReadDoesNotPollOrNotifyA2(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			const issue, number = "CAPTURE-1", 86
+			ctx := t.Context()
+			github := newLinkedGitHub(t)
+			rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+			rig.seedWebhookIssue(t, number)
+			enqueueOutbox(t, rig.pool, rig.w.records,
+				mustOutboxRow(t, issue, record.PullRequestLinkRead{Repo: linkedDeploy, Number: number}, rig.clock.Now()))
+			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "CAPTURE",
+					Status: "in_progress", Mode: mode, ModeEpoch: 1, RunEpoch: 1, Revision: 1, AppliedEventSeq: 1})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := rig.outbox().RunOnce(ctx); err != nil {
+				t.Fatalf("drain the queued pull request link read: %v", err)
+			}
+			if reads := rig.webhookReads(t); len(reads) != 0 {
+				t.Fatalf("queued link read left %+v, want it finished without retry", reads)
+			}
+			links := rig.webhookLinks(t)
+			if len(links) != 1 {
+				t.Fatalf("stored links = %+v, want the one seeded link", links)
+			}
+			told := noticeReasons(t, rig.pool, "pr-holds-close")
+			if mode == "a2" {
+				if requests := github.asked(); len(requests) != 0 {
+					t.Errorf("A2 queued link read made GitHub requests %q, want none", requests)
+				}
+				if links[0].Refused != "" || links[0].ToldAt != nil || len(told) != 0 {
+					t.Errorf("A2 queued link read left link %+v and close-hold notices %q, want neither refusal nor notice", links[0], told)
+				}
+				return
+			}
+			if got := github.askedAbout("/pulls/86"); !reflect.DeepEqual(got, []string{"GET /repos/acme/deploy/pulls/86"}) {
+				t.Errorf("A1 read the linked pull request with %q, want one GitHub request", got)
+			}
+			if links[0].Refused != record.LinkRefusedUnreadable || links[0].ToldAt == nil ||
+				len(told) != 1 || !strings.Contains(told[0], "GitHub answered 404") {
+				t.Errorf("A1 queued link read left link %+v and close-hold notices %q, want one unreadable refusal and its notice", links[0], told)
+			}
+		})
+	}
+}
+
 type issueUnreadable struct {
 	record.Store
 	key   string
