@@ -125,7 +125,8 @@ func seedA2Architect(t *testing.T, pool *pgxpool.Pool, mode string, turnStart ti
 	t.Helper()
 	engine := dispatch.EngineState{RunEpoch: 1, Mode: mode, ModeEpoch: 2}
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Repo: "sjawhar/legion", DefaultBranch: "main",
-		GitHubRepo: "sjawhar/legion", Phase: phase.Admitted, Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, Engine: engine})
+		GitHubRepo: "sjawhar/legion", Phase: phase.Admitted, Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, Engine: engine,
+		HandedOver: true, Rank: "T", LastDispatchSeq: 34})
 	token, err := claim.NewToken("legion", "LEGION-208", claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
@@ -159,17 +160,17 @@ func TestAVerifiedCloseOfAnA2RootIsNotSetBack(t *testing.T) {
 			seedA2Architect(t, pool, tc.mode, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			applyMirrored(t, pool, engine, "event:35", intake.DispatchIssue{Key: "LEGION-208", Seq: 35, Type: "issue.closed", Status: record.DoneStatus,
-				Title: "LEGION-208", ResolvedRepo: "sjawhar/legion", ActorSession: "ses-architect", Observed: true,
+				Title: "LEGION-208", Rank: "T", HandedOver: true, ResolvedRepo: "sjawhar/legion", StatusChanged: true, ActorSession: "ses-architect",
 				Engine: dispatch.EngineState{RunEpoch: 1, Mode: tc.mode, ModeEpoch: 2}})
 			var setBacks int
 			if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = 'LEGION-208' and kind = 'dispatch_status'
 				and payload->>'kind' = $1`, string(record.ReassertStatusRow)).Scan(&setBacks); err != nil {
 				t.Fatal(err)
 			}
-			status := issueRecord(t, pool, "LEGION-208").Status
-			if closed := status == record.DoneStatus && setBacks == 0; closed != tc.closed {
-				t.Fatalf("after the architect's done on %s the daemon's status is %q with %d set-backs; want the close to stand %t",
-					tc.name, status, setBacks, tc.closed)
+			got := issueRecord(t, pool, "LEGION-208")
+			if closed := !record.InWorkflow(*got) && setBacks == 0; closed != tc.closed {
+				t.Fatalf("after the architect's done on %s the daemon holds phase %s with %d set-backs; want the close to stand %t",
+					tc.name, got.Phase, setBacks, tc.closed)
 			}
 		})
 	}
