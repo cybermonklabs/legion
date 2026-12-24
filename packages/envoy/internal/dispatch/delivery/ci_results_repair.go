@@ -78,8 +78,8 @@ const CIResultsReadsPerPass = 100
 // leaves are the next pass's: a sweep goes on from its own position, and the watermark from the
 // last window the pass finished. A pass the cap ends makes the next pass start at the repository
 // the cap stopped at, which then has the whole cap, or at the one after it where it was already the
-// first of its pass, so every default repository starts a pass within as many capped passes as
-// there are default repositories.
+// first of its pass, so within as many capped passes as there are default repositories, each one
+// is either listed whole or starts a pass.
 const CIResultsPagesPerPass = 20
 
 // CIResultsMissingWorkflowWait is how long a pass leaves a repository's listing of one CI-results
