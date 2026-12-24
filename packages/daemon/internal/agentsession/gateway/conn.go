@@ -543,6 +543,18 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	if err := c.g.log.Permit(c.ctx, sid, actor, access.Read); err != nil {
 		return acp.PromptResponse{}, logError(sid, err)
 	}
+	c.mu.Lock()
+	s := c.streams[sid]
+	c.mu.Unlock()
+	if s != nil {
+		select {
+		case <-s.failed:
+			if s.failure != nil {
+				return acp.PromptResponse{}, s.failure
+			}
+		default:
+		}
+	}
 	c.own(in.DeliveryID)
 	seq, dup, err := c.appendPrompt(c.ctx, sid, actor, in, sessionlog.AppendOpts{RequireRunnable: true})
 	c.committed(string(params.SessionId), arrival)

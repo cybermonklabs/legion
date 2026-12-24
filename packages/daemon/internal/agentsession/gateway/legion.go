@@ -205,7 +205,7 @@ func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.Steerin
 	case err != nil:
 		return legionacp.SteeringResult{}, err
 	case res.QuarantineReason != "":
-		return legionacp.SteeringResult{Outcome: legionacp.OutcomeStartedNewTurn, QuarantineReason: res.QuarantineReason}, nil
+		return legionacp.SteeringResult{Outcome: legionacp.OutcomeQueued, QuarantineReason: res.QuarantineReason}, nil
 	case res.JoinedTurn != 0 || opts.IfBusy:
 		return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 	}

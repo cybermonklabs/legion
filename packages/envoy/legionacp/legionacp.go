@@ -362,6 +362,8 @@ const (
 	IdlePromptRequired    = "promptRequired"
 	OutcomeInjected       = "injected"
 	OutcomeStartedNewTurn = "startedNewTurn"
+	// OutcomeQueued means the input is kept but the driver cannot start it now.
+	OutcomeQueued = "queued"
 	OutcomePromptRequired = "promptRequired"
 	ReasonNoRunningTurn   = "noRunningTurn"
 )

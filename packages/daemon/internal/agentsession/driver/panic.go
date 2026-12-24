@@ -16,6 +16,7 @@ func (p *sessionPanic) Error() string { return "panic in " + p.site }
 
 func sharedStorePanic(site string) bool {
 	return strings.HasPrefix(site, "github.com/jackc/pgx/") ||
+		strings.HasPrefix(site, "github.com/jackc/puddle/") ||
 		strings.HasPrefix(site, "github.com/sjawhar/legion/daemon/internal/platform/pg.")
 }
 
