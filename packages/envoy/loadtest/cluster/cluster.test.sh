@@ -2,106 +2,21 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-# Each cluster_test_parts_<group> list is the parts of the Bazel target whose parts flag is
-# --parts=<group> (BUILD.bazel), one shard for each, in the list's order. Bazel refuses a target
-# of more than 50 shards, so a group that would pass 50 parts is split into a new list and a new
-# target.
-# shellcheck disable=SC2034 # read by name, in group_parts
-readonly -a cluster_test_parts_copy=(
-  refusals
-  path
-  units
-  daemons
-  waits
-  rollout
-  runner-job
-  cloudsql-up
-  github-fake-up
-  cloudsql-broker
-  cloudsql-no-dispatch
-  copy
-  copy-broker
-  copy-resumes
-  restore
-  copy-pod
-  incluster-up
-  reuse
-  reuse-foreign
-  migrate-order
-  migrate-failed
-  migrate-absent
-  start-sites
-  layout-split
-  layout-samples
-  stand-ins
-  stand-ins-days
-  stand-ins-refusals
-  stand-ins-legion-file-store
-  sign-in
-  merge-group-cancel
-  copy-rank-migrate
-  rolling-updates
-  errexit-gaps
-  all-flags
-  hub-store
-  hub-claims
-  bus-allow-batched
-)
-# shellcheck disable=SC2034 # read by name, in group_parts
-readonly -a cluster_test_parts_run=(
-  typing
-  open-docs
-  replay-mix
-  replay-mix-pod
-  replay-mix-fault-delay
-  replay-mix-fault-plant
-  replay-mix-kill
-  replay-mix-kill-outbox-holder
-  replay-mix-rollout
-  replay-mix-fleet
-  replay-mix-rollback-after-ddl
-  replay-mix-creds
-  run-job
-  incluster-replay-mix-fleet
-  tenfold
-  tenfold-reuse
-  tenfold-github-fake
-  github-fake-heads
-  tenfold-seed
-  layout-json
-  background
-  prewindow
-  rollout-split
-  replay-prepare-migrate
-  render-refusals
-  run-job-files-sum
-  replay-mix-window-pods
-  disturbed-pods
-  apply-render-refusals
-  apply-render-refusal-fleet
-  render
-  ci-lane
-  ci-lane-backfill-pod
-  ci-lane-incluster-check
-  ci-lane-outside
-)
-cluster_test_groups=("${!cluster_test_parts_@}")
-readonly -a cluster_test_groups=("${cluster_test_groups[@]#cluster_test_parts_}")
-
-group_parts() {
-  local group list
-  for group; do
-    list="cluster_test_parts_${group}[@]"
-    printf '%s\n' "${!list}"
-  done
-}
+# The parts are CLUSTER_TEST_PARTS of ../cluster_parts.bzl, which BUILD.bazel reads too, giving
+# each part a test target of its own: Bazel holds each new test to one shard (CONTRIBUTING.md).
+mapfile -t cluster_test_parts < <(sed -n 's/^    "\([a-z0-9-]*\)",$/\1/p' "$(dirname -- "${BASH_SOURCE[0]}")/../cluster_parts.bzl")
+readonly -a cluster_test_parts
+if [ "${#cluster_test_parts[@]}" -eq 0 ]; then
+  printf 'cluster.test.sh: ../cluster_parts.bzl lists no part\n' >&2
+  exit 1
+fi
 
 # The part functions are read from the source, not from bash, so that a listing, which every
 # shard runs before its part and which ends before any part is defined, checks them too.
 membership_problems() {
-  local self=${BASH_SOURCE[0]} dir file name group part
-  local -a files=("$self") in=()
-  local -A defined=() groups_of=()
+  local self=${BASH_SOURCE[0]} dir file name part
+  local -a files=("$self")
+  local -A defined=() listed=()
   dir=$(dirname -- "$self")
   # shellcheck disable=SC2016 # this file's source lines, matched as written
   while IFS= read -r file; do
@@ -110,21 +25,14 @@ membership_problems() {
   while IFS= read -r name; do
     defined[${name//_/-}]=1
   done < <(sed -n 's/^part_\([[:alnum:]_]*\)[[:space:]]*().*/\1/p' "${files[@]}")
-  for group in "${cluster_test_groups[@]}"; do
-    while IFS= read -r part; do
-      groups_of[$part]+=" $group"
-    done < <(group_parts "$group")
+  for part in "${cluster_test_parts[@]}"; do
+    [ -z "${listed[$part]-}" ] || printf 'part %s is listed twice in CLUSTER_TEST_PARTS: list it once\n' "$part"
+    listed[$part]=1
+    [ -n "${defined[$part]-}" ] || printf 'part %s is in CLUSTER_TEST_PARTS, but no part_%s() is defined\n' "$part" "${part//-/_}"
   done
   for part in "${!defined[@]}"; do
-    [ -n "${groups_of[$part]-}" ] ||
-      printf 'part %s (part_%s) is in no group: list it in one cluster_test_parts_<group>\n' "$part" "${part//-/_}"
-  done
-  for part in "${!groups_of[@]}"; do
-    read -ra in <<<"${groups_of[$part]}"
-    ((${#in[@]} == 1)) ||
-      printf 'part %s is listed %s times, in groups %s: list it once, in one group\n' "$part" "${#in[@]}" "${in[*]}"
-    [ -n "${defined[$part]-}" ] ||
-      printf 'part %s is in group %s, but no part_%s() is defined\n' "$part" "${in[*]}" "${part//-/_}"
+    [ -n "${listed[$part]-}" ] ||
+      printf 'part %s (part_%s) is not in CLUSTER_TEST_PARTS: list it in ../cluster_parts.bzl\n' "$part" "${part//-/_}"
   done
 }
 mapfile -t cluster_test_problems < <(membership_problems | sort)
@@ -134,42 +42,29 @@ if [ "${#cluster_test_problems[@]}" -gt 0 ]; then
 fi
 
 readonly cluster_test_part=${1-}
-if [ "$#" -eq 1 ] && [[ $cluster_test_part == --parts || $cluster_test_part == --parts=* ]]; then
-  listed_groups=("${cluster_test_groups[@]}")
-  if [ "$cluster_test_part" != --parts ]; then
-    listed_groups=()
-    for group in "${cluster_test_groups[@]}"; do
-      [ "--parts=$group" != "$cluster_test_part" ] || listed_groups=("$group")
-    done
-    if [ "${#listed_groups[@]}" -eq 0 ]; then
-      printf 'cluster.test.sh: %s names no group; the groups: %s\n' "$cluster_test_part" "${cluster_test_groups[*]}" >&2
-      exit 2
-    fi
-  fi
-  mapfile -t listed_parts < <(group_parts "${listed_groups[@]}")
-  # harness.sh gives a shard's parts one proof deadline, 30 s short of the shard's own, and a wait
-  # still polling past it gives up: a part that follows another in its shard can fail for time
-  # alone, so each part runs in a shard of its own.
-  if [ -n "${TEST_TOTAL_SHARDS:-}" ] && [ "$TEST_TOTAL_SHARDS" != "${#listed_parts[@]}" ]; then
-    printf 'cluster.test.sh: %s lists %s parts in %s shards: give the target of parts = "%s" (BUILD.bazel) a shard_count of %s, one shard for each part\n' \
-      "$cluster_test_part" "${#listed_parts[@]}" "$TEST_TOTAL_SHARDS" "$cluster_test_part" "${#listed_parts[@]}" >&2
-    exit 1
-  fi
-  printf '%s\n' "${listed_parts[@]}"
+part_known=false
+for part_name in "${cluster_test_parts[@]}"; do
+  [ "$part_name" != "$cluster_test_part" ] && [ "--parts=$part_name" != "$cluster_test_part" ] || part_known=true
+done
+if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
+  printf '%s\n' "${cluster_test_parts[@]}"
   exit 0
 fi
-mapfile -t all_parts < <(group_parts "${cluster_test_groups[@]}")
-part_known=false
-for part_name in "${all_parts[@]}"; do
-  [ "$part_name" != "$cluster_test_part" ] || part_known=true
-done
-if [ "$#" -ne 1 ] || ! "$part_known"; then
+if [ "$#" -eq 1 ] && [[ $cluster_test_part == --parts=* ]] && "$part_known"; then
+  # harness.sh gives a shard's parts one proof deadline, 30 s short of the shard's own, so a part
+  # that followed another in its shard could fail for time alone: each target runs one part.
+  if [ -n "${TEST_TOTAL_SHARDS:-}" ] && [ "$TEST_TOTAL_SHARDS" != 1 ]; then
+    printf 'cluster.test.sh: %s runs in %s shards: its target (BUILD.bazel) runs one part in one shard\n' "$cluster_test_part" "$TEST_TOTAL_SHARDS" >&2
+    exit 1
+  fi
+  printf '%s\n' "${cluster_test_part#--parts=}"
+  exit 0
+fi
+if [ "$#" -ne 1 ] || [[ $cluster_test_part == --parts=* ]] || ! "$part_known"; then
   {
-    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>\n'
-    for group in "${cluster_test_groups[@]}"; do
-      printf 'Parts of group %s, which --parts=%s lists:\n' "$group" "$group"
-      group_parts "$group"
-    done
+    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>, or --parts=<part> to list one part\n'
+    printf 'Parts, which --parts lists:\n'
+    printf '%s\n' "${cluster_test_parts[@]}"
     printf '%s\n' 'Run all parts, each in its own process:' \
       'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
   } >&2

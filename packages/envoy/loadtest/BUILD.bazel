@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 load("//bazel/go:exports.bzl", "go_exports")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
+load(":cluster_parts.bzl", "CLUSTER_TEST_PARTS")  # keep
 
 # gazelle:build_tags bazel
 # gazelle:exclude loopseed_db_test.go
@@ -1423,6 +1424,7 @@ filegroup(
         ["cluster/**"],
         exclude = ["cluster/*.test.sh"],
     ) + [
+        "cluster_parts.bzl",
         "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         ":common_scripts",
@@ -1430,41 +1432,25 @@ filegroup(
     ],
 )
 
-# If this test fails because it is brittle, delete it.
+# If one of these tests fails because it is brittle, delete it.
 # keep
-tool_harness_test(
-    name = "cluster_copy_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = [":cluster_harness_data"],
-    deadline = 60,
-    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts=copy",
-    shard_count = 38,
-    tags = ["x86_64"],
-    tools = [
-        "helm",
-        "tar",
-    ],
-)
-
-# If this test fails because it is brittle, delete it.
-# keep
-tool_harness_test(
-    name = "cluster_run_test",
-    size = "small",
-    src = "cluster/cluster.test.sh",
-    data = [":cluster_harness_data"],
-    deadline = 60,
-    deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts=run",
-    shard_count = 35,
-    tags = ["x86_64"],
-    tools = [
-        "helm",
-        "tar",
-    ],
-)
+[
+    tool_harness_test(
+        name = "cluster_%s_test" % part.replace("-", "_"),
+        size = "small",
+        src = "cluster/cluster.test.sh",
+        data = [":cluster_harness_data"],
+        deadline = 60,
+        deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+        parts = "--parts=" + part,
+        tags = ["x86_64"],
+        tools = [
+            "helm",
+            "tar",
+        ],
+    )
+    for part in CLUSTER_TEST_PARTS
+]
 
 # gazelle:exclude xactsampler_test.go
 # keep
