@@ -71,6 +71,7 @@ func storeRawRow(t *testing.T, registry *store.Registry, client *bus.Client, ses
 
 func rebuildFilter(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
+	awaitHeld1755(t, sessionID)
 	locks := &rig.deps.consumers.locks
 	usersReach := func(n int) {
 		t.Helper()
