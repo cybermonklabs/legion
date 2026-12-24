@@ -40,7 +40,6 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/runtime/handle",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
