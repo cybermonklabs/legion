@@ -46,7 +46,6 @@ var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
 var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
 
-// Leaving admitted differs from other ways a reminder goes stale: the same run can become overdue again.
 type designGateReminderLeftAdmitted struct{ generation uint64 }
 
 func (designGateReminderLeftAdmitted) Error() string {
