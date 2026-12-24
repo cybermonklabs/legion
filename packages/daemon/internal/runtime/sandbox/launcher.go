@@ -277,6 +277,12 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
 }
 
+var _ runtime.PodWorkspaceOfReader = (*Runtime)(nil)
+
+func (r *Runtime) PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return r.launcherWorkspaceWork(ctx, issue, podUID, allHeads, mergedHeads)
+}
+
 func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
 	if err != nil {

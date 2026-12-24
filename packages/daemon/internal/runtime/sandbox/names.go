@@ -258,20 +258,28 @@ func sandboxNameForClaim(t claim.Token, name string) bool {
 	}) < 0
 }
 
+func KeyedSandbox(t claim.Token, name string) bool {
+	return name != SandboxName(t) && sandboxNameForClaim(t, name)
+}
+
 func (r *Runtime) launcherRoles() []claim.Role {
 	return append(slices.Clone(r.issueRoles), claim.RoleController)
 }
 
 func issueSandboxName(project, issue string) (string, error) {
-	normalized, err := claim.ProjectToken(project)
-	if err != nil {
-		return "", err
-	}
-	token, err := claim.NewToken(normalized, issue, claim.RoleArchitect)
+	token, err := issueToken(project, issue)
 	if err != nil {
 		return "", err
 	}
 	return SandboxName(token), nil
+}
+
+func issueToken(project, issue string) (claim.Token, error) {
+	normalized, err := claim.ProjectToken(project)
+	if err != nil {
+		return "", err
+	}
+	return claim.NewToken(normalized, issue, claim.RoleArchitect)
 }
 
 func CacheSandboxName(project string, repo ghrepo.Repository) string {
