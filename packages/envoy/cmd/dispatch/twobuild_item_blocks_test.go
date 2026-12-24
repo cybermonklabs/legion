@@ -62,10 +62,12 @@ type blockItemKind struct {
 	column string
 }
 
-var blockItemKinds = []blockItemKind{
-	{name: "comment", route: "comments", items: "comments", state: "comment_block_state", blocks: "comment_blocks", column: "comment_id"},
-	{name: "message", route: "messages", items: "messages", state: "message_block_state", blocks: "message_blocks", column: "message_id"},
-}
+var (
+	commentItems = blockItemKind{name: "comment", route: "comments", items: "comments", state: "comment_block_state", blocks: "comment_blocks", column: "comment_id"}
+	messageItems = blockItemKind{name: "message", route: "messages", items: "messages", state: "message_block_state", blocks: "message_blocks", column: "message_id"}
+)
+
+var blockItemKinds = []blockItemKind{commentItems, messageItems}
 
 // write posts body as an item of kind k on issue through p, POST /api/v1/issues/{key}/comments or
 // /messages, and returns the item's id.
@@ -82,10 +84,15 @@ func (k blockItemKind) write(t *testing.T, p *dispatchProcess, issue, body strin
 	return written.ID
 }
 
-// markItem is one item the row wrote: its kind, the index in markBodies of the body it holds, the
-// process of the build that wrote it, and its id.
+// markItem is one item the row wrote: the kind it was written as, the index in markBodies of the
+// body it holds, the process of the build that wrote it, and its id. stored is the kind its writer
+// stored it as, whose tables hold its index and whose route both builds read its blocks at: a build
+// of release 1 stores a message as an issue comment with no message side, and a build before it
+// stores a message, beside which the migration's mirror writes the comment of the same id (twin).
 type markItem struct {
 	kind   blockItemKind
+	stored blockItemKind
+	twin   bool
 	body   int
 	writer *dispatchProcess
 	id     string
@@ -104,8 +111,8 @@ func (item markItem) label(builds *twoBuilds) string {
 func waitForItemIndexed(t *testing.T, builds *twoBuilds, item markItem) {
 	t.Helper()
 	query := `select i.body, st.owed_at is not null, st.body_sha256
-		from ` + item.kind.items + ` i
-		left join ` + item.kind.state + ` st on st.` + item.kind.column + ` = i.id
+		from ` + item.stored.items + ` i
+		left join ` + item.stored.state + ` st on st.` + item.stored.column + ` = i.id
 		where i.id = $1`
 	testwait.Until(t, item.label(builds)+": its block index to settle at its stored body", func() (withOutput[string], bool) {
 		var body string
@@ -137,19 +144,20 @@ type storedBlockRow struct {
 	Excerpt    string
 }
 
-// readStoredBlockRows reads item's current block rows from database, in body order.
-func readStoredBlockRows(t *testing.T, database *store.Store, item markItem) []storedBlockRow {
+// readStoredBlockRows reads the current block rows of the item id stored as kind from database, in
+// body order.
+func readStoredBlockRows(t *testing.T, database *store.Store, kind blockItemKind, id string) []storedBlockRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select position, block_id, type, text_sha256, excerpt from `+item.kind.blocks+`
-		where `+item.kind.column+` = $1 and position is not null
-		order by position`, item.id)
+		select position, block_id, type, text_sha256, excerpt from `+kind.blocks+`
+		where `+kind.column+` = $1 and position is not null
+		order by position`, id)
 	if err != nil {
-		t.Fatalf("read the block rows of %s %s: %v", item.kind.name, item.id, err)
+		t.Fatalf("read the block rows of %s %s: %v", kind.name, id, err)
 	}
 	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedBlockRow])
 	if err != nil {
-		t.Fatalf("read the block rows of %s %s: %v", item.kind.name, item.id, err)
+		t.Fatalf("read the block rows of %s %s: %v", kind.name, id, err)
 	}
 	return stored
 }
@@ -262,7 +270,7 @@ func readTargetNames(t *testing.T, p *dispatchProcess, blockRefs []string) []nam
 func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markItem, rows []storedBlockRow) {
 	t.Helper()
 	label := item.label(builds)
-	path := "/api/v1/" + item.kind.route + "/" + item.id + "/blocks"
+	path := "/api/v1/" + item.stored.route + "/" + item.id + "/blocks"
 	readers := []*dispatchProcess{builds.previous(), builds.current()}
 	answers := make([]displaymodel.ItemBlocks, len(readers))
 	indexed := true
@@ -351,15 +359,19 @@ func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markIt
 // answer none of its blocks, and leave the dashboard's editor to edit it without its block ids.
 //
 // Through each build's process the row writes each body of markBodies as a comment (POST
-// /api/v1/issues/{key}/comments) and as an issue message (POST /api/v1/issues/{key}/messages),
-// and waits until the block index of each item has settled at the body it stores
-// (waitForItemIndexed). Then:
-//   - the rows the two builds wrote for one body, read once from the database both write
-//     (comment_blocks, message_blocks: position, block id, type, text hash and excerpt), are equal;
-//   - each build answers GET /api/v1/comments/{id}/blocks or GET /api/v1/messages/{id}/blocks
-//     for every item, whichever build wrote it, with indexed true and the same blocks, each with
-//     its id, position, type, text, from and to: the stored rows' ids, positions and types, the
-//     first block's text starting with the mark at offset 0;
+// /api/v1/issues/{key}/comments) and as an issue message (POST /api/v1/issues/{key}/messages). A
+// build of release 1 stores the message as an issue comment with no message side; a build before
+// it stores a message, and the migration's mirror writes the comment of the same id beside it in
+// the same transaction. The row waits until the block index of each item has settled at the body
+// it stores, where its writer stored it (waitForItemIndexed). Then:
+//   - the rows the two builds wrote for one body, each read once from where its writer stored it
+//     (comment_blocks, or message_blocks for a message of a build before release 1: position,
+//     block id, type, text hash and excerpt), are equal, and the comment twin of such a message
+//     holds the message's rows;
+//   - each build answers GET /api/v1/comments/{id}/blocks for every item stored as a comment and
+//     GET /api/v1/messages/{id}/blocks for every message, whichever build wrote it, with indexed
+//     true and the same blocks, each with its id, position, type, text, from and to: the stored
+//     rows' ids, positions and types, the first block's text starting with the mark at offset 0;
 //   - for each block, both builds name its reference with its stored excerpt, the words GET
 //     /api/v1/reference-targets answers for a block; the third body's first block runs past
 //     refs.BlockExcerptRunes, so that excerpt is a cut (refs.BlockExcerpt) counted from the mark;
@@ -380,6 +392,7 @@ func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markIt
 func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	previousWritesComments := builds.previousWritesComments(t)
 	dispatchSlots.reserve(t, 2)
 	// One origin for both builds, so a reference each reads in a body and the excerpt each cuts
 	// around it are read against the same server.
@@ -390,11 +403,20 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 	issue, _ := current.createIssueIn(t, project, "Comments and messages that start with a byte order mark", "A spec.")
 
 	writers := []*dispatchProcess{previous, current}
+	writesComments := map[*dispatchProcess]bool{previous: previousWritesComments, current: true}
 	written := make([][]markItem, len(writers))
 	for w, writer := range writers {
 		for _, kind := range blockItemKinds {
 			for index, body := range markBodies {
-				written[w] = append(written[w], markItem{kind: kind, body: index, writer: writer, id: kind.write(t, writer, issue, body.body)})
+				item := markItem{kind: kind, stored: kind, body: index, writer: writer, id: kind.write(t, writer, issue, body.body)}
+				if kind == messageItems {
+					if writesComments[writer] {
+						item.stored = commentItems
+					} else {
+						item.twin = true
+					}
+				}
+				written[w] = append(written[w], item)
 			}
 		}
 	}
@@ -408,13 +430,25 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 	// build.
 	for index, ofPrevious := range written[0] {
 		ofCurrent := written[1][index]
-		previousRows := readStoredBlockRows(t, builds.database, ofPrevious)
-		currentRows := readStoredBlockRows(t, builds.database, ofCurrent)
+		previousRows := readStoredBlockRows(t, builds.database, ofPrevious.stored, ofPrevious.id)
+		currentRows := readStoredBlockRows(t, builds.database, ofCurrent.stored, ofCurrent.id)
 		if !slices.Equal(previousRows, currentRows) {
 			t.Errorf("the %s holding %s: the %s wrote the block rows\n%+v\nfor %s %s, and the %s wrote\n%+v\nfor %s %s: want the same rows for one body, each with its position, block id, type, text hash and excerpt",
 				ofPrevious.kind.name, markBodies[ofPrevious.body].name,
-				builds.previousName(), previousRows, ofPrevious.kind.name, ofPrevious.id,
-				builds.currentName(), currentRows, ofCurrent.kind.name, ofCurrent.id)
+				builds.previousName(), previousRows, ofPrevious.stored.name, ofPrevious.id,
+				builds.currentName(), currentRows, ofCurrent.stored.name, ofCurrent.id)
+		}
+		for _, of := range []struct {
+			item markItem
+			rows []storedBlockRow
+		}{{ofPrevious, previousRows}, {ofCurrent, currentRows}} {
+			if !of.item.twin {
+				continue
+			}
+			if twin := readStoredBlockRows(t, builds.database, commentItems, of.item.id); !slices.Equal(twin, of.rows) {
+				t.Errorf("%s: its comment twin holds the block rows\n%+v\nand the message the rows\n%+v: want the mirror to carry each row, with its position, block id, type, text hash and excerpt",
+					of.item.label(builds), twin, of.rows)
+			}
 		}
 		requireBothBuildsReadTheBlocks(t, builds, ofPrevious, previousRows)
 		requireBothBuildsReadTheBlocks(t, builds, ofCurrent, currentRows)

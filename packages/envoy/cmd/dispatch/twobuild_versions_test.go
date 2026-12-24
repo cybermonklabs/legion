@@ -254,13 +254,15 @@ func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut, rul
 // bodies owed a grammar pass, the items owed a block index, the mentions owed an excerpt or holding
 // one older than their document's latest version, the document_search fills not done, the items
 // owed a search table row); the documents owed their reference forms; and the edit notices due,
-// each of which appends an event once its quiet window ends.
+// each of which appends an event once its quiet window ends. No message table is read: once this
+// build's migrations have run, a stored message owes a block index exactly while its comment twin
+// does, since the block state's pair trigger writes one record on both sides, and neither test
+// writes a message before them.
 const owedWork = `
 	select (select count(*) from doc_settlements_pending),
 	       (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
 	       (select count(*) from refs r
@@ -275,7 +277,8 @@ const owedWork = `
 // awaitNothingOwed waits until nothing owedWork counts is owed, and no document or item is owed
 // the embedding windows the block-index tick's window arm writes (refs.DocumentsOwedWindows,
 // refs.ItemsOwedWindows, as cmd/dispatch-seed's checkNoOwedWindows asks): every pass a write
-// starts has run, so a read answers what it answers from then on.
+// starts has run, so a read answers what it answers from then on. A stored message's windows are
+// owed exactly while its comment twin's are, which the comments' list reads (owedWork).
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -290,7 +293,7 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 			t.Fatalf("list the documents owed their windows: %v", err)
 		}
 		windows := len(owed)
-		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 			items, err := refs.ItemsOwedWindows(ctx, database.Pool, kind, "", 1)
 			if err != nil {
 				t.Fatalf("list the %ss owed their windows: %v", kind, err)

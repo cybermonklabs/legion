@@ -13,8 +13,9 @@
 //     hold. The previous build's keyed repeat of each write and its maintenance sweep send
 //     nothing: a delivery this build committed is its intent's, and the previous build knows no
 //     intent, nor can it take an attempt whose claim that write holds. Its Retry of the mention
-//     and of the message opens an attempt of its own and does send - the release before this one
-//     has no other way to retry - under the post's one key, which the stream holds to one copy.
+//     opens an attempt of its own and does send - the release before this one has no other way
+//     to retry - under the post's one key, which the stream holds to one copy; the message this
+//     build wrote is a comment with no message side, which that build's message Retry does not find.
 //     This build then takes the hold and relays each intent, and every key is stored exactly
 //     once: no delivery is lost and none is doubled (R3). A previous build that knows intents -
 //     the same-build pairing (dispatch_twobuild_same_test), or a release that carries them - is a
@@ -24,7 +25,9 @@
 //   TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce - the previous build commits a
 //     mention and a targeted message and is SIGKILLed while the listener holds its sends, so each
 //     attempt is left pending under that process's claim with no intent beside it. This build's
-//     relay adopts each and sends it once.
+//     relay adopts each and sends it once. While the killed process still counts as live
+//     (processes.LiveWindow), this build leaves the message, which a build before release 1 wrote,
+//     to that build's senders; it adopts it once the process has left the live registry.
 //
 //   TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses - the previous binary holds the
 //     publisher hold past a real claim lapse, sends a new build's mention, and is killed after
@@ -358,6 +361,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		t.Fatalf("decode this build's message: %v: %s", err, answer.body)
 	}
 	var broadcast struct {
+		ID         string `json:"id"`
 		Recipients []struct {
 			SessionID string `json:"session_id"`
 			Message   struct {
@@ -392,13 +396,22 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	// build's writers took keeps it off. TestAnOldBuildSendsNoIntentOfANewBuildAgain
 	// (internal/dispatch/api) drives that selection against an intent past the claim's lease. The
 	// comment's repeat is answered from its recovery point. The message's and the broadcast's name
-	// posts this build wrote as comments, with no message side: a previous build that carries the
-	// guard answers 503 RECOVERY_UNREADABLE with no Idempotency-Replayed header, one that does not
-	// answers its own refusal of a missing message, and this tree's own build, which
-	// dispatch_twobuild_same_test runs as the previous build, answers the first post replayed.
-	// None of the three writes anything.
+	// posts this build wrote as comments, with no message side, and none of the answers below
+	// writes anything:
+	//   - this tree's own build, which dispatch_twobuild_same_test runs as the previous build,
+	//     answers each with the first post replayed;
+	//   - a previous build that carries the guard (dispatch://INFRA-9372) answers each 503
+	//     RECOVERY_UNREADABLE with no Idempotency-Replayed header;
+	//   - one that does not marks each answer replayed before it reads the key's recovery point
+	//     (answerHeldKey), then reads the message by the point's message_id, which this build's
+	//     point does not name, and fails on the empty id with 500 INTERNAL; and reads the broadcast's
+	//     copies from messages, which hold none of them, so it answers the broadcast 201 with no
+	//     recipient and sends nothing.
+	// The message's repeat tells the guarded build from the unguarded one, and the broadcast's
+	// must answer as the same build.
 	sameSource := builds.previousIsThisSource(t)
 	before := postCountsOf(t, builds)
+	guarded := false
 	for _, repeat := range []struct {
 		what, path, body, key, first string
 	}{
@@ -413,33 +426,40 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		{"broadcast", "/api/v1/broadcasts", jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
-		}), "twobuild-intents-broadcast", ""},
+		}), "twobuild-intents-broadcast", broadcast.ID},
 	} {
 		again := previous.send(t, http.MethodPost, repeat.path, repeat.body, asKeyed(dispatchTestLogin, repeat.key))
 		replayed := again.header.Get(contracts.IdempotencyReplayedHeader)
+		var first struct {
+			ID         string            `json:"id"`
+			Recipients []json.RawMessage `json:"recipients"`
+		}
+		decodeErr := json.Unmarshal(again.body, &first)
 		switch {
 		case repeat.what == "comment":
 			if again.status >= http.StatusInternalServerError {
 				t.Errorf("the comment's keyed repeat on the %s answered %s", builds.previousName(), again)
 			}
 		case sameSource:
-			var first struct {
-				ID string `json:"id"`
+			if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first {
+				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the first post %s replayed",
+					repeat.what, builds.previousName(), again, replayed, repeat.first)
 			}
-			if err := json.Unmarshal(again.body, &first); again.status != http.StatusCreated || replayed != "?1" || err != nil ||
-				(repeat.first != "" && first.ID != repeat.first) {
-				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the first post replayed",
-					repeat.what, builds.previousName(), again, replayed)
-			}
-		case again.status == http.StatusServiceUnavailable:
-			if again.code() != "RECOVERY_UNREADABLE" || replayed != "" {
+		case repeat.what == "message" && again.status == http.StatusServiceUnavailable, repeat.what == "broadcast" && guarded:
+			guarded = true
+			if again.status != http.StatusServiceUnavailable || again.code() != "RECOVERY_UNREADABLE" || replayed != "" {
 				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want 503 RECOVERY_UNREADABLE and no replay",
 					repeat.what, builds.previousName(), again, replayed)
 			}
+		case repeat.what == "message":
+			if again.status != http.StatusInternalServerError || again.code() != "INTERNAL" || replayed != "?1" {
+				t.Errorf("the message's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want 500 INTERNAL marked replayed: a build before the guard reads the message by its recovery point's message_id, which this build's point does not name",
+					builds.previousName(), again, replayed)
+			}
 		default:
-			if again.status < http.StatusBadRequest || replayed != "" {
-				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want its refusal of a missing message",
-					repeat.what, builds.previousName(), again, replayed)
+			if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first || len(first.Recipients) != 0 {
+				t.Errorf("the broadcast's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the broadcast %s replayed with no recipient: a build before the guard reads its copies from messages, which hold none",
+					builds.previousName(), again, replayed, repeat.first)
 			}
 		}
 	}
@@ -470,9 +490,10 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	// A Retry of the mention and of the message on the previous build. Neither takes the attempt
 	// this build's write opened, whose claim stands: that build's Retry opens an attempt of its
 	// own instead and sends it (claimCommentDeliveryAttempt's last branch, at the previous
-	// release). Such a send carries the post's one key, so the stream drops it as a repeat of
-	// whichever send of that key landed first, and the key still stands for one delivery - which
-	// is what the rows below hold.
+	// release); a build before release 1 finds no message this build wrote, which is a comment
+	// with no message side. Such a send carries the post's one key, so the stream drops it as a
+	// repeat of whichever send of that key landed first, and the key still stands for one
+	// delivery - which is what the rows below hold.
 	for _, retry := range []struct {
 		what, path, body string
 	}{
@@ -640,6 +661,16 @@ func (b *twoBuilds) previousIsThisSource(t *testing.T) bool {
 	t.Helper()
 	_, commit := twoBuildCurrentSource(t)
 	return b.build.commit == commit
+}
+
+// previousWritesComments is whether the previous build stores a post that a message route takes
+// as a comment with no message side, as release 1 does: a database its own migrations alone
+// prepared holds server_process_comment_posts, where every process of release 1 registers
+// (processes.EarlierCommentPosts). It clones that build's solo template, so a row calls it before
+// dispatchSlots.reserve.
+func (b *twoBuilds) previousWritesComments(t *testing.T) bool {
+	t.Helper()
+	return hasTable(t, soloDatabase(t, b.build.executable()), "server_process_comment_posts")
 }
 
 // ageOwedDeliveryAttempts puts every pending attempt and the claim on it five minutes back, past
