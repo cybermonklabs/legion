@@ -72,10 +72,11 @@ kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….str
 in the owner or repository position does not replace the kind name. The Legion daemon names
 `stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
 
-With `ENVOY_GITHUB_BODIES=on`, each event of a non-CI kind also carries GitHub's own body
-(`github_event`, `github_body`), or, for a body too large for one message, a marker
-(`github_body_omitted`) that names the delivery's object and keeps the capped `payload`. Unset, the
-events are as before; a reader of the body falls back to `payload` for an event without one.
+With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
+`github_body`. The body keeps the fields Dispatch decodes and uses to check the delivery's identity.
+It keeps push commit entries intact because Dispatch reads them as raw JSON.
+If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
+Other events do not carry these fields. The capped `payload` is unchanged.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.

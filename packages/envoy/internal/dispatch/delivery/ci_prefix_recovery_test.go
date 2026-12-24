@@ -469,14 +469,17 @@ func TestStepFUnansweredExactBrokerReadCannotAuthorizeHTTP(t *testing.T) {
 	defer stop()
 	r.awaitAckFloor(tail)
 	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithRequestWait(300*time.Millisecond))
+	client, err := bus.Connect([]string{relay.URL()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
 	r.publisher.Bus = client
 	relay.Arm(10)
-	r.pass(r.stream().Now)
+	// The repair pass's deadline, not the client's default, bounds a broker read with no reply.
+	r.clock.set(r.stream().Now)
+	r.step.Run(t.Context(), time.Now().Add(5*time.Second))
+	r.settle()
 	if relay.Sent() == 0 {
 		t.Error("the exact broker read did not reach the failure control")
 	}
