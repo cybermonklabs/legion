@@ -3633,7 +3633,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	const tagC, tagD = "resume-c", "resume-d"
 	const sendsLog = "dispatch: resume side questions a process left owed"
 	const interval = quickMaintenanceSweep
-	const sendWorkers, owedQuestions, attempts, backlog = 4, 9, 300, 2000
+	const sendWorkers, owedQuestions, attempts, backlog = 4, 9, 300, 1500
 	const passBound = interval + dispatchenvoy.CallWindow + 2*time.Second
 	ctx := testwait.Context(t)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey}
@@ -3796,8 +3796,9 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	if ended.Sub(periodRead) > passBound {
 		t.Errorf("%s: first pass ended at %v, want by %v", tag, ended, periodRead.Add(passBound))
 	}
-	if settled := settledBacklog(); settled == 0 || settled >= backlog {
-		t.Errorf("%s's first pass settled %d of the %d attempts of the backlog, want part of it", tag, settled, backlog)
+	firstPassSettled := settledBacklog()
+	if firstPassSettled == 0 || firstPassSettled >= backlog {
+		t.Errorf("%s's first pass settled %d of the %d attempts of the backlog, want part of it", tag, firstPassSettled, backlog)
 	}
 	arrivalsMu.Lock()
 	for key, at := range firstArrival {
@@ -3855,6 +3856,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	frozen.signal(t, syscall.SIGCONT)
 	held.Release()
+	releasedAt, settledAtRelease := time.Now(), settledBacklog()
 
 	waitUntil(t, time.Minute, "the relays of C and D to send all 300 owed attempts", func() bool {
 		var sent int
@@ -3891,6 +3893,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	t.Logf("the listener answered %d repeats among the sends of the %d owed attempts", repeats, attempts)
 	waitUntil(t, time.Minute, "C and D to settle the whole backlog", func() bool { return settledBacklog() == backlog })
+	t.Logf("the backlog of %d attempts: the first pass settled %d in its %v, %d were settled when the listener was let go, and the rest settled in %v after that",
+		backlog, firstPassSettled, ended.Sub(periodRead).Round(time.Millisecond), settledAtRelease, time.Since(releasedAt).Round(time.Millisecond))
 	var doubled int
 	if err := pair.database.Pool.QueryRow(ctx, `
 		select count(*) from comments c
