@@ -1685,6 +1685,7 @@ notfound docs.WriteDocumentText	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	refs.readBlockStand 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	versions.scanStored 404 NOT_FOUND	1
 notfound refs.IssueDescendants	refs.IssueDescendants 404 NOT_FOUND	1
+notfound versions.Text	versions.scanStored 404 NOT_FOUND	1
 readfirst DELETE /api/v1/comments/{id}	api.server.deleteCommentAs api.server.requireCommentReads	1
 readfirst DELETE /api/v1/messages/{id}	api.server.deleteMessageAs api.server.requireMessageReads	1
 readfirst DELETE /api/v2/comments/{id}	api.server.deleteCommentV2 api.server.requireReadCommentV2	1
@@ -1969,6 +1970,8 @@ route DELETE /api/v2/comments/{id} graphstore.QueueNodes	the function literal #1
 route DELETE /api/v2/comments/{id} refs.PlanItemIndex	caller api.server.planItemWrite	1
 route DELETE /api/v2/comments/{id} refs.PlanItemIndex	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route DELETE /api/v2/comments/{id} refs.PlanItemIndex	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route DELETE /api/v2/comments/{id} versions.Text	caller api.specFormMarkdown	1
+route DELETE /api/v2/comments/{id} versions.Text	caller docs.approvedVersion	1
 route DELETE /api/v2/messages/{id} api.loadMessageReplyParent	api.loadMessageReplyParent 400 MESSAGE_INPUT	2
 route DELETE /api/v2/messages/{id} api.loadMessageReplyParent	caller api.loadMessageReplyThread	1
 route DELETE /api/v2/messages/{id} graphstore.PlanChangedForRun	caller api.planMessageChangedForRun	1
@@ -2007,6 +2010,8 @@ route PATCH /api/v2/asks/{id} graphstore.QueueNodes	caller the function literal 
 route PATCH /api/v2/asks/{id} graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route PATCH /api/v2/asks/{id} graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route PATCH /api/v2/asks/{id} graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route PATCH /api/v2/asks/{id} versions.Text	caller api.specFormMarkdown	1
+route PATCH /api/v2/asks/{id} versions.Text	caller docs.approvedVersion	1
 route PATCH /api/v2/comments/{id} api.commentBodyPrecondition	api.commentBodyPrecondition 409 PRECONDITION_FAILED	1
 route PATCH /api/v2/comments/{id} api.commentBodyPrecondition	caller api.server.editCommentAs	1
 route PATCH /api/v2/comments/{id} api.readCommentBody	caller the function literal #4 in api.server.editCommentAs	1
@@ -2041,6 +2046,8 @@ route PATCH /api/v2/comments/{id} graphstore.QueueNodes	caller the function lite
 route PATCH /api/v2/comments/{id} graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route PATCH /api/v2/comments/{id} graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route PATCH /api/v2/comments/{id} graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route PATCH /api/v2/comments/{id} versions.Text	caller api.specFormMarkdown	1
+route PATCH /api/v2/comments/{id} versions.Text	caller docs.approvedVersion	1
 route PATCH /api/v2/issues/{key} api.SpecForm.approvedSpecTexts	api.SpecForm.approvedSpecTexts 404 VERSION_NOT_FOUND	1
 route PATCH /api/v2/issues/{key} api.SpecForm.approvedSpecTexts	caller api.specFormJudge.approvedUnder	1
 route PATCH /api/v2/issues/{key} api.artifactMetadata	caller api.SpecForm.readSpecForm	1
@@ -2237,6 +2244,9 @@ route POST /api/v2/agents/{session_id}/artifacts graphstore.QueueCaused	graphsto
 route POST /api/v2/agents/{session_id}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/agents/{session_id}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/agents/{session_id}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+route POST /api/v2/agents/{session_id}/artifacts versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/agents/{session_id}/artifacts versions.Text	caller api.transactionVersionMarkdown	1
+route POST /api/v2/agents/{session_id}/artifacts versions.Text	caller docs.approvedVersion	1
 route POST /api/v2/agents/{session_id}/messages api.server.lockIssue	caller api.server.createStoredMessage	1
 route POST /api/v2/agents/{session_id}/messages graphstore.QueueCaused	caller the function literal #2 in api.server.createStoredMessage	1
 route POST /api/v2/agents/{session_id}/messages graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2330,6 +2340,8 @@ route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/artifacts/{id}/asks versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/artifacts/{id}/asks versions.Text	caller docs.approvedVersion	1
 route POST /api/v2/artifacts/{id}/comments api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/artifacts/{id}/comments asks.PlannedFollow.Queue	caller the function literal #1 in api.server.queueCommentCreated	1
 route POST /api/v2/artifacts/{id}/comments asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2362,9 +2374,14 @@ route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller the func
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/artifacts/{id}/comments versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/artifacts/{id}/comments versions.Text	caller docs.approvedVersion	1
 route POST /api/v2/artifacts/{id}/edits api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/artifacts/{id}/edits docs.Service.AcquireConditionalEdit	caller api.server.applyEdits	1
 route POST /api/v2/artifacts/{id}/edits docs.Service.AcquireConditionalEdit	docs.Service.admitConditionalEdit 429 EDIT_QUEUE_FULL	3
+route POST /api/v2/artifacts/{id}/edits versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/artifacts/{id}/edits versions.Text	caller api.transactionVersionMarkdown	1
+route POST /api/v2/artifacts/{id}/edits versions.Text	caller docs.approvedVersion	1
 route POST /api/v2/artifacts/{id}/plan-reviews docs.Ledger.Commit	caller api.server.recordPlanReview	1
 route POST /api/v2/artifacts/{id}/plan-reviews docs.Ledger.Commit	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route POST /api/v2/artifacts/{id}/plan-reviews docs.Ledger.Commit	docs.documentSchemaError 409 DOC_SCHEMA	1
@@ -2553,6 +2570,8 @@ route POST /api/v2/issues graphstore.QueueNodes	caller the function literal #1 i
 route POST /api/v2/issues graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/issues versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/issues versions.Text	caller docs.approvedVersion	1
 route POST /api/v2/issues/{key}/artifacts api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/issues/{key}/artifacts docs.Ledger.CommitReading	api.parseArtifactID 404 ARTIFACT_NOT_FOUND	1
 route POST /api/v2/issues/{key}/artifacts docs.Ledger.CommitReading	api.scanArtifactOrNotFound 404 ARTIFACT_NOT_FOUND	1
@@ -2639,6 +2658,9 @@ route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.poin
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+route POST /api/v2/issues/{key}/artifacts versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/issues/{key}/artifacts versions.Text	caller api.transactionVersionMarkdown	1
+route POST /api/v2/issues/{key}/artifacts versions.Text	caller docs.approvedVersion	1
 route POST /api/v2/issues/{key}/asks api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2669,6 +2691,8 @@ route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function l
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/issues/{key}/asks versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/issues/{key}/asks versions.Text	caller docs.approvedVersion	1
 route POST /api/v2/issues/{key}/comments api.server.ownerAddress	caller api.server.writeComment	1
 route POST /api/v2/issues/{key}/comments api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/issues/{key}/comments asks.PlannedFollow.Queue	caller the function literal #1 in api.server.queueCommentCreated	1
@@ -2702,6 +2726,8 @@ route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	caller the functi
 route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/comments graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/issues/{key}/comments versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/issues/{key}/comments versions.Text	caller docs.approvedVersion	1
 route POST /api/v2/issues/{key}/lenses api.lockIssueOwner	caller api.writeReasoningNodes	1
 route POST /api/v2/issues/{key}/messages graphstore.QueueCaused	caller the function literal #2 in api.server.createStoredMessage	1
 route POST /api/v2/issues/{key}/messages graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2879,6 +2905,9 @@ route POST /api/v2/projects/{key}/artifacts graphstore.QueueCaused	graphstore.po
 route POST /api/v2/projects/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/projects/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/projects/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+route POST /api/v2/projects/{key}/artifacts versions.Text	caller api.specFormMarkdown	1
+route POST /api/v2/projects/{key}/artifacts versions.Text	caller api.transactionVersionMarkdown	1
+route POST /api/v2/projects/{key}/artifacts versions.Text	caller docs.approvedVersion	1
 route PUT /api/v2/asks/{id}/followers/{session_id} asks.Follow	caller api.server.writeAskFollower	1
 route PUT /api/v2/asks/{id}/followers/{session_id} asks.Follow	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route PUT /api/v2/asks/{id}/followers/{session_id} asks.Follow	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
@@ -2931,6 +2960,9 @@ route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	caller api.spec
 route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route PUT /api/v2/comments/{id}/state api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
+route PUT /api/v2/comments/{id}/state versions.Text	caller api.specFormMarkdown	1
+route PUT /api/v2/comments/{id}/state versions.Text	caller api.transactionVersionMarkdown	1
+route PUT /api/v2/comments/{id}/state versions.Text	caller docs.approvedVersion	1
 unread built encoding/json.UnmarshalTypeError	githubapp.shownErr built encoding/json.UnmarshalTypeError	1
 unread built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError	api.scanAskRead built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError	11
 unread built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError	envoy.Client.transportCause built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError	1

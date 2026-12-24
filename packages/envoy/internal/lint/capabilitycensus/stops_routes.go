@@ -476,9 +476,12 @@ var versionTextStop = RouteStop{Kind: Holds, Reason: "versions.Text reads one st
 	"A review and an approval request name a version that stood when " +
 	"they were written, and a document's versions are deleted only all together by its removal (versions.DeleteVersionsOf, which only " +
 	"removeArtifact sends, through artifactRemovalClears), which refuses a document any review or approval request names (artifactIsUntouched) " +
-	"and takes its owner lock first, so the row stands on the write's snapshot. The other callers answer pgx.ErrNoRows themselves " +
-	"(editNoticeVersion and transactionVersionMarkdown as no version, specFormMarkdown and blockWordingAt as VERSION_NOT_FOUND, " +
-	"documentVersionAt and readParentApprovalContent with errors of their own), and refs.VersionTexts.BlockText runs on the reference reads and " +
+	"and takes its owner lock first, so the row stands on the write's snapshot. The other callers answer pgx.ErrNoRows themselves, so " +
+	"versions.Text's not-found ends in them: editNoticeVersion as no version, and transactionVersionMarkdown, which these routes call for a " +
+	"named version's diff (namedVersionDiff, server.go:3809,3816), as no version (server.go:3836-3838); specFormMarkdown, which these routes " +
+	"call for the form gate's read of a document (specFormJudge.read, spec_form.go:547), and blockWordingAt as VERSION_NOT_FOUND " +
+	"(spec_form.go:686-689); documentVersionAt and readParentApprovalContent with errors of their own. The census's caller items under this " +
+	"stop name the calls these routes make, not where the not-found goes; refs.VersionTexts.BlockText runs on the reference reads and " +
 	"on POST /api/v2/issues/{key}/results alone, whose judge runs the same resolveCheckPin",
 	Facts: Facts{
 		Code: map[string]string{
