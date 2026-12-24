@@ -542,7 +542,8 @@ jobs:
             echo "::error::$layout/index.json names no sha256 digest: $digest"
             exit 1
           fi
-          tar -C "$layout" --dereference -cf "$RUNNER_TEMP/nats-hub.oci.tar" .
+          # Skopeo creates children as it reads each directory header. Bazel's output is read-only.
+          tar -C "$layout" --dereference --mode='u+w' -cf "$RUNNER_TEMP/nats-hub.oci.tar" .
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "nats-hub image index: $digest"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -618,7 +619,7 @@ jobs:
         run: |
           hex=${DIGEST#sha256:}
           for attempt in 1 2 3; do
-            if skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/nats-hub.oci.tar" "docker://$IMAGE:$TAG"; then
+            if skopeo --tmpdir "$RUNNER_TEMP" copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/nats-hub.oci.tar" "docker://$IMAGE:$TAG"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
