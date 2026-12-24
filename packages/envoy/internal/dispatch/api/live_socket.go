@@ -445,11 +445,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
-	var answered http.Header
-	if expires := w.Header().Values(tokenExpiresHeader); len(expires) > 0 {
-		answered = http.Header{tokenExpiresHeader: expires}
-	}
-	conn, err := upgrader.Upgrade(w, r, answered)
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

@@ -42,6 +42,8 @@ func (page pageCaller) person() model.Actor {
 
 // refuses on a read of the present (refuseLimitedToken): an approve-only token 403
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
+	r = s.resolvePersonalToken(r)
+	w = nameTokenExpiry(w, r)
 	page, err := s.pageCallerOf(r)
 	switch {
 	case err != nil && presentsAuthorization(r):

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -30,7 +32,7 @@ func answeredBy(response *httptest.ResponseRecorder) tokenAnswered {
 func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler, _, cookie, asPerson, _ := newCookieServerOn(t, database, 0)
+	handler, _, cookie, asPerson, _, background := newCookieServerWithBackground(t, database, 0)
 	if created := asPerson(http.MethodPost, "/api/v1/projects", map[string]string{"key": "EXP", "name": "Expiry"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -79,18 +81,29 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
-	upgrade := func(t *testing.T, token string) tokenAnswered {
+	upgrade := func(t *testing.T, path, token string) tokenAnswered {
 		t.Helper()
-		conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", withBearer(token))
+		conn, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+path, withBearer(token))
 		if err != nil {
 			status := "no response"
 			if response != nil {
 				status = response.Status
 			}
-			t.Fatalf("open GET /ws/live with a token: %v (%s)", err, status)
+			t.Fatalf("open GET %s with a token: %v (%s)", path, err, status)
 		}
 		testcleanup.Add(t, func() { _ = conn.Close() })
 		return tokenAnswered{status: response.StatusCode, header: response.Header}
+	}
+	whoami := func(token string) tokenAnswered {
+		request := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		background.TimeAuth(func(w http.ResponseWriter, r *http.Request) {
+			if _, _, ok := background.PageLogin(w, r, nil); ok {
+				w.WriteHeader(http.StatusOK)
+			}
+		})(response, request)
+		return answeredBy(response)
 	}
 	issueBody := map[string]any{"project": "EXP", "title": "Filed with a token that expires", "actor": sessionActor()}
 
@@ -140,13 +153,24 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	if filed.Code != http.StatusCreated {
 		t.Fatalf("file the issue the comment goes on: status=%d body=%s", filed.Code, filed.Body.String())
 	}
-	commented := asPerson(http.MethodPost, "/api/v1/issues/"+decodeBody[model.Issue](t, filed).Key+"/comments", map[string]string{"body": "Resolved under a key."})
+	filedIssue := decodeBody[model.Issue](t, filed)
+	commented := asPerson(http.MethodPost, "/api/v1/issues/"+filedIssue.Key+"/comments", map[string]string{"body": "Resolved under a key."})
 	if commented.Code != http.StatusCreated {
 		t.Fatalf("comment on the issue: status=%d body=%s", commented.Code, commented.Body.String())
 	}
 	resolve := "/api/v1/comments/" + decodeBody[model.Comment](t, commented).ID + "/resolve"
 	// A token proves no session, so its resolve names the session it writes for.
 	resolveBody := map[string]any{"actor": sessionActor()}
+	fencedFiled := asPerson(http.MethodPost, "/api/v1/issues", map[string]string{"project": "EXP", "title": "Fenced notes restored once"})
+	if fencedFiled.Code != http.StatusCreated {
+		t.Fatalf("file the issue whose document is fenced: status=%d body=%s", fencedFiled.Code, fencedFiled.Body.String())
+	}
+	fenced := decodeBody[model.Issue](t, fencedFiled).PrimaryArtifactID
+	if _, err := database.Pool.Exec(t.Context(), `insert into artifact_deletions (artifact_id, delete_count) values ($1::uuid, 1)`, fenced); err != nil {
+		t.Fatalf("count one delete of the fenced document: %v", err)
+	}
+	fencedPath := "/ws/doc/" + fenced + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) +
+		"&delete_count=0&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete
 
 	for _, row := range []struct {
 		name    string
@@ -213,8 +237,20 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 			return served(request)
 		}, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", readOnlyExpiry, false},
 		{"the GET /ws/live upgrade with a token that writes", func(t *testing.T) tokenAnswered {
-			return upgrade(t, writing.Token)
+			return upgrade(t, "/ws/live", writing.Token)
 		}, http.StatusSwitchingProtocols, "", writingExpiry, false},
+		{"the GET /ws/doc/{room} upgrade with a token that writes", func(t *testing.T) tokenAnswered {
+			return upgrade(t, "/ws/doc/"+filedIssue.PrimaryArtifactID, writing.Token)
+		}, http.StatusSwitchingProtocols, "", writingExpiry, false},
+		{"the GET /ws/doc/{room} upgrade the delete fence closes, with a token that writes", func(t *testing.T) tokenAnswered {
+			return upgrade(t, fencedPath, writing.Token)
+		}, http.StatusSwitchingProtocols, "", writingExpiry, false},
+		{"a token that writes, on GET /auth/whoami", func(*testing.T) tokenAnswered {
+			return whoami(writing.Token)
+		}, http.StatusOK, "", writingExpiry, false},
+		{"a read-only token, which GET /auth/whoami refuses since it acts for no person", func(*testing.T) tokenAnswered {
+			return whoami(readOnly.Token)
+		}, http.StatusUnauthorized, "UNAUTHORIZED", readOnlyExpiry, false},
 		{"the person's session cookie", func(*testing.T) tokenAnswered {
 			return answeredBy(asPerson(http.MethodGet, "/api/v1/whoami", nil))
 		}, http.StatusOK, "", "", false},

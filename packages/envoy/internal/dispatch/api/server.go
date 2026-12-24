@@ -1869,7 +1869,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // checks, as any open socket's is. Every live socket's first check waits for the upgrade's own
 // resolution of its caller, which the sight gate makes before it reads the caller's viewer
 // (awaitLiveUpgrade, liveSocketViewer), so no check joins and cancels the read that resolution
-// waits on. The checks then run beside the gate's viewer read, as the document socket's do, and a
+// waits on. The checks then run beside the gate's viewer read, and a
 // check that closes the socket while that read waits cancels it on purpose and refuses the upgrade
 // with its own answer.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
@@ -2051,8 +2051,8 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // (ciphertoken's introspectTimeout). A live socket's first check is armed CredentialCheck after
 // that resolution has returned (liveUpgradeResolvedKey). The resolution is the sight gate's
 // (liveSocketViewer), which returns before the gate reads the caller's viewer, so the checks run
-// beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it,
-// as the document socket's do. A check that closes the socket while either read waits cancels it,
+// beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
+// A check that closes the socket while either read waits cancels it,
 // and the upgrade is refused with what the check found, its refusal as a request is refused, or
 // 500 where it had no answer in time (socketCheckEnd, socketCheckRefusal); serveLiveSocket gives
 // that answer, before it upgrades, for any check that closed the socket by the time its read
@@ -3056,7 +3056,7 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		timed.start()
 		r = s.resolvePersonalToken(r)
 		// Before any answer, so a refusal here or by any layer behind carries it too.
-		nameTokenExpiry(w, r)
+		w = nameTokenExpiry(w, r)
 		code, message, refused := limitedTokenRefusal(r)
 		timed.stop()
 		if refused {

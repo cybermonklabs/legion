@@ -7,7 +7,8 @@ body: |-
   the mint; token lists carry `expires_at`, scope changes keep it, and from `expires_at` on a
   token is refused `401 TOKEN_EXPIRED` naming the expiry (revocation is checked first, keeping
   `401 TOKEN_REVOKED`). Every answer to a live personal token carries the `Dispatch-Token-Expires`
-  header (RFC 3339 in UTC) with that token's own expiry, including the `101` of `/ws/live`, the
+  header (RFC 3339 in UTC) with that token's own expiry, including every `101` of `/ws/live` and
+  `/ws/doc/{room}` (a refused document socket's too), every answer of `GET /auth/whoami`, the
   replay of a keyed write another credential made and the `413` of a write whose body passes its
   limit.
 
