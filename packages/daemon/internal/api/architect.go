@@ -84,16 +84,6 @@ type PhaseBackwardRequest struct {
 
 type PhaseBackwardResponse struct{}
 
-type PhaseRetryRequest struct {
-	GrantID  string                         `json:"grantId"`
-	Issue    string                         `json:"issue"`
-	Decision intake.RetryOrEscalateDecision `json:"decision"`
-	Reason   string                         `json:"reason,omitempty"`
-	Task     string                         `json:"task,omitempty"`
-}
-
-type PhaseRetryResponse struct{}
-
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -1292,29 +1282,8 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 	return task, role, planned, err
 }
 
-func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
-	var req PhaseRetryRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID},
-		field{"issue", req.Issue},
-		field{"decision", string(req.Decision)},
-	) {
-		return
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return
-	}
-	if req.Decision != intake.RetryDecision && req.Decision != intake.EscalateDecision {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DECISION", "decision must be retry or escalate")
-		return
-	}
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.architectOwns(w, r, grant, recorded, "retry_or_escalate") {
-		return
-	}
-	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+func (s *server) removedRetryRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route (POST /legion/v1/phase/retry, retry_or_escalate) is removed; to retry a failed worker, use legion claims retry for that worker.")
 }
 
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {

@@ -39,6 +39,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, tick clock.
 			r.refreshGitHubCredentials(ctx)
 			r.refreshCacheTokens(ctx)
 			r.readCacheHealth(ctx)
+			r.pushAdoptions(ctx)
 			tick.Reset(interval)
 		}
 	}
@@ -111,7 +112,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if !refreshable(pod) {
 			continue
 		}
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+		if issue, provisioned := podIssue(pod); provisioned {
 			issues = append(issues, issue)
 		}
 	}
@@ -427,8 +428,9 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 				return slotCredential{}, role, fmt.Errorf("the credential's %s: %w", owner, err)
 			}
 			if launcher != claim.RoleController {
+				guest := poolGuestSpec(pod.Spec)
 				for _, name := range bundle.InstallationOwners {
-					if slices.Contains(projected.dirs, name) && served[name].Hosts == bundle.Dirs[name].Hosts {
+					if (guest || slices.Contains(projected.dirs, name)) && served[name].Hosts == bundle.Dirs[name].Hosts {
 						wrote.owners = append(wrote.owners, name)
 					}
 				}
@@ -558,7 +560,7 @@ func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey
 	holders := make(map[slotKey]slotHolder, len(claims))
 	for _, c := range claims {
 		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
-			holders[slotKey{sandbox: SandboxName(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
+			holders[slotKey{sandbox: r.sandboxOf(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
 		}
 	}
 	return holders, nil
