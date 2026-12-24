@@ -1,7 +1,3 @@
-// Package mergegroupcancel decides which ci.yaml runs a merge queue event must
-// force-cancel. It reads no clock or external state and changes none of its inputs.
-// The header of .github/scripts/merge-group-cancels.sh explains the shared rules;
-// .github/merge-group-cancels.cases.json holds both implementations to one table.
 package mergegroupcancel
 
 import (
@@ -13,11 +9,6 @@ import (
 	"time"
 )
 
-// Run is one listed ci.yaml run. CreatedAt is its GitHub creation time, not its
-// start time. Only status "completed" has ended. An empty Event is merge_group,
-// as in the bash acts' merge-group-only listings. Actor is actor.login.
-// HeadSha, DisplayTitle and Actor may be absent in a started-mode listing; an
-// incomplete workflow_dispatch run is kept, never treated as a replacement.
 type Run struct {
 	ID           int64
 	HeadBranch   string
@@ -29,41 +20,27 @@ type Run struct {
 	Actor        string
 }
 
-// Asking identifies the run whose start may supersede older groups of its pull
-// request. HeadBranch is the queue branch without refs/heads/. The run's own
-// creation time must come from the listing, not from the event's arrival time.
 type Asking struct {
 	ID         int64
 	HeadBranch string
 }
 
-// Removed identifies a queue branch without refs/heads/. HeadSha is the destroyed
-// event's head, or empty for a delete event. Reason "merged" keeps every run
-// before any read is judged; all other reasons use the same keep rules.
 type Removed struct {
 	Ref     string
 	HeadSha string
 	Reason  string
 }
 
-// Read holds the branch and base tips from one ref snapshot. BranchTip is empty when the
-// removed branch is absent. An empty BaseTip means the read cannot establish a
-// ref change, not that the removed branch is gone.
 type Read struct {
 	BranchTip string
 	BaseTip   string
 }
 
-// Verdict keeps a run beside the reason to cancel or keep it, for the actor's log.
 type Verdict struct {
 	Run    Run
 	Reason string
 }
 
-// Decision partitions the input runs into Cancels, in createdAt then databaseId
-// act order, and Kept, in input order. Every verdict includes its reason. Unknown
-// means a removal read listed no base: Cancels is empty. The caller performs the
-// cancellations; this package performs none.
 type Decision struct {
 	Cancels []Verdict
 	Kept    []Verdict
@@ -76,10 +53,6 @@ var (
 	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head ([0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
-// DecideStarted cancels unfinished groups of the asking pull request created
-// strictly before the asking run, including valid replacements. The comparison
-// drops fractional seconds as the bash ts helper does. A missing asking run
-// cancels nothing: without its creation time a listed group may be newer.
 func DecideStarted(asking Asking, runs []Run) Decision {
 	var self *Run
 	for i := range runs {
@@ -120,10 +93,6 @@ func DecideStarted(asking Asking, runs []Run) Decision {
 	return decision
 }
 
-// DecideRemoval cancels only unfinished runs of the removed branch and, when
-// HeadSha is set, that head. A merged head or a branch at the run's head in either
-// read is kept. Both reads must list the base to establish a ref change, unless
-// Reason is "merged", which keeps everything without judging either read.
 func DecideRemoval(removed Removed, runs []Run, reads [2]Read, merged []string) Decision {
 	if removed.Reason == "merged" {
 		return keepAll(runs, "the removed group merged, so its runs tested the tree that landed")
