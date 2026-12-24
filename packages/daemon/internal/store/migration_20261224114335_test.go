@@ -40,7 +40,7 @@ func TestTheUpgradeReroutesEachQueuedControllerProviderNoticeToItsIssuesArchitec
 		t.Fatalf("the outbox after the upgrade holds %q, want %q: the child's provider notice rerouted to its architect, "+
 			"the tree architect's own gone, the other controller notice and the architect's notice as they were", got, want)
 	}
-	if got, want := rowsAsText(t, st, `select payload->>'claim' || ' ' || payload->>'reason' from outbox where id = 1`), []string{
+	if got, want := rowsAsText(t, st, `select (payload->>'claim') || ' ' || (payload->>'reason') from outbox where id = 1`), []string{
 		string(implementer) + " five provider errors in a row",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the rerouted notice reads %q, want %q: its payload as it was", got, want)
