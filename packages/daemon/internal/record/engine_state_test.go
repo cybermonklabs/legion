@@ -163,3 +163,35 @@ func TestARequestedSessionsRoleHolderNamesItsRequestAttemptAndState(t *testing.T
 		t.Fatalf("the ready request's holder is %+v, want running", got)
 	}
 }
+
+func TestAnA2TreeQueuesNoDesignNews(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		mode string
+		rows int
+	}{
+		{"an A2 tree", dispatch.ModeA2, 0},
+		{"control: an A1 tree", dispatch.ModeA1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			records := NewStore()
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				seedAt(t, tx, Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion", DefaultBranch: "main",
+					Generation: 1, Engine: dispatch.EngineState{RunEpoch: 1, Mode: tc.mode, ModeEpoch: 1}}, phase.Planning)
+				must(t, QueueDesignNews(ctx, records, tx, "LEGION-208", time.Now()))
+			})
+			var rows int
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, tx.QueryRow(ctx, `select count(*) from outbox where issue = 'LEGION-208' and kind = $1`,
+					string(OutboxKindDesignChanges)).Scan(&rows))
+			})
+			if rows != tc.rows {
+				t.Fatalf("%s queued %d design news rows, want %d", tc.name, rows, tc.rows)
+			}
+		})
+	}
+}
