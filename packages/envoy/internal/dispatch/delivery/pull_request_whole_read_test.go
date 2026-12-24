@@ -1334,17 +1334,24 @@ func TestAReadThatLeavesAMergedParentRowUnprovenLeavesItOffered(t *testing.T) {
 }
 
 // migrationBeforeWholeCommitList is the newest embedded migration below the three that mark the
-// rows a whole read wrote (wholeCommitListMigrations): the schema the release before serves.
+// rows a whole read wrote (wholeCommitListMigrations): the schema the release before serves. It
+// reads the versions from the files' names, since the isolated parts that call it run under the
+// race detector within 60 s, and a load of the set (pgmigrate.Load parses every file) would spend
+// what their lock waits need.
 func migrationBeforeWholeCommitList(t *testing.T) int {
 	t.Helper()
-	embedded, err := pgmigrate.Load(store.Migrations(), "migrations")
+	names, err := fs.Glob(store.Migrations(), "migrations/*.up.sql")
 	if err != nil {
-		t.Fatalf("load the embedded migrations: %v", err)
+		t.Fatalf("list the embedded migrations: %v", err)
 	}
 	before := 0
-	for _, migration := range embedded {
-		if migration.Version < wholeCommitListMigrations[0] {
-			before = max(before, migration.Version)
+	for _, name := range names {
+		version, err := strconv.Atoi(strings.SplitN(path.Base(name), "_", 2)[0])
+		if err != nil {
+			t.Fatalf("embedded migration %s names no version: %v", name, err)
+		}
+		if version < wholeCommitListMigrations[0] {
+			before = max(before, version)
 		}
 	}
 	return before
