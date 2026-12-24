@@ -14,7 +14,7 @@
 # and the `go list` and `git ls-files` they run are real ones. Needs Go, jq and git.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.test.sh
-# CI runs it in ci.yaml's test job, after setup-go.
+# CI runs it as //.github/scripts:check_legion_release_paths_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -586,7 +586,7 @@ check "says it could not read it" "$(contains "$out" 'could not read the legion 
 
 echo "case: a target that is not <os>/<arch>"
 # go builds an empty GOOS or GOARCH for the host's own and refuses a padded one only when it
-# builds, so release-push.sh legion-targets refuses both, and lint with it, by name.
+# builds, so release-push.sh legion-targets refuses both, and this check with it, by name.
 root=$(fixture target-empty)
 printf '{\n  "legion": ["linux/amd64", ""],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
 run_check "$root"

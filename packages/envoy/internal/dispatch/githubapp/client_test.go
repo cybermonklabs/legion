@@ -3,13 +3,10 @@ package githubapp
 import (
 	"context"
 	"crypto"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +17,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,96 +25,39 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// testKey is the one App key testKeyPEM answers every caller, generated once per test binary on
-// first use: generating a 2048-bit key costs 70-200 ms, more on a loaded runner, and no caller
-// needs a key of its own. A test only reads the key once it is made, and rsa.PrivateKey signs
-// safely from many goroutines, so parallel tests share it.
-var testKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
-
-func testKeyPEM(t *testing.T) (*rsa.PrivateKey, string) {
-	t.Helper()
-	key, err := testKey()
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return key, string(encoded)
-}
-
-// fakeGitHub is an httptest GitHub App API: one installation per seeded
-// repository, token minting, the repository read the minted token proves, and
-// the commit/tree/blob reads the architecture importer walks.
 type fakeGitHub struct {
-	t *testing.T
-	// installations maps "owner/repo" to its Contents permission; a missing
-	// repo answers 404.
-	installations  map[string]string
-	installationID int64
-	tokenMints     int
-	tokenExpiresAt time.Time
-	publicKey      *rsa.PublicKey
-	clientID       string
-	// commits maps a branch name to its commit sha; a missing branch answers missingBranchStatus.
-	// The commits route answers as GitHub does: the bare sha for Accept:
-	// application/vnd.github.sha, the commit's JSON otherwise.
-	commits map[string]string
-	// missingBranchStatus is the status a branch absent from commits answers: 422 is GitHub's
-	// answer for a branch that does not exist, with GitHub's body; anything else (0 included) is
-	// 404 with no body.
-	missingBranchStatus int
-	// largeCommits names the branches whose JSON answer carries a file list that pushes it past
-	// 1 MiB, as a large commit's does on GitHub.
-	largeCommits map[string]bool
-	// ignoresSHAMediaType answers the commits route's JSON whatever Accept asks for.
-	ignoresSHAMediaType bool
-	// files maps a repository path to its content; a subtree read lists the
-	// paths directly inside the requested directory and each blob is served
-	// under sha "blob-<path>".
-	files map[string]string
-	// modes overrides an entry's mode (default 100644): 120000 is a symlink.
-	modes map[string]string
-	// sizes overrides an entry's listed size (default the content length).
-	sizes map[string]int64
-	// repoEntries pads the whole-repository tree (a read without ":dir") with
-	// this many entries outside the architecture directory.
-	repoEntries int
-	// truncated makes the tree read answer truncated=true.
-	truncated bool
-	// missingBlobs answer 404 by path, simulating a blob vanishing mid-fetch.
-	missingBlobs map[string]bool
-	// treeReads counts tree reads, by "sha:dir".
-	treeReads []string
-	// graphQLResponse is served verbatim (as JSON) to every POST /graphql request.
-	graphQLResponse any
-	// lastGraphQLQuery/lastGraphQLVariables record the most recent GraphQL request's body, for a
-	// test to assert against.
-	lastGraphQLQuery     string
-	lastGraphQLVariables map[string]any
-	// actionsPermissions/pullRequestsPermissions map "owner/repo" to that permission, for
-	// DeliveryPermissions' tests; a repo absent from one of these maps gets "" (no permission).
-	actionsPermissions      map[string]string
-	pullRequestsPermissions map[string]string
-	// tokenPermissions is the permissions every token mint answers. GitHub answers them and the
-	// installation's grant apart, and the two can differ while a token minted before a grant
-	// changed lives.
-	tokenPermissions map[string]string
-	// tokenBodies records the body of every token mint, in order.
-	tokenBodies []string
-	// installationGranted, when non-nil, is the installation's whole grant: both installation
-	// lookup routes answer it, and a mint that asks for a permission beyond it answers GitHub's
-	// 422, as GitHub refuses such a mint whole. grantReads counts GET /app/installations/{id}.
-	installationGranted map[string]string
-	grantReads          int
-	// appInstallations, when non-nil, backs GET /app/installations, paginated at 100 per page; a
-	// nil value answers an empty list. appInstallationsCalls counts every call made, and
-	// appInstallationsRateLimitOnCall (1-indexed, 0 means never) makes that numbered call answer a
-	// 403 secondary rate limit instead of a real page.
+	t                               *testing.T
+	installations                   map[string]string
+	installationID                  int64
+	tokenMints                      int
+	tokenExpiresAt                  time.Time
+	publicKey                       *rsa.PublicKey
+	clientID                        string
+	commits                         map[string]string
+	missingBranchStatus             int
+	largeCommits                    map[string]bool
+	ignoresSHAMediaType             bool
+	files                           map[string]string
+	modes                           map[string]string
+	sizes                           map[string]int64
+	repoEntries                     int
+	truncated                       bool
+	missingBlobs                    map[string]bool
+	treeReads                       []string
+	graphQLResponse                 any
+	lastGraphQLQuery                string
+	lastGraphQLVariables            map[string]any
+	actionsPermissions              map[string]string
+	pullRequestsPermissions         map[string]string
+	tokenPermissions                map[string]string
+	tokenBodies                     []string
+	installationGranted             map[string]string
+	grantReads                      int
 	appInstallations                []map[string]any
 	appInstallationsCalls           int
 	appInstallationsRateLimitOnCall int
@@ -226,6 +165,9 @@ func (f *fakeGitHub) handler() http.Handler {
 		if end > len(f.appInstallations) {
 			end = len(f.appInstallations)
 		}
+		if end < len(f.appInstallations) {
+			githubtest.LinkNextPage(w, r, page+1)
+		}
 		if err := json.NewEncoder(w).Encode(f.appInstallations[start:end]); err != nil {
 			f.t.Errorf("encode installations: %v", err)
 		}
@@ -266,7 +208,6 @@ func (f *fakeGitHub) handler() http.Handler {
 		}
 		commit := map[string]any{"sha": sha}
 		if f.largeCommits[branch] {
-			// 300 files of ~4 KiB patch each: about 1.2 MiB of JSON.
 			patch := strings.Repeat("+a line this commit adds to the file, as its diff shows it\n", 70)
 			files := make([]map[string]any, 300)
 			for i := range files {
@@ -288,9 +229,6 @@ func (f *fakeGitHub) handler() http.Handler {
 		f.treeReads = append(f.treeReads, ref)
 		sha, dir, ok := strings.Cut(ref, ":")
 		if !ok {
-			// The whole-repository tree, GitHub-shaped (~258 bytes an entry):
-			// repoEntries of padding plus every seeded file. An importer never
-			// asks for it; the size is what a recursive read would have paid.
 			fmt.Fprintf(w, `{"sha":%q,"truncated":%t,"tree":[`, "tree-"+sha, f.truncated)
 			for i := range f.repoEntries {
 				if i > 0 {
@@ -324,7 +262,6 @@ func (f *fakeGitHub) handler() http.Handler {
 		for _, name := range names {
 			path := prefix + name
 			if first, _, nested := strings.Cut(name, "/"); nested {
-				// A nested path shows up as its top-level directory entry once.
 				if !seenDirs[first] {
 					seenDirs[first] = true
 					entries = append(entries, map[string]any{
@@ -360,7 +297,6 @@ func (f *fakeGitHub) handler() http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		// GitHub wraps blob base64 at 60 columns.
 		encoded := base64.StdEncoding.EncodeToString([]byte(content))
 		var wrapped strings.Builder
 		for len(encoded) > 60 {
@@ -395,14 +331,12 @@ func (f *fakeGitHub) handler() http.Handler {
 	return mux
 }
 
-// verifyAppJWT checks the Authorization JWT verifies against the fixture
-// public key and carries the claims GitHub requires.
 func (f *fakeGitHub) verifyAppJWT(r *http.Request) {
 	f.t.Helper()
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
 		f.t.Errorf("app endpoint called with %s, want a bearer JWT",
-			githubapptest.DescribeAuthorization(r.Header.Get("Authorization")))
+			githubtest.DescribeAuthorization(r.Header.Get("Authorization")))
 		return
 	}
 	parts := strings.Split(raw, ".")
@@ -459,7 +393,7 @@ func (f *fakeGitHub) verifyAppJWT(r *http.Request) {
 
 func newTestClient(t *testing.T, fake *fakeGitHub) *Client {
 	t.Helper()
-	key, pemText := testKeyPEM(t)
+	key, pemText := githubtest.Key(t)
 	fake.publicKey = &key.PublicKey
 	fake.clientID = "Iv1.testclient"
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.handler().ServeHTTP})
@@ -478,7 +412,7 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 		fmt.Fprint(w, strings.Repeat("x", responseLimit+1))
 	}))
 	t.Cleanup(server.Close)
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -493,8 +427,106 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 	if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
 		t.Fatalf("Read: err = %v, want a *ResponseTooLargeError with limit %d", err, responseLimit)
 	}
+	if got, want := tooLarge.Endpoint, "GET /repos/{owner}/{repo}/pulls/{id}"; got != want {
+		t.Errorf("Read: endpoint = %q, want %q", got, want)
+	}
 	if body != nil || status != 0 || header != nil {
 		t.Fatalf("Read: body=%d status=%d header=%v, want no truncated response", len(body), status, header)
+	}
+}
+
+func TestACallThatNamesNoLimitReadsWithinTheDefaultBound(t *testing.T) {
+	const prefix = `{"id":1,"slug":"dispatch","pad":"`
+	for _, tc := range []struct {
+		name    string
+		size    int
+		refused bool
+	}{
+		{"an answer of exactly the bound", responseLimit, false},
+		{"an answer one byte past the bound", responseLimit + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := prefix + strings.Repeat("x", tc.size-len(prefix)-2) + `"}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, answer)
+			}))
+			t.Cleanup(server.Close)
+			_, pemText := githubtest.Key(t)
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, server.URL)
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+			id, slug, err := client.AppIdentity(t.Context())
+			var tooLarge *ResponseTooLargeError
+			if tc.refused {
+				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
+					t.Fatalf("AppIdentity of %d bytes = %d, %q, %v; want a *ResponseTooLargeError with limit %d", tc.size, id, slug, err, responseLimit)
+				}
+				return
+			}
+			if err != nil || id != 1 || slug != "dispatch" {
+				t.Fatalf("AppIdentity of %d bytes = %d, %q, %v; want 1, \"dispatch\"", tc.size, id, slug, err)
+			}
+		})
+	}
+}
+
+func TestABlobReadsWithinItsOwnTwoMiBBound(t *testing.T) {
+	answer := fmt.Sprintf(`{"encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString(make([]byte, 1_600_000)))
+	if len(answer) <= 2<<20 {
+		t.Fatalf("the answer is %d bytes, not past 2 MiB", len(answer))
+	}
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/git/blobs/abc" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, _ = fmt.Fprint(w, answer)
+	}})
+	client := pageTestClient(t, base)
+	_, err := client.blob(t.Context(), "token", client.base+RepoPath("acme", "widgets"), "f.txt", "abc")
+	var tooLarge *ResponseTooLargeError
+	if !errors.As(err, &tooLarge) || tooLarge.Limit != 2<<20 {
+		t.Fatalf("a %d-byte answer: %v; want a ResponseTooLargeError at %d bytes", len(answer), err, 2<<20)
+	}
+}
+
+func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
+	const wantStatus = http.StatusGatewayTimeout
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"past the bound", responseLimit + 1},
+		{"cut off", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.size == 1 {
+					w.Header().Set("Content-Length", "2")
+				}
+				w.WriteHeader(wantStatus)
+				_, _ = fmt.Fprint(w, strings.Repeat("x", tc.size))
+			})
+			body, status, header, err := client.Read(context.Background(), "installation-token", "/repos/acme/web/pulls/7")
+			if body != nil || status != 0 || header != nil {
+				t.Errorf("Read: body=%d status=%d header=%v, want no partial response", len(body), status, header)
+			}
+			var response *ResponseReadError
+			if !errors.As(err, &response) || response.Status != wantStatus {
+				t.Errorf("Read error = %v, want GitHub's status %d", err, wantStatus)
+			}
+			if tc.size == 1 {
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("Read error = %v, want io.ErrUnexpectedEOF", err)
+				}
+			} else {
+				var tooLarge *ResponseTooLargeError
+				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
+					t.Errorf("Read error = %v, want *ResponseTooLargeError at %d", err, responseLimit)
+				}
+			}
+		})
 	}
 }
 
@@ -504,7 +536,7 @@ func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 		fmt.Fprint(w, want)
 	}))
 	t.Cleanup(server.Close)
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -519,10 +551,32 @@ func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 	}
 }
 
-// answeringGitHub is a GitHub that answers GET /answer/{status} with that status and the body
-// GitHub gives with it, or no body at all when the query asks for none (?empty=1), a 429 and a
-// 403 with the headers of an exhausted rate limit when the query asks for them (?limited=1), and
-// /large with a body of 64 bytes.
+func TestARedirectSendsNoAuthorizationOutsideTheAPIOrigin(t *testing.T) {
+	other := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			t.Errorf("the other origin received Authorization %q, want none", auth)
+		}
+		_, _ = fmt.Fprint(w, "answer from the other origin")
+	}})
+	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "Bearer installation-token" {
+			t.Errorf("the API origin received Authorization %q, want the installation token", auth)
+		}
+		switch r.URL.Path {
+		case "/first":
+			http.Redirect(w, r, githubtest.URL(r, "/second"), http.StatusFound)
+		case "/second":
+			http.Redirect(w, r, other+"/answer", http.StatusFound)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	})
+	body, status, _, err := client.Read(t.Context(), "installation-token", "/first")
+	if err != nil || status != http.StatusOK || string(body) != "answer from the other origin" {
+		t.Fatalf("Read followed the redirects: body = %q, status = %d, error = %v", body, status, err)
+	}
+}
+
 func answeringGitHub(t *testing.T) (*Client, string) {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -544,7 +598,7 @@ func answeringGitHub(t *testing.T) (*Client, string) {
 			fmt.Fprintf(w, `{"message":"answered %d"}`, status)
 		}
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil || client == nil {
 		t.Fatalf("new client: %v", err)
@@ -552,13 +606,6 @@ func answeringGitHub(t *testing.T) (*Client, string) {
 	return client, base
 }
 
-// The client notes on the attempt a request's context carries (githubreads) the answers no
-// caller takes as data: a 408, a 5xx, a 401, a limit RateLimit reads (a 429, and a 403 that carries
-// one) and a body past the caller's limit, each in the words of the client's own errors, with no
-// separator left at the end of an answer that has no body. Every other answer is the caller's to
-// judge, so a 200, a 304, a 403 that carries no limit, a 404, a 409 and a 422 are not noted. Each
-// request is marked sent either way, and the same request on a context with no attempt is
-// answered exactly as on one with an attempt.
 func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 	client, base := answeringGitHub(t)
 	cases := []struct {
@@ -566,7 +613,6 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 		path  string
 		etag  string
 		limit int64
-		// cause is the cause noted, "" when the answer is not noted.
 		cause string
 	}{
 		{name: "200", path: "/answer/200"},
@@ -583,7 +629,7 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 		{name: "429", path: "/answer/429?limited=1", cause: "GET " + base + `/answer/429?limited=1: rate-limited by GitHub (status 429), next request in 1m0s: {"message":"answered 429"}`},
 		{name: "a 429 with no body", path: "/answer/429?limited=1&empty=1", cause: "GET " + base + "/answer/429?limited=1&empty=1: rate-limited by GitHub (status 429), next request in 1m0s"},
 		{name: "a 403 that RateLimit reads as a limit", path: "/answer/403?limited=1", cause: "GET " + base + `/answer/403?limited=1: rate-limited by GitHub (status 403), next request in 1m0s: {"message":"answered 403"}`},
-		{name: "a body past the caller's limit", path: "/large", limit: 16, cause: "GET " + base + "/large: GitHub response body exceeds the 16-byte limit"},
+		{name: "a body past the caller's limit", path: "/large", limit: 16, cause: "GET " + base + "/large: GitHub response body of GET /large exceeds the 16-byte limit"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -608,27 +654,15 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 	}
 }
 
-// Each error the client gives for an answer it takes as a failure words that answer with
-// StatusText, `status <n>: <body>`, and ends at `status <n>` when GitHub answered no body: a loop
-// notes such an error as it is, and GET /healthz serves the note as the read's cause, which must
-// not end at a `: ` that nothing follows. A limit GitHub answered with no body ends at its wait
-// the same way (RateLimitError). An answer at a 2xx status ends at its status with GitHub's body
-// too, since that body is the data the call asked for (StatusText). Each row is one call that
-// words such an answer, asked once with no body and once with GitHub's.
 func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 	const refusal = `{"message":"refused"}`
 	rows := []struct {
-		name string
-		// refuse is the request GitHub answers with status, "<METHOD> <path>"; the installation
-		// lookup and the token mint a call makes before it are answered as GitHub answers them.
+		name   string
 		refuse string
 		status int
 		call   func(ctx context.Context, client *Client) error
-		// want is the error's text when GitHub answered no body, {base} standing for the API
-		// origin; with a body it is that text, `: ` and the body, unless data says the status is
-		// a 2xx, whose body is data that the text never carries.
-		want string
-		data bool
+		want   string
+		data   bool
 	}{{
 		name:   "an installation lookup",
 		refuse: "GET /repos/acme/web/installation",
@@ -648,7 +682,6 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 		},
 		want: "POST {base}/app/installations/7/access_tokens: status 500",
 	}, {
-		// The mint expects 201, and a 200 would carry the token itself.
 		name:   "a token mint GitHub answered 200",
 		refuse: "POST /app/installations/7/access_tokens",
 		status: http.StatusOK,
@@ -751,7 +784,7 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 						githubtest.Unexpected(t, w, r)
 					}
 				}})
-				_, pemText := testKeyPEM(t)
+				_, pemText := githubtest.Key(t)
 				client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 				if err != nil {
 					t.Fatalf("new client: %v", err)
@@ -768,17 +801,10 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 	}
 }
 
-// A request GitHub gave no answer to is noted, with the error the caller is given: a transport
-// error, and the client's own request timeout (WithRequestTimeout) ending while the caller's
-// context is live. A request whose caller's context ended is not noted, since the caller's end --
-// a pass's own bound, or the process shutting down -- is no failure of GitHub's. Both are marked
-// sent.
 func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 	t.Run("a transport error", func(t *testing.T) {
-		// A port the test holds and nothing listens on: a closed server's port is any process's
-		// to take, and one that takes it answers the read.
 		base := "http://" + testport.Refused(t)
-		_, pemText := testKeyPEM(t)
+		_, pemText := githubtest.Key(t)
 		client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 		if err != nil {
 			t.Fatalf("new client: %v", err)
@@ -807,12 +833,9 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		}
 	})
 
-	// The caller ends the read once it reaches GitHub, however late a loaded machine runs that
-	// end: the read's own bound is the test's give-up, so the client's RequestTimeout does not
-	// end it first, which would read as GitHub's failure.
 	t.Run("a caller that ended", func(t *testing.T) {
 		arrived := make(chan struct{}, 1)
-		client := hangingGitHub(t, arrived, WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+		client := hangingGitHub(t, arrived, WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 		caller, end := context.WithCancel(context.Background())
 		defer end()
 		go func() {
@@ -830,9 +853,6 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 	})
 }
 
-// Each attempt is observed once, redirects and an attempt with no answer included, with the App's
-// ID and the rate-limit headers its answer carried: a header that is there is read, a zero among
-// them, and one that is absent or holds no count stays absent, never zero.
 func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 	const rules = "/repos/acme/web/rules/branches/feature%2Ftopic?per_page=100&page=2"
 	const pull = "/repos/acme/web/pulls/17"
@@ -845,7 +865,7 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 			w.Header().Set("X-RateLimit-Remaining", "4999")
 			w.Header().Set("X-RateLimit-Used", "1")
 			w.Header().Set("X-RateLimit-Reset", "1765000000")
-			w.Header().Set("Location", "/api/v3"+pull)
+			w.Header().Set("Location", githubtest.URL(r, "/api/v3"+pull))
 			w.WriteHeader(http.StatusMovedPermanently)
 		case "/api/v3" + pull:
 			w.Header().Set("X-RateLimit-Remaining", "0")
@@ -859,7 +879,7 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ID: 42, ClientID: "Iv1.testclient", PEM: pemText}, base+"/api/v3")
 	if err != nil {
 		t.Fatal(err)
@@ -887,8 +907,6 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 	}
 }
 
-// hangingGitHub is a client, built with options, of a GitHub that answers no request until the
-// request's own context ends, signalling arrived, when it is not nil, as each request reaches it.
 func hangingGitHub(t *testing.T, arrived chan<- struct{}, options ...Option) *Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(_ http.ResponseWriter, r *http.Request) {
@@ -900,7 +918,7 @@ func hangingGitHub(t *testing.T, arrived chan<- struct{}, options ...Option) *Cl
 		}
 		<-r.Context().Done()
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -908,8 +926,6 @@ func hangingGitHub(t *testing.T, arrived chan<- struct{}, options ...Option) *Cl
 	return client
 }
 
-// deadlineTransport answers every call 200 with an empty JSON object, in memory, and records the
-// deadline each request's context carries.
 type deadlineTransport struct{ deadlines []time.Time }
 
 func (d *deadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -920,12 +936,8 @@ func (d *deadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return recorder.Result(), nil
 }
 
-// Each call the client sends is bounded by the client's request timeout: RequestTimeout for a
-// client built without WithRequestTimeout, and the timeout WithRequestTimeout names for one built
-// with it. The read runs in a synctest bubble, whose clock stands still while nothing waits, so the
-// deadline the transport sees is that bound past the moment the read began.
 func TestEachCallIsBoundedByTheClientsRequestTimeout(t *testing.T) {
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	for _, row := range []struct {
 		name    string
 		options []Option
@@ -954,8 +966,6 @@ func TestEachCallIsBoundedByTheClientsRequestTimeout(t *testing.T) {
 	}
 }
 
-// limitTransport answers every call in memory as GitHub answers a spent budget: 403, no requests
-// left, and the budget's reset at reset (X-RateLimit-Reset, in whole seconds).
 type limitTransport struct{ reset time.Time }
 
 func (l limitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -970,13 +980,8 @@ func (l limitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return recorder.Result(), nil
 }
 
-// A client given WithRateLimitClock reads the wait of a limit GitHub answers against that clock:
-// the reset GitHub names less the clock's now, for a REST call (a token mint) and a GraphQL query
-// alike, both on the error the caller is given and as the limit is recorded for every process.
-// The clock is a fake standing at a moment years before any run, so a wait read against the wall
-// clock reads the reset as long past, no wait at all, and the row fails.
 func TestAClientReadsARateLimitsWaitAgainstItsRateLimitClock(t *testing.T) {
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	start := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)
 	const wait = 90 * time.Second
 	limits := &holdingLimits{}
@@ -1170,8 +1175,6 @@ func TestTokenCachesUntilNearExpiry(t *testing.T) {
 		t.Fatalf("cached token changed: %q then %q", first, second)
 	}
 
-	// Within five minutes of expiry the cache no longer serves the token: age the
-	// cached entry rather than the clock so the re-mint's JWT stays verifiable.
 	client.mu.Lock()
 	client.tokens[9] = cachedToken{token: first, expires: client.now().Add(4 * time.Minute)}
 	client.mu.Unlock()
@@ -1183,13 +1186,8 @@ func TestTokenCachesUntilNearExpiry(t *testing.T) {
 	}
 }
 
-// TestTokenAsksForReadsOnly: every mint posts only the supported reads the installation grants.
-// A token GitHub answers holding more than that mint asked for is refused: no token is handed
-// out, none is cached, the refused one is credited to no installation's scope, and no call made
-// with it is counted under its installation.
 func TestTokenAsksForReadsOnly(t *testing.T) {
 	const asked = `{"permissions":{"actions":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`
-	// GitHub's answer to that body: the token holds what it asked for.
 	reads := map[string]string{
 		"actions": "read", "checks": "read", "contents": "read", "issues": "read",
 		"metadata": "read", "pull_requests": "read", "statuses": "read",
@@ -1265,8 +1263,6 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		}
 	})
 
-	// GitHub answers a mint that names no permission with every permission the installation
-	// holds, so a grant that leaves none of the seven reads gets no mint at all.
 	t.Run("refused: an installation granting none of the seven reads", func(t *testing.T) {
 		fake := &fakeGitHub{
 			t: t, installationID: 9, tokenExpiresAt: time.Now().Add(time.Hour),
@@ -1298,8 +1294,6 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		{"an empty permission name", widened("", "read"), "a permission whose name GitHub does not give"},
 		{"a named permission at write", widened("statuses", "write"), "statuses: write"},
 		{"a named permission at a level GitHub does not give", widened("contents", "maintain"), "contents at an access GitHub does not give"},
-		// An answer that is not GitHub's can name anything, the token among it, and a refusal
-		// never quotes a word that is not GitHub's own.
 		{"a permission named by the token", widened("ghs_fake_9_1", "write"), "a permission whose name GitHub does not give"},
 		{"a permission named by a JWT", widened("eyJhbGciOiJSUzI1NiJ9.e30.c2ln", "read"), "a permission whose name GitHub does not give"},
 		{"a named permission at the token", widened("contents", "ghs_fake_9_1"), "contents at an access GitHub does not give"},
@@ -1336,9 +1330,6 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		})
 	}
 
-	// The rate reading counts the calls of each token the client minted under its installation
-	// (WithRateCounter). A refused token is registered with no installation, so a call made with
-	// it counts for none, while the call of the token minted next is counted.
 	t.Run("refused: the token is counted under no installation", func(t *testing.T) {
 		fake, client := startRateGitHub(t, WithRateCounter(githubrate.NewCounter()))
 		fake.answerGrant(`{"contents":"read","metadata":"read"}`)
@@ -1349,7 +1340,7 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, "ghs_rate_7_1", "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the refused token: status %d, %v", status, err)
 		}
-		if core, graphql, _ := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
+		if core, graphql, _, _ := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
 			t.Fatalf("installation 7's own calls after a read with the refused token are core %v and GraphQL %v, want none", core, graphql)
 		}
 		fake.answerPermissions(`{"contents":"read","metadata":"read"}`)
@@ -1360,14 +1351,12 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
 		}
-		if core, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
+		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[other:1]" {
 			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[other:1]", core)
 		}
 	})
 }
 
-// Every installation lookup can supply the mint's grant for ten minutes, including a forced
-// token refresh. At the grant's expiry, a mint refreshes it and asks for a read granted since.
 func TestTokenReusesFreshInstallationGrants(t *testing.T) {
 	for _, lookup := range []string{"repository", "list", "live list", "cold ID"} {
 		t.Run(lookup, func(t *testing.T) {
@@ -1428,9 +1417,6 @@ func TestTokenReusesFreshInstallationGrants(t *testing.T) {
 	}
 }
 
-// A grant can lose a read while the client still holds it, and GitHub then refuses the whole
-// mint. The client forgets that grant, as it forgets a repository's installation after a refused
-// mint, so the next mint reads the grant again and asks only for the reads left.
 func TestARefusedMintReadsTheGrantAgain(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeGitHub{
@@ -1487,7 +1473,6 @@ func TestNewRejectsMalformedKey(t *testing.T) {
 	}
 }
 
-// mainCommit is the head of the fixture repository's main branch.
 const mainCommit = "c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ff"
 
 func newReaderFixture(t *testing.T, fake *fakeGitHub) (*Client, string) {
@@ -1520,8 +1505,6 @@ func TestRefResolvesTheBranchCommit(t *testing.T) {
 	}
 }
 
-// GitHub answers a branch that does not exist with 422 and a repository the installation cannot
-// see with 404; Ref answers ErrNoBranch and no SHA for both.
 func TestRefMissingBranchIsErrNoBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1544,8 +1527,6 @@ func TestRefMissingBranchIsErrNoBranch(t *testing.T) {
 	}
 }
 
-// A commit whose JSON answer lists enough changed files to pass the 1 MiB response cap still
-// resolves: Ref never reads that answer.
 func TestRefReadsTheHeadOfALargeCommit(t *testing.T) {
 	const large = "dddddddddddddddddddddddddddddddddddddddd"
 	fake := &fakeGitHub{
@@ -1555,7 +1536,6 @@ func TestRefReadsTheHeadOfALargeCommit(t *testing.T) {
 	}
 	client, token := newReaderFixture(t, fake)
 
-	// The commit's JSON answer, which this fake serves as GitHub does, does not fit the cap.
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/repos/legion/arch/commits/big%2Fchange", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -1574,9 +1554,6 @@ func TestRefReadsTheHeadOfALargeCommit(t *testing.T) {
 	}
 }
 
-// An answer that is not one commit SHA -- GitHub (or a proxy) ignoring the media type and
-// answering the commit's JSON, or any other body -- is an error that quotes nothing of the body
-// and is not ErrNoBranch, so the import keeps the model it has.
 func TestRefRefusesAnAnswerThatIsNotACommitSHA(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1616,7 +1593,6 @@ func TestRefRefusesAnAnswerThatIsNotACommitSHA(t *testing.T) {
 	}
 }
 
-// readDir lists then reads: the two calls a sync makes.
 func readDir(t *testing.T, client *Client, token string) (Dir, map[string][]byte, error) {
 	t.Helper()
 	listing, err := client.Dir(context.Background(), token, "legion", "arch", "c0ffee", ".dispatch/architecture", notes.IsNote)
@@ -1663,9 +1639,6 @@ func TestDirFilesReadsEveryRegularMarkdownFileInTheDirectory(t *testing.T) {
 	}
 }
 
-// The listing is the subtree alone: a repository whose recursive tree would
-// blow past the 1 MiB response cap (4,000+ entries at GitHub's ~258 B each)
-// still syncs, because the importer never asks for that tree.
 func TestDirListsTheSubtreeNotTheRepository(t *testing.T) {
 	fake := &fakeGitHub{
 		t:           t,
@@ -1674,7 +1647,6 @@ func TestDirListsTheSubtreeNotTheRepository(t *testing.T) {
 	}
 	client, token := newReaderFixture(t, fake)
 
-	// The whole-repository tree this fake would answer does not fit the cap.
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/repos/legion/arch/git/trees/c0ffee", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
@@ -1728,8 +1700,6 @@ func TestDirFilesBlobVanishingMidFetchFailsTheWholeRead(t *testing.T) {
 	}
 }
 
-// A file at the cap reads whole (base64 wrapping does not eat into the
-// limit); one byte over is refused by its listed size before any blob read.
 func TestDirFilesEnforceMaxFileSize(t *testing.T) {
 	atCap := strings.Repeat("x", notes.MaxFileSize)
 	fake := &fakeGitHub{t: t, files: map[string]string{".dispatch/architecture/big.md": atCap}}
@@ -1747,10 +1717,6 @@ func TestDirFilesEnforceMaxFileSize(t *testing.T) {
 	}
 }
 
-// TestListInstallationsPaginatesCachesAndDetectsARateLimit covers Qual's finding that
-// ListInstallations had no direct unit test: pagination (more than one page of 100), the
-// installationsCacheTTL cache (a second call within the TTL makes no further request), and a 403
-// secondary-rate-limit response surfacing as a *RateLimitError via CheckResponse.
 func TestListInstallationsPaginatesCachesAndDetectsARateLimit(t *testing.T) {
 	fake := &fakeGitHub{t: t, installationID: 1, tokenExpiresAt: time.Now().Add(time.Hour)}
 	for i := range 150 {
@@ -1776,7 +1742,6 @@ func TestListInstallationsPaginatesCachesAndDetectsARateLimit(t *testing.T) {
 		t.Fatalf("installations[0].AccountLogin=%q installations[149].AccountLogin=%q, want account-1/account-150", installations[0].AccountLogin, installations[149].AccountLogin)
 	}
 
-	// A second call within installationsCacheTTL makes no further request.
 	if _, err := client.ListInstallations(context.Background()); err != nil {
 		t.Fatalf("ListInstallations (cached): %v", err)
 	}
@@ -1784,8 +1749,6 @@ func TestListInstallationsPaginatesCachesAndDetectsARateLimit(t *testing.T) {
 		t.Fatalf("GET /app/installations calls after a cached call = %d, want still 2", fake.appInstallationsCalls)
 	}
 
-	// A fresh client (so the cache starts empty) hitting a rate limit on its first call surfaces
-	// a *RateLimitError.
 	rateLimited := &fakeGitHub{t: t, installationID: 1, tokenExpiresAt: time.Now().Add(time.Hour), appInstallationsRateLimitOnCall: 1}
 	rateLimitedClient := newTestClient(t, rateLimited)
 	_, err = rateLimitedClient.ListInstallations(context.Background())

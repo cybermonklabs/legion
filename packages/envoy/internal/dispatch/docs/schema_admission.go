@@ -5,8 +5,9 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
-	"time"
+	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -173,18 +174,21 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 // the fleet no longer admits, until ctx ends (recheckSchemaAdmissions). A roll that follows the
 // manifest's rule never changes a decision, so editors do not flip; a process that creates what an
 // open page cannot represent, or that cannot read what it creates, ends that page's edits within
-// a window.
+// a window. Each pass is counted (schemaRecheckCounts), which a test reads through the test hooks
+// (SchemaRechecks) where it would otherwise wait out a window it cannot see end.
 func (s *Service) RunSchemaAdmission(ctx context.Context) {
-	ticker := time.NewTicker(processes.LiveWindow)
+	ticker := clock.NewTicker(s.clock, processes.LiveWindow, false)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticker.C():
+			ticker.Took()
 			if err := s.recheckSchemaAdmissions(ctx); err != nil && ctx.Err() == nil {
 				s.log().Warn("dispatch: re-check the document sockets' schema admission", "error", err)
 			}
+			ticker.Next()
 		}
 	}
 }
@@ -192,24 +196,36 @@ func (s *Service) RunSchemaAdmission(ctx context.Context) {
 // recheckSchemaAdmissions is one pass of RunSchemaAdmission. A socket it closes gets
 // contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects, and the
 // reconnect's admission decides again: read-only, unless a process that admits the page serves it.
-// A pass that cannot read the live processes closes nothing.
+// A pass that cannot read the live processes closes nothing and is not counted; a pass that read
+// them is counted once it has closed what the fleet no longer admits.
 func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
 	fleet, err := readSchemaFleet(ctx, s.store.Pool)
 	if err != nil {
 		return err
 	}
-	for _, admission := range s.schemaAdmissions.revokeUnless(fleet) {
+	revoked := s.schemaAdmissions.revokeUnless(fleet)
+	for _, admission := range revoked {
 		s.log().Info("dispatch: close a writable document socket the live server processes no longer admit; the provider reconnects",
 			"room", admission.key.room, "schema_version", admission.page.version, "schema_creatable", admission.page.creatable,
 			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
 	}
+	s.schemaRechecks.closed.Add(int64(len(revoked)))
+	s.schemaRechecks.passes.Add(1)
 	return nil
+}
+
+// schemaRecheckCounts is what RunSchemaAdmission's passes did since the service started: the
+// passes that read the live fleet and closed what it no longer admits, and the sockets they
+// closed. A pass adds its closed sockets before it adds itself, so a reader that reads passes
+// first, then closed, reads every socket the passes it counted closed.
+type schemaRecheckCounts struct {
+	passes, closed atomic.Int64
 }
 
 // errSchemaRevoked is the cause a re-check cancels a revoked socket's own context with. ygo
 // reads CloseCode off the cause and sends the peer that close frame before it closes the
 // connection; what that send waits for and what a peer too slow to take it reads instead are in
-// cmd/dispatch/README.md, "Two builds at once".
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once".
 var errSchemaRevoked error = schemaRevoked{}
 
 // schemaRevoked is that cause's type: an error whose CloseCode ygo sends.

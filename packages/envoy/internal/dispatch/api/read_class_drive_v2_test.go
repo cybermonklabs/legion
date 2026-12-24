@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-// Each v2 read has a driven request, even where the main-side v1 drive's SQL assertion
-// applies unchanged. New paths and query keys are written explicitly where they differ.
 func init() {
 	copyRead := func(v2, v1, target string) {
 		drive := readRowDrives["GET /api/v1"+v1]
@@ -42,8 +40,6 @@ func init() {
 	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
 	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
-	// The body read sends the blocks read's one statement (itemBlockRowsQueries), which joins
-	// comment_block_state.
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
@@ -82,8 +78,10 @@ func init() {
 	copyRead("/settings/credential-broker", "/credentials/capabilities", "/settings/credential-broker")
 	copyRead("/settings/text-model", "/going/capability", "/settings/text-model")
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
+	copyRead("/_test/artifacts/schema-rechecks", "/artifacts/_test/schema-rechecks", "/_test/artifacts/schema-rechecks")
 	copyRead("/_test/artifacts/{id}/ask-attributes", "/artifacts/{id}/_test/ask-attributes", "/_test/artifacts/$spec/ask-attributes")
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
+	copyRead("/_test/artifacts/{id}/yjs-state", "/artifacts/{id}/_test/yjs-state", "/_test/artifacts/$spec/yjs-state")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
 	copyRead("/_test/github/authority", "/github/_test/authority", "/_test/github/authority?kind=generation&repository=acme/widgets")
@@ -101,7 +99,6 @@ func init() {
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
-	// Even when the first reader populated the response cache, the handler reads its watermark.
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
@@ -111,6 +108,13 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
+	read("/going-runs/{id}", "/going-runs/$goingRun", `\bfrom\s+going_runs\s+r\s+where\b`)
+	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
+	readRowDrives["GET /api/v2/going-runs/{id}/plan"] = rowDrive{
+		target:    "/api/v2/going-runs/$goingRun/plan",
+		statement: statementOf(`\bfrom\s+going_plans\s+p\b`),
+		status:    http.StatusNotFound,
+	}
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
@@ -119,18 +123,18 @@ func init() {
 	readRowDrives["GET /api/v2/openapi"] = rowDrive{
 		target: "/api/v2/openapi", fromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
-	// The reads of a person's definitions and of a reader's words are rows served at both versions
-	// by one declaration, so each version's mount takes the same drive.
 	for _, both := range []struct{ pattern, target, sql string }{
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
+		{"/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
+		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
+		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
+		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s*=\s*'attestation'`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}
 	}
-	// A deployment reads the map from dashboard_assets through the router's asset store; the
-	// drive's store is a fake that holds its map in memory.
 	readRowDrives["GET /api/v2/source-maps/{file}"] = rowDrive{
 		target:     "/api/v2/source-maps/" + driveSourceMap,
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
@@ -147,21 +151,48 @@ func init() {
 	for _, pattern := range []string{"/credential-grants", "/credential-requests"} {
 		key := "GET /api/v2" + pattern
 		drive := readRowDrives[key]
-		drive.target = "/api/v2" + pattern // the one caller needs no approver=me selector
+		drive.target = "/api/v2" + pattern
 		if pattern == "/credential-requests" {
 			drive.status = http.StatusNotFound
 		}
 		readRowDrives[key] = drive
 	}
-	// One row serves the covered repositories at both versions. It answers two callers alone
-	// (provesServiceAlone): a verified service-account token, and the broker token of an account
-	// entry that names no person and no project. Every credential of both pairs acts for P, so
-	// each is refused before the handler reads anything.
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		readRowDrives["GET "+version+"/covered-repositories"] = rowDrive{
 			target:     version + "/covered-repositories",
 			fromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
 			status:     http.StatusForbidden,
 		}
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/projects/{key}/access"] = rowDrive{
+			target:    version + "/projects/$project/access",
+			statement: statementOf(`\bfrom\s+project_access\s+listed\b`),
+		}
+		readRowDrives["GET "+version+"/members"] = rowDrive{
+			target:     version + "/members",
+			fromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
+			status:     http.StatusForbidden,
+		}
+		for _, answer := range []struct{ pattern, target string }{
+			{"/access/person", "/access/person?person=$person"},
+			{"/projects/{key}/membership", "/projects/$project/membership?person=$person"},
+		} {
+			readRowDrives["GET "+version+answer.pattern] = rowDrive{
+				target:     version + answer.target,
+				fromMemory: "it refuses 403 ACCESS_ACCOUNT_REQUIRED every caller but an access account, as each of the drive's is, before it reads anything",
+				status:     http.StatusForbidden,
+			}
+		}
+	}
+	readRowDrives["GET /api/v2/access/projects/{key}/repositories"] = rowDrive{
+		target:     "/api/v2/access/projects/$project/repositories",
+		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+		status:     http.StatusForbidden,
+	}
+	readRowDrives["GET /api/v2/projects/{key}/exclusion-roster"] = rowDrive{
+		target:     "/api/v2/projects/$project/exclusion-roster",
+		fromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
+		status:     http.StatusForbidden,
 	}
 }

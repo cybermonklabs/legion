@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A Claude Code or Codex session on a machine where a person once ran `agent-secrets login`, and
+  that configures no sign-in client (`AGENT_SECRETS_SIGNIN_CLIENT_ID` and
+  `AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE`) or another client than the person signed in with, now
+  trades the machine's own identity once that sign-in holds no live enrollment: none in its
+  record, or one that `GET /v1/enrollments/self`, signed with the sign-in's box key, answers not
+  live (dispatch://INFRA-9250). `agent-secrets` has done the same since cybermonklabs/legion#5063.
+  Before, every broker trade there failed with "Error (message withheld)". A sign-in whose
+  enrollment is still live is refused as before, since this machine cannot renew it, and a
+  sign-in this machine can renew is used as before. A check that the broker answers any other
+  way, or that gets no answer within 15 s, stops the trade, naming the check.
+time: 2026-12-17T21:01:32Z
+custom:
+  Issue: INFRA-9250

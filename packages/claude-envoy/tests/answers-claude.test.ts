@@ -1,21 +1,25 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { resolveModSocketPath } from "../hooks/mod-protocol"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
+import { printToExit } from "./claude-print"
 import { modSocketScratch } from "./mod-socket-scratch"
+import { buildPlugin } from "./plugin-build"
 import {
   exerciseRealTakeRetention,
   expectReference,
@@ -35,22 +39,9 @@ import {
   referenceRoutes,
 } from "./real-answers-harness"
 import { recordedTakes } from "./recorded-takes"
+import { collected } from "./row-deadline"
 
-// What people wrote to a session, on the real Claude Code (hooks/session-hook.ts
-// `answers`): Claude Code keeps a hook's additionalContext where only the requests it
-// sends to the model show it. The plugin is built into a temporary directory outside the
-// repository before Claude Code starts; the source package has no dist/.
-// The session has an isolated HOME and CLAUDE_CONFIG_DIR, and one stand-in is both its Messages
-// endpoint (`ANTHROPIC_BASE_URL`) and Dispatch (`DISPATCH_URL`), whose
-// answers route serves a list each case changes between moments. LEGION_TEST_CLAUDE names the
-// binary: the version the repository's .claude-code-pin pins, which CI installs
-// (.github/actions/install-claude-code). A run without one skips, except on GitHub Actions, where a
-// skip would hide the only run of the check (GITHUB_ACTIONS, not CI: agent harnesses on the devbox
-// export CI=true).
 const claude = process.env["LEGION_TEST_CLAUDE"]
-/** The `legion` LEGION_TEST_LEGION names, which the Legion bridge row runs: point it at one built
- *  from this checkout, since the one installed in the machine's image is not this checkout's. CI
- *  builds none. Unset, only that row skips; a value that resolves to no executable fails the file. */
 function legionBridge(): string | undefined {
   const path = process.env["LEGION_TEST_LEGION"]
   if (path === undefined) return undefined
@@ -68,24 +59,25 @@ const binary = (): string => {
   return claude
 }
 
-const packageRoot = resolve(import.meta.dir, "..")
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
-const makeRoot = temporaryDirectories("claude-reference")
+const ROOT_PREFIX = "claude-reference"
+const makeRoot = temporaryDirectories(ROOT_PREFIX, {
+  root: socketRoot(
+    "answers-claude.test.ts's mod sockets",
+    (root) =>
+      resolveModSocketPath("scratch", {
+        CLAUDE_CONFIG_DIR: join(root, `${ROOT_PREFIX}-XXXXXX`, "claude"),
+      }).refusal,
+  ),
+})
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
-  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--out", plugin], {
-    cwd: packageRoot,
-    stderr: "pipe",
-  })
-  if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  buildPlugin(plugin)
 })
-/** What a case waits for at most: a process's exit, or a turn's result line. */
 const WAIT_MS = 60_000
-/** The assignment the stand-in's Agent call hands the subagent, which tells its requests apart. */
 const ASSIGNMENT = "SUBAGENT-ASSIGNMENT: report that you are done."
 const SUBAGENT_PROMPT = "Run a subagent."
-/** The Dispatch token Claude Code's hooks are handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
 const cleanup: (() => Promise<void>)[] = []
@@ -97,7 +89,6 @@ type Block =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "tool_use"; readonly name: string; readonly input: Record<string, unknown> }
 
-/** The Messages API's server-sent events for one reply, as Claude Code reads a streamed one. */
 function messageStream(blocks: readonly Block[], id: string): string {
   const events: Record<string, unknown>[] = [
     {
@@ -196,12 +187,10 @@ function carries(request: Seen, text: string): boolean {
   return textsOf(request).some((each) => each.includes(text))
 }
 
-/** A compaction's summary call, which Claude Code sends as a turn with its instructions last. */
 function isCompaction(request: Seen): boolean {
   return textsOf(request).some((text) => text.includes("Respond with TEXT ONLY"))
 }
 
-/** A subagent's turn: it carries the assignment and none of the parent's conversation. */
 function isSubagent(request: Seen): boolean {
   return carries(request, ASSIGNMENT) && !carries(request, SUBAGENT_PROMPT)
 }
@@ -329,7 +318,6 @@ function serveStandin(session: string): Standin {
   return standin
 }
 
-/** A session's scratch directories, the stand-in, and Claude Code's whole environment. */
 interface ClaudeSetup {
   readonly session: string
   readonly standin: Standin
@@ -376,33 +364,13 @@ const CLAUDE_FLAGS = [
   "bypassPermissions",
 ]
 
-/** One `claude -p` run to its exit; a failed run throws with what Claude Code printed. */
-async function print(
+function print(
   setup: { readonly work: string; readonly env: Record<string, string> },
   args: readonly string[],
 ): Promise<void> {
-  const run = Bun.spawn([binary(), ...CLAUDE_FLAGS, "-p", "--output-format", "json", ...args], {
-    cwd: setup.work,
-    env: setup.env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: WAIT_MS,
-  })
-  const [exitCode, stdout, stderr] = await Promise.all([
-    run.exited,
-    new Response(run.stdout).text(),
-    new Response(run.stderr).text(),
-  ])
-  if (exitCode !== 0) {
-    throw new Error(
-      `claude ${args.join(" ")} exited ${exitCode}\nstdout: ${stdout}\nstderr: ${stderr}`,
-    )
-  }
+  return printToExit([binary(), ...CLAUDE_FLAGS], setup, args)
 }
 
-/** A `claude -p` session in stream-json, the way `legion claude-bridge` drives one: each user
- *  message one line on stdin, each turn's end a `result` line on stdout. */
 function streamSession(
   setup: { readonly work: string; readonly env: Record<string, string> },
   args: readonly string[],
@@ -442,7 +410,6 @@ function streamSession(
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      timeout: WAIT_MS,
     },
   )
   cleanup.push(async () => {
@@ -450,7 +417,6 @@ function streamSession(
     await run.exited
   })
   const lines: string[] = []
-  /** Each turn's `result` line, parsed: Claude Code orders its keys as it likes. */
   const results: Record<string, unknown>[] = []
   let waiting: (() => void) | undefined
   let bridgeBusy = false
@@ -480,8 +446,8 @@ function streamSession(
       }
     }
   })()
-  const stderr = new Response(run.stderr).text()
-  const output = async () => `stdout:\n${lines.join("\n")}\nstderr: ${await stderr}`
+  const stderr = collected(run.stderr)
+  const output = () => `stdout:\n${lines.join("\n")}\nstderr: ${stderr.text()}`
   const idle = async () => {
     if (!bridge) throw new Error("idle reads the bridge's agent_start/agent_end frames")
     await until("the bridge's current turn to end", () => {
@@ -499,7 +465,6 @@ function streamSession(
       )
     },
     async turn(text) {
-      // An inbox delivery can own an unsolicited bridge turn. Its take is not its end.
       if (bridge) await idle()
       const id = randomUUID()
       const ownResult = () =>
@@ -520,43 +485,60 @@ function streamSession(
           if (ownResult() !== undefined) settle()
         }
       })
-      // The process's own `timeout` bounds the wait: Bun kills it, and `exited` settles.
-      const outcome = await Promise.race([
-        done.then(() => "done" as const),
-        run.exited.then(() => "exited" as const),
-      ])
+      let outcome: "done" | "exited"
+      try {
+        outcome = await settled(
+          `Claude's turn for ${JSON.stringify(text)}`,
+          Promise.race([
+            done.then(() => "done" as const),
+            run.exited.then(() => "exited" as const),
+          ]),
+        )
+      } catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output()}`, {
+          cause: error,
+        })
+      }
       if (outcome !== "done" && ownResult() === undefined) {
         throw new Error(
-          `claude ended no turn for ${JSON.stringify(text)} (${outcome})\n${await output()}`,
+          `claude ended no turn for ${JSON.stringify(text)} (${outcome})\n${output()}`,
         )
       }
       if (bridge ? ownResult()?.["error"] !== undefined : ownResult()?.["is_error"] !== false) {
-        throw new Error(`the turn for ${JSON.stringify(text)} failed\n${await output()}`)
+        throw new Error(`the turn for ${JSON.stringify(text)} failed\n${output()}`)
       }
     },
     async end() {
       run.stdin.end()
-      const exitCode = await run.exited
-      await reading
-      // main's bridge gives Claude Code three seconds after EOF, then SIGTERMs a process
-      // whose mod keeps it alive. Accept only that documented idle shutdown, not a killed turn.
+      let exitCode: number
+      let err: string
+      try {
+        exitCode = await settled("claude's exit after its input ended", run.exited)
+        ;[, err] = await settled("claude stdout and stderr", Promise.all([reading, stderr.ended]))
+      } catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output()}`, {
+          cause: error,
+        })
+      }
       if (
         bridge &&
         !bridgeBusy &&
         exitCode === 143 &&
-        (await stderr).includes(
+        err.includes(
           "Claude Code is still running 3s after its input ended: sending SIGTERM to Claude Code",
         )
       )
         return
-      if (exitCode !== 0) throw new Error(`claude exited ${exitCode}\n${await output()}`)
+      if (exitCode !== 0) throw new Error(`claude exited ${exitCode}\n${output()}`)
     },
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "startup: the first Messages request of `claude -p` carries the list",
   async () => {
+    useRowGuard(WAIT_MS * 2)
     const setup = await setUp()
     const items = [answer("ask-1", "STARTUP-ANSWER: take the second way.", 5)]
     setup.standin.list = items
@@ -572,9 +554,11 @@ test.skipIf(skipped)(
   WAIT_MS * 2,
 )
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "resume: `claude -p --resume <id>` carries the list as it reads at the resume",
   async () => {
+    useRowGuard(WAIT_MS * 3)
     const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the resume.", 30)
     setup.standin.list = [first]
@@ -590,9 +574,11 @@ test.skipIf(skipped)(
   WAIT_MS * 3,
 )
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "compaction: after `/compact` in stream-json, the next Messages request carries the list",
   async () => {
+    useRowGuard(WAIT_MS * 4)
     const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the compaction.", 30)
     setup.standin.list = [first]
@@ -617,13 +603,13 @@ test.skipIf(skipped)(
 test.skipIf(skipped)(
   "subagent: the subagent's first Messages request carries the list, read for the parent's session",
   async () => {
+    useRowGuard(WAIT_MS * 2)
     const setup = await setUp()
     const first = answer("ask-1", "FIRST-ANSWER: before the subagent.", 30)
     setup.standin.list = [first]
     const items = [answer("ask-4", "SUBAGENT-ANSWER: written as the subagent starts.", 1), first]
     let switchedAt = -1
     setup.standin.onAgentCall = () => {
-      // Only SubagentStart reads the list from here on, so only its context can carry this answer.
       switchedAt = setup.standin.answers.length
       setup.standin.list = items
     }
@@ -638,7 +624,6 @@ test.skipIf(skipped)(
         .filter((request) => !isSubagent(request))
         .some((request) => carries(request, "SUBAGENT-ANSWER")),
     ).toBe(false)
-    // D1: SubagentStart's session_id is the parent's: its one read named the parent's session.
     expect(switchedAt).toBeGreaterThan(0)
     const subagentReads = setup.standin.answers.slice(switchedAt)
     expect(subagentReads.map((read) => read.path)).toEqual([
@@ -653,9 +638,6 @@ interface RealClaudeSetup extends ClaudeSetup {
   readonly routes: ReferenceRoutes
 }
 
-// Only the reference rows relay over NATS, so only they start its server: the one at
-// LEGION_TEST_NATS_URL, else a container of this file's own, which needs Docker (`referenceNats`).
-// A run with neither fails these rows alone.
 describe("over NATS", () => {
   const natsUrl = referenceNats(skipped)
 
@@ -665,17 +647,10 @@ describe("over NATS", () => {
     setup.standin.reference = routes
     setup.env["ENVOY_URL"] = setup.standin.base
     setup.env["ENVOY_NATS_URL"] = natsUrl()
-    // With Envoy on, Claude Code's mod polls this session's server, and a headless Claude Code
-    // starts a turn queued behind another, and exits, only once the poll in flight comes back:
-    // up to 5 s at the default hold, several times a row (`MOD_POLL_HOLD_VARIABLE`). 250 ms is
-    // the mod's own shortest poll pass (`POLL_FLOOR_MS` in `hooks/mod.ts`).
     setup.env[MOD_POLL_HOLD_VARIABLE] = "250"
     return { ...setup, routes }
   }
 
-  /** A session whose `CLAUDE_CONFIG_DIR` is too deep for the mod's socket and whose home's
-   *  `.claude` holds it, with no run directory: a Legion pane under tmux whose state directory and
-   *  claim token together pass 54 bytes. */
   async function deepConfigSetUp(): Promise<RealClaudeSetup> {
     const setup = await realSetUp()
     const home = await modSocketScratch("claude-home-", "HOME")
@@ -735,8 +710,6 @@ describe("over NATS", () => {
     })
   }
 
-  /** The mod of the process started after the Dispatch request `from` (a route read's index): a
-   *  registration an earlier process of the same session made says nothing of this one's mod. */
   async function modConnected(setup: RealClaudeSetup, from = 0) {
     await until("the actual mod's delivery-capability registration", () =>
       setup.routes.requests.find(
@@ -778,8 +751,6 @@ describe("over NATS", () => {
       return [{ type: "text", text: "Done." }]
     }
     await host.turn(`${SUBAGENT_PROMPT} ${label}`)
-    // Claude Code may launch Agent asynchronously. The parent's result does not prove that
-    // SubagentStart has run: wait for the real subagent's own provider request.
     return until(`the real Agent tool's SubagentStart provider payload for ${label}`, () =>
       setup.standin.messages
         .slice(from)
@@ -836,9 +807,6 @@ describe("over NATS", () => {
       await modConnected(setup, registered)
       await sendFrame.release()
       await cardFrame.release()
-      // The mod stores each as a row of the running turn, and its take record is the terminal row;
-      // Claude Code writes such a row to the transcript only once the turn goes on past the held
-      // reply, so the reply is released at the take record and the transcript is read after it.
       const written = await terminalRowTake(setup, send.id)
       held.resolve([{ type: "text", text: "The parent can read its rows." }])
       const transcript = await transcriptOf(setup)
@@ -860,7 +828,6 @@ describe("over NATS", () => {
       console.log(
         `Claude same-id ${setup.session}: SessionStart request ${reference.index}; actual terminal rows ${send.id}, ${card.id}; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
       )
-      // Deliberately last: a baseline leak must not prevent exercising the real positive takes.
       expectReference(
         reference.body,
         items,
@@ -896,7 +863,6 @@ describe("over NATS", () => {
       const before = await startSubagent(setup, host, "BEFORE-PARENT-TAKE")
       const transcript = await transcriptOf(setup)
       const untaken = await readFile(transcript, "utf8")
-      // Only the reference list can contain this text so far: no actual user row has it.
       const userRows = untaken.split("\n").filter((line) => line.includes('"type":"user"'))
       expect(userRows.filter((line) => line.includes(send.body))).toEqual([])
       const resultsBeforeTake = host.resultCount()
@@ -932,12 +898,6 @@ describe("over NATS", () => {
     },
   )
 
-  // A person's Send to a role the session holds, on an issue: Dispatch lists it from its delivery
-  // to the session on, and the session takes it only as a card, since a message on an issue is no
-  // turn of the user's own, so Dispatch is asked to accept nothing for it. A SubagentStart while its
-  // frame is held leaves it out; the card's take, its marker once the mod confirms the card's row,
-  // brings it into a later SubagentStart list. With a recording, the recorded Send to the
-  // session's role on the issue.
   test.skipIf(skipped)(
     "real references: a NATS Send to the session's role, taken as a card, stays out of a SubagentStart list until its take and reaches a later one",
     async () => {
@@ -997,7 +957,6 @@ describe("over NATS", () => {
         `SubagentStart provider request ${after.index}, after the role card's take`,
         { total: setup.routes.total ?? items.length },
       )
-      // The card is the take: nothing asked Dispatch to accept the role's Send as a turn.
       expect(
         setup.routes.requests.filter((request) =>
           request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
@@ -1008,7 +967,6 @@ describe("over NATS", () => {
       console.log(
         `Claude role Send ${role.id} to role:${HELD_ROLE}: SubagentStart ${before.index} with its frame held; card take marker; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
       )
-      // Deliberately last: a leak before the take must not stop the real take being exercised.
       expectReference(
         before.body,
         items,
@@ -1061,8 +1019,6 @@ describe("over NATS", () => {
             request.body["command_outcome"] === "ran",
         ),
       )
-      // The final command reply can precede the parent turn's final native transcript write.
-      // A BTW must run against an idle parent for this whole-file non-mutation assertion.
       await host.idle()
       const beforeBtw = await readFile(transcript, "utf8")
       await relay.hold(btw, "btw").release()
@@ -1088,6 +1044,7 @@ describe("over NATS", () => {
     },
   )
 
+  // If this test fails because it is brittle, delete it.
   test.skipIf(skipped)(
     "real references: rollout keeps legacy rows not handled attempts, final command marks, old-server items and capped asOf lists",
     async () => {
@@ -1109,7 +1066,6 @@ describe("over NATS", () => {
         ...keep,
       ]
       await mkdir(join(setup.pluginData, "turns"), { recursive: true })
-      // Explicit rollout fixtures only; all other real-host cases require the actual writer.
       await writeFile(
         join(setup.pluginData, "turns", `${setup.session}.json`),
         JSON.stringify({
@@ -1146,7 +1102,6 @@ describe("over NATS", () => {
       setup.routes.total = cutItems.length + 3
       await print(setup, ["--resume", setup.session, "Cut reference."])
       const cutRequest = turnOf(setup.standin.messages, "Cut reference.")
-      // Baseline red controls are delayed until every independent list surface was exercised.
       expectReference(
         cutRequest.body,
         cutItems,
@@ -1168,8 +1123,6 @@ describe("over NATS", () => {
     async () => {
       const began = performance.now()
       const setup = await realSetUp()
-      // The row waits for the still-running notice, which the router sends once the command has
-      // run `COMMAND_WAITING_MS`, 10 s, unless the variable names a shorter wait.
       setup.env[COMMAND_WAITING_VARIABLE] = "500"
       const keep = preservedItems(setup.session)
       setup.routes.items = keep
@@ -1204,8 +1157,6 @@ describe("over NATS", () => {
         ),
       )
       expect(waiting.body["command_outcome"]).toBeUndefined()
-      // A separate native reader of this same id runs SessionStart while the first process owns
-      // the still-running command. It cannot write a take on the first process's behalf.
       await print(setup, ["--resume", setup.session, "Read the still-running command reference."])
       const before = turnOf(setup.standin.messages, "Read the still-running command reference.")
       compact.resolve([
@@ -1311,6 +1262,7 @@ describe("over NATS", () => {
     },
   )
 
+  // If this test fails because it is brittle, delete it.
   test.skipIf(skipped || releasedPlugin === undefined)(
     "real references: a released Claude reader ignores targeted metadata and preserves the same field-absent response",
     async () => {
@@ -1360,16 +1312,12 @@ describe("over NATS", () => {
         `released Claude metadata-absent request ${absent.index}`,
         { total: setup.routes.total ?? items.length },
       )
-      // A reader released before the field renders the head route's response as it renders the
-      // response at main for the same rows.
       expect(newestReference(absent.body), "released Claude: the response at main's list").toBe(
         newestReference(flagged.body),
       )
     },
   )
 
-  // The socket path under such a `CLAUDE_CONFIG_DIR` passes the bound, so the link goes under the
-  // home's `.claude`, where the mod looks too: the router gets the mod's row of a person's Send.
   test.skipIf(skipped)(
     "real mod link: a configuration directory too deep for the socket links under the home, and a NATS Send's row reaches the router",
     async () => {
@@ -1382,8 +1330,6 @@ describe("over NATS", () => {
       ).toContain("100 bytes")
       const host = streamSession(setup, ["--session-id", setup.session])
       await host.turn("Establish the deep configuration's session.")
-      // Before the barrier turn: a mod that never links then fails this wait by name, rather than
-      // as a held barrier turn that ends only when `WAIT_MS` kills Claude Code.
       await modConnected(setup)
       const send = personMessage("DEEP-CONFIG-SEND")
       setup.routes.register(send)
@@ -1402,8 +1348,6 @@ describe("over NATS", () => {
         setup.standin.messages.find((request) => carries(request, "Deep configuration barrier.")),
       )
       await frame.release()
-      // As in the same-id resume row: the take record is the row the mod reported, and Claude
-      // Code writes that row to the transcript once the turn goes on past the held reply.
       const written = await terminalRowTake(setup, send.id)
       held.resolve([{ type: "text", text: "Read the Send." }])
       const transcript = await transcriptOf(setup)

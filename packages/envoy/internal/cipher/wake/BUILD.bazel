@@ -14,9 +14,9 @@ go_library(
 
 go_test(
     name = "wake_test",
+    size = "small",
     srcs = ["envoy_test.go"],
     embed = [":wake"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testport",

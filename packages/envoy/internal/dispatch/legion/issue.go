@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -40,12 +41,13 @@ const Label = "legion"
 const LabelSQL = `lower(label collate "C") = '` + Label + `'`
 
 // IssueState is one issue's newest observations, each taken through Observe: its phase and when
-// Dispatch stored it, its slot, what it waits on, and every claim of its roles. The zero value is
+// the issue entered it, its slot, what it waits on, and every claim of its roles. The zero value is
 // an issue nothing was observed of.
 type IssueState struct {
-	// Phase and PhaseSince are the newest phase observation and when it was recorded, which is
-	// when the issue entered that phase (a row is written only where the value moved). Phase is ""
-	// for a value that is not a string.
+	// Phase and PhaseSince are the newest phase observation and when the issue entered that phase,
+	// as far as Dispatch saw: the moment the intake saw the phase take its value, or first saw it
+	// (Newest.ChangedAt). Whether Dispatch saw the phase begin is IssueCurrent.PhaseStartSeen.
+	// Phase is "" for a value that is not a string.
 	Phase      string
 	PhaseSince time.Time
 	// Slot is the index of the admission slot the issue holds, nil while it holds none.
@@ -68,14 +70,15 @@ type RoleClaim struct {
 }
 
 // Observe takes one newest observation into the issue, as legion_current holds it: the field, its
-// value as JSON and when it was recorded. A value that is not the shape the field is read as
-// leaves the field as it stands: the daemon owns the wire shape, and a reader of one names what it
-// expects rather than trusting it. A `null` is the intake's word for a field the newest good read
-// no longer carries (recordObservations), so it clears the slot, the wait and a role's claim; a
-// claim whose value is not a string names no state, and is no claim either. A field this does not
-// name, such as the issue's `tree`, is not part of its state. The slot is decoded by the one
-// decode of the field (ParseSlot), which the stored per-issue facts read it by too. The wait keeps
-// value's own bytes, so a caller hands value over and does not write to it again.
+// value as JSON and when the field took that value (Newest.ChangedAt). A value that is not the
+// shape the field is read as leaves the field as it stands: the daemon owns the wire shape, and a
+// reader of one names what it expects rather than trusting it. A `null` is the intake's word for a
+// field the newest good read no longer carries (recordObservations), so it clears the slot, the
+// wait and a role's claim; a claim whose value is not a string names no state, and is no claim
+// either. A field this does not name, such as the issue's `tree`, is not part of its state. The
+// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts
+// read it by too. The wait keeps value's own bytes, so a caller hands value over and does not
+// write to it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
@@ -168,6 +171,35 @@ func AdmissionOf(value []byte) *Admission {
 	return &admission
 }
 
+// HoldReasonOf is the daemon's reason for keeping key from its waiting line.
+func (a *Admission) HoldReasonOf(key string) string {
+	if a != nil {
+		for _, hold := range a.Held {
+			if hold.Issue == key {
+				return hold.Reason
+			}
+		}
+	}
+	return ""
+}
+
+// ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing.
+func ChildStartHistory(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, project, key string, inFlight []string) (started, paused bool, err error) {
+	err = q.QueryRow(ctx, `select exists (
+		select from events where issue_key = $1 and type in ('issue.created', 'issue.updated', 'issue.closed')
+		and (payload->>'status' = any($3) or payload->>'status' = 'done')
+	) or exists (
+		select from legion_observations where project = $2 and issue_key = $1 and field = $4
+		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])
+	), exists (
+		select from events where issue_key = $1 and type = 'issue.updated'
+		and payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('triage', 'backlog', 'icebox')
+	)`, key, project, inFlight, FieldPhase, []string{PhaseAdmitted, PhaseHeld, PhaseUnrecorded}).Scan(&started, &paused)
+	return started, paused, err
+}
+
 // Blockers is the issues `admission.blocked` names as holding each issue, by that issue, each list
 // in the order the daemon stored it, never sorted, and nil for a nil Admission. It is the one rule
 // of which entry names an issue's blockers: the map is filled in the block's stored order, so an
@@ -219,7 +251,8 @@ type IssueCurrent struct {
 	// stored, so it is seen, and PhaseSince is when the issue came back (dispatch://INFRA-4869's
 	// plan, decision 5). The intake never writes two equal rows in a row (recordObservations and
 	// recordEvents), so "distinct" changes nothing for its rows; it keeps the answer right for rows
-	// another writer left that break that rule.
+	// another writer left that break that rule. legion_current.changed_at cannot answer it: a
+	// field's first row sets it as a change does, the moment Dispatch first saw the value.
 	PhaseStartSeen bool
 	// Admission is the project's admission block as the newest read recorded it, nil while no read
 	// has recorded one: before the first read of a daemon, for a daemon that sends none, and for a
@@ -231,16 +264,19 @@ type IssueCurrent struct {
 // rows and the project's `admission` row, and nothing else of the project (not its `settings`
 // row, and no other issue's rows). It takes ReadCurrent's null rule: a row whose newest value is
 // `null` is a field the newest good read no longer carries, so it is observed as absent, and an
-// issue whose newest `phase` row is `null` is not recorded (IssueCurrent.Recorded). The `phase`
-// row's answer of IssueCurrent.PhaseStartSeen is a probe of the issue's own `phase` rows in
-// legion_observations before the newest, through the index legion_observations_point (project,
-// issue_key, field, observed_at), so it reads none of the history of any other field or issue.
+// issue whose newest `phase` row is `null` is not recorded (IssueCurrent.Recorded). Each field is
+// observed at the moment it took its value (coalesce(changed_at, observed_at), as ReadCurrent
+// reads it). The `phase` row's answer of IssueCurrent.PhaseStartSeen is a probe of the issue's own
+// `phase` rows in legion_observations before the newest, through the index
+// legion_observations_point (project, issue_key, field, observed_at), so it reads none of the
+// history of any other field or issue.
 //
 // A caller that reads it beside another table of the intake does so in one repeatable-read
 // transaction (Queryer), as the board reads ReadCurrent, so the answer is one moment's.
 func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurrent, error) {
 	rows, err := db.Query(ctx, `
-		select newest.issue_key, newest.field, newest.value, newest.observed_at,
+		select newest.issue_key, newest.field, newest.value,
+			coalesce(newest.changed_at, newest.observed_at),
 			case when newest.field = $3 then exists (
 				select 1
 				from legion_observations older
@@ -260,9 +296,9 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 	for rows.Next() {
 		var issueKey, field string
 		var value []byte
-		var observedAt time.Time
+		var changedAt time.Time
 		var startSeen bool
-		if err := rows.Scan(&issueKey, &field, &value, &observedAt, &startSeen); err != nil {
+		if err := rows.Scan(&issueKey, &field, &value, &changedAt, &startSeen); err != nil {
 			return IssueCurrent{}, fmt.Errorf("scan a Legion observation of %s: %w", key, err)
 		}
 		if issueKey == AdmissionKey && field == FieldAdmission {
@@ -272,7 +308,7 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 		if field == FieldPhase {
 			current.Recorded, current.PhaseStartSeen = true, startSeen
 		}
-		current.State.Observe(field, value, observedAt)
+		current.State.Observe(field, value, changedAt)
 	}
 	if err := rows.Err(); err != nil {
 		return IssueCurrent{}, fmt.Errorf("read the Legion state of %s: %w", key, err)

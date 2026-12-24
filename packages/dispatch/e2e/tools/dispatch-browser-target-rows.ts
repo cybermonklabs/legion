@@ -1,76 +1,34 @@
-/** `bun packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts --expected <browser-expected.json>
- *  --records <dir>`: the browser row accounting of ci-ok, read from the graph's targets rather than
- *  from job names. Every browser target `targets` selected left exactly one record in the test
- *  legs' evidence, with the blob report and the row count it owes, and each lane's shard targets
- *  ran each row of their selection exactly once.
- *
- * What it reads.
- * - `<browser-expected.json>`, which ci.yaml's `targets` job writes from the tags the target
- *   comprehensions of packages/dispatch/BUILD.bazel give each browser target, no label parsed:
- *   `{"targets": [{"label", "lane", "shard"} | {"label", "project"}]}`, a shard target with its
- *   `e2e-lane:<lane>` and `e2e-shard:<n>`, an alone target with its `e2e-project:<project>`.
- * - `<dir>`, the test-browser legs' evidence (the `bazel-bep-test-browser-<leg>` artifacts,
- *   downloaded side by side): every `test-results.jsonl` under it, at any depth, one line a
- *   result, `{"id": {"label", ...}, "status", "execution"}`, and beside each such file
- *   `testlogs/<package>/<target>/test.outputs/`, the target's undeclared outputs, unzipped. A
- *   label's results in one file are one record, however many attempts it ran.
- * - In a record's outputs, what its target owes (the suite scripts write it,
- *   .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh): a shard
- *   target `blob-report/report-<lane>-shard-<n>.zip`, `rows/<lane>-shard-<n>.txt` (its row count),
- *   `rows/<lane>-shard-<n>.seconds` (the seconds its runner took, start to exit) and its two row lists,
- *   `rows/<lane>-shard-<n>.selection.jsonl` and `.ran.jsonl` (e2e/shard-reporter.ts); an alone
- *   target `blob-report/report-alone-<project>.zip` and `rows/alone-<project>.txt`.
- *
- * What fails it, each fault one sentence naming its target: an expected target with no record; a
- * target with more than one, which ran in more than one leg; a record of a target that was not
- * expected; an owed file that is missing, or a row count or seconds that are no whole number; then, over each
- * lane whose shard targets all left their lists, every fault `legRowFaults` (e2e/leg-rows.ts)
- * finds: a row of the selection that no leg ran or that two ran.
- *
- * It prints one `::error::` line per fault and exits 1; with no fault, one `::notice::` line and
- * exits 0. Before either, one `::warning::` line names each shard target whose run took more than
- * GROUP_SECONDS: its target passed, and its leg runs late. Each line also goes to
- * $GITHUB_STEP_SUMMARY where the runner sets it. An argument it
- * cannot read, an expected file that is no such list, or a records directory or a results line it
- * cannot read ends it with exit 2: a reading that could not read its inputs has shown nothing.
- */
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { type LegRows, legRowFaults, shownRow } from "../leg-rows";
 
-/** One browser target the run selected, with the identity its tags give it. */
 export type ExpectedTarget =
   | { readonly label: string; readonly lane: string; readonly shard: number }
   | { readonly label: string; readonly project: string };
 
-/** One target's record in a leg's evidence: the results file it is in and its outputs directory. */
 export type TargetRecord = {
   readonly label: string;
   readonly source: string;
   readonly outputs: string;
 };
 
-/** An input the reading cannot read. */
 class InputError extends Error {}
 
 /** The seconds of Playwright run one spec group may take: browser-groups.bzl packs each group to
- *  about 360 s, so a leg of a group and its setup ends inside the 10 minutes a test-browser leg
+ *  about 35 s of rows, and a group and its setup must end inside the 10 minutes a test-browser leg
  *  may take. */
 export const GROUP_SECONDS = 600;
 
-/** A label as both inputs may spell it, without the main repository's `@@` or `@`. */
 function canonicalLabel(label: string): string {
   return label.replace(/^@@?(?=\/\/)/u, "");
 }
 
-/** `value`'s own field `key`, or undefined where `value` is no object or holds no such field. */
 function field(value: unknown, key: string): unknown {
   if (typeof value !== "object" || value === null || !(key in value)) return undefined;
   return Object.getOwnPropertyDescriptor(value, key)?.value;
 }
 
-/** The targets of `text`, a browser-expected.json; `source` names it in a refusal. */
 export function parseExpected(text: string, source = "browser-expected.json"): ExpectedTarget[] {
   let value: unknown;
   try {
@@ -122,7 +80,6 @@ export function parseExpected(text: string, source = "browser-expected.json"): E
   });
 }
 
-/** `//<package>:<target>` as the package's path and the target's name. */
 function labelParts(label: string): [string, string] {
   const body = canonicalLabel(label).replace(/^\/\//u, "");
   const colon = body.lastIndexOf(":");
@@ -130,7 +87,6 @@ function labelParts(label: string): [string, string] {
   return [body, body.slice(body.lastIndexOf("/") + 1)];
 }
 
-/** The records one results file holds: one a label, its attempts and runs being one record. */
 function recordsOf(file: string): TargetRecord[] {
   const labels = new Set<string>();
   readFileSync(file, "utf8")
@@ -160,28 +116,22 @@ function recordsOf(file: string): TargetRecord[] {
   });
 }
 
-/** Every record of every results file under `dir`, at any depth, in path order. */
 export function readRecords(dir: string): TargetRecord[] {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     throw new InputError(`${dir} is not a directory of the legs' evidence`);
   }
+  const legs = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const records: TargetRecord[] = [];
-  const walk = (at: string): void => {
-    const entries = readdirSync(at, { withFileTypes: true }).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0
-    );
-    for (const entry of entries) {
-      const path = join(at, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.name === "test-results.jsonl") records.push(...recordsOf(path));
-    }
-  };
-  walk(dir);
+  for (const leg of legs) {
+    const file = join(dir, leg, "ordinary", "test-results.jsonl");
+    if (existsSync(file)) records.push(...recordsOf(file));
+  }
   return records;
 }
 
-/** The files a target owes in its outputs, relative to them, and its leg's name where it is a
- *  shard target. */
 function owedFiles(target: ExpectedTarget): {
   readonly blob: string;
   readonly count: string;
@@ -203,17 +153,12 @@ function owedFiles(target: ExpectedTarget): {
   };
 }
 
-/** A target as a fault names it: its label and the identity its tags gave it. */
 function shown(target: ExpectedTarget): string {
   return "project" in target
     ? `${target.label} (project ${target.project})`
     : `${target.label} (lane ${target.lane}, shard ${target.shard})`;
 }
 
-/** Every fault of the records against the expected targets, each a sentence naming its target,
- *  the lanes whose rows were accounted, and a sentence for each shard target whose run took more
- *  than GROUP_SECONDS. No fault and no expected target is a pass: a run that selected no browser
- *  target owes no record. */
 export function targetRowFaults(
   expected: readonly ExpectedTarget[],
   records: readonly TargetRecord[]
@@ -233,7 +178,6 @@ export function targetRowFaults(
       );
     }
   }
-  // Each lane's shard targets, and the row lists of those that left all they owe.
   const lanes = new Map<string, { owed: number; legs: LegRows[] }>();
   for (const target of expected) {
     let tally: { owed: number; legs: LegRows[] } | undefined;
@@ -303,8 +247,6 @@ export function targetRowFaults(
       });
     }
   }
-  // A lane whose legs did not all leave their lists is faulted above already, and its rows would
-  // read as run on no leg, so the cross-check runs only over a lane's complete set.
   const accounted: string[] = [];
   for (const [lane, { owed, legs }] of [...lanes].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (legs.length !== owed) continue;
@@ -318,10 +260,9 @@ const usage =
   "usage: bun packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts " +
   "--expected <browser-expected.json> --records <dir>\n" +
   "  --expected  the browser targets ci.yaml's targets job selected, with their identities\n" +
-  "  --records   the test-browser legs' evidence: each leg's test-results.jsonl and testlogs/";
+  "  --records   the test-browser legs' evidence: each leg artifact's ordinary/test-results.jsonl\n" +
+  "              and ordinary/testlogs/";
 
-/** The reading over `argv` (the arguments after the script): the lines it prints and its exit
- *  status, 0 with no fault, 1 with faults, 2 when an input cannot be read. */
 export function readTargetRows(argv: readonly string[]): { status: 0 | 1 | 2; lines: string[] } {
   let expectedPath: string | undefined;
   let recordsDir: string | undefined;

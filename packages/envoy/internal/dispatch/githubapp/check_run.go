@@ -1,7 +1,6 @@
 package githubapp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,15 +9,12 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
-// CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
-// GitHub names the check run of a job after the job's name, the check run of each leg of a matrix
-// job after the job's name with the leg's matrix values in parentheses, and the check run of a
-// job of a called (reusable) workflow after the calling job's name, " / " and the name the called
-// job's own check run would have. A name that ends in parentheses can be a job or a leg, and a
-// name that holds " / " a called job, or a job or a leg whose own name or matrix values hold it,
-// so the name alone does not say which job ran, whether it is a leg or whether it was called.
 type CheckRun struct {
 	ID                 int64
 	AppID              int64
@@ -28,11 +24,6 @@ type CheckRun struct {
 	Status, Conclusion string
 }
 
-// CheckRun reads one check run of owner/repo by its id (`GET /repos/{owner}/{repo}/check-runs/{id}`,
-// with an installation token that reads checks). A 403 or 404 is ErrRepositoryUnreadable, as every
-// repository read's is (CheckRepositoryResponse). An answer that is not the run asked for, or that
-// names no name or no whole commit, is an error and never a run, since a caller holds a result to
-// exactly these facts.
 func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int64) (CheckRun, error) {
 	if c == nil {
 		return CheckRun{}, ErrNoAppKey
@@ -53,7 +44,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return CheckRun{}, fmt.Errorf("decode check run %d of %s: %w", id, repoFull, err)
 	}
-	if answer.ID != id || answer.Name == "" || !commitSHA.MatchString(answer.HeadSHA) {
+	if answer.ID != id || answer.Name == "" || !commitid.Valid(answer.HeadSHA) {
 		return CheckRun{}, fmt.Errorf("check run %d of %s: GitHub answered the run %d named %q at %q, not the run asked for with a name and a whole commit",
 			id, repoFull, answer.ID, answer.Name, answer.HeadSHA)
 	}
@@ -64,8 +55,6 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA, AppID: appID}, nil
 }
 
-// CheckRunAnnotationMessages reads every annotation page for a job's check run.
-// Pagination stays on the API origin, under the caller's installation read token.
 func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -73,50 +62,44 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 	if id <= 0 {
 		return nil, errors.New("check run has no positive id")
 	}
-	target := c.base + RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations?per_page=100"
-	scope, authorization := c.TokenScope(token), "Bearer "+token
+	repoFull := owner + "/" + repo
+	path := RepoPath(owner, repo) + "/check-runs/" + strconv.FormatInt(id, 10) + "/annotations"
 	var messages []string
-	for target != "" {
-		body, status, header, err := c.doLimited(ctx, scope, http.MethodGet, target, authorization, PollResponseLimit)
-		if err != nil {
-			return nil, err
+	err := c.walkPages(path, pageWalk{perPage: 100}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
+		if err == nil {
+			err = checkRepositoryStatus(status, body, repoFull, target)
 		}
-		if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, target, c.limitNow()); err != nil {
-			return nil, err
+		if err != nil {
+			return nil, false, err
 		}
 		var page []struct {
 			Message string `json:"message"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
+			return nil, false, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
 		}
 		for _, annotation := range page {
 			messages = append(messages, annotation.Message)
 		}
-		target, err = nextLink(header.Get("Link"), c.base)
-		if err != nil {
-			return nil, err
-		}
+		return response, len(page) == 0, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return messages, nil
 }
 
-// CheckRunPost is a check run's commit, external identity, output and status. An empty status
-// means completed; in_progress omits the conclusion and completion time.
 type CheckRunPost struct {
 	Name, HeadSHA, Conclusion, Title, Summary, ExternalID string
 	Status                                                string
 }
 
-// checkRunOutput is a check run's output as GitHub takes it.
 type checkRunOutput struct {
 	Title   string `json:"title"`
 	Summary string `json:"summary"`
 }
 
-// CreateCheckRun posts run to owner/repo (`POST /repos/{owner}/{repo}/check-runs`) and answers
-// its id. Empty status preserves the completed-check default. Anything but GitHub's 201 with
-// an id is an error; rate-limit refusals remain *RateLimitError.
 func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, run CheckRunPost) (int64, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
@@ -149,9 +132,6 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	return answer.ID, nil
 }
 
-// UpdateCheckRunOutput replaces the output of check run id of owner/repo with title and summary,
-// and nothing else of it (`PATCH /repos/{owner}/{repo}/check-runs/{id}`). Anything but GitHub's
-// 200 is an error, as CreateCheckRun's are.
 func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo string, id int64, title, summary string) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -161,7 +141,6 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 	return err
 }
 
-// CompleteCheckRun completes a previously posted check run.
 func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string, id int64, conclusion, title, summary string) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -172,17 +151,21 @@ func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string
 	return err
 }
 
-// CheckRunsAt lists check runs with name at the exact commit sha.
 func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name string) ([]CheckRun, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
+	repoFull := owner + "/" + repo
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/check-runs?check_name=" + url.QueryEscape(name) + "&filter=all"
 	var runs []CheckRun
-	for page := 1; ; page++ {
-		path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/check-runs?check_name=" + url.QueryEscape(name) + "&filter=all&per_page=100&page=" + strconv.Itoa(page)
-		body, _, _, err := c.readConditionalRepositoryJSON(ctx, token, path, owner+"/"+repo, "")
+	total := 0
+	err := c.walkPages(path, pageWalk{perPage: objectsPerPage}, func(target string, _ int) (*github.Response, bool, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
+		if err == nil {
+			err = checkRepositoryStatus(status, body, repoFull, target)
+		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var answer struct {
 			Total int `json:"total_count"`
@@ -199,89 +182,82 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 			} `json:"check_runs"`
 		}
 		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, run := range answer.Runs {
 			if run.ID <= 0 || run.HeadSHA != sha || run.Name != name {
-				return nil, fmt.Errorf("check runs at %s: GitHub answered another check or commit", sha)
+				return nil, false, fmt.Errorf("check runs at %s: GitHub answered another check or commit", sha)
 			}
 			runs = append(runs, CheckRun{ID: run.ID, AppID: run.App.ID, Name: run.Name, HeadSHA: run.HeadSHA, ExternalID: run.ExternalID, Status: run.Status, Conclusion: run.Conclusion})
 		}
-		if len(runs) >= answer.Total {
-			return runs, nil
-		}
-		if len(answer.Runs) == 0 {
-			return nil, fmt.Errorf("incomplete check-run listing at %s", sha)
-		}
-	}
-}
-
-// DispatchWorkflow starts the required CI workflow with its durable merge-bot intent.
-func (c *Client) DispatchWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusNoContent,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-intent": intent}})
-	return err
-}
-func (c *Client) DispatchStagingWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) (int64, error) {
-	if c == nil {
-		return 0, ErrNoAppKey
-	}
-	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusOK,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-staging": "true", "merge-bot-intent": intent}, "return_run_details": true})
-	if err != nil {
-		return 0, err
-	}
-	var result struct {
-		RunID int64 `json:"workflow_run_id"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return 0, fmt.Errorf("decode staging workflow dispatch: %w", err)
-	}
-	if result.RunID <= 0 {
-		return 0, errors.New("staging workflow dispatch returned no run ID")
-	}
-	return result.RunID, nil
-}
-
-// CancelWorkflowRun stops an extra run of a durable CI intent. An already-ended run is harmless.
-func (c *Client) CancelWorkflowRun(ctx context.Context, token, owner, repo string, run int64) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(run, 10)+"/cancel", http.StatusAccepted, nil)
-	var status *StatusError
-	if errors.As(err, &status) && status.Status == http.StatusConflict {
-		return nil
-	}
-	return err
-}
-
-// writeRepositoryJSON sends payload as JSON to path with method under the token's installation
-// scope, and answers the body of GitHub's want answer; a limit GitHub answered is its
-// *RateLimitError, recorded as every REST call's is (request), and any other status an error
-// naming it.
-func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
-	var encoded []byte
-	if payload != nil {
-		var err error
-		encoded, err = json.Marshal(payload)
-		if err != nil {
-			return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
-		}
-	}
-	target := c.base + path
-	body, status, header, err := c.request(ctx, c.TokenScope(token), method, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(encoded), responseLimit)
+		total = answer.Total
+		return response, len(runs) >= total || len(answer.Runs) == 0, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return nil, limited
+	if len(runs) < total {
+		return nil, fmt.Errorf("incomplete check-run listing at %s", sha)
 	}
-	if status != want {
-		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{Status: status, Body: string(body)})
+	return runs, nil
+}
+
+// CheckRunJSON reads one check run (`GET /repos/{owner}/{repo}/check-runs/{id}`).
+func (c *Client) CheckRunJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), responseLimit)
+}
+
+// CheckSuiteJSON reads one check suite (`GET /repos/{owner}/{repo}/check-suites/{id}`).
+func (c *Client) CheckSuiteJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-suites/"+strconv.FormatInt(id, 10), responseLimit)
+}
+
+// WorkflowRunJSON reads one workflow run at its newest attempt
+// (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`).
+func (c *Client) WorkflowRunJSON(ctx context.Context, token, owner, repo string, runID int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10), responseLimit)
+}
+
+// WorkflowRunAttemptJSON reads one attempt of a workflow run
+// (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}`).
+func (c *Client) WorkflowRunAttemptJSON(ctx context.Context, token, owner, repo string, runID int64, attempt int) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(runID, 10)+"/attempts/"+strconv.Itoa(attempt), responseLimit)
+}
+
+// WorkflowJobJSON reads one job by its job ID, not the jobs of its workflow run.
+func (c *Client) WorkflowJobJSON(ctx context.Context, token, owner, repo string, jobID int64) ([]byte, int, error) {
+	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/actions/jobs/"+strconv.FormatInt(jobID, 10), responseLimit)
+}
+
+// SuiteCheckRunsPageJSON reads page page of a check suite's runs of its newest attempt, 100 to a
+// page (`GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs?filter=latest&per_page=100&page=N`).
+// filter=latest lists only the runs of the suite's newest attempt, which is what the repair counts.
+// Its limit is PollResponseLimit, since a page of 100 runs at GitHub's output caps is about 13 MB.
+func (c *Client) SuiteCheckRunsPageJSON(ctx context.Context, token, owner, repo string, suite int64, page int) ([]byte, int, error) {
+	path := RepoPath(owner, repo) + "/check-suites/" + strconv.FormatInt(suite, 10) +
+		"/check-runs?filter=latest&per_page=" + strconv.Itoa(objectsPerPage) + "&page=" + strconv.Itoa(page)
+	return c.rawCIRead(ctx, token, path, PollResponseLimit)
+}
+
+const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
+
+// StatusContextJSON reads the newest status of the context statusContext at commit sha in one
+// GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with
+// no filter by context, so one context can sit pages deep there.
+func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha, statusContext string) ([]byte, int, error) {
+	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, map[string]any{
+		"owner": owner, "name": repo, "oid": sha, "context": statusContext,
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	return body, nil
+	return body, status, nil
+}
+
+func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64) ([]byte, int, error) {
+	body, status, _, err := c.ReadWithin(ctx, token, path, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	return body, status, nil
 }

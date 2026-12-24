@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -68,14 +69,22 @@ func (r *rankProject) legionSetting(base string) {
 	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/legion/daemon", map[string]string{"state_url": base}, nil, asPerson)
 }
 
-// stateOnlyOnce attributes later changes to state messages: after the whole read establishes
-// the state cursor, the proxy refuses any more whole reads, but leaves the daemon's API alone.
 func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {
+	blocked, reads := &atomic.Bool{}, &atomic.Int64{}
+	r.legionSetting(r.stateProxy(blocked, reads))
+	return blocked, reads
+}
+
+func (r *rankProject) stateProxy(blocked *atomic.Bool, reads *atomic.Int64) string {
 	endpoint, err := url.Parse(r.d.base)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	blocked, reads := &atomic.Bool{}, &atomic.Int64{}
+	bearer, err := os.ReadFile(r.d.cfg.StateTokenFile)
+	if err != nil {
+		r.t.Fatalf("read %s's state bearer: %v", r.cfg.Project, err)
+	}
+	authorization := "Bearer " + strings.TrimSpace(string(bearer))
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/legion/v1/state" {
@@ -84,39 +93,14 @@ func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {
 				return
 			}
 			reads.Add(1)
+			req.Header.Set("Authorization", authorization)
 		}
 		proxy.ServeHTTP(w, req)
 	}))
 	r.t.Cleanup(server.Close)
-	r.legionSetting(server.URL)
-	return blocked, reads
+	return server.URL
 }
 
-func (r *rankProject) projectEvent(setting string) {
-	var events []struct {
-		Type    string `json:"type"`
-		Payload struct {
-			Key   string `json:"key"`
-			Order string `json:"rank_order"`
-		} `json:"payload"`
-	}
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/events/log", nil, &events)
-	for i := len(events) - 1; i >= 0; i-- {
-		event := events[i]
-		if event.Type != "project.updated" || event.Payload.Key != r.cfg.Project {
-			continue
-		}
-		if event.Payload.Order != setting {
-			r.t.Fatalf("project.updated rank_order=%q, want %q", event.Payload.Order, setting)
-		}
-		r.board.note("project.updated of %s carried rank_order=%s", r.cfg.Project, setting)
-		return
-	}
-	r.t.Fatalf("no project.updated for %s", r.cfg.Project)
-}
-
-// stateListener runs the real listener for the steps that need the daemon's state
-// outbox on JetStream. It inherits no credentials or endpoints from the caller.
 func (p *deliveryRankProof) stateListener() string {
 	for _, value := range os.Environ() {
 		name, _, _ := strings.Cut(value, "=")
@@ -129,16 +113,11 @@ func (p *deliveryRankProof) stateListener() string {
 
 func (p *deliveryRankProof) mixed() {
 	board := p.board()
-	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)
+	a, b := board.project("A", 1), board.project("B", 1)
 	listener := p.stateListener()
 	a.cfg.EnvoyURL, b.cfg.EnvoyURL = listener, listener
 	p.startBase(a)
 	b.boot()
-	for _, r := range []*rankProject{a, b} {
-		r.projectMode(rankPriority)
-		r.putGates("criteria")
-		r.projectEvent(rankPriority)
-	}
 	deny, reads := a.stateOnlyOnce()
 	a.stored("whole-state read of the base daemon", func(b rankStoredBlock) bool {
 		return b.Admission != nil && b.ObservedAt != nil && len(b.Admission.Rank) == 0 && reads.Load() > 0
@@ -157,14 +136,14 @@ func (p *deliveryRankProof) mixed() {
 	a.stored("base daemon's later state message", func(b rankStoredBlock) bool {
 		return b.Admission != nil && slices.Equal(b.Admission.Active, []string{high.Key}) && len(b.Admission.Rank) == 0
 	})
-	b.line(rankPriority)
+	b.line()
 }
 
 func (p *deliveryRankProof) firstRead() {
 	board := p.board()
-	b := board.project("B", rankPriority, 1)
+	b := board.project("B", 1)
 	b.cfg.EnvoyURL = p.stateListener()
-	proxy := newRankProxy(p.t, b.baseURL, nil)
+	proxy := b.board.dispatchProxy(nil)
 	b.cfg.DispatchURL = proxy.url
 	held := proxy.hold(p.t)
 	b.boot()
@@ -184,8 +163,6 @@ func (p *deliveryRankProof) firstRead() {
 	}
 	b.stored("whole-state read before B's first decision", func(block rankStoredBlock) bool { return reads.Load() > 0 && isFirst(block) })
 	deny.Store(true)
-	// A new todo changes B's waiting line while the first answer is still held.
-	// The changed block also proves the state-message path kept the unread rank object.
 	first := b.file("First start", 2, nil)
 	second := b.file("Second start", 2, nil)
 	b.todo(first)
@@ -195,13 +172,13 @@ func (p *deliveryRankProof) firstRead() {
 	held.open()
 	b.newWinner(first)
 	b.todo(second)
-	b.line(rankPriority, second)
+	b.line(second)
 	b.stored("state message after B's decision", func(block rankStoredBlock) bool {
 		if block.Admission == nil {
 			return false
 		}
 		rank := rankDecode(p, block.Admission.Rank)
-		return string(rank.Setting) == rankPriority && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, []string{second.Key})
+		return rank.Setting == record.BoardRankAlone && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, []string{second.Key})
 	})
 }
 
@@ -233,10 +210,10 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 	want, status := "CLEAR", 0
 	counts := ""
 	ready := func(project string) *rankProject {
-		b := board.project(project, rankPriority, 1)
+		b := board.project(project, 1)
 		b.boot()
-		b.line(rankPriority)
-		b.legionSetting(b.d.base)
+		b.line()
+		b.legionSetting(b.stateProxy(&atomic.Bool{}, &atomic.Int64{}))
 		b.stored("current reader block", func(block rankStoredBlock) bool {
 			return block.ObservedAt != nil && block.Admission != nil && rankDecode(p, block.Admission.Rank).ReadAt != nil
 		})
@@ -244,7 +221,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 	}
 	switch mode {
 	case "mixed", "omitted":
-		a := board.project("A", rankPriority, 1)
+		a := board.project("A", 1)
 		p.startBase(a)
 		a.legionSetting(a.d.base)
 		a.stored("base daemon block", func(block rankStoredBlock) bool {
@@ -255,7 +232,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 		keys = append(keys, a.cfg.Project)
 		want, status, counts = "NAMED 1", 1, "listed 2 projects with a Legion setting; read 2 admission blocks"
 		if mode == "omitted" {
-			c := board.project("C", rankPriority, 1)
+			c := board.project("C", 1)
 			c.legionSetting("http://" + testport.Refused(p.t))
 			if block := board.block(c.cfg.Project); block.Admission != nil || block.ObservedAt != nil {
 				p.t.Fatalf("never-run daemon has a block: %s", rankBlockText(block))
@@ -290,7 +267,7 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 func (p *deliveryRankProof) rankReaders(base, token string, since time.Time, wantCode int, verdict, counts string, keys ...string) {
 	p.t.Helper()
 	file := writeSecret(p.t, "release-token", token)
-	cmd := exec.CommandContext(p.t.Context(), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
+	cmd := exec.CommandContext(testwait.Context(p.t), p.legion, "rank-readers", "--dispatch-url", base, "--dispatch-token-file", file, "--since", since.Format(time.RFC3339Nano))
 	out, err := cmd.CombinedOutput()
 	code := 0
 	var exit *exec.ExitError

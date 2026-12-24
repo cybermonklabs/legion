@@ -3,49 +3,105 @@ package api
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A document's delete keeps its row and marks it, and makes no statement of its node: the node
-// stays live in the store, caused by the document's artifact.created, as a deleted comment's node
-// stays (post_corrections_graph_test.go), and every read of it reads the row's mark beside it. Its
-// restore clears the mark and makes no statement either. So the node's state history is the one
-// live statement its create made, through the delete and the restore, and the project census
-// reads the store complete at each step.
-//
-// Its control is the delete stating the node gone, as the removal of an untouched document did:
-// the node then reads gone under the artifact.removed event, and the census names the row's node
-// gone while the row stands.
-func TestADeletedDocumentsNodeStaysLiveThroughItsDeleteAndItsRestore(t *testing.T) {
+func TestARemovedDocumentsNodeIsGoneAndItsAddressIsTakenAgain(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "RMV", "A document deleted and restored", "The spec.\n")
+	issue := createInteractionIssue(t, handler, "RMV", "A document removed and made again", "The spec.\n")
 
-	document := emptyDocument(t, handler, issue.Key, "Scratch.md")
-	created := artifactEvent(t, database, "artifact.created", document.ID)
-	requireDocumentNode(t, database, document.RefKey, graphstore.StateLive, created)
+	first := emptyDocument(t, handler, issue.Key, "Scratch.md")
+	created := artifactEvent(t, database, "artifact.created", first.ID)
+	requireDocumentNode(t, database, first.RefKey, graphstore.StateLive, created)
 
-	for _, step := range []struct {
-		what string
-		run  func()
-	}{
-		{"the delete", func() { removedDocument(t, handler, document.ID) }},
-		{"the restore", func() { restoredDocument(t, handler, document.ID) }},
-	} {
-		step.run()
-		requireDocumentNode(t, database, document.RefKey, graphstore.StateLive, created)
-		history, err := graphstore.History(context.Background(), database.Pool, graphstore.KindArtifact, document.RefKey, graphstore.AttributeState)
-		if err != nil || len(history) != 1 {
-			t.Fatalf("after %s the state history of %s is %+v (%v), want the one live statement its create made", step.what, document.RefKey, history, err)
+	removedDocument(t, handler, first.ID)
+	removed := artifactEvent(t, database, "artifact.removed", first.ID)
+	requireDocumentNode(t, database, first.RefKey, graphstore.StateGone, removed)
+
+	second := emptyDocument(t, handler, issue.Key, "Scratch.md")
+	if second.RefKey != first.RefKey {
+		t.Fatalf("the second document took the address %q, want the removed one's %q, so this test proves nothing", second.RefKey, first.RefKey)
+	}
+	remade := artifactEvent(t, database, "artifact.created", second.ID)
+	requireDocumentNode(t, database, second.RefKey, graphstore.StateLive, remade)
+
+	history, err := graphstore.History(context.Background(), database.Pool, graphstore.KindArtifact, first.RefKey, graphstore.AttributeState)
+	if err != nil {
+		t.Fatalf("read the state history of %s: %v", first.RefKey, err)
+	}
+	var stated []string
+	for _, tuple := range history {
+		stated = append(stated, tuple.ToID)
+		if tuple.SourceEvent != created && tuple.SourceEvent != removed && tuple.SourceEvent != remade {
+			t.Errorf("a state tuple of %s names event %d, which is none of the three writes", first.RefKey, tuple.SourceEvent)
 		}
-		requireProjectsComplete(t, database)
+	}
+	if want := []string{graphstore.StateLive, graphstore.StateGone, graphstore.StateLive}; !equalStrings(stated, want) {
+		t.Errorf("the node of %s states %v over its life, want %v", first.RefKey, stated, want)
 	}
 }
 
-// requireDocumentNode fails unless the document node at refKey is in state, caused by event, and
-// states that state as its newest state tuple under the same event.
+func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		created func(t *testing.T, database *store.Store) time.Time
+	}{
+		{"a row of the past", func(*testing.T, *store.Store) time.Time { return time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC) }},
+		{"a row dated past the database's clock", func(t *testing.T, database *store.Store) time.Time {
+			var ahead time.Time
+			if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp() + interval '1 hour'`).Scan(&ahead); err != nil {
+				t.Fatalf("read the database's clock an hour on: %v", err)
+			}
+			return ahead.UTC().Truncate(time.Microsecond)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			handler, database := newTestHandlerWithStore(t)
+			ctx := context.Background()
+			issue := createInteractionIssue(t, handler, "RMN", "A document an earlier build made", "The spec.\n")
+			document := emptyDocument(t, handler, issue.Key, "Scratch.md")
+			created := row.created(t, database)
+			if _, err := database.Pool.Exec(ctx, `
+				with tuples as (delete from graph_tuples where (from_kind = 'artifact' and from_id = $1) or (to_kind = 'artifact' and to_id = $1))
+				delete from graph_nodes where kind = 'artifact' and id = $1
+			`, document.RefKey); err != nil {
+				t.Fatalf("take the document's node away: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				update artifacts set created_by = '{"kind":"user","id":"bob"}', created_at = $2 where id = $1
+			`, document.ID, created); err != nil {
+				t.Fatalf("make the document an earlier build's: %v", err)
+			}
+
+			removedDocument(t, handler, document.ID)
+			removed := artifactEvent(t, database, "artifact.removed", document.ID)
+			requireDocumentNode(t, database, document.RefKey, graphstore.StateGone, removed)
+			node, _, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, document.RefKey)
+			if err != nil {
+				t.Fatalf("read the node of %s: %v", document.RefKey, err)
+			}
+			if !node.MadeAt.Equal(created) || node.MadeBy.ID != "bob" {
+				t.Errorf("the node of %s is made by %s at %s, want bob at the row's created_at %s", document.RefKey, node.MadeBy.ID, node.MadeAt, created)
+			}
+			history, err := graphstore.History(ctx, database.Pool, graphstore.KindArtifact, document.RefKey, graphstore.AttributeState)
+			if err != nil || len(history) != 2 {
+				t.Fatalf("read the state history of %s: %d tuple(s), %v; want live then gone", document.RefKey, len(history), err)
+			}
+			if live := history[0]; live.ToID != graphstore.StateLive || live.SourceEvent != graphstore.NoEvent || !live.At.Equal(created) || live.Who.ID != "bob" {
+				t.Errorf("the first state tuple of %s is %+v, want live at the sentinel, at the row's created_at and by bob", document.RefKey, live)
+			}
+			if gone := history[1]; gone.Who.ID != "alice" || !gone.At.After(created) {
+				t.Errorf("the gone tuple of %s is %+v, want it by alice, the person who removed it, past the row's created_at %s", document.RefKey, gone, created)
+			}
+		})
+	}
+}
+
 func requireDocumentNode(t *testing.T, database *store.Store, refKey, state string, event int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -65,7 +121,6 @@ func requireDocumentNode(t *testing.T, database *store.Store, refKey, state stri
 	}
 }
 
-// artifactEvent is the id of the newest event of eventType whose payload carries the artifact id.
 func artifactEvent(t *testing.T, database *store.Store, eventType, artifactID string) int64 {
 	t.Helper()
 	var id int64

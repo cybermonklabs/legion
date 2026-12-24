@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "session": {
+      "type": "string"
+    },
+    "token_name": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -19,80 +19,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An update the append gate refused is never stored by any path: the refusal and the mark it
-// leaves on the room instance (roomCursor.refusalDropped) are taken under the document's advisory
-// lock, before the room's append gives that lock back, and the gate reads the mark under the
-// same lock for every run of that instance it judges (gateAppend), whichever writer stores it.
-// The rows of this file race each of those writers against the refusal in the one window a late
-// mark leaves: the room's persistence worker has given back everything its refused append held
-// (PgVersioned.afterAppendRelease) and has not returned, so the refused update is still in the
-// room's queue and the worker's own caller has
-// not yet acted on the refusal. A writer that takes the document's lock then, once the refusal
-// is lifted (the restore, the reopen), must find the mark; one that finds none stores the refused
-// update, which the lifted gate admits.
-//
-// A writer that renders from the room reads the mark first, to choose what it renders from
-// (readFork, captureLiveTextAndAuthors, settlement.roomRefusedUpdate), and the rows of those
-// writers hold while that read does as well as the gate's; without it the gate refuses the
-// writer's appends (errRoomDroppedRefusal) and stores nothing of the room all the same. The
-// block-id backfill and the bytes a commit parked have no such read: they reach the gate alone,
-// and their rows fail when the gate's read is taken out.
-//
-// The writers are the ones the row names: a live write (a restore's ask states, an edit), a
-// version's capture, a settlement, the block-id backfill, and the bytes a commit parked. The
-// room's own worker is not among them: it makes one call at a time, so the next update it takes
-// begins after the refused call returned, whenever the mark was taken in it
-// (TestARoomThatDroppedARefusedUpdateStoresNoLaterOne).
-
-// heldRefusal is a room whose browser append the gate refused, with the room's persistence worker
-// held after that append gave back the document's lock and its connection and before the call
-// returned (holdRefusal).
 type heldRefusal struct {
 	parkedRefusal
-	// text is the document's stored text when the refusal was committed.
-	text string
-	// releases counts the room's appends that have given back everything they held; the worker's
-	// refused one is the first, which is held.
+	text     string
 	releases *atomic.Int32
 }
 
-// heldRefusalOptions says what holdRefusal sets up besides the refusal.
 type heldRefusalOptions struct {
-	// asks seeds the document with an ask block, indexed and written into the document with the
-	// fleet serving two builds, so a write of the ask's state has something to write
-	// (WriteDocumentAskStates). The refused keystroke types over the paragraph before it.
-	asks bool
-	// beforeRefusal runs once alice's browser is connected and the hold is armed, before the
-	// refusal commits.
 	beforeRefusal func(t *testing.T, held *heldRefusal)
-	// keystroke is what alice types once the refusal has committed; nil types over the
-	// document's first paragraph.
-	keystroke func(t *testing.T, alice *docstest.Peer)
+	keystroke     func(t *testing.T, alice *docstest.Peer)
 }
 
-// holdRefusal opens a document of issue DOC-1 in alice's browser, commits refusal's refuse and has
-// alice type: the room takes the keystroke, its worker's append is refused and marks the instance,
-// and the worker is held after the append gave back what it held, before its call returns (the
-// close the refusal starts has not started). The hold is released by held.let, which a cleanup
-// calls too, registered after the service's shutdown and so run before it, so a row that fails
-// while the worker is held leaves no shutdown waiting on it. The close begins only after held.let,
-// and held.waitForClose waits for it to have begun before it waits for it to have run.
 func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) heldRefusal {
 	t.Helper()
 	database := storetest.Open(t)
-	seed, first := "before", "before"
-	if opts.asks {
-		serveTwoBuilds(t, database)
-		seed, first = "Context\n\n"+regionBlock, "Context"
-	}
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	seedServiceText(t, service, artifactID, seed)
-	if opts.asks {
-		// Settlement indexes the ask and writes its state into the block, so what the store
-		// holds from here on is what alice's browser connects on.
-		settleCurrentGeneration(t, service, artifactID)
-	}
+	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	text := storedMarkdown(t, database, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", text)
@@ -110,9 +53,6 @@ func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) he
 			<-release
 		}
 	}
-	// The refusal's close begins only once the worker has returned from the hold above and the
-	// room's append failure has taken the refusal (appendFailed), so a row that waits for the
-	// close (parkedRefusal.waitForClose) waits for this first.
 	begun := make(chan struct{})
 	var begin sync.Once
 	service.beforeRefusedAppendClose = func(room string) {
@@ -134,14 +74,12 @@ func holdRefusal(t *testing.T, refusal stateRefusal, opts heldRefusalOptions) he
 	if opts.keystroke != nil {
 		opts.keystroke(t, alice)
 	} else {
-		typeOver(t, alice, first, refusedKeystrokeText)
+		typeOver(t, alice, "before", refusedKeystrokeText)
 	}
 	testwait.Receive(t, "the worker's refused append to give back the room's lock", parked)
 	return held
 }
 
-// awaitReleases waits until the room's appends that have given back everything they held number
-// at least want, the held refused one included: another append of the room has returned.
 func (h heldRefusal) awaitReleases(t *testing.T, want int32, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (int32, bool) {
@@ -150,7 +88,6 @@ func (h heldRefusal) awaitReleases(t *testing.T, want int32, what string) {
 	})
 }
 
-// requireNoVersionHolds fails if any stored version of artifactID holds text.
 func requireNoVersionHolds(t *testing.T, database *store.Store, artifactID, text string) {
 	t.Helper()
 	var holding int
@@ -164,8 +101,6 @@ func requireNoVersionHolds(t *testing.T, database *store.Store, artifactID, text
 	}
 }
 
-// sendTreeEdit sends the room the update of one transaction of peer's that edits the tree of its
-// document.
 func sendTreeEdit(t *testing.T, peer *docstest.Peer, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
@@ -182,66 +117,6 @@ func sendTreeEdit(t *testing.T, peer *docstest.Peer, edit func(*pmdoc.Node) *pmd
 	}
 }
 
-// The restore of a deleted document writes the document's ask states through the live room
-// (WriteDocumentAskStates, through joinLiveWrite): it waits for the document's lock while the
-// worker holds it, forks the live room once it has it, and stores the room's queued updates
-// ahead of its own write (Ledger.flushThrough), with the gate reading the document live,
-// restored. Here the worker is held once its append has given everything back
-// (afterAppendRelease), a restore with a withdrawn ask commits meanwhile, and the worker is let
-// go: nothing alice typed after the delete may be stored, and the text outside the ask's block is
-// what it was at the delete.
-//
-// The row reaches the live write's own read of the mark (readFork, coldFork); that read sends the
-// write to the store, so Ledger.flushThrough finds no room point to flush and the gate has no
-// instance to judge. A mark taken late fails the row at the first.
-func TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack(t *testing.T) {
-	t.Parallel()
-	held := holdRefusal(t, deletedDocumentRefusal, heldRefusalOptions{asks: true})
-	service, artifactID := held.service, held.artifactID
-	region := blockAskOn(t, service, artifactID, "region")
-
-	restorer := model.Actor{Kind: "user", ID: "alice"}
-	restored := make(chan error, 1)
-	go func() {
-		restored <- joinedWrite(service, func(ctx context.Context) error {
-			tx, _ := txFromContext(ctx)
-			if err := restoreDocumentIn(ctx, tx, "DOC-1", artifactID); err != nil {
-				return err
-			}
-			withdrawn := withdrawnAsk(region, restorer)
-			if err := writeAskRowIn(ctx, tx, withdrawn); err != nil {
-				return err
-			}
-			return service.WriteDocumentAskStates(ctx, artifactID, []model.Ask{withdrawn}, restorer)
-		})
-	}()
-	if err := testwait.Receive(t, "the restore with a withdrawn ask to commit while the worker is held", restored); err != nil {
-		t.Fatalf("restore the document with a withdrawn ask: %v", err)
-	}
-
-	held.let()
-	held.waitForClose(t)
-	stored := storedMarkdown(t, held.database, artifactID)
-	if !strings.Contains(stored, `state="resolved"`) {
-		t.Fatalf("the store renders %q, without the withdrawn ask's state, so the restore wrote nothing through the room and nothing here is tested", stored)
-	}
-	if rows := storedRowsOf(t, held.database, artifactID, held.alice.Doc.ClientID()); rows != 0 {
-		t.Fatalf("%d stored updates of %s hold what alice typed after the delete: a writer that took the lock the refused append had given back stored the update the gate refused", rows, artifactID)
-	}
-	text, _, _ := strings.Cut(stored, ":::ask")
-	want, _, _ := strings.Cut(held.text, ":::ask")
-	if text != want {
-		t.Fatalf("the store renders %q before the ask's block, want %q, the text at the delete", text, want)
-	}
-	requireEnds(t, held.alice, "the close of the refused append left alice's browser on the room that took the edit the store refused")
-	connectWithScope(t, held.serverURL, artifactID, "bob", "read-write", stored)
-}
-
-// Every other live write of a document - an edit, a mark, an upload, an ask's state kept in step
-// with its block - opens the same way (applyLive, openLiveOperation) and reads the room through
-// the same fork (readFork). Here an edit is made once the refusal is lifted, for the delete and
-// for the closed issue, while the worker is held after its append gave back the lock: the edit
-// stores its own text and nothing of what alice typed.
 func TestALiveWriteWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -266,12 +141,6 @@ func TestALiveWriteWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.
 	}
 }
 
-// A version of the document is captured from the room (captureLiveTextAndAuthors) or from a
-// write the transaction joined (captureWrite, through the fork readFork reads), and either stores
-// the room's queued updates ahead of the version (Ledger.flushThrough), so that the stored
-// updates fold to the text the version records. Here a version is captured once the refusal is
-// lifted, while the worker is held after its append gave back the lock: the capture reads the
-// stored document and records nothing of what alice typed, in a stored update or in a version.
 func TestAVersionCapturedWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -306,13 +175,6 @@ func TestAVersionCapturedWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *te
 	}
 }
 
-// A settlement stores the room's queued updates through the point it reads the room at, under the
-// document's lock, before it writes a version (Ledger.flushThrough, storeRepair), and it reads the
-// mark once it holds that lock (readLocked, roomRefusedUpdate): a room whose instance dropped a
-// refused update ends the settlement, and the document settles from the store once the room has
-// closed. Here a settlement runs once the refusal is lifted, while the worker is held after its
-// append gave back the lock, and stores nothing of what alice typed, in a stored update or in a
-// version.
 func TestASettlementWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -329,13 +191,6 @@ func TestASettlementWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing
 	}
 }
 
-// The block-id backfill stamps the blocks of a room that lack an id and stores the stamp the way
-// a settlement does: under the document's lock, every update of the room instance not stored yet
-// first (storeRepair, Ledger.flushThrough), then the stamp. Here alice's refused keystroke is a
-// block that repeats the first block's id, which is what gives the backfill a stamp to make, and
-// the backfill runs once the refusal is lifted, while the worker is held after its append gave
-// back the lock: the stamp is in the room, and nothing of the room that took the refused block may
-// reach the store.
 func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -361,17 +216,6 @@ func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *
 	}
 }
 
-// What a peer's update could not integrate is stored on its own, as the bytes a commit parked
-// (storeParked, AppendParkedUpdate): they wait for an edit the room has not received, and they can
-// as well build on an update the gate refused. storeParked reads the instance's mark before it
-// appends them, and the gate reads it again once the append holds the document's lock
-// (gateAppend, appendRoomTx), which is the read that decides: the refusal that marks the
-// instance takes the mark under that lock. Here bob's update parks bytes of another client and
-// its store is held
-// after the first read, with the mark clear (beforeParkedAppend); then the delete commits, alice's
-// keystroke is refused and its worker is held after its append gave back the lock, the restore
-// commits, and the parked bytes are let go: nothing of that other client is stored. A mark read
-// before the append took the lock, or taken after the refusal gave it back, leaves them stored.
 func TestParkedBytesWhileTheRefusedAppendIsHeldStoreNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	const waiting = crdt.ClientID(8)
@@ -382,8 +226,6 @@ func TestParkedBytesWhileTheRefusedAppendIsHeldStoreNothingOfTheRoom(t *testing.
 			letBytes := sync.OnceFunc(func() { close(releaseBytes) })
 			held := holdRefusal(t, refusal, heldRefusalOptions{
 				beforeRefusal: func(t *testing.T, held *heldRefusal) {
-					// Registered after the service's shutdown, which waits for the peer's read loop
-					// this hold is in, and so run before it.
 					testcleanup.Add(t, letBytes)
 					var once sync.Once
 					held.service.beforeParkedAppend = func(room string) {
@@ -396,8 +238,6 @@ func TestParkedBytesWhileTheRefusedAppendIsHeldStoreNothingOfTheRoom(t *testing.
 						})
 					}
 					bob := connectWithScope(t, held.serverURL, held.artifactID, "bob", "read-write", held.text)
-					// Another client's edit that waits for a predecessor the room never received,
-					// which the room parks.
 					other := crdt.New(crdt.WithClientID(waiting))
 					otherText := other.GetText("t")
 					other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })

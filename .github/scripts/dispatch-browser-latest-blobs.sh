@@ -37,8 +37,8 @@
 # a leg's rows, which reads as a shorter suite rather than as an error.
 #
 # One artifact matched: actions/download-artifact extracts it into <download-dir> itself and not
-# into a directory named for it; the note that cites the action's source is
-# .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in.
+# into a directory named for it (v8.0.1's src/download-artifact.ts, at the pinned commit, writes
+# into `path` when merge-multiple is set or when one artifact matches).
 # So <download-dir> holds that artifact's blob-report/ and rows/ at its top. A run whose pattern
 # matches one artifact - one leg uploaded a blob, on one attempt - downloads it so, and read as
 # an entry's name, blob-report/ is no leg's artifact: the step failed that run's merge job when
@@ -62,8 +62,8 @@
 #
 # Run from anywhere: .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
 # CI runs it in dispatch-browser.yaml's merge job, at the step "Take the newest attempt of each
-# leg's blob report", and its tests in ci.yaml's test job, at "Test the browser lane's blob
-# attempt selection".
+# leg's blob report", and its tests as //.github/scripts:dispatch_browser_latest_blobs_test, in a
+# test leg of ci.yaml.
 set -euo pipefail
 # Each listing is read through a pipeline whose last part, the loop that reads it, runs in this
 # shell (lastpipe); pipefail gives the status of find and sort, so a listing that failed is refused

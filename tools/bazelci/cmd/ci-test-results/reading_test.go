@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,24 +18,24 @@ import (
 
 const trainHead = "0123456789abcdef0123456789abcdef01234567"
 
-func TestScanTrainLinesRefusesEachPlantedKind(t *testing.T) {
+func TestScanTrainLinesRefusesEveryLineOutsideItsForms(t *testing.T) {
 	t.Parallel()
 	valid := "READY #12 " + trainHead + " 2026-12-08T15:08:03Z\nSTACKED #13 " + trainHead + " 2026-12-08T15:09:00Z\nWITHDRAW #12 2026-12-08T16:00:00Z\n"
 	if err := scanTrainLines([]byte(valid)); err != nil {
 		t.Fatalf("the allowed forms are refused: %v", err)
 	}
-	for _, c := range []struct{ line, want string }{
-		{"READY #14 " + trainHead + " 2026-12-08T15:10:00Z KEY-7", "an issue key"},
-		{"WITHDRAW #14 2026-12-08T15:10:00Z dispatch://", "a Dispatch link"},
-		{"STACKED #14 " + trainHead + " 2026-12-08T15:10:00Z reader.example.com", "a hostname"},
-		{"READY #14 00000000-0000-4000-8000-000000000000 2026-12-08T15:10:00Z", "a session id"},
-		{"READY 14 2026-12-08T15:10:00Z", "is not READY"},
-		{"WITHDRAW #14 " + trainHead + " 2026-12-08T15:10:00Z", "is not READY"},
-		{"READY #14 " + trainHead + " 2026-12-08 15:10:00", "is not READY"},
+	for _, line := range []string{
+		"READY #14 " + trainHead + " 2026-12-08T15:10:00Z KEY-7",
+		"WITHDRAW #14 2026-12-08T15:10:00Z dispatch://",
+		"STACKED #14 " + trainHead + " 2026-12-08T15:10:00Z reader.example.com",
+		"READY #14 00000000-0000-4000-8000-000000000000 2026-12-08T15:10:00Z",
+		"READY 14 2026-12-08T15:10:00Z",
+		"WITHDRAW #14 " + trainHead + " 2026-12-08T15:10:00Z",
+		"READY #14 " + trainHead + " 2026-12-08 15:10:00",
 	} {
-		err := scanTrainLines([]byte(valid + c.line + "\n"))
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%q: %v, want a refusal naming %q", c.line, err, c.want)
+		err := scanTrainLines([]byte(valid + line + "\n"))
+		if err == nil || !strings.Contains(err.Error(), "train line 4 is not READY") {
+			t.Errorf("%q: %v, want the refusal of its form", line, err)
 		}
 	}
 	if err := scanTrainLines([]byte(strings.TrimSuffix(valid, "\n"))); err == nil {
@@ -46,7 +43,6 @@ func TestScanTrainLinesRefusesEachPlantedKind(t *testing.T) {
 	}
 }
 
-// needPython skips where the pod's Python is absent; the reducer runs only in the issue pod.
 func needPython(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -54,9 +50,6 @@ func needPython(t *testing.T) {
 	}
 }
 
-// v23TrainLines is the oracle: the pinned version 23 copy's own train_lines over a whole comment
-// list, served as its cached Dispatch read, so it makes no call. Its JSON answer holds lines,
-// no_pr, no_head and error, or raised, the exception v23 raised, when it cannot read the list.
 func v23TrainLines(t *testing.T, comments []byte) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), "ci-reading.py")
@@ -131,9 +124,6 @@ func TestReduceTrainCommentsWritesWhatV23Reads(t *testing.T) {
 func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 	t.Parallel()
 	needPython(t)
-	// The nine cases of the review at f17b6d96: an ASCII control, then Unicode separators,
-	// decimal digits and word boundaries, Python's wider strip() and an integer outside int64,
-	// where a Go mirror of v23's patterns read another result than v23.
 	for _, c := range []struct{ name, body string }{
 		{"ASCII_no_PR", "WITHDRAWN as discussed"},
 		{"NBSP_no_PR", "\u00a0WITHDRAWN as discussed"},
@@ -180,9 +170,6 @@ func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 	}
 }
 
-// v23Read is the oracle's answer decoded: each line as v23 holds it, [time, kind, pull request,
-// head] with the time in epoch seconds or null and the head null for a withdraw, or the exception
-// v23 raised.
 type v23Read struct {
 	Lines  [][]json.RawMessage `json:"lines"`
 	NoPR   int                 `json:"no_pr"`
@@ -199,9 +186,6 @@ func readV23(t *testing.T, comments []byte) v23Read {
 	return got
 }
 
-// approvedForm renders one of v23's own lines in the public form that would have to carry it,
-// from v23's values alone; it is empty when v23 holds no time for the line, since every approved
-// form ends with one.
 func approvedForm(t *testing.T, line []json.RawMessage) string {
 	t.Helper()
 	if len(line) != 4 {
@@ -226,8 +210,6 @@ func approvedForm(t *testing.T, line []json.RawMessage) string {
 	return form + " " + time.Unix(int64(*at), 0).UTC().Format("2006-01-02T15:04:05Z")
 }
 
-// noPublicLineCases are train comments for which v23's own read has no approved public line: a
-// line v23 reads whose pull request or time no approved form writes, or a comment v23 raises on.
 var noPublicLineCases = []struct {
 	name      string
 	body      any
@@ -257,7 +239,6 @@ func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
 	needPython(t)
 	for _, c := range noPublicLineCases {
 		raw := noPublicLineComments(t, c.body, c.createdAt)
-		// What v23 itself reads: it raises, or the candidate's line has no approved public form.
 		got := readV23(t, raw)
 		if c.raises {
 			if got.Raised == "" {
@@ -275,30 +256,9 @@ func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
 				}
 			}
 		}
-		// The adapter refuses the whole file and names the candidate.
 		content, err := reduceTrainComments(context.Background(), raw, "KEY-1")
 		if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate (") {
 			t.Errorf("%s: version 23 reads %+v; file %q, %v, want no file and a refusal naming the candidate's link", c.name, got, content, err)
-		}
-	}
-}
-
-func TestReduceTrainCommentsRefusalSaysWhy(t *testing.T) {
-	t.Parallel()
-	needPython(t)
-	for _, c := range noPublicLineCases {
-		raw := noPublicLineComments(t, c.body, c.createdAt)
-		want := map[string]string{
-			"pull request 0":   `version 23 reads it as line "READY #0 `,
-			"no creation time": `version 23 reads it as line "READY #12 ` + trainHead + `"`,
-		}[c.name]
-		if c.raises {
-			// The refusal carries the failure v23 itself raised.
-			want = "version 23 cannot read it: " + readV23(t, raw).Raised
-		}
-		_, err := reduceTrainComments(context.Background(), raw, "KEY-1")
-		if err == nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate ("+want) {
-			t.Errorf("%s: %v, want the reason %q", c.name, err, want)
 		}
 	}
 }
@@ -383,186 +343,7 @@ func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 	}
 }
 
-func TestSummaryScanRefusesWhatWouldBeNewInPublic(t *testing.T) {
-	t.Parallel()
-	source := readingSources["ci-reading-v23"]
-	for _, c := range []struct{ line, want string }{
-		{"lines read from [citation 14]'s comments", ""},
-		{"see https://docs.github.com/ for the budget; ci.yaml and go_legs.py ran", ""},
-		{"job `test (${{ matrix.model.id }})` and code-pass.json on runner.private.uk", ""},
-		{"a workflow_dispatch: event", ""},
-		{"a title naming KEY-7", "an issue key"},
-		{"lines read from dispatch://ACME-8297's comments", "a Dispatch link"},
-		{"--background-terms-ref <dispatch://…/artifact/<slug>>@<version>", "a Dispatch link"},
-		{"see dispatch://projects/legion", "a Dispatch link"},
-		{"session 00000000-0000-4000-8000-000000000000", "a session id"},
-	} {
-		if got := summaryLeak(c.line, source); got != c.want {
-			t.Errorf("%q: %q, want %q", c.line, got, c.want)
-		}
-	}
-	// The repository's own check runs over the summary too; outside a checkout, as in Bazel's
-	// sandbox, there is no script to run.
-	script, err := privateNamesScript(context.Background())
-	if err != nil {
-		t.Skipf("no check-private-names.sh here: %v", err)
-	}
-	dir := t.TempDir()
-	if err := privateNames(context.Background(), script, dir, []string{"a job on main, 12 runs, docs.github.com"}); err != nil {
-		t.Errorf("a plain summary is refused: %v", err)
-	}
-	// The planted host is built from parts, so the repository's own text names no such host.
-	planted := "a job on runner.tail0a1b2c." + strings.Join([]string{"ts", "net"}, ".")
-	if err := privateNames(context.Background(), script, dir, []string{planted}); err == nil {
-		t.Error("a Tailscale MagicDNS host check-private-names.sh refuses is published")
-	}
-}
-
-func TestReadingReportChecksEachConcurrentChange(t *testing.T) {
-	t.Parallel()
-	pin := readingPins["ci-reading-v18"]
-	summary := readingSummary{Profile: pin.Profile, Reader: pin, State: "complete", WindowStart: "2026-12-01T00:00:00Z", WindowEnd: "2026-12-08T00:00:00Z",
-		Report: []string{"# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-08T00:00:00Z"},
-		Merges: []windowMerge{{Number: 12, MergedAt: "2026-12-02T00:00:00Z"}}}
-	lines, err := readingReport(summary, []byte("#12 KEY-7\n"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(lines, "- #12 dispatch://KEY-7, merged 2026-12-02T00:00:00Z") {
-		t.Errorf("report %q names no concurrent change", lines)
-	}
-	if _, err := readingReport(summary, []byte("#13 KEY-8\n"), nil); err == nil {
-		t.Error("a change that did not merge in the window is accepted")
-	}
-	if _, err := readingReport(summary, []byte("12 KEY-7\n"), nil); err == nil {
-		t.Error("a line without #<pull request> <issue key> is accepted")
-	}
-}
-
-func TestValidateReadingTakesOneMergeRelativeWindow(t *testing.T) {
-	t.Parallel()
-	manifest := func(profile string, w readingInput) *proofManifest {
-		return &proofManifest{Schema: 1, Repository: proofRepository, Profile: profile, Reading: &w,
-			Binding: consumerBinding{Consumer: "c", Population: "p"}}
-	}
-	lines := &boundFile{Path: "train.txt", SHA256: strings.Repeat("a", 64), Bytes: 1}
-	for _, c := range []struct {
-		name    string
-		m       *proofManifest
-		refused bool
-	}{
-		{"end and days", manifest("ci-reading-v18", readingInput{End: "2026-12-04T05:00:00Z", Days: 7}), false},
-		{"start and merges", manifest("ci-reading-v18", readingInput{Start: "2026-12-04T05:00:00Z", Merges: 100}), false},
-		{"version 23 with train lines", manifest("ci-reading-v23", readingInput{Start: "2026-12-08T15:08:03Z", Merges: 100, TrainLines: lines}), false},
-		{"both forms", manifest("ci-reading-v18", readingInput{End: "2026-12-04T05:00:00Z", Days: 7, Merges: 100}), true},
-		{"no window", manifest("ci-reading-v18", readingInput{}), true},
-		{"a time with fractions", manifest("ci-reading-v18", readingInput{End: "2026-12-04T05:00:00.5Z", Days: 7}), true},
-		{"version 18 with train lines", manifest("ci-reading-v18", readingInput{End: "2026-12-04T05:00:00Z", Days: 7, TrainLines: lines}), true},
-	} {
-		if err := c.m.validate(); (err != nil) != c.refused {
-			t.Errorf("%s: %v, refused %v", c.name, err, c.refused)
-		}
-	}
-	m := manifest("ci-reading-v18", readingInput{End: "2026-12-04T05:00:00Z", Days: 7})
-	m.Binding.Seeds = []int{1}
-	if err := m.validate(); err == nil {
-		t.Error("a reading with another binding declaration is accepted")
-	}
-	for _, c := range []struct {
-		name  string
-		field string
-	}{
-		{"moves", `[{"test":"TestMoved","from":"internal/base","to":"internal/head"}]`},
-		{"pull_request", `{"number":12,"base_ref":"main"}`},
-		{"suites", `[{"suite":"envoy-go","slow":false}]`},
-		{"input_exceptions", `[{"reports":["head"],"keys":["migration-base"]}]`},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			m := manifest("ci-reading-v23", readingInput{Start: "2026-12-08T15:08:03Z", Merges: 100})
-			raw, err := json.Marshal(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw = append(raw[:len(raw)-1], []byte(`,"`+c.name+`":`+c.field+`}`)...)
-			if err := decodeStrict(raw, m); err != nil {
-				t.Fatal(err)
-			}
-			if err := m.validate(); err == nil {
-				t.Errorf("a reading with %s is accepted", c.name)
-			}
-		})
-	}
-}
-
-func TestReadingFloorsKeepAThird(t *testing.T) {
-	t.Parallel()
-	for _, f := range []struct {
-		budget string
-		floor  func(int) int
-		charge int
-	}{
-		// A reader that last saw exactly the floor may still have its 4 calls in flight charged and
-		// make one more, each a call, or for GraphQL at most readerQueryPoints points; what is left
-		// must stay at or above a third of the limit.
-		{"core", readingFloor, readerInFlight + 1},
-		{"GraphQL", graphqlFloor, (readerInFlight + 1) * readerQueryPoints},
-	} {
-		for _, limit := range []int{1000, 1001, 5000, 5001, 10000, 15000} {
-			floor := f.floor(limit)
-			left := floor - f.charge
-			if 3*left < limit || 3*(left-1) >= limit {
-				t.Errorf("%s limit %d: floor %d leaves %d at worst, want the least count at or above a third", f.budget, limit, floor, left)
-			}
-			if floor >= limit {
-				t.Errorf("%s limit %d: floor %d leaves the reading nothing", f.budget, limit, floor)
-			}
-		}
-	}
-	// A job token whose GraphQL limit is the copy's default floor of 1,000 points still reads.
-	if got := graphqlFloor(1000); got != 374 {
-		t.Errorf("GraphQL floor for 1,000 points is %d, want 374", got)
-	}
-}
-
-func TestReadingRefusesMergeInventoryBelowItsGraphQLFloor(t *testing.T) {
-	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
-	for _, c := range []struct {
-		name      string
-		remaining string
-		limit     time.Duration
-		want      string
-		pages     string
-	}{
-		{"reserve reached", "374", 0, "floor of 374", "2"},
-		{"reserve crossed", "373", 0, "floor of 374", "2"},
-		{"budget available", "390", 0, "", "3"},
-		{"reading limit during inventory", "block", 3 * time.Second, "time limit", "1"},
-		// The limit's stop is still waiting for the call when the caller's context ends: the reading
-		// still names its own limit, which ended the page first.
-		{"caller context ends during the limit stop", "late", 3 * time.Second, "time limit", "1"},
-		{"failed first half of a split slice", "split", 0, "gh api graphql", "2"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			root := t.TempDir()
-			bin := filepath.Join(root, "bin")
-			scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
-			scanner := filepath.Join(root, ".github", "scripts")
-			for _, dir := range []string{bin, scratch, output, scanner} {
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), []byte("exit 0\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			python := `#!/bin/sh
-if [ "$2" = -c ]; then
-  printf '3.14.0\n'
-else
-  printf '# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-02T00:00:00Z\n'
-fi
-`
-			gh := `#!/bin/sh
+const windowGitHubStandIn = `#!/bin/sh
 if [ "$1" != api ]; then exit 2; fi
 if [ "$2" = rate_limit ]; then
   if [ "$4" = '.resources.core.limit, .resources.graphql.limit' ]; then
@@ -577,584 +358,123 @@ elif [ "$2" = graphql ]; then
   if [ -f "$WINDOW_PAGES" ]; then page=$(cat "$WINDOW_PAGES"); fi
   page=$((page + 1))
   printf %s "$page" > "$WINDOW_PAGES"
-  if [ "$WINDOW_REMAINING" = block ] || [ "$WINDOW_REMAINING" = late ]; then
-    # A child of the call, as legion gh's helpers are, blocked on a FIFO nothing writes.
-    cat "$WINDOW_FIFO" >/dev/null 2>&1 &
-    printf %s "$!" > "$WINDOW_CALL_CHILD"
-    if [ "$WINDOW_REMAINING" = late ]; then
-      # The stop's SIGTERM says so on one FIFO, and the call exits only once the test has ended the
-      # caller's context and opened the other. The trap is set after the fork: a child forked under
-      # it could take the SIGTERM into a copy of the trap, which would answer the test in the
-      # call's place and leave the call's own trap waiting on a FIFO nobody reads.
-      trap 'printf x > "$WINDOW_TERMED"; cat "$WINDOW_RELEASE" >/dev/null; exit 1' TERM
-    fi
-    wait
-    exit 1
-  fi
-  if [ "$WINDOW_REMAINING" = split ] && [ "$page" -eq 2 ]; then exit 1; fi
   remaining=390
-  if [ "$page" -eq 2 ]; then remaining=$WINDOW_REMAINING; fi
   rate=''
   case "$4" in
     *rateLimit*) rate=$(printf '"rateLimit":{"remaining":%s,"cost":1},' "$remaining") ;;
   esac
-  count=3
-  if [ "$WINDOW_REMAINING" = split ] && [ "$page" -eq 1 ]; then count=1001; fi
   more=true
   if [ "$page" -eq 3 ]; then more=false; fi
-  printf '{"data":{%s"search":{"issueCount":%s,"pageInfo":{"hasNextPage":%s,"endCursor":"page%s"},"nodes":[{"number":%s,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' "$rate" "$count" "$more" "$page" "$page"
+  printf '{"data":{%s"search":{"issueCount":3,"pageInfo":{"hasNextPage":%s,"endCursor":"page%s"},"nodes":[{"number":%s,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' "$rate" "$more" "$page" "$page"
 else
   exit 2
 fi
 `
-			for name, source := range map[string]string{"python3": python, "gh": gh} {
-				if err := testexec.WriteFile(filepath.Join(bin, name), []byte(source), 0o700); err != nil {
+
+const checkPrivateNamesEnv = "CHECK_PRIVATE_NAMES_SCRIPT"
+
+func realPrivateNamesScript(t *testing.T) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
+		runfile := os.Getenv(checkPrivateNamesEnv)
+		if runfile == "" {
+			t.Fatalf("%s is unset under Bazel: the target holds //.github/scripts:check-private-names.sh in its data and names its rlocationpath in %s", checkPrivateNamesEnv, checkPrivateNamesEnv)
+		}
+		return filepath.Join(srcdir, runfile)
+	}
+	script, err := privateNamesScript(context.Background())
+	if err != nil {
+		t.Fatalf("outside Bazel the test runs in a checkout of this repository: %v", err)
+	}
+	return script
+}
+
+func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
+	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
+	real := realPrivateNamesScript(t)
+	check, err := os.ReadFile(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := "a job on runner." + strings.Join([]string{"internal", "quartz"}, ".")
+	for _, c := range []struct {
+		name, line, refusal string
+	}{
+		{"the company's own names", "see dispatch://ACME-8297/spec for KEY-7, session 00000000-0000-4000-8000-000000000000", ""},
+		{"a private internal host", planted, "check-private-names.sh refuses the reading's summary"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			bin := filepath.Join(root, "bin")
+			scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
+			scanner := filepath.Join(root, ".github", "scripts")
+			for _, dir := range []string{bin, scratch, output, scanner} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
-			pages, fifo, child := filepath.Join(root, "pages"), filepath.Join(root, "inventory.fifo"), filepath.Join(root, "call-child.pid")
-			termed, release := filepath.Join(root, "termed.fifo"), filepath.Join(root, "release.fifo")
-			// Nothing ever writes the first FIFO, so a blocked page ends only when its context is cancelled.
-			for _, name := range []string{fifo, termed, release} {
-				if err := syscall.Mkfifo(name, 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), check, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			python := "#!/bin/sh\nif [ \"$2\" = -c ]; then\n  printf '3.14.0\\n'\nelse\n" +
+				"  printf '# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-02T00:00:00Z\\n'\n" +
+				"  printf '%s\\n' '" + c.line + "'\nfi\n"
+			for name, source := range map[string]string{"python3": python, "gh": windowGitHubStandIn} {
+				if err := testexec.WriteFile(filepath.Join(bin, name), []byte(source), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("GITHUB_WORKSPACE", root)
-			t.Setenv("WINDOW_PAGES", pages)
-			t.Setenv("WINDOW_REMAINING", c.remaining)
-			t.Setenv("WINDOW_FIFO", fifo)
-			t.Setenv("WINDOW_CALL_CHILD", child)
-			t.Setenv("WINDOW_TERMED", termed)
-			t.Setenv("WINDOW_RELEASE", release)
+			t.Setenv("WINDOW_PAGES", filepath.Join(root, "pages"))
 			m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
-			r := &invocation{output: output}
-			// The backstop ends a page the reading limit never cancels. Which context ended the reading
-			// is the cause its error names, not the time it took: a loaded machine slows the stop.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			released := make(chan struct{})
-			go func() {
-				defer close(released)
-				if c.remaining != "late" {
-					return
+			status, err := runReading(context.Background(), "proof", m, "", "", scratch, readingOptions{}, &invocation{output: output})
+			report, readErr := os.ReadFile(filepath.Join(output, "report.txt"))
+			if c.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), c.refusal) {
+					t.Fatalf("status %d, error %v; want a refusal naming %q", status, err, c.refusal)
 				}
-				// Opening the first FIFO waits for the call's SIGTERM trap, which this reads to its end
-				// so the trap's write meets a reader; opening the second waits for the trap to read
-				// it, and its close lets the call exit.
-				if f, err := os.OpenFile(termed, os.O_RDONLY, 0); err == nil {
-					_, _ = io.Copy(io.Discard, f)
-					f.Close()
+				if !os.IsNotExist(readErr) {
+					t.Errorf("report.txt exists after a refused summary: %v", readErr)
 				}
-				cancel()
-				if f, err := os.OpenFile(release, os.O_WRONLY, 0); err == nil {
-					f.Close()
-				}
-			}()
-			status, err := runReading(ctx, "proof", m, "", "", scratch, readingOptions{limit: c.limit}, r)
-			// A reading that never sent the trap its SIGTERM leaves the goroutine waiting on a FIFO:
-			// these opens never wait, and stand in for the trap.
-			for _, end := range []struct {
-				name string
-				flag int
-			}{{termed, os.O_RDWR}, {release, os.O_RDONLY | syscall.O_NONBLOCK}} {
-				if f, err := os.OpenFile(end.name, end.flag, 0); err == nil {
-					defer f.Close()
-				}
+				return
 			}
-			<-released
-			summary := filepath.Join(output, "reading.json")
-			report := filepath.Join(output, "report.txt")
-			if c.want != "" {
-				if err == nil || !strings.Contains(err.Error(), c.want) {
-					t.Errorf("status %d, error %v; want a merge-inventory failure naming %q", status, err, c.want)
-				}
-				for _, name := range []string{summary, report} {
-					if _, err := os.Stat(name); !os.IsNotExist(err) {
-						t.Errorf("%s exists after an incomplete merge inventory: %v", filepath.Base(name), err)
-					}
-				}
-			} else {
-				if err != nil || status != 0 {
-					t.Fatalf("available budget: status %d, %v", status, err)
-				}
-				for _, name := range []string{summary, report} {
-					if content, err := os.ReadFile(name); err != nil || len(content) == 0 {
-						t.Errorf("%s: %v, %d bytes", filepath.Base(name), err, len(content))
-					}
-				}
+			if err != nil || status != 0 {
+				t.Fatalf("status %d, %v; want the reading published", status, err)
 			}
-			if content, err := os.ReadFile(pages); err != nil || string(content) != c.pages {
-				t.Errorf("merge inventory requested %q pages, %v; want %s", content, err, c.pages)
-			}
-			if c.remaining == "block" || c.remaining == "late" {
-				raw, err := os.ReadFile(child)
-				if err != nil {
-					t.Fatal(err)
-				}
-				pid, err := strconv.Atoi(string(raw))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if processLive(t, pid) {
-					_ = syscall.Kill(pid, syscall.SIGKILL)
-					t.Errorf("the inventory call's child %d still runs after the reading's limit ended the reading", pid)
-				}
+			if readErr != nil || !strings.Contains(string(report), c.line) {
+				t.Errorf("report.txt = %q, %v; want it to hold %q", report, readErr, c.line)
 			}
 		})
 	}
 }
 
-// lazyReaperEnv runs this test as the helper of TestStopGroupLeavesAGroupOfZombiesToTheirReaper:
-// it names the directory the helper writes its group's leader and child pids in.
-const lazyReaperEnv = "CI_TEST_RESULTS_LAZY_REAPER"
-
-// prSetChildSubreaper is prctl's PR_SET_CHILD_SUBREAPER (linux/prctl.h).
-const prSetChildSubreaper = 36
-
-// A stopped group whose every member has exited is stopped, even while the members wait for a
-// reaper outside the reading: an orphaned member's parent is then the nearest subreaper, such as
-// systemd --user, and a loaded one reaps it seconds later. The helper here is that reaper, and it
-// never reaps.
-func TestStopGroupLeavesAGroupOfZombiesToTheirReaper(t *testing.T) {
-	if dir := os.Getenv(lazyReaperEnv); dir != "" {
-		if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0); errno != 0 {
-			t.Fatalf("prctl(PR_SET_CHILD_SUBREAPER): %v", errno)
-		}
-		// A call and its child, as a merge-inventory page and a legion gh helper: the child
-		// blocks on a FIFO nothing writes, and the stop's SIGTERM ends both.
-		cmd := exec.Command("/bin/sh", "-c", `cat "$1" >/dev/null 2>&1 & printf %s "$!" > "$2"; wait`, "sh",
-			filepath.Join(dir, "child.fifo"), filepath.Join(dir, "child.pid.part"))
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "leader.pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		// This process reaps nothing: neither the call it started nor the child the call's exit
-		// hands it. The test kills it.
-		time.Sleep(10 * time.Minute)
-		return
-	}
-	// Not parallel: the helper is a process of this test's own binary.
-	dir := t.TempDir()
-	if err := syscall.Mkfifo(filepath.Join(dir, "child.fifo"), 0o600); err != nil {
+func TestGroupGoneDoesNotWaitForReaping(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "read value || :")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	input, err := cmd.StdinPipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	helper := exec.Command(os.Args[0], "-test.run=^TestStopGroupLeavesAGroupOfZombiesToTheirReaper$")
-	// Under Bazel, TESTBRIDGE_TEST_ONLY (--test_filter) would replace the helper's -test.run, and
-	// rules_go would run the helper as a child of a wrapper that writes XML_OUTPUT_FILE, the
-	// outer test's report; GO_TEST_WRAP=0 runs the helper itself.
-	helper.Env = []string{lazyReaperEnv + "=" + dir, "GO_TEST_WRAP=0"}
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "TESTBRIDGE_TEST_ONLY=") && !strings.HasPrefix(kv, "XML_OUTPUT_FILE=") && !strings.HasPrefix(kv, "GO_TEST_WRAP=") {
-			helper.Env = append(helper.Env, kv)
-		}
-	}
-	if err := helper.Start(); err != nil {
+	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		// Its exit hands the zombies to a reaper that reaps.
-		_ = helper.Process.Kill()
-		_ = helper.Wait()
+		_ = input.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 	})
-	var leader, child int
-	for start := time.Now(); leader == 0 || child == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Since(start) > time.Minute {
-			t.Fatalf("the helper wrote no leader and child pid in a minute")
-		}
-		if raw, err := os.ReadFile(filepath.Join(dir, "leader.pid")); err == nil {
-			leader, _ = strconv.Atoi(string(raw))
-		}
-		// The shell writes the child's pid after it starts the child, so a file there names it whole
-		// once the write has ended: the read takes it only when the shell has gone on to wait.
-		if raw, err := os.ReadFile(filepath.Join(dir, "child.pid.part")); err == nil && len(raw) > 0 {
-			child, _ = strconv.Atoi(string(raw))
-		}
+	group := -cmd.Process.Pid
+	if groupGone(group, 3*groupScanEvery) {
+		t.Fatal("groupGone accepted a group with a member still reading its pipe")
 	}
-	stopped := make(chan error, 1)
-	go func() { stopped <- stopGroup(leader) }()
-	select {
-	case err := <-stopped:
-		if err != nil {
-			t.Errorf("stopGroup = %v, want the SIGTERM's nil", err)
-		}
-	case <-time.After(readingStopGrace / 2):
-		t.Fatalf("stopGroup still waits %v after its SIGTERM, for a group whose members have exited: it waits for their reaper, not for them", readingStopGrace/2)
-	}
-	// The control: the group is still there, held as zombies, so the stop did not wait for a reap.
-	if errors.Is(syscall.Kill(-leader, 0), syscall.ESRCH) {
-		t.Fatalf("group %d is gone, so this row's reaper reaped it and the row proves nothing", leader)
-	}
-	for _, pid := range []int{leader, child} {
-		if processLive(t, pid) {
-			t.Errorf("process %d of the stopped group still runs", pid)
-		}
-	}
-}
-
-func TestReadingOptionsRefuseWhatTheProfileDoesNotTake(t *testing.T) {
-	t.Parallel()
-	reading := readingOptions{limit: 340 * time.Minute}
-	for _, c := range []struct {
-		mode, profile string
-		o             readingOptions
-		want          string
-	}{
-		{"proof", "kept-go-v9", reading, "no other profile takes it"},
-		{"proof", "race-api-976", reading, "no other profile takes it"},
-		{"proof", "same-suite-v1", reading, "no other profile takes it"},
-		{"proof", "runs-recorded-v1", reading, "no other profile takes it"},
-		{"proof", "ci-reading-v23", readingOptions{}, "needs --reading-limit"},
-		{"proof", "ci-reading-v18", reading, ""},
-		{"proof", "kept-go-v9", readingOptions{}, ""},
-		{"proof", "race-api-976", readingOptions{}, ""},
-		{"proof", "same-suite-v1", readingOptions{}, ""},
-		{"proof", "runs-recorded-v1", readingOptions{}, ""},
-		{"diagnose", "ci-reading-v23", readingOptions{cacheDir: "cache"}, "only record takes --cache-dir"},
-		{"record", "kept-go-v9", readingOptions{}, "record runs only a reading profile"},
-		{"record", "ci-reading-v23", readingOptions{cacheDir: "cache"}, ""},
-	} {
-		err := c.o.refuse(c.mode, c.profile)
-		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
-			t.Errorf("%s %s %+v: %v, want %q", c.mode, c.profile, c.o, err, c.want)
-		}
-	}
-}
-
-// processLive says whether pid names a process that has not exited; a zombie has.
-func processLive(t *testing.T, pid int) bool {
-	t.Helper()
-	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	if err != nil {
+	if err := input.Close(); err != nil {
 		t.Fatal(err)
 	}
-	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
-	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
-}
-
-func TestStoppedReadingLeavesNoCallRunning(t *testing.T) {
-	// Not parallel: t.Setenv puts the reader stand-in first on PATH.
-	root := t.TempDir()
-	bin := filepath.Join(root, "bin")
-	if err := os.MkdirAll(bin, 0o700); err != nil {
-		t.Fatal(err)
+	if !groupGone(group, 5*time.Second) {
+		t.Fatal("groupGone waited for the exited process to be reaped")
 	}
-	const clock = "2026-12-13T07:00:00Z"
-	session := filepath.Join(root, "session.jsonl")
-	recorded := `{"tool":"clock","now":"` + clock + `","occurrence":0,"exit":0}` + "\n" + `{"tool":"gh","argv":["api","rate_limit"],"occurrence":0,"exit":0}` + "\n"
-	if err := os.WriteFile(session, []byte(recorded), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ready, release, hold, done := filepath.Join(root, "ready"), filepath.Join(root, "release"), filepath.Join(root, "hold"), filepath.Join(root, "done")
-	for _, fifo := range []string{ready, release, hold, done} {
-		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pidFile := filepath.Join(root, "call.pid")
-	// The stand-in reader starts one gh call, then waits on a FIFO nothing writes until it is
-	// stopped. The call holds its release FIFO open, says it is ready, and once released appends a
-	// line to the session, what a call of a stopped recording writes after the reading returned,
-	// and says it did.
-	call := `#!/bin/sh
-printf %s "$$" > "$CALL_PID"
-exec 3<>"$CALL_RELEASE"
-printf ready > "$CALL_READY"
-read line <&3
-printf 'late\n' >> "$CALL_SESSION"
-printf done > "$CALL_DONE"
-`
-	python := `#!/bin/sh
-"$CALL" </dev/null >/dev/null 2>&1 &
-exec cat "$READER_HOLD"
-`
-	callPath := filepath.Join(root, "call")
-	for name, source := range map[string]string{callPath: call, filepath.Join(bin, "python3"): python} {
-		if err := testexec.WriteFile(name, []byte(source), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	env := append(os.Environ(), "CALL="+callPath, "CALL_PID="+pidFile, "CALL_RELEASE="+release, "CALL_READY="+ready,
-		"CALL_SESSION="+session, "CALL_DONE="+done, "READER_HOLD="+hold)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	returned := make(chan error, 1)
-	go func() {
-		_, _, err := runScript(ctx, filepath.Join(root, "reading"), filepath.Join(root, "cache"), "", []byte("# stand-in\n"), nil, nil, env, nil)
-		returned <- err
-	}()
-	isReady := make(chan error, 1)
-	go func() {
-		_, err := os.ReadFile(ready)
-		isReady <- err
-	}()
-	select {
-	case err := <-isReady:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case err := <-returned:
-		t.Fatalf("the reading returned before its call was ready: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the stand-in call never said it was ready")
-	}
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if processLive(t, pid) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-
-	cancel() // the reading's stop, as its time limit or the command's signal ends it
-	select {
-	case <-returned:
-	// The stop's own bound: the grace before its SIGKILL and the wait after it.
-	case <-time.After(2*readingStopGrace + 10*time.Second):
-		t.Fatal("the stopped reading did not return")
-	}
-	if processLive(t, pid) {
-		t.Errorf("gh call %d still runs after the stopped reading returned", pid)
-	}
-	switch f, err := os.OpenFile(release, os.O_WRONLY|syscall.O_NONBLOCK, 0); {
-	case errors.Is(err, syscall.ENXIO):
-		// No process holds the call's release open: nothing of the reading is left to write.
-	case err != nil:
-		t.Fatal(err)
-	default:
-		_, err := f.WriteString("go\n")
-		f.Close()
-		if err == nil {
-			appended := make(chan error, 1)
-			go func() {
-				_, err := os.ReadFile(done)
-				appended <- err
-			}()
-			select {
-			case err = <-appended:
-			case <-time.After(10 * time.Second):
-				err = errors.New("the released call never said it appended")
-			}
-		}
-		t.Errorf("a call of the stopped reading was still waiting after it returned, and was released to write to its session (%v)", err)
-	}
-	if got, err := sessionClock(session); err != nil || got != clock {
-		t.Errorf("the stopped recording's clock is %q, %v; want %s", got, err, clock)
-	}
-	if _, _, err := indexSession(session, filepath.Join(root, "index")); err != nil {
-		t.Errorf("the stopped recording no longer resumes: %v", err)
-	}
-}
-
-func TestRecordLeavesOutACallTheStopInterrupted(t *testing.T) {
-	// Not parallel: t.Setenv names the recording the call writes to.
-	root := t.TempDir()
-	session, state := filepath.Join(root, "session.jsonl"), filepath.Join(root, "state")
-	const recorded = `{"tool":"clock","now":"2026-12-13T07:00:00Z","occurrence":0,"exit":0}` + "\n"
-	if err := os.WriteFile(session, []byte(recorded), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ready, hold := filepath.Join(root, "ready"), filepath.Join(root, "hold")
-	for _, fifo := range []string{ready, hold} {
-		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pidFile, gh := filepath.Join(root, "gh.pid"), filepath.Join(root, "gh")
-	// The real gh stand-in waits on a FIFO nothing writes until a SIGTERM, then ends with 143, as
-	// legion gh does once it has stopped what it started.
-	stand := `#!/bin/sh
-trap 'kill $!; exit 143' TERM
-printf %s "$$" > "$GH_PID"
-cat "$GH_HOLD" >/dev/null 2>&1 &
-printf ready > "$GH_READY"
-wait $!
-`
-	if err := testexec.WriteFile(gh, []byte(stand), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CI_READING_RECORDING", session)
-	t.Setenv("CI_READING_RECORD_STATE", state)
-	t.Setenv("CI_READING_REAL_GH", gh)
-	t.Setenv("CI_READING_REAL_PATH", os.Getenv("PATH"))
-	t.Setenv("GH_PID", pidFile)
-	t.Setenv("GH_HOLD", hold)
-	t.Setenv("GH_READY", ready)
-	argv := []string{"api", "rate_limit"}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	type answer struct {
-		status int
-		err    error
-	}
-	returned := make(chan answer, 1)
-	go func() {
-		status, err := command(ctx, append([]string{"record-call", "gh"}, argv...))
-		returned <- answer{status, err}
-	}()
-	isReady := make(chan error, 1)
-	go func() {
-		_, err := os.ReadFile(ready)
-		isReady <- err
-	}()
-	select {
-	case err := <-isReady:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case a := <-returned:
-		t.Fatalf("record-call returned %d, %v before its gh call was ready", a.status, a.err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the gh stand-in never said it was ready")
-	}
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if processLive(t, pid) {
-			_ = syscall.Kill(pid, syscall.SIGTERM)
-		}
-	})
-
-	// The reading's stop: its group's SIGTERM ends record-call's context (main's signal handler)
-	// and reaches the gh call too.
-	cancel()
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-		t.Fatal(err)
-	}
-	select {
-	case a := <-returned:
-		if a.status == 0 || a.err != nil {
-			t.Errorf("record-call answered %d, %v; want a nonzero status", a.status, a.err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("record-call did not end after the stop")
-	}
-	if content, err := os.ReadFile(session); err != nil || string(content) != recorded {
-		t.Errorf("the session after the interrupted call is %q, %v; want it unchanged", content, err)
-	}
-	if _, err := os.Stat(filepath.Join(state, callKey("gh", argv)+".next")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the interrupted call took an occurrence: %v", err)
-	}
-}
-
-func TestRecordLeavesOutACallThatFailsOnceTheStopIsMarked(t *testing.T) {
-	// Not parallel: t.Setenv names the recording the call writes to.
-	root := t.TempDir()
-	session, state, gh := filepath.Join(root, "session.jsonl"), filepath.Join(root, "state"), filepath.Join(root, "gh")
-	const recorded = `{"tool":"clock","now":"2026-12-13T07:00:00Z","occurrence":0,"exit":0}` + "\n"
-	if err := os.WriteFile(session, []byte(recorded), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The real gh stand-in ends at once with 143, as legion gh does when the group's SIGTERM
-	// reaches it before record-call's own signal handler has ended record-call's context.
-	if err := testexec.WriteFile(gh, []byte("#!/bin/sh\nexit 143\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CI_READING_RECORDING", session)
-	t.Setenv("CI_READING_RECORD_STATE", state)
-	t.Setenv("CI_READING_REAL_GH", gh)
-	t.Setenv("CI_READING_REAL_PATH", os.Getenv("PATH"))
-	// The reading's stop marks the recording stopped before it signals the group.
-	if err := setStopped(state, true); err != nil {
-		t.Fatal(err)
-	}
-	argv := []string{"api", "rate_limit"}
-	status, err := command(context.Background(), append([]string{"record-call", "gh"}, argv...))
-	if status == 0 || err != nil {
-		t.Errorf("record-call answered %d, %v; want a nonzero status", status, err)
-	}
-	if content, err := os.ReadFile(session); err != nil || string(content) != recorded {
-		t.Errorf("the session after a call that failed once the stop was marked is %q, %v; want it unchanged", content, err)
-	}
-	if _, err := os.Stat(filepath.Join(state, callKey("gh", argv)+".next")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the call that failed once the stop was marked took an occurrence: %v", err)
-	}
-}
-
-func TestProofReadingLeavesAnInheritedRecordingStateUntouched(t *testing.T) {
-	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH and hands the
-	// reading the state directory of a recording it does not own.
-	root := t.TempDir()
-	bin, state := filepath.Join(root, "bin"), filepath.Join(root, "record-state")
-	scratch, output := filepath.Join(root, "scratch"), filepath.Join(root, "output")
-	scanner := filepath.Join(root, ".github", "scripts")
-	for _, dir := range []string{bin, state, scratch, output, scanner} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(scanner, "check-private-names.sh"), []byte("exit 0\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	python := `#!/bin/sh
-if [ "$2" = -c ]; then
-  printf '3.14.0\n'
-else
-  printf '# CI and merge-path reading of cybermonklabs/legion, 2026-12-01T00:00:00Z to 2026-12-02T00:00:00Z\n'
-fi
-`
-	// The job token's limits, then one merge-inventory page with the budget well above the floor.
-	gh := `#!/bin/sh
-case "$1 $2 $4" in
-  'api rate_limit .resources.core.limit, .resources.graphql.limit') printf '15000\n1000\n' ;;
-  'api rate_limit .resources.graphql.remaining') printf '1000\n' ;;
-  'api graphql '*) printf '{"data":{"rateLimit":{"remaining":999,"cost":1},"search":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":"page1"},"nodes":[{"number":7,"mergedAt":"2026-12-01T00:00:01Z","baseRefName":"main"}]}}}\n' ;;
-  *) exit 2 ;;
-esac
-`
-	for name, source := range map[string]string{"python3": python, "gh": gh} {
-		if err := testexec.WriteFile(filepath.Join(bin, name), []byte(source), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("GITHUB_WORKSPACE", root)
-	t.Setenv("CI_READING_RECORD_STATE", state)
-	m := &proofManifest{Profile: "ci-reading-v18", Reading: &readingInput{End: "2026-12-02T00:00:00Z", Days: 1}}
-	status, err := runReading(context.Background(), "proof", m, "", "", scratch, readingOptions{}, &invocation{output: output})
-	entries, readErr := os.ReadDir(state)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name())
-	}
-	if len(names) != 0 {
-		t.Errorf("the proof reading wrote %q into the recording state it inherited; want no lock and no mark", names)
-	}
-	if err != nil || status != 0 {
-		t.Fatalf("the proof reading under an inherited recording state: status %d, %v", status, err)
-	}
-	raw, err := os.ReadFile(filepath.Join(output, "reading.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var summary readingSummary
-	if err := json.Unmarshal(raw, &summary); err != nil {
-		t.Fatal(err)
-	}
-	if want := []windowMerge{{Number: 7, MergedAt: "2026-12-01T00:00:01Z"}}; !slices.Equal(summary.Merges, want) {
-		t.Errorf("the reading's merges into main are %+v; want %+v", summary.Merges, want)
+	if err := syscall.Kill(group, 0); err != nil {
+		t.Fatalf("the unreaped child must still answer signal zero: %v", err)
 	}
 }

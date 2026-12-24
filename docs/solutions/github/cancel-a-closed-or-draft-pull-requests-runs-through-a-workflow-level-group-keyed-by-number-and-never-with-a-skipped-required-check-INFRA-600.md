@@ -48,7 +48,8 @@ related_issues:
 - **State what `closed` cannot do:** a pull request that conflicts when it closes gets no
   `closed` run; `paths` are matched against the final diff; a running `docker/build-push-action`
   step takes up to about 100 s to stop; and a reopen within about a minute of the close can be
-  cancelled by a `closed` run GitHub creates late (push or reopen again).
+  cancelled by a `closed` run GitHub creates late (push, or add and remove a label that means
+  nothing, such as `ci-refresh`, which starts a run at the same head).
 - **Prove it on scratch pull requests before the merge** (the branch plus one empty commit per
   head): draft, ready, two quick pushes, close while runs wait. Read the cancelled run's
   annotation ("Canceling since a higher priority waiting request for `<group>` exists") and the

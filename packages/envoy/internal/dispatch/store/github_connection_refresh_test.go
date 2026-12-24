@@ -16,11 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// heldProvider is GitHub's token side as a test holds it: each refresh is recorded, signals
-// arrived when it is set, waits for release when it is set, and answers what answer gives the
-// numbered refresh; each revocation is recorded.
 type heldProvider struct {
 	mu        sync.Mutex
 	refreshes []string
@@ -57,15 +55,11 @@ func (p *heldProvider) seen() (refreshes, revoked []string) {
 	return slices.Clone(p.refreshes), slices.Clone(p.revoked)
 }
 
-// rotatedPair is the pair a refresh rotates to (refresh-rotated's shape, throwaway values).
 func rotatedPair(int) (githuboauth.Tokens, error) {
 	return githuboauth.Tokens{AccessToken: "rotated_access_not_a_secret", RefreshToken: "rotated_refresh_not_a_secret",
 		AccessExpiresIn: 8 * time.Hour, RefreshExpiresIn: 184 * 24 * time.Hour}, nil
 }
 
-// expiredConnection seeds alice's connected connection at generations 2 and 3
-// (githubAuthorityConnection) with its access token expired a minute ago and its refresh token
-// good for a day, and answers it as Get reads it.
 func expiredConnection(t *testing.T, database *Store) (*GitHubConnections, GitHubConnection) {
 	t.Helper()
 	githubAuthorityExec(t, database, `delete from github_connections`)
@@ -79,9 +73,6 @@ func expiredConnection(t *testing.T, database *Store) (*GitHubConnections, GitHu
 	return connections, c
 }
 
-// Two processes that find the same expired token refresh it once: the one whose claim wins asks
-// GitHub, while the other waits on the row and never spends the same refresh token, and both read
-// the pair the winner committed under the next token generation, which opens.
 func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -98,7 +89,6 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 		}()
 	}
 	<-provider.arrived
-	// Many of the waiter's polls pass while the winner's refresh is held.
 	time.Sleep(10 * githubRefreshPoll)
 	if refreshes, _ := provider.seen(); len(refreshes) != 1 || refreshes[0] != "throwaway_refresh" {
 		t.Fatalf("refreshes while one is held: %q, want the one refresh token once", refreshes)
@@ -122,11 +112,6 @@ func TestTwoProcessesRefreshAConnectionOnce(t *testing.T) {
 	}
 }
 
-// A refresh GitHub refuses, and one whose answer is lost, make the connection reconnect_required
-// with no token, and the claim is gone; a refresh that never reached GitHub and GitHub's refusal of
-// the client spent nothing, so the connection stays connected and expired with its tokens, the
-// claim released for a later refresh; a connection whose refresh token expired is
-// reconnect_required without asking GitHub.
 func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -166,8 +151,6 @@ func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 	}
 }
 
-// An unlink while a refresh is held ends the generation the refresh claimed under: the pair GitHub
-// rotated is written nowhere and is revoked at GitHub, and the connection stays unlinked.
 func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -196,16 +179,6 @@ func TestAnUnlinkDefeatsAHeldRefresh(t *testing.T) {
 	}
 }
 
-// A refresh whose write's commit answers an error settles what the database holds before it
-// revokes anything, as a link completion does: an answer lost after Postgres committed leaves the
-// connection connected under the next token generation with the rotated pair, which nothing
-// revokes; a commit Postgres never got writes nothing, so the rotated access token, which no row
-// holds, is revoked and the connection is reconnect_required; a commit held while the refresh reads
-// its outcome is waited for, and stands; an unlink, a revocation or a relink that lands after the
-// commit wins and keeps its connection, and only the rotated access token, which no row then holds,
-// is revoked; and where the outcome cannot be read, nothing is revoked. The fault finds the
-// refresh's write by its text, which a cached statement does not send, so the pool sends each
-// statement with its text; each case shows the fault met the write.
 func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Parallel()
 	fault := commitfaulttest.New()
@@ -220,21 +193,15 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
 	var committed atomic.Bool
 	fault.AfterCommit = func() { committed.Store(true) }
-	// refresh refreshes alice's expired connection to GitHub's rotation, with the fault armed with
-	// mode on its write, and answers the connection it began from, its answer, its GitHub and its
-	// error. The refresh runs on a tracked context, as a request's does, so a transaction of its
-	// still open when it next asks the pool for a connection is refused.
 	refresh := func(t *testing.T, mode commitfaulttest.Mode) (GitHubConnection, GitHubConnection, *heldProvider, error) {
 		t.Helper()
 		refreshing, c := expiredConnection(t, database)
 		provider := &heldProvider{answer: rotatedPair}
 		committed.Store(false)
 		fault.Arm(mode, write)
-		next, err := refreshing.Refresh(WithTransactionTracking(t.Context()), c, provider)
+		next, err := refreshing.Refresh(poolguard.WithTransactionTracking(t.Context()), c, provider)
 		return c, next, provider, err
 	}
-	// stored is alice's connection as the database holds it, the access token it opens to, and
-	// whether a refresh claim is still on it.
 	stored := func(t *testing.T) (GitHubConnection, string, bool) {
 		t.Helper()
 		c, err := connections.Get(t.Context(), principal)
@@ -291,15 +258,13 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		refreshing, c := expiredConnection(t, database)
 		provider := &heldProvider{answer: rotatedPair}
 		answered := make(chan error, 1)
-		ctx, call := heldCallContext(WithTransactionTracking(t.Context()))
+		ctx, call := heldCallContext(poolguard.WithTransactionTracking(t.Context()))
 		fault.Arm(commitfaulttest.Held, write)
 		go func() {
 			_, err := refreshing.Refresh(ctx, c, provider)
 			answered <- err
 		}()
 		held := testwait.Receive(t, "the refresh's held commit", fault.Held)
-		// The held commit's transaction locks alice's row until it ends: the refresh's next statement
-		// on that row queues behind it.
 		call.awaitQueuedBehindItsCommit(t, database, answered)
 		select {
 		case err := <-answered:
@@ -424,7 +389,6 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 		}
 	})
 
-	// Last: a cut fault leaves the pool unable to reach the database.
 	t.Run("unknown", func(t *testing.T) {
 		_, next, provider, err := refresh(t, commitfaulttest.Cut)
 		if !committed.Load() {

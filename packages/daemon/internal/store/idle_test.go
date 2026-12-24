@@ -11,21 +11,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The idle view is one read per issue and it reads the four activity columns from the store, not
-// from a machine: a report that arrived between a machine's writes is exactly the fact the rule
-// turns on, and putClaim never carries it. It also reads the pending delivery's turn marks, the
-// claims' states and contracts, the rows queued for a role of the pod, and the issue's place in
-// the workflow beside its root's.
 func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -46,7 +43,6 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 		string(token), now.Add(-time.Hour), now.Add(-50*time.Minute), now.Add(-45*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	// The report arrives the way the route sends it, after the machine's own last write.
 	reminder := now.Add(-5 * time.Minute)
 	reported := claim.SessionActivity{
 		At:             now.Add(-40 * time.Minute),
@@ -93,8 +89,6 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	if since, ok := got.ActivityAt, got.UpdatedAt.IsZero(); ok || got.UpdatedAt.Before(since) {
 		t.Fatalf("updated_at = %s, want it at or after the report at %s", got.UpdatedAt, since)
 	}
-	// The start waits for a role of the pod; the Dispatch status write reaches no session, so
-	// the view would read nothing waiting without it.
 	if !view.Waiting {
 		t.Fatal("the view reads nothing waiting, though a start of the pod's tester is queued")
 	}
@@ -108,13 +102,6 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	}
 }
 
-// The view carries three facts beside the rule's own conditions: the release the daemon last
-// declined for the issue, with its last check's moment, the newest start row of its claims at that
-// check and the pod it read; each claim's newest turn start, which a decline is ended by
-// (pods.IdleDecline.Stands); and whether a hold streak of the pod is running, which is what the
-// daemon's pass reads before it ends one. The last is in the view because the pass already takes
-// this read, and ending streaks a pod does not have would cost a write transaction per pod per
-// tick.
 func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -165,16 +152,6 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 	}
 }
 
-// The view gives each claim what the reminder hold asks of a claim that works the open phase
-// (record.PhaseOwed): the run and the entry the claim serves, by supervise.Claim.ServingAt's rule
-// (pods.IdleClaim.ReadServing), and, through the record's reader the daemon hands the store
-// (ReadIdleRecordsWith, record.FillIdleClaims), the entry its role stands on, which the run whose
-// start raised it holds (record.RoleEntryRun), whether the row of that run's step records a
-// completion, whether a merge forward of the issue's pull request holds the role, and whether that
-// pull request is merged while the issue stands in merging. A claim that has served no entry, a
-// role with no row and no entry and an issue with no pull request read 0 and false. A claim that
-// has retired no run and holds a task of the issue's run and phase that its agent neither read nor
-// confirmed reads that task's run and entry, where its claims row records run 0.
 func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -195,9 +172,6 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 		t.Fatalf("claim = %+v, want no entry served, no phases row, no merge forward and no merged pull request", got)
 	}
 
-	// The tester left entry 2 behind and a turn confirmed the task of entry 3, which is the entry
-	// it serves; its run stands on entry 4 and its row records a completion, and the daemon asked
-	// the implementer in testing to merge the base forward onto the head the pull request stands at.
 	tester.ServedEntry = 2
 	if err := st.PutClaim(ctx, tester); err != nil {
 		t.Fatal(err)
@@ -228,9 +202,6 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 		t.Fatalf("claim = %+v, want entry 3 served, its row on entry 4 with its completion, the merge forward holding it and the pull request open", got)
 	}
 
-	// The issue moves into merging and its pull request merges: the claim reads the merging
-	// finished (record.MergedInMerging), and the ask made in testing does not hold the tester,
-	// which works no phase in merging.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := moveIssueTx(ctx, tx, rootIssue, phase.Merging, nil); err != nil {
 			return err
@@ -245,8 +216,6 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 		t.Fatalf("claim = %+v, want the merging finished by the merged pull request and no merge forward holding it", got)
 	}
 
-	// The merger has retired no run, and holds the task of run 1 and merging at entry 2 that its
-	// agent neither read nor confirmed, as a send that failed before any turn leaves it.
 	merger := claim.Token("legion-legion-legion-208-merger")
 	if err := st.PutClaim(ctx, supervise.Claim{Token: merger, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleMerger, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
@@ -268,9 +237,6 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	}
 }
 
-// idleViewOf is the pod's view as the release's own transaction reads it (readIdleView, which
-// ReleaseIdleIssue hands to the rule): the store serves no view of its own, because nothing but
-// that decision reads one.
 func idleViewOf(t *testing.T, st *Store, issue string) pods.IdleView {
 	t.Helper()
 	ctx := context.Background()
@@ -285,9 +251,6 @@ func idleViewOf(t *testing.T, st *Store, issue string) pods.IdleView {
 	return view
 }
 
-// A machine's own claim write never carries the activity report, which is why an idle decision
-// reads it from the store: this pins that a PutClaim after a report leaves the four columns
-// standing, so a view taken later still sees what the session said.
 func TestAClaimWriteAfterAReportLeavesTheReportStanding(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -303,7 +266,6 @@ func TestAClaimWriteAfterAReportLeavesTheReportStanding(t *testing.T) {
 	if _, err := st.PutClaimActivity(ctx, token, c.Generation, reported); err != nil {
 		t.Fatal(err)
 	}
-	// The machine, which never read the report, persists its next state.
 	c.State = supervise.StateIdle
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
@@ -314,9 +276,6 @@ func TestAClaimWriteAfterAReportLeavesTheReportStanding(t *testing.T) {
 	}
 }
 
-// The release's one transaction: the view it decides on, the rows it queues and the mark that
-// records it commit together, and the mark's boundary is the first row's id. A decision that
-// releases nothing writes nothing, and a second release never starts behind the first.
 func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -383,14 +342,10 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		where project='legion' and issue=$1`, rootIssue).Scan(&first, &boundary, &last, &generation, &role); err != nil {
 		t.Fatal(err)
 	}
-	// The mark names its own rows: the workspace check, the role stop that is its boundary, and the
-	// teardown, which is how a row of this release is told from a row of one that is over.
 	if first != ids[0] || boundary != ids[1] || last != ids[2] || generation != 1 || role != "implementer" {
 		t.Fatalf("mark = rows %d..%d boundary %d, generation %d, role %s; want the rows %v", first, last, boundary, generation, role, ids)
 	}
 
-	// A second release never starts behind the first: the decision is asked, sees the mark, and
-	// nothing more is written.
 	again, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		if !view.Releasing {
 			t.Error("the second decision was handed a view that does not report the release in progress")
@@ -417,12 +372,6 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	}
 }
 
-// The idle release queues no row keyed by another project's issue (insertOutboxRow,
-// claim.KeyOfProject): an operator's spawn of that issue runs under this project's token, so its
-// pod is one the release reads, but a row keyed by the issue is run only by the other project's
-// daemon, against that daemon's own claims. A release whose rows are keyed so is refused whole
-// (claim.ErrKeyOfAnotherProject), with neither a row nor its mark written. The same release of this
-// project's own issue is marked.
 func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -449,11 +398,6 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	releaseThroughTheStore(t, st, rootIssue)
 }
 
-// The release of a pod no role can use (workflow.UnownedPodRelease) suspends no role and reads
-// no workspace, so its mark names no role and records the rule that wrote it instead: every row of
-// that release, and the cancel that ends it, read the kind to know what the release did. A mark
-// that names no role and is not that release is the rule's own fault, and is refused before
-// anything is written.
 func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -493,8 +437,6 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 		t.Fatalf("mark = kind %q role %q, want the unowned kind and no role: that release suspends none", kind, role)
 	}
 
-	// Every row of the release reads the kind back out of the mark, whatever the fences then
-	// decide for the row itself.
 	decision, err := st.IssueRelease(ctx, "legion",
 		IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last},
 		record.OutOfWorkflow)
@@ -509,9 +451,6 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	}
 }
 
-// IdlePods is the tick's candidate list: every issue of the project with a live claim, and no
-// issue whose roles have all stopped — there is no role there to read the workspace through and
-// no claim to suspend.
 func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -536,23 +475,6 @@ func TestIdlePodsListsOnlyIssuesWithALiveClaim(t *testing.T) {
 	}
 }
 
-// UnownedPods is the other candidate list: the issues whose claims have all stopped and whose
-// pod no role can take a turn in, which is what the second release rule acts on. The claim
-// states alone are not the answer — every issue of the deployment whose roles ever stopped
-// would be one, and each candidate costs a transaction that takes the daemon's global fact
-// serializer — so the workflow filter is read here beside them: the member of a lingering tree,
-// the issue whose own phase is done and the one closed long ago all hold claims that have
-// stopped and are no candidates, and the pod with a live claim is the idle rule's. The one
-// exception to the filter is a pod a retro after a close holds: a closed child whose retro after
-// its close is open, and its lingering tree's root, whose architect that retro's finding wakes,
-// are candidates; so is a lingering root whose own retro after its close ended a minute ago, since
-// the wake of a finding that retro published stands for the hour Envoy keeps the message
-// (pods.RetroWakeWindow); and a closed issue whose retro after its close ended over that hour ago
-// is not. An open production check is the other exception, only where the gate counts it: an issue
-// verifying, closed, or out of the workflow by its status at a phase short of done (moved to
-// backlog in the middle of a run), with its check open, is a candidate even under a linger, and a
-// member of a lingering tree that runs again while its earlier run's check stays open is not,
-// since the gate (pods.InWorkflowNotLingering) would hold it as unowned_tree_not_live on every pass.
 func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
 	const (
@@ -595,7 +517,6 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		{Key: checkParked, Tree: checkParked, Title: "an issue moved to backlog while it ran again, its check open", Phase: phase.Implementing,
 			Generation: 2, Status: "backlog", Rank: "N"},
 	} {
-		// Each issue stands at its phase as its walk leaves it there (putRunIssue).
 		seeded.Project, seeded.Generation, seeded.LastDispatchSeq = "LEGION", max(seeded.Generation, 1), 1
 		putRunIssue(t, st, seeded)
 	}
@@ -648,22 +569,6 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	}
 }
 
-// A cancel and a park of the same issue in flight together cannot end with a resume standing
-// above the close. The park is the act production runs: one fact transaction that takes the
-// issue out of the workflow and queues the close's own row together, under the shared
-// serializer. The cancel reads the issue's standing and takes its resume's id from the same
-// outbox sequence, so with no lock of its own it can read the status from before that
-// transaction and still insert above the row it queued. The resume then supersedes the close:
-// the close's suspension finishes without acting, the issue's Sandbox is never deleted, and the
-// roles of a parked issue run on in it with their launcher tokens and `gh` credentials.
-//
-// The interleaving is driven, not hoped for: the park holds its transaction open with its row
-// already queued while the cancel runs, which is the whole window. Without
-// treelifecycle.Serialize at the head of the cancel's transaction the cancel runs straight
-// through it — nothing it reads or writes meets a row the park holds — and the close stops
-// acting; with it the cancel waits for the park's commit and reads the issue as one that left.
-// Both outcomes are read here rather than only the wait, so the failure the lock prevents is
-// reported as the end state it leaves.
 func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 	t.Parallel()
 	const first, boundary, last = 18, 20, 22
@@ -673,16 +578,14 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 	releasedClaim(t, st, claim.RoleImplementer)
 	markRelease(t, st, first, boundary, last, 0, claim.RoleImplementer)
 
-	park, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	park, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = park.Rollback(ctx) }()
-	if err := treelifecycle.Serialize(ctx, park); err != nil {
+	if err := takeExclusiveForTest(ctx, park); err != nil {
 		t.Fatal(err)
 	}
-	// The park stands the root at done with its tree lingering (moveIssueTx, which ends its runs), in
-	// the park's own transaction.
 	if err := moveIssueTx(ctx, park, rootIssue, phase.Done, func(root *record.Issue) {
 		until := time.Now().Add(time.Hour)
 		root.Status, root.LingerUntil = "backlog", &until
@@ -727,7 +630,7 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 		t.Fatalf("commit the park: %v", err)
 	}
 	if !finished {
-		got = <-done
+		got = testwait.Receive(t, "the cancel to answer once the park committed", done)
 	}
 	if got.err != nil {
 		t.Fatalf("carry the cancel out: %v", got.err)
@@ -748,8 +651,6 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 		t.Fatal("the cancel left its mark behind; every later decision would read a release that is over")
 	}
 
-	// The consequence itself: the close's own suspension acts, which is what deletes the issue's
-	// Sandbox and takes the pod's role Secrets with it.
 	act, err := st.IssueSuspension(ctx, "legion",
 		IssueClose{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: closeRow},
 		record.OutOfWorkflow)
@@ -758,15 +659,6 @@ func TestACancelRacingAParkLeavesNoResumeAboveTheClose(t *testing.T) {
 	}
 }
 
-// A paused cancel whose ReleaseCancelPause carries a backstop and lacks a rule of who gets it, the
-// workflow's open steps' workers (OpenWorkers) or whether such a worker gets one (GetsBackstop), is
-// refused with an error that names each rule it lacks, before it reads or writes anything
-// (checkBackstopRules): the release stays marked, and no stop, pod hold, backstop, decline or start
-// is recorded. Where the cancel skipped the backstop in silence instead, it armed none for a worker
-// that gets one (dispatch://INFRA-2746 R1). A workspace check's decline is a cancel
-// (DeclineIssueRelease), and it is refused the same way. The control is the same cancel, and the
-// same decline, with both rules: each records the implementer stopped by the pause, holds the pod
-// and arms the implementer's backstop.
 func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing.T) {
 	t.Parallel()
 	const openWorkerRule, getsBackstopRule = "ReleaseCancelPause.OpenWorkers", "ReleaseCancelPause.GetsBackstop"
@@ -836,8 +728,6 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 				}
 			}
 
-			// The control: the same act with both rules records the implementer stopped by the
-			// pause, holds the pod and arms the implementer's backstop an hour after the cancel.
 			cancelled, err := act.run(st, ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: openWorkers,
 				GetsBackstop: getsBackstop})
 			if err != nil || cancelled.Pause != pause.ID || cancelled.Declined != act.declines ||
@@ -863,12 +753,6 @@ func TestACancelWhileThePauseHoldsABackstopAndNoBackstopRuleIsRefused(t *testing
 	}
 }
 
-// The idle rule holds an issue's pod for every row of the role-message lane: each of those rows
-// speaks to a role of that pod, and a release stops the role that the row was written for. The
-// lane's own list is record.LaneKinds(record.LaneRoleMessage) and idleWaitingKinds writes its
-// kinds out as the strings the SQL compares, so nothing but this test holds the two together: a
-// kind added to the lane and left out of the idle list lets the daemon release the pod out from
-// under a row nobody has read yet.
 func TestEveryRoleMessageKindWaitsForARoleOfThePod(t *testing.T) {
 	t.Parallel()
 	for _, kind := range record.LaneKinds(record.LaneRoleMessage) {
@@ -878,13 +762,6 @@ func TestEveryRoleMessageKindWaitsForARoleOfThePod(t *testing.T) {
 	}
 }
 
-// A start queued for news of the approved design alone (record.SuperviseRequest.News) holds no
-// pod and cancels no release (idleWaitingRow). It reaches only a claim already given its phase,
-// and a claim an idle release suspended is one: the start resumes it, so the role comes back with
-// its news. It can also wait for a long time: a merger's waits for the whole time its tree's design
-// gate stays closed. So a pod whose only queued row for a role is such a start reads nothing
-// waiting, and such a start queued after the release was marked does not cancel it at its
-// boundary. A start that carries a task of the phase still does both.
 func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 	t.Parallel()
 	const newsOnly = `{"op":"start","tree":"LEGION-208","role":"architect","generation":1,"news":true}`
@@ -928,20 +805,13 @@ func TestAStartQueuedForNewsAloneHoldsNoPodAndCancelsNoRelease(t *testing.T) {
 	}
 }
 
-// keptRoleMessageRow is one row the daemon publishes with keep to a role of rootIssue and no source
-// session (keptRoleMessageRows).
 type keptRoleMessageRow struct {
-	kind string
-	role claim.Role
-	// carries is the agent whose claim of rootIssue the row carries and is for, whatever the run
-	// its role works and its role's own claim say (record.CapPrompt.Claim, the daemon's capPrompt),
-	// and "" for a row whose claim is its role's worker, the claim of the open run it works.
+	kind    string
+	role    claim.Role
 	carries claim.Agent
 	payload record.OutboxPayload
 }
 
-// claimOf is project's claim of rootIssue that the row is for while its role works no open run:
-// the claim it carries, else its role's own claim.
 func (m keptRoleMessageRow) claimOf(project string) claim.Token {
 	agent := claim.Agent(m.role)
 	if m.carries != "" {
@@ -950,11 +820,6 @@ func (m keptRoleMessageRow) claimOf(project string) claim.Token {
 	return claim.Token("legion-" + project + "-legion-208-" + string(agent))
 }
 
-// keptRoleMessageRows are the three kinds of row the daemon publishes with keep to a role and no
-// source session, each to a role of rootIssue: a hook prompt to the implementer, a phase-ended
-// message to the tester, and the review round cap's prompt to the implementer, which carries the
-// planner's claim, the worker on the implementer's step when the cap was reached (workflow's
-// capAgents).
 var keptRoleMessageRows = []keptRoleMessageRow{
 	{kind: "a hook prompt", role: claim.RoleImplementer, payload: record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer,
 		From: "reviewing", To: "implementing", Count: 1, Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Read the review."}},
@@ -964,8 +829,6 @@ var keptRoleMessageRows = []keptRoleMessageRow{
 		payload: record.CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-planner", Body: "Agree on one list."}},
 }
 
-// queueWaitingKeptRow queues payload's row on rootIssue as a row that has waited three attempts for
-// a session to hold its role (the daemon's publishKeptToRole).
 func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) {
 	t.Helper()
 	row, err := record.NewOutboxRow(rootIssue, payload, time.Now())
@@ -979,21 +842,6 @@ func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) 
 	}
 }
 
-// A kept role message's row waits for a session to hold its role until its hour ends (the daemon's
-// publishKeptToRole), and it holds the issue's pod for that wait, and cancels a release at its
-// boundary, only while the claim it is for is one this pod answers: one that runs or is starting,
-// or one an idle release suspended, which the row's own first attempt wakes. With no open run of
-// its role, that claim is the role's own for a hook prompt and a phase-ended message, and
-// for the review round cap's prompt the claim the row carries, the planner's, which works the
-// implementer's step here (keptRoleMessageRows). A claim that is missing, or that failed, was
-// retired or was suspended for another cause, comes back only by a start or a resume, the
-// operator's or the controller's, and either brings a pod of its own, so such a row holds no pod
-// and cancels no release (idleWaitingRow). The rows are each other's control: a term that let
-// every such row go would fail the rows that hold, and the predicate before the term, which held
-// the pod for every such row, fails the rest. The cap's prompt's rows are the control of the claim
-// it carries: a predicate that read that row's claim from its role, as it reads a hook prompt's,
-// finds no claim under the implementer's own token (`legion-legion-legion-208-implementer`), holds
-// the pod in none of them, and fails the two that hold.
 func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
@@ -1049,8 +897,6 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsClaimIsOneThisPodAnswers(t *test
 	}
 }
 
-// rootRun is one run of a step of a task of rootIssue's plan: the task, the position of the step,
-// the task's first where it names none, the claim that runs it and whether it is open, or ended.
 type rootRun struct {
 	task     string
 	position int
@@ -1058,17 +904,10 @@ type rootRun struct {
 	open     bool
 }
 
-// place is the place of the step r is a run of.
 func (r rootRun) place() record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: max(r.position, 1)}
 }
 
-// seedRootRuns gives rootIssue, at generation 1, a plan of a task for each of runs, each running
-// at the step of its run, which role works, as it works each step before it, and starts each run
-// as the daemon's start writes it, ending each that is not open: so a run names the claim of the
-// step role works (record's runRoleSQL). It is written before the root's seed (openRunningTreeOnRuns),
-// which places the root in this plan and opens no run of its own there, as an owner's plan is taken
-// only before the issue's work.
 func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 	t.Helper()
 	ctx := context.Background()
@@ -1119,44 +958,12 @@ func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 	}
 }
 
-// openRunningTreeOnRuns is openRunningTree over the plan and the runs seedRootRuns writes first:
-// the root stands at the phase role's step runs as (plan.RunsAs), in that plan (openRunningTreeAt).
 func openRunningTreeOnRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 	t.Helper()
 	seedRootRuns(t, st, role, runs...)
 	openRunningTreeAt(t, st, plan.RunsAs(string(role)))
 }
 
-// A hook prompt or a phase-ended message that names no claim is for its role's own claim, whose
-// token is the role's own (claim.NewToken), whatever role that claim is on now: a writer names the
-// claim wherever it is not that token (record.HookPrompt.Claim, record.PhaseEnded.Claim), and the
-// daemon's executor delivers a row that names none to that token (record.ClaimOrOwn). Two claims
-// can hold one role - a keyed agent on a step of that role beside the role's own claim from an
-// earlier version of the plan - and a claim takes the role of each step its agent runs. So the row
-// holds the pod, and cancels a release at its boundary, only while its role's own claim is one
-// this pod answers (heldMessageForNoClaimThisPodAnswers), whichever other claim holds its role or
-// runs its step.
-//
-// The cases are each other's control. The first, the second and the fourth plant the role's own
-// claim failed beside an idle claim of a keyed agent on its role: with no run of the keyed agent,
-// the root standing on the task default, whose implementer's step runs on the implementer's own
-// claim (openRunningTree), so a tester's row finds no run of its role's step and an implementer's
-// row finds the run of the role's own claim; with the keyed agent's run of the role's step ended;
-// and with that run open. The third plants the role's own claim idle on a reviewer's step beside
-// the keyed agent's failed claim on the role, and the fifth the role's own claim idle beside the
-// keyed agent's failed claim, whose run of the role's step is open. A predicate that matched any
-// claim on the row's role holds the pod in the first, the second and the fourth, and holds nothing
-// in the third. A predicate that read the claim of the step's open run for a row naming none fails
-// the last two, whose open run is the keyed agent's.
-//
-// The review round cap's prompt is for the claim it carries, whatever the run its role works and
-// its role's own claim say (record.CapPrompt.Claim, the daemon's capPrompt). Its keyed agent is the
-// planner, the worker the prompt was written for on the implementer's step, so its row holds the
-// pod, and cancels a release, exactly while the planner's claim is idle: in the first, the second
-// and the fourth case. A predicate that read the row's claim from its role fails the first two,
-// where the role's own failed claim decides, the first on the task default, where the open run of
-// the implementer's step is that claim's own, and the second where the keyed agent's run of it
-// ended; and it fails the third, where the role's own claim is idle.
 func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
@@ -1166,13 +973,10 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 			keyed = message.claimOf("legion")
 		}
 		for _, tc := range []struct {
-			name     string
-			ownRole  claim.Role
-			ownState supervise.ClaimState
-			keyed    supervise.ClaimState
-			// ran is whether the keyed agent ran the role's step, and open whether that run is
-			// open. Without ran the keyed agent has no run, and the root stands on the task
-			// default, where the implementer's own claim runs its step (openRunningTree).
+			name      string
+			ownRole   claim.Role
+			ownState  supervise.ClaimState
+			keyed     supervise.ClaimState
 			ran, open bool
 			holds     bool
 		}{
@@ -1190,8 +994,6 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
 				st := migratedStore(t)
 				ctx := context.Background()
-				// The keyed agent's run, where it ran, is of a plan written before the root's seed
-				// (openRunningTreeOnRuns); the root of every other case stands on the task default.
 				if tc.ran {
 					openRunningTreeOnRuns(t, st, message.role, rootRun{task: "a", claim: keyed, open: tc.open})
 				} else {
@@ -1209,8 +1011,6 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 				}
 				queueWaitingKeptRow(t, st, message.payload)
 
-				// holds is the case's answer for a row whose claim is its role's worker, and for a
-				// row that carries its claim whether that claim, the keyed agent's, is idle.
 				holds := tc.holds
 				if message.carries != "" {
 					holds = tc.keyed == supervise.StateIdle
@@ -1235,16 +1035,13 @@ func TestAKeptRowIsDecidedByTheOneClaimItIsFor(t *testing.T) {
 	}
 }
 
-// All open runs remain visible through their actual claims, even when a role works two tasks.
-// The store's batched run order stays task-first; the idle view never collapses it to one worker.
 func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 	t.Parallel()
 	own := claim.Token("legion-legion-legion-208-implementer")
 	keyed := claim.Token("legion-legion-legion-208-implementer-2")
 	for _, tc := range []struct {
-		name string
-		runs []rootRun
-		// carried is the first claim in the store's batched open-run order, empty for none.
+		name    string
+		runs    []rootRun
 		carried claim.Token
 	}{
 		{name: "the open run's claim decides over an ended run of the failed own claim",
@@ -1306,16 +1103,6 @@ func TestTheIdleViewKeepsEveryClaimsOpenRun(t *testing.T) {
 	}
 }
 
-// A hook prompt or a phase-ended message that names its claim (record.HookPrompt.Claim,
-// record.PhaseEnded.Claim) is for that claim, which the daemon delivers it to, not the claim that
-// works the step of its role when the idle rule reads it. Here the implementer's open run of its
-// step is the run of one numbered agent's claim, `…-implementer-2`, and the row names another's,
-// `…-implementer-3`, the worker of the round the move opened or of the phase the move ended; the
-// two stand in opposite states. The row holds the pod, and cancels a release at its boundary, only
-// while the claim it names is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
-// are each other's control: the first plants the claim the row names failed beside the step's
-// worker idle, and the second the claim it names idle beside the step's worker failed, so a
-// predicate that read the step's worker decides both the other way.
 func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	worker := claim.Token("legion-legion-legion-208-implementer-2")
@@ -1373,27 +1160,11 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	}
 }
 
-// A hook prompt or a phase-ended message on an issue of this project is for a claim of this
-// project. Another project's operator spawn can make a claim of the issue under that project's
-// token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of
-// the row's role idle, the row holds the pod, and cancels a release at its boundary, only while
-// the role's own claim is one this pod answers (heldMessageForNoClaimThisPodAnswers). The cases
-// are each other's control: the first plants the role's own claim failed and the second no claim
-// of its own, each beside ACME's idle claim of the role, and the third the role's own claim idle,
-// so a predicate that read a claim of any project on the issue holds the pod in the first two, and
-// one that let every such row go fails the third.
-// For the review round cap's prompt each case's claim is the one the row carries, the planner's,
-// in the role's own claim's place. ACME's claim of the planner, `legion-acme-legion-208-planner`,
-// is another token than the one the row carries, so no predicate that reads the carried claim
-// matches it, with the project's term or without it: the cap's prompt's rows are the control of
-// the carried claim alone. A predicate that read that row's claim from its role finds no claim
-// under the implementer's own token and fails the third case.
 func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
 		for _, tc := range []struct {
-			name string
-			// own is the state of the role's own claim, "" for a role with no claim of its own.
+			name  string
 			own   supervise.ClaimState
 			holds bool
 		}{
@@ -1442,15 +1213,6 @@ func TestAKeptRowIsHeldByNoClaimOfAnotherProjectOnItsIssue(t *testing.T) {
 	}
 }
 
-// The idle rule's two exemptions meet on one role: a tester owed a start of its phase that waits for
-// its issue's admission slot (slotWaitingStart), and a phase-ended message to that tester waiting
-// for a session to hold its role (heldMessageForNoClaimThisPodAnswers). Each term decides its own
-// row. The start holds no pod while no slot stands, whatever the claim, and the phase-ended row
-// holds the pod while the tester's claim is one this pod answers. So with the claim an idle release
-// suspended, the pod is held, by the phase-ended row alone; with the claim the daemon suspended,
-// nothing holds it. Once the slot comes, the start holds the pod too. Each row is the other's
-// control: a predicate that let the slot term exempt the phase-ended row would fail the first, and
-// one that let the claim term hold the start would fail the second.
 func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1493,16 +1255,6 @@ func TestAPhaseEndedMessageToARoleWhoseStartWaitsForItsSlotHoldsThePodByItsOwnRu
 	}
 }
 
-// A worker start that waits for its issue's admission slot (record.SuperviseRequest.NeedsSlot)
-// holds no pod and cancels no release while no slot of its issue stands (idleWaitingRow). The
-// outbox holds such a start back until then (record's outboxInOrder), and an issue whose work came
-// back waits in the admission line for as long as its blocker stays open or the line is ahead of
-// it: hours, and for a blocked issue days. A pod held for it would stand idle all that time. Once
-// the slot comes the start runs, and it wakes the worker a release suspended as any start does. So
-// with the slot given, the same row holds the pod and cancels a release as any start that carries
-// a task does: at the boundary when the slot comes before it, and at the teardown when it comes
-// after the boundary ran, since a start left out there that has come due since is the pod about
-// to be used again.
 func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 	t.Parallel()
 	type release struct {
@@ -1511,8 +1263,6 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 		worker                supervise.Claim
 		first, boundary, last int64
 	}
-	// setUp is an issue whose one live role is its implementer, idle in the pod, owed a start of
-	// its phase that waits for the issue's admission slot, and the release of that pod marked.
 	setUp := func(t *testing.T) release {
 		st := migratedStore(t)
 		ctx := context.Background()
@@ -1533,8 +1283,6 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 		first, boundary, last := releaseRoleThroughTheStore(t, st, rootIssue, claim.RoleImplementer)
 		return release{st: st, ctx: ctx, worker: worker, first: first, boundary: boundary, last: last}
 	}
-	// stopRan is the release's check and its role stop having run: the lane finished both rows,
-	// and the stop suspended the worker as released.
 	stopRan := func(t *testing.T, r release) {
 		if _, err := r.st.Pool().Exec(r.ctx, `delete from outbox where id in ($1, $2)`, r.first, r.boundary); err != nil {
 			t.Fatal(err)
@@ -1589,12 +1337,6 @@ func TestAStartWaitingForItsSlotHoldsNoPodUntilTheSlotComes(t *testing.T) {
 	})
 }
 
-// The store's rule for a start that waits for its admission slot (slotWaitingStart, read by the
-// idle view) repeats record's outboxInOrder, which holds such a start back until the slot comes,
-// and which record's WaitsForItsSlot reads. For a current start marked to wait: without a slot the
-// outbox lists no due start, the idle view reads nothing waiting, and the issue waits for its
-// slot. With a slot the start is due, the idle view reads it as waiting, and the issue no longer
-// waits. An ordinary start holds the pod and makes no slot wait, whether a slot stands or not.
 func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1652,8 +1394,6 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 	}
 }
 
-// A queued start of an earlier custom step must not silence a backstop merely because its phase
-// still reads step. Only the claim of the task's current open run can make the issue wait.
 func TestASlotWaitIgnoresTheCustomStepTheTaskHasLeft(t *testing.T) {
 	t.Parallel()
 	const checker, linter = claim.Role("checker"), claim.Role("linter")
@@ -1684,11 +1424,6 @@ func TestASlotWaitIgnoresTheCustomStepTheTaskHasLeft(t *testing.T) {
 	}
 }
 
-// A step record is history: its row reaches no session of the pod, so a record Dispatch has not
-// taken yet, due now or backing off for an hour behind a Dispatch that is down, keeps no idle pod
-// standing and cancels no release at its boundary, whether it was queued before the release's rows
-// or after them. A start of a role of the pod queued beside it does both, which shows the reads
-// see the queue at all.
 func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1757,11 +1492,6 @@ func TestAPendingStepRecordHoldsNoIdlePod(t *testing.T) {
 	}
 }
 
-// waitingOnTheSerializer is whether a backend of this test's database other than the reader waits
-// on an advisory lock: the shared serializer (treelifecycle.Serialize) is the only one the store
-// takes by that name outside a migration, so a waiter here is a transaction held at its head. The
-// wait is read from pg_locks (lockwaittest.WaitingOn, whose package comment says why not from the
-// wait event).
 func waitingOnTheSerializer(t *testing.T, st *Store) bool {
 	t.Helper()
 	var waiting bool
@@ -1773,13 +1503,6 @@ func waitingOnTheSerializer(t *testing.T, st *Store) bool {
 	return waiting
 }
 
-// StandsForUnstartedClaim is whether an issue still asks a claim no start has run against to stand,
-// so the outbox's start retires it where it no longer does (internal/daemon's
-// retireUnstartedOfLeftIssue). An issue in the workflow stands, and its own root's; one that left
-// it, and a member of a tree that lingers, do not. An open production check keeps its issue
-// standing, so a look's unstarted tester claim is not retired by another start. A retro after the
-// close is not counted: a workflow claim of a closed issue a retro holds is retired, since the
-// retro's own start, not a workflow start, runs after the close.
 func TestStandsForUnstartedClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -1831,8 +1554,6 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	}
 }
 
-// A queued start waits for its selected task's open run, not the issue's aggregate phase.
-// The same projected fence must drive admission's owed-row repair and the backstop's slot wait.
 func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 	t.Parallel()
 	const reviewer claim.Token = "legion-legion-legion-208-reviewer-2"

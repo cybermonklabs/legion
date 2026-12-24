@@ -12,7 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // search_items (migration 20261201082431) holds one row for every item the five keyword arms
@@ -130,48 +131,49 @@ type searchItemSource struct {
 	byIDsQuery, firstQuery, afterQuery string
 }
 
-// searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
-// are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
-// the functions that make the kind's search column today, and each vector the vector today's arm
-// of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
-// the item's own search column, and a document's is its document_search vector, the whole vector
-// of its latest version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
-// beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector.
-var searchItemSources = withSearchItemStatements([]searchItemSource{
-	{
-		kind: "issue",
-		selected: `
+// newSearchItemSources are the five kinds over a database of form, in the order the fill walks
+// them. Each one's from and where are its arm's (api/search.go buildSearchKeywordLegs,
+// searchDocumentKeywordLegIn), each text the functions that make the kind's search column today,
+// and each vector the vector today's arm of the kind matches, copied as it stands: an issue's, a
+// comment's, an ask's and a message's is the item's own search column, and a document's is its
+// document_search vector, the whole vector of its latest version's text (Form.TextOf). A
+// document's name and slug are in its text and its name, and not in its vector, as they are not
+// in the vector today's arm matches: a vector of the two beside the markdown would pass
+// Postgres's 1 MB limit where the markdown's alone does not, and search_vector would then keep
+// only the markdown's first half. A strict function is never handed a null: a null spec is the
+// empty spec, a null markdown the empty markdown, and a null vector the empty vector.
+func newSearchItemSources(form versions.Form) []searchItemSource {
+	return withSearchItemStatements([]searchItemSource{
+		{
+			kind: "issue",
+			selected: `
 		select i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
 		       coalesce(i.search, ''::tsvector)::text
 		  from issues i`,
-		key: "i.key", keyType: "text",
-		nameParts: SearchNameOfIssue,
-	},
-	{
-		kind: "document",
-		selected: `
+			key: "i.key", keyType: "text",
+			nameParts: SearchNameOfIssue,
+		},
+		{
+			kind: "document",
+			selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
 		       coalesce(d.search, ''::tsvector)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
-		filter: `a.kind = 'doc'`,
-		key:    "a.id", keyType: "uuid",
-		nameParts: SearchNameOfDocument,
-	},
-	{
-		kind: "comment",
-		selected: `
+			filter: `a.kind = 'doc'`,
+			key:    "a.id", keyType: "uuid",
+			nameParts: SearchNameOfDocument,
+		},
+		{
+			kind: "comment",
+			selected: `
 		select c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
@@ -180,11 +182,11 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		  from comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
-		key: "c.id", keyType: "uuid",
-	},
-	{
-		kind: "ask",
-		selected: `
+			key: "c.id", keyType: "uuid",
+		},
+		{
+			kind: "ask",
+			selected: `
 		select k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
@@ -193,11 +195,11 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		  from asks k
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
-		key: "k.id", keyType: "uuid",
-	},
-	{
-		kind: "message",
-		selected: `
+			key: "k.id", keyType: "uuid",
+		},
+		{
+			kind: "message",
+			selected: `
 		select m.id::text, i.project_key, m.issue_key, m.author::text,
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
@@ -205,9 +207,27 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		       coalesce(m.search, ''::tsvector)::text
 		  from messages m
 		  join issues i on i.key = m.issue_key`,
-		key: "m.id", keyType: "uuid",
-	},
-})
+			key: "m.id", keyType: "uuid",
+		},
+	})
+}
+
+// searchItemSources are the sources over the head's schema (versions.HeadForm), which the
+// server's worker and the fill read, and baseSearchItemSources the sources over the previous
+// release's (versions.BaseForm), which dispatch-seed's drain reads on a database it fills with
+// --no-migrate. Both are built once.
+var (
+	searchItemSources     = newSearchItemSources(versions.HeadForm)
+	baseSearchItemSources = newSearchItemSources(versions.BaseForm)
+)
+
+// searchItemSourcesOf is the sources over a database of form.
+func searchItemSourcesOf(form versions.Form) []searchItemSource {
+	if form.HasTextForm() {
+		return searchItemSources
+	}
+	return baseSearchItemSources
+}
 
 // where joins the kind's own filter to predicate.
 func (source searchItemSource) where(predicate string) string {
@@ -362,118 +382,6 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // A person's write never takes this lock: the trigger in its transaction writes at most one queue
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
-
-// SearchItemsQueueBatch is how many queue rows one batch of DrainSearchItemsQueue takes.
-//
-// The worker drains every second and drains again at once while a batch comes back full, so the
-// size bounds one batch and not the rate: a burst of writes drains in batches of this size within
-// the same tick. Each item of a batch is one probe of its table's primary key and of the joins
-// its arm makes, and the batch two statements more, the upsert and the delete of what is gone,
-// so 500 keeps one batch's transaction short, and with it the time a fill batch waits behind it
-// on the shared lock. It is a bound and not a measured optimum. It also bounds what a batch holds
-// in memory: each item's text and vector, which for a document is its whole markdown.
-const SearchItemsQueueBatch = 500
-
-// drainSearchItemsQueueQuery takes the oldest $1 queue rows and answers the item each names.
-// The shared lock is already held, so no other worker batch takes the same rows.
-const drainSearchItemsQueueQuery = `
-	delete from search_items_queue
-	 where id in (select id from search_items_queue order by id limit $1)
-	returning kind, item_id`
-
-// deleteSearchItemsQuery deletes the rows of the items a batch claimed and no source read:
-// items deleted, and items no longer searched (a document turned image, a message whose issue
-// went).
-const deleteSearchItemsQuery = `
-	delete from search_items s
-	 using unnest($1::text[], $2::text[]) as gone (kind, id)
-	 where s.kind = gone.kind and s.id = gone.id`
-
-// searchItemKey is an item as search_items keys it.
-type searchItemKey struct{ kind, id string }
-
-// DrainSearchItemsQueue runs one batch of the worker in a transaction of its own: it takes the
-// shared lock (lockSearchItemsQuery), takes the oldest SearchItemsQueueBatch queue rows, reads the
-// current row of each distinct item they name from its kind's source, writes the items a source
-// read and deletes the rows of the ones none did, and commits. It answers how many queue rows it
-// took, so the loop that calls it drains again at once while a batch comes back full
-// (SearchItemsQueueBatch).
-//
-// The queue rows are taken before the items are read, in the same transaction: a write that
-// commits after the take queues a row the take did not see, which the next batch takes and reads
-// again, and a write whose row was taken committed before the read, which sees it. The rows go
-// with the commit, so a batch that fails leaves them for the next one.
-func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
-	ctx = WithTransactionTracking(ctx)
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin a search items worker batch: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return 0, fmt.Errorf("take the search items lock: %w", err)
-	}
-	rows, err := tx.Query(ctx, drainSearchItemsQueueQuery, SearchItemsQueueBatch)
-	if err != nil {
-		return 0, fmt.Errorf("take the search items queue: %w", err)
-	}
-	claimed := map[string][]string{}
-	seen := map[searchItemKey]bool{}
-	taken := 0
-	for rows.Next() {
-		var key searchItemKey
-		if err := rows.Scan(&key.kind, &key.id); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("read a search items queue row: %w", err)
-		}
-		taken++
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		claimed[key.kind] = append(claimed[key.kind], key.id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("take the search items queue: %w", err)
-	}
-	if taken == 0 {
-		return 0, nil
-	}
-	var items []searchItem
-	for _, source := range searchItemSources {
-		ids := claimed[source.kind]
-		if len(ids) == 0 {
-			continue
-		}
-		read, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
-		if err != nil {
-			return 0, err
-		}
-		items = append(items, read...)
-	}
-	for _, item := range items {
-		delete(seen, searchItemKey{item.kind, item.id})
-	}
-	// What is left of seen is the claimed items no source read.
-	var goneKinds, goneIDs []string
-	for key := range seen {
-		goneKinds = append(goneKinds, key.kind)
-		goneIDs = append(goneIDs, key.id)
-	}
-	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
-		return 0, err
-	}
-	if len(goneIDs) > 0 {
-		if _, err := tx.Exec(ctx, deleteSearchItemsQuery, goneKinds, goneIDs); err != nil {
-			return 0, fmt.Errorf("delete %d search items that are gone: %w", len(goneIDs), err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
-	}
-	return taken, nil
-}
 
 // ErrSearchItemsFillGone is the row 20261201082431 creates for the fill to record its place in
 // not being there to read: the row absent from search_items_fill, or the table absent from the
@@ -669,7 +577,7 @@ type searchItemsFillBatchResult struct {
 // end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
 // records the pass done and when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin a search items fill batch: %w", err)
@@ -721,264 +629,6 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("commit a search items fill batch: %w", err)
-	}
-	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
-}
-
-// ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
-// table or function a statement uses missing, on the three statements that pass through
-// progressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
-// done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
-// search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_counts,
-// and the read of the batch's cursor in search_items_bm25_fill (fillBM25CountsBatch), all from
-// migration 20261213152844. The batch's scan and write also call search_items_bm25_min_bytes and
-// search_items_bm25_chunks, and the fingerprint again, and their errors do not pass through it: a
-// missing search_items_bm25_min_bytes or search_items_bm25_chunks, or a function dropped after the
-// reopen, fails the batch, which the fill logs and tries again after its retry, five minutes (api's
-// searchItemsFillRetry). A fingerprint already missing at the reopen fails the reopen, which stops
-// the fill.
-var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
-
-// The lines the BM25 counts fill writes. A pass already finished writes none of them
-// (FillBM25CountsWhen).
-const (
-	bm25CountsFillBeganLine    = "dispatch: BM25 count fill began"
-	bm25CountsFillWritingLine  = "dispatch: BM25 count fill writing"
-	bm25CountsFillFinishedLine = "dispatch: BM25 count fill finished"
-	bm25CountsFillReopenedLine = "dispatch: BM25 count fill reopened: stored counts carry another fingerprint"
-)
-
-// BM25CountsFillDone reads whether the fill completed.
-func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
-	var done bool
-	if err := s.Pool.QueryRow(ctx, `select done from search_items_bm25_fill`).Scan(&done); err != nil {
-		return false, fmt.Errorf("read BM25 count fill progress: %w", progressRowGone(ErrBM25CountsFillGone, err))
-	}
-	return done, nil
-}
-
-// reopenStaleBM25CountsFillQuery records a finished fill unfinished, from the first key, when a
-// stored row of search_items_bm25_counts carries a stamp other than the current fingerprint. The
-// smallest and the largest stamp are each one read of the stamp index's end
-// (search_items_bm25_counts_stamp), so a database whose rows all carry the current stamp pays two
-// index reads rather than a scan. An empty table has no smallest stamp, and reopens nothing.
-const reopenStaleBM25CountsFillQuery = `
-	with current_stamp as (select search_items_bm25_fingerprint(search_items_bm25_config()) as stamp)
-	update search_items_bm25_fill f
-	   set kind = '', id = '', done = false, completed_at = null
-	  from current_stamp
-	 where f.done
-	   and ((select min(c.stamp) from search_items_bm25_counts c) <> current_stamp.stamp
-	     or (select max(c.stamp) from search_items_bm25_counts c) <> current_stamp.stamp)`
-
-// ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
-// another fingerprint: a server major version, a pg_textsearch version, a collation version or a
-// text-search configuration that changed since they were written. The boot calls it before it
-// reads whether the fill is done (api.RunBM25CountsFill), so a fingerprint change repairs itself
-// on the next boot rather than waiting for an operator to reset the record. The ordinary fill
-// then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was.
-// It answers whether it reopened the fill.
-func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, reopenStaleBM25CountsFillQuery)
-	if err != nil {
-		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", progressRowGone(ErrBM25CountsFillGone, err))
-	}
-	if tag.RowsAffected() == 0 {
-		return false, nil
-	}
-	slog.Info(bm25CountsFillReopenedLine)
-	return true, nil
-}
-
-// FillBM25CountsWhen writes the counts of every long search item that has none or whose stamp
-// differs from the current fingerprint (every long one when the record says force), and deletes
-// those of every item at or below the threshold, in keyset batches that share the worker's lock
-// and commit the cursor with their writes. It calls pause before each batch, which waits while the
-// serving process is busy; an error from pause ends the pass. A pass already finished costs one
-// read of the record and writes no line.
-func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
-	done, err := s.BM25CountsFillDone(ctx)
-	if err != nil {
-		return 0, err
-	}
-	if done {
-		return 0, nil
-	}
-	started, said := time.Now(), time.Now()
-	size := 1
-	var written, batches int64
-	slog.Info(bm25CountsFillBeganLine)
-	for {
-		if pause != nil {
-			if err := pause(ctx); err != nil {
-				return written, err
-			}
-		}
-		batchStarted := time.Now()
-		batch, err := s.fillBM25CountsBatch(ctx, size)
-		if err != nil {
-			return written, err
-		}
-		written += batch.written
-		batches++
-		if batch.finished {
-			slog.Info(bm25CountsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
-			return written, nil
-		}
-		size = nextBM25CountsFillBatch(size, batch)
-		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
-			said = now
-			slog.Info(bm25CountsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
-		}
-		if err := clock.Real().Sleep(ctx, time.Since(batchStarted)); err != nil {
-			return written, err
-		}
-	}
-}
-
-// A batch sizes the next one by the rows it actually wrote, not by short or current rows.
-func nextBM25CountsFillBatch(size int, batch searchItemsFillBatchResult) int {
-	if batch.newKind || batch.written == 0 {
-		return 1
-	}
-	return nextSearchItemsFillBatch(min(size, int(batch.written)), SearchItemsFillBatch, batch.held, false)
-}
-
-// bm25CountsFillScanQuery reads up to $4 search items past the cursor ($1, $2), in key order, and
-// whether each needs work: a long text whose counts are missing, carry another stamp, or are to
-// be rewritten anyway ($3, force); or a text at or below the threshold that still has counts.
-const bm25CountsFillScanQuery = `
-	select s.kind, s.id,
-	       case when octet_length(s.text) > search_items_bm25_min_bytes()
-	            then $3 or c.kind is null
-	              or c.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
-	            else c.kind is not null end
-	  from search_items s
-	  left join search_items_bm25_counts c on (c.kind, c.id) = (s.kind, s.id)
-	 where (s.kind, s.id) > ($1, $2)
-	 order by s.kind, s.id
-	 limit $4`
-
-// bm25CountsFillWriteQuery writes the counts of the named items whose text is long. FOR SHARE
-// holds each such item's row until the batch commits, and reads its newest committed text: a
-// writer that holds no search items lock and changes the text meanwhile either committed first,
-// and its text is the one tokenized here, or waits for this commit, and its own trigger then
-// replaces these counts. Without it, a text changed between this read and this write would keep
-// the old text's counts under the current stamp, which no later fill repairs.
-const bm25CountsFillWriteQuery = `
-	insert into search_items_bm25_counts (kind, id, chunks, lens, stamp)
-	select s.kind, s.id, t.vecs, t.lens, (select search_items_bm25_fingerprint(search_items_bm25_config()))
-	  from search_items s
-	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
-	 cross join lateral search_items_bm25_chunks(s.text) t
-	 where octet_length(s.text) > search_items_bm25_min_bytes()
-	   for share of s
-	on conflict (kind, id) do update
-	   set chunks = excluded.chunks, lens = excluded.lens, stamp = excluded.stamp`
-
-// bm25CountsFillClearQuery deletes the counts of the named items whose text is at or below the
-// threshold, holding those items' rows FOR SHARE for the reason bm25CountsFillWriteQuery gives.
-const bm25CountsFillClearQuery = `
-	delete from search_items_bm25_counts c
-	 using (select s.kind, s.id
-	          from search_items s
-	          join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
-	         where octet_length(s.text) <= search_items_bm25_min_bytes()
-	           for share of s) short
-	 where (c.kind, c.id) = (short.kind, short.id)`
-
-// moveBM25CountsFillQuery moves the cursor, and records the pass finished, its force cleared,
-// where $3 says so.
-const moveBM25CountsFillQuery = `
-	update search_items_bm25_fill
-	   set kind = $1, id = $2, done = $3,
-	       force = case when $3 then false else force end,
-	       completed_at = case when $3 then now() end`
-
-// fillBM25CountsBatch runs one batch of the BM25 counts fill in a transaction of its own: under
-// the search items lock it reads the cursor, scans up to SearchItemsFillBatch items past it
-// (bm25CountsFillScanQuery), and writes or clears the counts of at most limit of those that need
-// work, stopping at the end of a kind. Only the first item of a new kind is written in the batch
-// that reaches it, so a run of cheap rows does not make the next kind's first batch tokenize a
-// full batch of long texts.
-func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
-	ctx = WithTransactionTracking(ctx)
-	tx, err := s.Pool.Begin(ctx)
-	if err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("begin BM25 count fill: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("lock search items for BM25 fill: %w", err)
-	}
-	locked := s.clk().Now()
-	var kind, id string
-	var done, force bool
-	if err := tx.QueryRow(ctx, `select kind, id, done, force from search_items_bm25_fill for update`).Scan(&kind, &id, &done, &force); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", progressRowGone(ErrBM25CountsFillGone, err))
-	}
-	if done {
-		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil
-	}
-	rows, err := tx.Query(ctx, bm25CountsFillScanQuery, kind, id, force, SearchItemsFillBatch)
-	if err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill batch: %w", err)
-	}
-	var kinds, ids []string
-	lastKind, lastID := kind, id
-	seen, maxWrites := 0, max(1, limit)
-	stopped, newKind := false, false
-	for rows.Next() {
-		var k, i string
-		var needsWork bool
-		if err := rows.Scan(&k, &i, &needsWork); err != nil {
-			rows.Close()
-			return searchItemsFillBatchResult{}, fmt.Errorf("scan BM25 fill batch: %w", err)
-		}
-		if seen == 0 {
-			if kind != "" && k != kind {
-				newKind, maxWrites = true, 1
-			}
-		} else if k != lastKind {
-			newKind, stopped = true, true
-			break
-		}
-		if needsWork && len(ids) >= maxWrites {
-			stopped = true
-			break
-		}
-		if needsWork {
-			kinds, ids = append(kinds, k), append(ids, i)
-		}
-		lastKind, lastID = k, i
-		seen++
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill batch: %w", err)
-	}
-	var written int64
-	if len(ids) > 0 {
-		tag, err := tx.Exec(ctx, bm25CountsFillWriteQuery, kinds, ids)
-		if err != nil {
-			return searchItemsFillBatchResult{}, fmt.Errorf("write BM25 counts: %w", err)
-		}
-		written = tag.RowsAffected()
-		if tag, err = tx.Exec(ctx, bm25CountsFillClearQuery, kinds, ids); err != nil {
-			return searchItemsFillBatchResult{}, fmt.Errorf("clear BM25 counts of short texts: %w", err)
-		}
-		written += tag.RowsAffected()
-	}
-	if seen > 0 {
-		kind, id = lastKind, lastID
-	}
-	finished := !stopped && seen < SearchItemsFillBatch
-	if _, err := tx.Exec(ctx, moveBM25CountsFillQuery, kind, id, finished); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("advance BM25 fill cursor: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("commit BM25 fill: %w", err)
 	}
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }
