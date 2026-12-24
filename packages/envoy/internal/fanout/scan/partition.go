@@ -764,6 +764,8 @@ func (p *Partition) TakeWindowMaxAboveCheckpoint() int { return p.aboveCheckpoin
 // State is the core's state as of the last source it decided (store.RebuildArm).
 func (p *Partition) State() protocol.State { return p.core.State() }
 
+func (p *Partition) Partitions() uint32 { return p.cfg.Partitions }
+
 // Process processes src, a source of the copy writer's rebuild, as CopyStep processes a source it
 // takes, and returns once every write src owes is stored (store.RebuildArm): it decides src,
 // resolves any read the core holds it for, and stores each copy and marker it owes, in order,
@@ -1439,22 +1441,13 @@ func changesState(class protocol.Class) bool {
 	return false
 }
 
-// decide gives src, the partition's next source, to the core: a head's value through the
-// head-record adapter (store.HeadRecords), confirmed first where the core would apply it as a
-// registration whose position the head records do not hold (store.Owner.ConfirmRegistration), and,
-// where src may change the core's state while an earlier source is unsettled or src may itself be
-// left unsettled, the state before it first, which a checkpoint at the source before it carries. A
-// head whose reads the bucket does not answer yet or whose confirmation is not settled, and a
-// source the core holds for a read, are held until resolve resolves them; every other is queued
-// with the copies and markers it owes. A source Config.Omit selects skips the core and the decision
-// hook and is queued with nothing owed.
 func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
 		p.enqueue(&owed{src: src})
 		return nil
 	}
 	cls := protocol.Classify(src.Subject)
-	registration := false
+	marks := false
 	if cls.Class == protocol.ClassContextRecord {
 		var known *protocol.ContextState
 		if st, ok := p.core.Context(protocol.ContextKey{Session: cls.Session, Context: cls.Context}); ok {
@@ -1472,6 +1465,16 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 			p.held = &heldSource{src: src, head: true}
 			return nil
 		case rec != nil:
+			if native.FanoutPartition(cls.Session, p.cfg.Partitions) == p.partition {
+				if err := p.heads.Resolve(ctx, p.client, p.clock.Now, src, rec); err != nil {
+					if stop := p.stopped(ctx); stop != nil {
+						return stop
+					}
+					p.log.Warn("the owner could not resolve a head's registration; the source is held and resolved again", "seq", src.Seq, "subject", src.Subject, "error", err)
+					p.held = &heldSource{src: src, head: true}
+					return nil
+				}
+			}
 			if p.confirms(cls, known, *rec, src.Seq) {
 				confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
 				if err != nil {
@@ -1486,12 +1489,12 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 			}
 			if rec != nil {
 				src.Context = rec
-				registration = rec.IsRegistration()
+				marks = rec.IsRegistration() || resolutionMarks(rec, known)
 			}
 		}
 	}
 	var before *snapshot
-	if changesState(cls.Class) && (p.held != nil || len(p.queue) > 0 || p.controlHeld || registration) {
+	if changesState(cls.Class) && (p.held != nil || len(p.queue) > 0 || p.controlHeld || marks) {
 		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
 	}
 	src.ControlStreamID = p.control
@@ -1525,13 +1528,16 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	return nil
 }
 
-// confirms reports whether the core would apply rec, src's head at seq of the context cls names,
-// as a registration whose position its head does not hold: a registration of a session of this
-// partition that carries no loss mark and takes effect by the rule in force (protocol.ApplyHead),
-// which the owner confirms before the core applies it. A loss mark takes effect only as the
-// context's loss, so the owner confirms nothing over one.
+func resolutionMarks(rec *protocol.ContextRecord, known *protocol.ContextState) bool {
+	r := rec.Resolution
+	return r != nil && (r.Outcome != listenerwire.CatchupResolutionPair || r.Pair == nil || known == nil || r.Pair.Seq != known.Cut)
+}
+
 func (p *Partition) confirms(cls protocol.Classification, known *protocol.ContextState, rec protocol.ContextRecord, seq uint64) bool {
 	if !rec.IsRegistration() || rec.Head.Registration.ContextRetirementPair != nil || rec.Head.Lost != "" || native.FanoutPartition(cls.Session, p.cfg.Partitions) != p.partition {
+		return false
+	}
+	if r := rec.Resolution; r != nil && (r.Outcome != listenerwire.CatchupResolutionPair || r.Pair == nil || r.Pair.Seq != seq) {
 		return false
 	}
 	var before protocol.ContextState

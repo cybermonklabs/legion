@@ -117,6 +117,7 @@ type contextHeads struct {
 	head            *listenerwire.CatchupContextHead
 	texts           map[string]string
 	changes         int
+	cut             uint64
 }
 
 // newContext is sid's context ctx of scope sc, no head of which is stored yet.
@@ -186,12 +187,33 @@ func (h *contextHeads) sourced(seq uint64, storedAt time.Time, head *listenerwir
 		src.Data, err = listenerwire.EncodeCatchup(stored)
 		sc := h.sc
 		rec.Head, rec.Scope, rec.Texts = &stored, &sc, h.textsOf(stored)
+		rec.Resolution = h.resolution(stored)
 	}
 	if err != nil {
 		h.t.Fatalf("encode the head at %d: %v", seq, err)
 	}
 	src.Context = &rec
 	return src
+}
+
+func (h *contextHeads) resolution(head listenerwire.CatchupContextHead) *listenerwire.CatchupResolutionResult {
+	if head.Status != listenerwire.CatchupStatusRegistered || head.Lost != "" {
+		return nil
+	}
+	row, seq := uint64(3), h.cut
+	if pair := head.Registration.ContextRetirementPair; pair != nil {
+		row, seq = 2, pair.Seq
+	}
+	return &listenerwire.CatchupResolutionResult{Outcome: listenerwire.CatchupResolutionPair, Row: row, Pair: &native.ContextRetirementPair{Seq: seq, Stream: registrationStream(h.t, streamA)}}
+}
+
+func registrationStream(t *testing.T, identity string) string {
+	t.Helper()
+	stream, err := native.RegistrationStream(identity)
+	if err != nil {
+		t.Fatalf("native.RegistrationStream(%q): %v", identity, err)
+	}
+	return stream
 }
 
 // textsOf is the text of each topic head names that the bucket holds, by digest.
@@ -255,6 +277,7 @@ func (h *contextHeads) registerAt(seq uint64, storedAt time.Time, transfer *list
 		before = h.head.Status
 	}
 	id := h.changeID()
+	h.cut = seq
 	identity := listenerwire.CatchupHeadIdentity{Origin: bucketOrigin}
 	return h.sourced(seq, storedAt, &listenerwire.CatchupContextHead{
 		Status: listenerwire.CatchupStatusRegistered, StatusBefore: before,

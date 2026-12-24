@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -160,8 +161,10 @@ type HeadRecords struct {
 	mu sync.Mutex
 	// prefix is the source's API prefix as last read (ContextBucket.SourcePrefix), and read whether
 	// it was read.
-	prefix string
-	read   bool
+	prefix   string
+	read     bool
+	base     resolutionBase
+	baseRead bool
 }
 
 // NewHeadRecords is the adapter reading from bucket, of the bucket's source in epoch epoch, 1 for a
@@ -357,6 +360,265 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 		}
 	}
 	return rec, nil
+}
+
+// ErrUnresolved is wrapped by HeadRecords.Resolve's error where the resolver gives a head's
+// registration unavailable: the owner decides nothing on it, holds its source and resolves it
+// again.
+var ErrUnresolved = errors.New("store: the resolver gives the registration unavailable")
+
+// Resolve gives rec, the record of src the adapter read (Record), the resolver's result for its
+// head's registration (protocol.ContextRecord.Resolution, contextstate.ResolveRegistrationFrom)
+// where the head is registered and carries no lost, and leaves any other head with none. The
+// evidence is read through client, each read at its stream's leader:
+//
+//   - ENVOY_NOTIFICATIONS' identity, chain of recovery records and first sequence, and the epochs
+//     of the bucket's source from its latest restore on (contextstate.HeadEpochOf), from one
+//     stream information of each stream, read at the adapter's first resolution and again where
+//     src names another identity of ENVOY_NOTIFICATIONS, which then must be the stream's now;
+//   - the head's revision as the record's, which a record keeps, so a read of it again finds it
+//     unchanged;
+//   - the records of src's head subject in ENVOY_NOTIFICATIONS, read forward by a message get of
+//     the next on the subject, each current where an epoch from the bucket's latest restore on
+//     stored it, only as far as the rows the resolver reaches need; a "no message" answer at or
+//     below the subject's last record the reads know, src's own or the newest a read of the
+//     subject's last message finds, is a read that fails.
+//
+// A pair of the first three rows is decided on that reading, which no later first sequence, clock
+// or read changes. Any other result is decided again on evidence read anew: both streams'
+// information, the stored time of ENVOY_NOTIFICATIONS' first record for a registration that holds
+// a witness, the source's first current record where the fifth row's fourth way can decide
+// (contextstate.ReadsSourceFirst), the clock once the records are read, and ENVOY_NOTIFICATIONS'
+// identity read again after them. An unavailable result wraps ErrUnresolved, and a read that fails
+// is its error.
+func (h *HeadRecords) Resolve(ctx context.Context, client *bus.Client, now func() time.Time, src protocol.Source, rec *protocol.ContextRecord) error {
+	head := rec.Head
+	if head == nil || head.Lost != "" || head.Status != listenerwire.CatchupStatusRegistered {
+		return nil
+	}
+	reg := head.Registration
+	base, err := h.resolutionBase(ctx, client, src.StreamID, false)
+	if err != nil {
+		return err
+	}
+	records := newSubjectRecords(ctx, h, client, src, base)
+	result := contextstate.ResolveRegistrationFrom(reg, reg.Identity, base.evidence(rec, now()), records)
+	if records.failure != nil {
+		return records.failure
+	}
+	if result.Outcome != listenerwire.CatchupResolutionPair || result.Row > 3 {
+		if base, err = h.resolutionBase(ctx, client, src.StreamID, true); err != nil {
+			return err
+		}
+		records = newSubjectRecords(ctx, h, client, src, base)
+		ev := base.evidence(rec, time.Time{})
+		if reg.Witness != nil {
+			if ev.FirstRecordTime, err = firstRecordTime(ctx, client, ev.FirstSeq); err != nil {
+				return err
+			}
+		}
+		if contextstate.ReadsSourceFirst(reg, head) {
+			if ev.SourceFirstRevision, err = contextstate.SourceFirst(sourcedRecords{ctx: ctx, h: h, client: client, first: base.first}, ev.FirstSeq); err != nil {
+				return fmt.Errorf("store: read the source's first current record: %w", err)
+			}
+		}
+		contextstate.ResolveRegistrationFrom(reg, reg.Identity, ev, records)
+		if records.failure != nil {
+			return records.failure
+		}
+		ev.Clock = now()
+		again, err := client.StreamStatus(ctx, bus.Stream, "")
+		if err != nil {
+			return fmt.Errorf("store: read %s's identity again: %w", bus.Stream, err)
+		}
+		ev.Again.Notifications = again.ID
+		result = contextstate.ResolveRegistrationFrom(reg, reg.Identity, ev, records)
+	}
+	if result.Outcome == listenerwire.CatchupResolutionUnavailable {
+		return fmt.Errorf("%w: the registration %s of the head at %d of %s: %s", ErrUnresolved, reg.ID, src.Seq, src.Subject, result.Cause)
+	}
+	resolution := result.CatchupResolutionResult
+	rec.Resolution = &resolution
+	return nil
+}
+
+type resolutionBase struct {
+	history  listenerwire.CatchupResolutionHistory
+	firstSeq uint64
+	first    uint64
+}
+
+func (b resolutionBase) evidence(rec *protocol.ContextRecord, clock time.Time) contextstate.Evidence {
+	return contextstate.Evidence{
+		Head: rec.Head, HeadRevision: rec.Revision, History: b.history, HistoryRead: true, FirstSeq: b.firstSeq,
+		Clock: clock, SkewMs: uint64(contracts.ClockSkewBound.Milliseconds()),
+		Again: listenerwire.CatchupResolutionAgain{HeadRevision: rec.Revision, Notifications: b.history.Identity},
+	}
+}
+
+func (h *HeadRecords) resolutionBase(ctx context.Context, client *bus.Client, identity string, again bool) (resolutionBase, error) {
+	h.mu.Lock()
+	base, read := h.base, h.baseRead
+	h.mu.Unlock()
+	if read && !again && base.history.Identity == identity {
+		return base, nil
+	}
+	var bucket, notifications bus.StreamStatus
+	var bucketErr, notificationsErr error
+	var reads sync.WaitGroup
+	reads.Go(func() { bucket, bucketErr = client.StreamStatus(ctx, ContextRecordsStream, "") })
+	reads.Go(func() { notifications, notificationsErr = client.StreamStatus(ctx, bus.Stream, "") })
+	reads.Wait()
+	if bucketErr != nil {
+		return resolutionBase{}, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
+	}
+	if notificationsErr != nil {
+		return resolutionBase{}, fmt.Errorf("store: read %s's recovery records: %w", bus.Stream, notificationsErr)
+	}
+	if notifications.ID != identity {
+		return resolutionBase{}, fmt.Errorf("store: %s's identity is %q, not %q, the identity the head was read under", bus.Stream, notifications.ID, identity)
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(bus.Stream, notifications.ID, notifications.Metadata)
+	if err != nil {
+		return resolutionBase{}, fmt.Errorf("store: read %s's recovery records: %w", bus.Stream, err)
+	}
+	bucketChain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
+	if err != nil {
+		return resolutionBase{}, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
+	}
+	sources := make([]contextstate.HeadSource, 0, len(notifications.Sources))
+	for _, source := range notifications.Sources {
+		sources = append(sources, contextstate.HeadSource{Stream: source.Name, Consumer: source.Consumer})
+	}
+	epochs, err := contextstate.HeadEpochOf(bucketChain, sources)
+	if err != nil {
+		return resolutionBase{}, fmt.Errorf("store: %w", err)
+	}
+	base = resolutionBase{history: listenerwire.CatchupResolutionHistory{Identity: chain.Identity}, firstSeq: notifications.FirstSequence, first: epochs.First}
+	for _, link := range chain.Links() {
+		base.history.Restores = append(base.history.Restores, listenerwire.CatchupRecoveryRecord{
+			RecoveryID: link.RecoveryID, PreviousStreamID: link.From, StreamID: link.To, RestoredThrough: link.RestoredThrough,
+		})
+	}
+	h.mu.Lock()
+	h.base, h.baseRead = base, true
+	h.mu.Unlock()
+	return base, nil
+}
+
+type subjectRecord struct {
+	record contextstate.Record
+	found  bool
+	err    error
+}
+
+type subjectRecords struct {
+	ctx     context.Context
+	h       *HeadRecords
+	client  *bus.Client
+	subject string
+	last    uint64
+	bounded bool
+	first   uint64
+	read    map[uint64]subjectRecord
+	failure error
+}
+
+func newSubjectRecords(ctx context.Context, h *HeadRecords, client *bus.Client, src protocol.Source, base resolutionBase) *subjectRecords {
+	return &subjectRecords{ctx: ctx, h: h, client: client, subject: src.Subject, last: src.Seq, first: base.first, read: map[uint64]subjectRecord{}}
+}
+
+func (r *subjectRecords) Next(from uint64) (contextstate.Record, bool, error) {
+	got, ok := r.read[from]
+	if !ok {
+		got = r.next(from)
+		r.read[from] = got
+		if got.err != nil && r.failure == nil {
+			r.failure = got.err
+		}
+	}
+	return got.record, got.found, got.err
+}
+
+func (r *subjectRecords) next(from uint64) subjectRecord {
+	for {
+		msg, err := r.client.NextBySubject(r.ctx, bus.Stream, r.subject, from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			if !r.bounded {
+				last, lastErr := r.client.LastBySubject(r.ctx, bus.Stream, r.subject)
+				if lastErr != nil && !errors.Is(lastErr, bus.ErrNoMessage) {
+					return subjectRecord{err: fmt.Errorf("store: read the last record of %s at its leader: %w", r.subject, lastErr)}
+				}
+				r.last, r.bounded = max(r.last, last.Sequence), true
+			}
+			if from <= r.last {
+				return subjectRecord{err: fmt.Errorf("store: %s answered no message from %d, at or below its record at %d: %w", r.subject, from, r.last, err)}
+			}
+			return subjectRecord{}
+		}
+		if err != nil {
+			return subjectRecord{err: fmt.Errorf("store: read the records of %s from %d at its leader: %w", r.subject, from, err)}
+		}
+		at, ok, err := r.h.sourced(r.ctx, msg.Header)
+		if err != nil {
+			return subjectRecord{err: err}
+		}
+		if !ok {
+			from = msg.Sequence + 1
+			continue
+		}
+		record := listenerwire.CatchupResolutionRecord{Seq: msg.Sequence, Revision: at.Revision}
+		if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](msg.Data); err != nil {
+			if head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data); err != nil {
+				record.Corrupt = true
+			} else {
+				record.Head = &head
+			}
+		}
+		return subjectRecord{record: contextstate.Record{CatchupResolutionRecord: record, Current: at.Epoch >= r.first}, found: true}
+	}
+}
+
+type sourcedRecords struct {
+	ctx    context.Context
+	h      *HeadRecords
+	client *bus.Client
+	first  uint64
+}
+
+func (r sourcedRecords) Next(from uint64) (contextstate.Record, bool, error) {
+	for {
+		msg, err := r.client.NextBySubject(r.ctx, bus.Stream, native.ContextPrefix+">", from)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			return contextstate.Record{}, false, nil
+		case err != nil:
+			return contextstate.Record{}, false, fmt.Errorf("store: read the records of %s> from %d at its leader: %w", native.ContextPrefix, from, err)
+		}
+		at, ok, err := r.h.sourced(r.ctx, msg.Header)
+		if err != nil {
+			return contextstate.Record{}, false, err
+		}
+		if ok {
+			record := listenerwire.CatchupResolutionRecord{Seq: msg.Sequence, Revision: at.Revision}
+			return contextstate.Record{CatchupResolutionRecord: record, Current: at.Epoch >= r.first}, true, nil
+		}
+		from = msg.Sequence + 1
+	}
+}
+
+func firstRecordTime(ctx context.Context, client *bus.Client, seq uint64) (*time.Time, error) {
+	if seq == 0 {
+		return nil, nil
+	}
+	msg, err := client.MessageAt(ctx, bus.Stream, seq)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("store: read the record at %s's first sequence %d: %w", bus.Stream, seq, err)
+	}
+	return &msg.Time, nil
 }
 
 // scope is the scope sid's context cid's parts authority parts hold, read in order for the head at

@@ -1,0 +1,21 @@
+Control raw-cut-override of the resolver's pair (f-resolver part 1): headState keeps its override
+from the head's raw registration_seq over the pair the resolver gives, so a context whose birth
+pair names a position of a replaced identity takes no copy between its resolved pair and that raw
+position, and no copy names it.
+It must fail TestEligibilityCopyStampsAndRebuildUseTheResolversPair:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestEligibilityCopyStampsAndRebuildUseTheResolversPair$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/heads.go
++++ b/packages/envoy/internal/fanout/protocol/heads.go
+@@ -97,6 +97,11 @@
+ 	if pair, ok := rec.resolvedPair(); ok {
+ 		st.Cut = pair.Seq
+ 	}
++	// Control raw-cut-override: headState's override from Registration.Seq is kept over the
++	// resolved pair.
++	if head.Registration.ContextRetirementPair != nil {
++		st.Cut = head.Registration.Seq
++	}
+ 	if st.Status == listenerwire.FanoutContextStatusRetired {
+ 		st.RetiredSeq = seq
+ 		if before.Status == listenerwire.FanoutContextStatusRetired && before.RetiredSeq != 0 {

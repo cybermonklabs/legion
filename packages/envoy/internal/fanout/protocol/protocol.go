@@ -7,10 +7,16 @@
 // (Pending), and its caller gives the read back through Resume.
 //
 // Context heads reach the core through ContextRecord, projected by the store's adapter from
-// envoy_context_records. FollowStateAt reconstructs a retained position from the head records
-// after it; since the change in force at that position is not among them, the first record of each
-// change after it takes effect, except a collection record and a registration's head whose
-// registration_seq is at or before the position, which repeat the change in force there.
+// envoy_context_records, each registered head with the resolver's result for its registration
+// (ContextRecord.Resolution). The registration is in force from the pair the resolver gives it,
+// never from the raw registration_seq its head holds; a pair that moves owes a registration marker
+// at the new pair, and unknown makes the context lost, which owes one context_unknown marker in each
+// mailbox of the session, under one loss identity derived from the context and its unresolved
+// state, so a retry owes the same markers and a later loss owes its own. FollowStateAt
+// reconstructs a retained position from the head records after it; since the change in force at
+// that position is not among them, the first record of each change after it takes effect, except a
+// collection record and a registration's head whose resolved pair is at or before the position,
+// which repeat the change in force there.
 // Authority records use listenerwire's shared codecs, every scope decision calls
 // Config.ScopePermits, and every publisher-source decision Config.PublisherSourceAllowed; the core
 // reads no store and keeps no private scope rule or lane.
@@ -137,8 +143,9 @@ type Write struct {
 	Context string
 	// Mailbox is a copy's or marker's session mailbox subject (native.SessionMailboxSubject).
 	Mailbox string
-	// Source is the source a copy copies, the registration record a registration marker stands for,
-	// the source a repository_withheld marker withholds, or the source a wake is for.
+	// Source is the source a copy copies, the resolved pair of the registration a registration
+	// marker stands for, the source a repository_withheld marker withholds, the head record whose
+	// unknown resolution a context_unknown marker reports, or the source a wake is for.
 	Source Position
 	// OriginSubject is a copy's stored source subject, and OriginProject its origin project, empty
 	// for a source of no project.
@@ -147,8 +154,16 @@ type Write struct {
 	// SessionContexts is a copy's Envoy-Session-Contexts: every context of the copy's session the
 	// same source is copied to, this one included, in ascending order. A marker carries none.
 	SessionContexts []string
-	// Marker is a marker's kind: native.MarkerRegistration or native.GapKindRepositoryWithheld.
+	// Marker is a marker's kind: native.MarkerRegistration, native.GapKindRepositoryWithheld or
+	// native.GapKindContextUnknown.
 	Marker string
+	// GapContext is the context a context_unknown marker names, the one whose registration resolved
+	// unknown, and GapLoss the loss identity it carries: 64 lowercase hexadecimal characters of a
+	// SHA-256 over the context, the identity of ENVOY_NOTIFICATIONS its record was read under, and
+	// its registration's id, identity, birth pair and witness, so the same loss derives the same
+	// identity and a later one another.
+	GapContext string
+	GapLoss    string
 	// RegistrationOrigin and RegistrationRevision are a registration marker's registration identity,
 	// as the head of its registration record names it (listenerwire.CatchupHeadIdentity), a null
 	// revision read as the head key's revision the record holds.

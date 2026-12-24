@@ -287,7 +287,7 @@ func (p *Partition) finishBackfill(decisions map[uint64]githubDecision) (Result,
 		})
 		wake = append(wake, projects...)
 	}
-	marker, err := registrationMarker(key, h.source)
+	marker, err := p.registrationMarker(key, h.source)
 	if err != nil {
 		return Result{}, err
 	}

@@ -165,6 +165,17 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 		"repository_withheld marker": marker(
 			store.Marker{Kind: native.GapKindRepositoryWithheld, Gap: source.Position()},
 			native.FanoutMarker{Kind: native.GapKindRepositoryWithheld, GapStreamID: notifications, GapFirstSeq: source.Seq}),
+		"context_unknown marker": {
+			form: idDerived, condition: "the partition's mailbox fence",
+			write: mailboxFenced(func(t *testing.T) (uint64, string) {
+				loss := strings.Repeat("d", 64)
+				write := protocol.Write{
+					Kind: protocol.WriteMarker, Marker: native.GapKindContextUnknown, Session: sidB, Context: ctxB, Mailbox: mailbox,
+					Source: source.Position(), GapContext: ctxN(3), GapLoss: loss,
+				}
+				return storeOne(t, cw, write, source), markerIDOf(t, native.FanoutMarker{Kind: native.GapKindContextUnknown, MailboxSubject: mailbox, GapContext: ctxN(3), GapLoss: loss})
+			}),
+		},
 		"term marker": {
 			form: idNonced, condition: "its own mailbox subject's last sequence",
 			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {

@@ -1,0 +1,27 @@
+Control context-unknown-copy-id-per-attempt of the context_unknown marker (f-resolver part 4): each
+decision of a loss derives its loss identity with a nonce of its own, so the markers' copy ids are
+not derived from the loss alone, and an owner that decides the loss's head again after a lost
+acknowledgement stores a second marker set for the same loss.
+It must fail TestAnUnknownContextStoresOneContextUnknownMarkerInEachMailboxForEachLoss:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAnUnknownContextStoresOneContextUnknownMarkerInEachMailboxForEachLoss$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -15,6 +15,7 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/githubevent"
++	"github.com/sjawhar/envoy/internal/id"
+ 	"github.com/sjawhar/envoy/internal/rolenotice"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+@@ -487,6 +488,9 @@
+ 		revision = *reg.Identity.Revision
+ 	}
+ 	text(lossIdentityTag)
++	// Control context-unknown-copy-id-per-attempt: each decision of a loss derives its identity,
++	// and so its markers' copy ids, with a nonce of its own.
++	text(id.New())
+ 	text(key.Session)
+ 	text(key.Context)
+ 	text(src.StreamID)

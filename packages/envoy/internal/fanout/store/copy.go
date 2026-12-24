@@ -243,13 +243,14 @@ type Marker struct {
 	GapLoss    string
 }
 
-// markerOf is the marker write owes: its registration record's, or the withheld source's
-// repository_withheld marker.
 func markerOf(write protocol.Write) Marker {
 	m := Marker{Kind: write.Marker, Mailbox: write.Mailbox}
-	if write.Marker == native.MarkerRegistration {
+	switch write.Marker {
+	case native.MarkerRegistration:
 		m.Registration, m.RegistrationOrigin, m.RegistrationRevision = write.Source, write.RegistrationOrigin, write.RegistrationRevision
-	} else {
+	case native.GapKindContextUnknown:
+		m.GapContext, m.GapLoss = write.GapContext, write.GapLoss
+	default:
 		m.Gap = write.Source
 	}
 	return m

@@ -136,17 +136,19 @@ type Recovery struct {
 	// Restores are the recovery records of the restores the rebuild recovers from, each recovery id
 	// a rebuild_complete marker's once the rebuild passes Through.
 	Restores []listenerwire.RecoveryLink
-	// Gaps are the gap markers owed in each registered mailbox of the partition before any later
-	// copy, each with no mailbox, in order: a stream_replaced marker naming ENVOY_MAILBOXES' new
+	// Gaps are the gap markers owed before any later copy, each with no mailbox, in order, each in
+	// every registered mailbox of the partition: a stream_replaced marker naming ENVOY_MAILBOXES' new
 	// identity at the first sequence past its restored tail; a stream_replaced marker naming a
 	// replaced identity of ENVOY_NOTIFICATIONS at the first sequence the restore may have lost that
-	// the partition never decided; and a retention marker at the first source after the checkpoint
-	// that the stream no longer holds.
+	// the partition never decided, which also goes into the mailbox of each context of the
+	// partition whose head key holds a head, applied or not (StartRebuild); and a retention marker at
+	// the first source after the checkpoint that the stream no longer holds.
 	Gaps []Marker
 	// held are the partition's copies of the source the restored mailbox stream's newest copy of the
 	// partition names, which that stream holds at or below its restored tail, each sequence by copy
 	// id: the rebuild decides that source again, and takes each of these as stored.
-	held map[string]uint64
+	held      map[string]uint64
+	sourceGap int
 }
 
 // Recover is the partition's recovery at its owner's activation, read before the writer stores
@@ -375,6 +377,7 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 	}
 	if sourceGap != nil {
 		rec.Gaps = append(rec.Gaps, *sourceGap)
+		rec.sourceGap = len(rec.Gaps)
 	}
 	rec.After.Seq = after
 	return restored, nil
@@ -391,6 +394,9 @@ type RebuildArm interface {
 	Process(ctx context.Context, src protocol.Source) error
 	// State is the core's state as of the last source it decided.
 	State() protocol.State
+	// Partitions is the partition count the arm's partition is one of (native.FanoutPartition), by
+	// which the rebuild finds the partition's head keys.
+	Partitions() uint32
 }
 
 // Rebuild rebuilds the partition's copies from rec, the recovery Recover or RecoverInPlace
@@ -425,17 +431,59 @@ type Rebuilding struct {
 
 // StartRebuild starts the rebuild of the partition's copies from rec through arm: it stores rec's
 // gap markers in each registered mailbox of the partition, as arm's core holds it, in rec's order,
-// and takes the copies the restored mailbox stream holds (Recovery.held) as stored until the
-// rebuild is done. Each store is the writer's: a copy of the source the restored mailbox stream's
-// newest copy of the partition names, which that stream holds at or below its restored tail, is
-// taken as stored there, since a restored stream's duplicate window need not hold its id; and any
-// other copy is stored under its copy id.
+// and the stream_replaced marker of a replaced identity of ENVOY_NOTIFICATIONS also in each context
+// of the partition whose head key holds a head, a registration, a follow, an unfollow, a
+// retirement or a loss mark, whether or not the core applied it, read before the first copy at
+// the bucket stream's leader on the owner's storage connection (HeadAttempt.PartitionHeads), a
+// bucket whose stream does not exist holding none; and takes the copies the restored mailbox
+// stream holds (Recovery.held) as stored until the rebuild is done. Each store is the writer's: a
+// copy of the source the restored mailbox stream's newest copy of the partition names, which that
+// stream holds at or below its restored tail, is taken as stored there, since a restored stream's
+// duplicate window need not hold its id; and any other copy is stored under its copy id.
 func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm RebuildArm) (*Rebuilding, error) {
-	if err := w.storeInRegistered(ctx, arm, rec.Gaps); err != nil {
+	registered, err := registeredMailboxes(arm)
+	if err != nil {
 		return nil, err
+	}
+	for i, m := range rec.Gaps {
+		mailboxes := registered
+		if i+1 == rec.sourceGap {
+			if mailboxes, err = w.headMailboxes(ctx, arm, registered); err != nil {
+				return nil, err
+			}
+		}
+		if err := w.storeIn(ctx, mailboxes, m); err != nil {
+			return nil, err
+		}
 	}
 	w.setHeld(rec.held)
 	return &Rebuilding{w: w, rec: rec, arm: arm, next: rec.After.Seq + 1}, nil
+}
+
+func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, registered []string) ([]string, error) {
+	reader := &HeadAttempt{o: w.owner, h: w.owner.h}
+	keys, err := reader.PartitionHeads(ctx, w.owner.cfg.Partition, arm.Partitions())
+	switch {
+	case errors.Is(err, bus.ErrNoStream):
+		keys = nil
+	case err != nil:
+		return nil, fmt.Errorf("store: read the head keys of partition %d before the stream_replaced marker: %w", w.owner.cfg.Partition, err)
+	}
+	mailboxes := slices.Clone(registered)
+	for _, key := range keys {
+		if key.Head == nil {
+			continue
+		}
+		mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(mailboxes, mailbox) {
+			mailboxes = append(mailboxes, mailbox)
+		}
+	}
+	slices.Sort(mailboxes)
+	return mailboxes, nil
 }
 
 // Step hands the arm the next message of ENVOY_NOTIFICATIONS after the last it handed, through
@@ -501,6 +549,19 @@ func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, mark
 	if len(markers) == 0 {
 		return nil
 	}
+	mailboxes, err := registeredMailboxes(arm)
+	if err != nil {
+		return err
+	}
+	for _, m := range markers {
+		if err := w.storeIn(ctx, mailboxes, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func registeredMailboxes(arm RebuildArm) ([]string, error) {
 	state := arm.State()
 	var mailboxes []string
 	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), func(a, b protocol.ContextKey) int {
@@ -511,16 +572,18 @@ func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, mark
 		}
 		mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		mailboxes = append(mailboxes, mailbox)
 	}
-	for _, m := range markers {
-		for _, mailbox := range mailboxes {
-			m.Mailbox = mailbox
-			if _, err := w.StoreMarker(ctx, m); err != nil {
-				return fmt.Errorf("store: store the %s marker in %s: %w", m.Kind, mailbox, err)
-			}
+	return mailboxes, nil
+}
+
+func (w *CopyWriter) storeIn(ctx context.Context, mailboxes []string, m Marker) error {
+	for _, mailbox := range mailboxes {
+		m.Mailbox = mailbox
+		if _, err := w.StoreMarker(ctx, m); err != nil {
+			return fmt.Errorf("store: store the %s marker in %s: %w", m.Kind, mailbox, err)
 		}
 	}
 	return nil
