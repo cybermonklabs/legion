@@ -138,23 +138,25 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 // registry has not admitted serves none, so before then the pause would never hold the fill back.
 // So it writes nothing in a process the registry refuses or still waits to admit. ctx ending
 // before serving closes returns at once.
-func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
+func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-serving:
 	}
-	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
+	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency, retry)
 }
 
 // RunBM25CountsFillAfterSearchItems runs RunBM25CountsFill once the search items fill's record
 // reads done, or the fill has no progress row to read, reading it every retry
-// (searchItemsFillRetry when retry is zero). The two fills share searchItemsFillLease, and a BM25
-// pass that took it first would hold it through its pauses while search answers
-// SEARCH_ITEMS_NOT_FILLED until the search items fill takes it.
+// (searchItemsFillRetry when retry is zero), and the pass tries the lease again after the same
+// retry. The two fills share searchItemsFillLease, and a BM25 pass that took it first would hold
+// it through its pauses while search answers SEARCH_ITEMS_NOT_FILLED until the search items fill
+// takes it.
 func RunBM25CountsFillAfterSearchItems(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
-	if awaitSearchItemsFill(ctx, clock.Real(), database, cmp.Or(retry, searchItemsFillRetry)) {
-		RunBM25CountsFill(ctx, database, leases, latency, serving)
+	retry = cmp.Or(retry, searchItemsFillRetry)
+	if awaitSearchItemsFill(ctx, clock.Real(), database, retry) {
+		RunBM25CountsFill(ctx, database, leases, latency, serving, retry)
 	}
 }
 
@@ -177,7 +179,7 @@ func awaitSearchItemsFill(ctx context.Context, c clock.Clock, database *store.St
 	}
 }
 
-func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, retry time.Duration) {
 	var pause func(context.Context) error
 	if latency != nil {
 		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
@@ -185,7 +187,7 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 	loop := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
 		done:           database.BM25CountsFillDone,
-		retry:          searchItemsFillRetry,
+		retry:          cmp.Or(retry, searchItemsFillRetry),
 		gone:           store.ErrBM25CountsFillGone,
 		table:          "search_items_bm25_terms_fill",
 		failedLine:     "dispatch: BM25 count fill failed",

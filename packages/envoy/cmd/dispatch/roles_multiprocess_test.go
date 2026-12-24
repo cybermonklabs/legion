@@ -992,23 +992,23 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 		b.url("/api/v1/agents/" + resumeSession.SessionID + "/answers"),
 		b.url("/api/v1/issues/" + issue),
 	}
-	const period, duration = 250 * time.Millisecond, 30 * time.Second
-	pollCtx, stop := context.WithTimeout(t.Context(), duration+5*time.Second)
-	defer stop()
-	polls := make(chan splitRolePoll, len(targets)*int(duration/period))
+	const period, beforeKill, afterKill = 250 * time.Millisecond, 10 * time.Second, 20 * time.Second
+	stopPolls := make(chan struct{})
+	endPolls := sync.OnceFunc(func() { close(stopPolls) })
+	defer endPolls()
+	polls := make(chan splitRolePoll, len(targets)*int((beforeKill+afterKill)/period+1))
 	started := time.Now()
-	go pollSplitRoles(pollCtx, int(duration/period), period, targets, polls)
-	kill := time.NewTimer(time.Until(started.Add(10 * time.Second)))
-	defer kill.Stop()
+	go pollSplitRoles(t.Context(), stopPolls, period, targets, polls)
 	select {
-	case <-kill.C:
-	case <-pollCtx.Done():
-		t.Fatal(pollCtx.Err())
+	case <-time.After(time.Until(started.Add(beforeKill))):
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
 	}
-	if !workerHoldIs(t, database, outboxPublisherHold, cHolder) {
-		t.Fatal("C did not hold the outbox at the kill")
-	}
+	testwait.Eventually(t, "C to hold the outbox's hold at the kill", func() bool {
+		return workerHoldIs(t, database, outboxPublisherHold, cHolder)
+	})
 	killed := c.signal(t, syscall.SIGKILL)
+	pollsEnd := time.Now().Add(afterKill)
 	c.WaitExit(t, "SIGKILL")
 	written, _ := a.createIssueIn(t, project, "After the kill", "")
 	if written != project+"-2" {
@@ -1027,7 +1027,12 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil || event.Type != "issue.created" || event.IssueKey == nil || *event.IssueKey != written {
 		t.Fatalf("event = %+v (%v), want issue.created for %s", event, err, written)
 	}
-
+	select {
+	case <-time.After(time.Until(pollsEnd)):
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+	endPolls()
 	attempted, completed := make([]int, len(targets)), make([]int, len(targets))
 	for poll := range polls {
 		attempted[poll.target]++
@@ -1039,8 +1044,8 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	}
 	for i, target := range targets {
 		t.Logf("%s: attempted %d, completed %d", target, attempted[i], completed[i])
-		if want := int(duration / period); attempted[i] != want || completed[i] != want {
-			t.Errorf("%s: want %d attempts and %d successful completions", target, want, want)
+		if least := int((beforeKill + afterKill) / period); attempted[i] < least || completed[i] != attempted[i] {
+			t.Errorf("%s: want at least %d attempts, each completed", target, least)
 		}
 	}
 	if duplicate, _, err := sub.Pending(); err != nil || duplicate != 0 {
@@ -1053,7 +1058,7 @@ type splitRolePoll struct {
 	err    error
 }
 
-func pollSplitRoles(ctx context.Context, rounds int, period time.Duration, targets []string, results chan<- splitRolePoll) {
+func pollSplitRoles(ctx context.Context, stop <-chan struct{}, period time.Duration, targets []string, results chan<- splitRolePoll) {
 	defer close(results)
 	client := &http.Client{Timeout: 2 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -1061,16 +1066,19 @@ func pollSplitRoles(ctx context.Context, rounds int, period time.Duration, targe
 	defer inFlight.Wait()
 	tick := time.NewTicker(period)
 	defer tick.Stop()
-	for round := range rounds {
-		if round != 0 {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-			}
-		}
+	for {
 		for i, target := range targets {
-			inFlight.Go(func() { results <- splitRolePoll{i, splitRoleRead(ctx, client, target)} })
+			inFlight.Go(func() {
+				select {
+				case results <- splitRolePoll{i, splitRoleRead(ctx, client, target)}:
+				case <-ctx.Done():
+				}
+			})
+		}
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
 		}
 	}
 }

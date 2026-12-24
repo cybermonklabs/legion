@@ -332,11 +332,15 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned := make(chan struct{})
+	const retry = 2 * time.Second
 	go func() {
 		defer close(returned)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
+		runBM25CountsFillOn(fillCtx, fake, database, leases, nil, retry)
 	}()
 	armed := fake.AwaitArmed(t, "count fill retry after held lease", 1)
+	if wait := armed[0].Sub(fake.Now()); wait < retry || wait > retry+retry/10 {
+		t.Fatalf("the count fill tries the held lease again after %v, want the given %v and at most a tenth more", wait, retry)
+	}
 	missing := func() bool {
 		t.Helper()
 		var none bool
@@ -382,7 +386,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
+		runBM25CountsFillOn(fillCtx, fake, database, leases, nil, 0)
 	}()
 	testwait.Receive(t, "the finished count fill to return without trying for the lease", returned)
 	if armed := fake.Armed(); len(armed) != 0 {
@@ -394,7 +398,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	reopened := make(chan struct{})
 	go func() {
 		defer close(reopened)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
+		runBM25CountsFillOn(fillCtx, fake, database, leases, nil, 0)
 	}()
 	fake.AwaitArmed(t, "control: the reopened count fill's wait after the held lease turned it away", 1)
 	cancel()
