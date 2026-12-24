@@ -51,7 +51,6 @@ go_library(
 go_test(
     name = "workflow_test",
     size = "medium",  # keep
-    timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
