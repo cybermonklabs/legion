@@ -19,7 +19,7 @@ jobs:
     # A skipped job must not post a passing result under the required check name.
     name: ${{ github.event.changes.title && 'pr-title' || 'pr-title (no title edit)' }}
     if: github.event.changes.title
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes (check-workflow-files.sh holds the two equal), for gh-read.sh's wait

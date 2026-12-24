@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -400,5 +401,35 @@ func TestProofReadingPublishesFromAnEmptyWorkspace(t *testing.T) {
 	report, err := os.ReadFile(filepath.Join(output, "report.txt"))
 	if want := header + "\n" + line + "\n"; err != nil || string(report) != want {
 		t.Errorf("report.txt = %q, %v; want %q", report, err, want)
+	}
+}
+
+func TestGroupGoneDoesNotWaitForReaping(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "read value || :")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = input.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	group := -cmd.Process.Pid
+	if groupGone(group, 3*groupScanEvery) {
+		t.Fatal("groupGone accepted a group with a member still reading its pipe")
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !groupGone(group, 5*time.Second) {
+		t.Fatal("groupGone waited for the exited process to be reaped")
+	}
+	if err := syscall.Kill(group, 0); err != nil {
+		t.Fatalf("the unreaped child must still answer signal zero: %v", err)
 	}
 }

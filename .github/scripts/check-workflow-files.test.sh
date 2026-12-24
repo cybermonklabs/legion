@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Tests for check-workflow-files.sh; .github/ci-notes/README.md describes the harness scope.
 # Run from anywhere: .github/scripts/check-workflow-files.test.sh
 set -euo pipefail
 shopt -s inherit_errexit

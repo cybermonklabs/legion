@@ -19,6 +19,7 @@ export type DispatchWritingBox =
   | "ask-answer"
   | "ask-decline-note"
   | "ask-thread-reply"
+  | "rewrite-instructions"
   | "decisions-change"
   | "create-issue-spec"
   | "approval-reason"
@@ -50,7 +51,8 @@ export type DispatchWriting =
   | "priority-description"
   | "priority-title"
   | "issue-title"
-  | "delivery-settings";
+  | "delivery-settings"
+  | "rewrite-instructions";
 
 export interface DispatchWritingBoxRow {
   readonly box: DispatchWritingBox;
@@ -337,6 +339,16 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     files: ["packages/dispatch/web/src/features/inbox/AskThread.tsx"],
     reach: "Reply",
     write: "comment",
+  },
+  {
+    box: "rewrite-instructions",
+    covered: false,
+    delivers: false,
+    files: ["packages/dispatch/web/src/features/ask-body/RewriteInstructionsBox.tsx"],
+    reach: "Rewrite with instructions",
+    reason:
+      "Instructions tell the model how to rewrite the question for its reader and are sent to nobody, so the box takes no picker.",
+    write: "rewrite-instructions",
   },
   {
     box: "decisions-change",

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
@@ -23,9 +23,8 @@ func envOr(name, def string) string {
 	return def
 }
 
-func sleepUntil(ctx context.Context, t time.Time) bool { return sleepUntilOn(ctx, clock.Real(), t) }
-
-func sleepUntilOn(ctx context.Context, c clock.Clock, t time.Time) bool {
+func sleepUntil(ctx context.Context, t time.Time) bool {
+	c := clock.Real()
 	d := t.Sub(c.Now())
 	if d <= 0 {
 		return ctx.Err() == nil
