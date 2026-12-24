@@ -148,6 +148,14 @@ func (s *session) runTool(call core.CallID) error {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
 	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
+	for _, planned := range s.state.Calls {
+		if planned.ID == call {
+			// Opened is the committed model reply's sequence, shared by
+			// every call of that reply and stable across driver restarts.
+			run.Reply = planned.Opened
+			break
+		}
+	}
 	runErr := ex.Run(s.ctx(), run)
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),

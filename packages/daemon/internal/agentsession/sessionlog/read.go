@@ -19,6 +19,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
+// EndedFileSessions checks only the supplied sessions during executor startup
+// or after a missed notification. Normal file calls do not use this query.
+func (l *PG) EndedFileSessions(ctx context.Context, sessions []uuid.UUID) ([]uuid.UUID, error) {
+	var ended []uuid.UUID
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		rows, err := tx.Query(ctx, pg.Read(`select id from sessions where id = any($1::uuid[]) and state = 'ended'`, sessions))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ended = append(ended, id)
+		}
+		return rows.Err()
+	})
+	return ended, err
+}
+
 func (l *PG) Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error {
 	return l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		var ownerText string
