@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	sharedAgentToken     = "agent-token"
 	engineArchitectToken = "engine-architect-token"
 	engineWorkerToken    = "engine-worker-token"
 	engineDaemonToken    = "engine-daemon-token"
@@ -493,9 +494,6 @@ func TestOnlyARequestThatCanChangeTheDeliveryObsoletesTheSet(t *testing.T) {
 func TestAReportIsCreditedOnlyToTheSessionItsCredentialProves(t *testing.T) {
 	t.Parallel()
 	rig := newEngineRig(t, "a2")
-	sessionless := liveJobNamedToken(rig.caller.jkt)
-	sessionless.Session = ""
-	rig.broker.Says("engine-sessionless-token", sessionless)
 	action := uuid.NewString()
 	rig.decide(t, uuid.NewString(), requestDecision(0, sessionRequestAction(action, "t1", "implementer")))
 	attempt, running := "claim-implementer:1", "running"
@@ -508,11 +506,16 @@ func TestAReportIsCreditedOnlyToTheSessionItsCredentialProves(t *testing.T) {
 		if actor != nil {
 			body["actor"] = actor
 		}
-		response := rig.send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/handoffs", token, uuid.NewString(), body)
+		request := rig.caller.presenting(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/handoffs", token, body)
+		if token == sharedAgentToken {
+			request = brokerRequest(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/handoffs", body, "Bearer "+sharedAgentToken, "")
+		}
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		response := rig.serve(request)
 		requireTaken(t, "record the report", response, http.StatusCreated)
 		return decodeBody[map[string]any](t, response)
 	}
-	if named := report("engine-sessionless-token", map[string]any{"kind": "session", "id": engineWorkerSession}); named["credit"] != reportLate {
+	if named := report(sharedAgentToken, map[string]any{"kind": "session", "id": engineWorkerSession}); named["credit"] != reportLate {
 		t.Fatalf("a report naming the worker's session from a credential that proves none answered %v, want credit late", named)
 	}
 	if own := report(engineWorkerToken, nil); own["credit"] != reportCredited {
