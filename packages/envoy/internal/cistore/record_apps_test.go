@@ -221,41 +221,75 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 }
 
 func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		app   string
-		label string
-		opts  []Option
+	const at = "2026-12-20T00:0"
+	type delivery struct {
+		id                             uint64
+		status, conclusion, observedAt string
+	}
+	for _, row := range []struct {
+		name        string
+		first, then delivery
 	}{
-		{checknames.MergeBotCheck, appsOther, "bot configured", []Option{WithMergeBotApp(appsOther)}},
-		{checknames.MergeWindowCheck, windowApp, "window configured", []Option{WithMergeWindowApp(windowApp)}},
-		{checknames.MergeBotCheck, appsOther, "bot not configured", nil},
-		{checknames.MergeWindowCheck, windowApp, "window not configured", nil},
+		{"Actions' older run completes after the newer run",
+			delivery{200, "in_progress", "", at + "3:00Z"}, delivery{200, "completed", "success", at + "6:00Z"}},
+		{"Actions' run fails after its older success and the newer run",
+			delivery{100, "completed", "success", at + "3:00Z"}, delivery{200, "completed", "failure", at + "6:00Z"}},
+		{"Actions' run passes after its older failure and the newer run",
+			delivery{250, "completed", "failure", at + "4:00Z"}, delivery{280, "completed", "success", at + "6:00Z"}},
 	} {
-		t.Run(tc.label, func(t *testing.T) {
-			conn, cleanup := connectNATS(t)
-			defer cleanup()
-			s := openStore(t, conn, tc.opts...)
-			foreign := recordRunsCheck(tc.name, 250, "completed", "failure", "2026-12-20T00:04:00Z")
-			foreign.AppID = appsActions
-			newer := recordRunsCheck(tc.name, 300, "completed", "success", "2026-12-20T00:05:00Z")
-			newer.AppID = tc.app
-			recordAll(t, s, foreign)
-			before, _ := recordRunsStored(t, s)
-			recordAll(t, s, newer)
-			after, _ := recordRunsStored(t, s)
-			want := []CheckRunRef{
-				{Name: tc.name, ID: 250, Conclusion: "failure", AppID: 15368},
-				{Name: tc.name, ID: 300, Conclusion: "success", AppID: appIDNumber(tc.app)},
-			}
-			if got := settledRunsByApp(t, after); !slices.Equal(got, want) {
-				t.Errorf("settlement App runs = %+v, want %+v", got, want)
-			}
-			delete(after.ChecksByApp, tc.name)
-			if got := settledRunsByApp(t, MergeStates(before, after)); !slices.Equal(got, want) {
-				t.Errorf("merged records' App runs = %+v, want %+v", got, want)
-			}
-		})
+		for _, tc := range []struct {
+			name  string
+			app   string
+			label string
+			opts  []Option
+		}{
+			{checknames.MergeBotCheck, appsOther, "bot configured", []Option{WithMergeBotApp(appsOther)}},
+			{checknames.MergeWindowCheck, windowApp, "window configured", []Option{WithMergeWindowApp(windowApp)}},
+			{checknames.MergeBotCheck, appsOther, "bot not configured", nil},
+			{checknames.MergeWindowCheck, windowApp, "window not configured", nil},
+		} {
+			t.Run(tc.label+"/"+row.name, func(t *testing.T) {
+				conn, cleanup := connectNATS(t)
+				defer cleanup()
+				fake := standingFake()
+				s := openStore(t, conn, append([]Option{WithClock(stampsOn(t, fake))}, tc.opts...)...)
+				actions := func(d delivery) (contracts.CIObservation, CheckRunRef) {
+					run := recordRunsCheck(tc.name, d.id, d.status, d.conclusion, d.observedAt)
+					run.AppID = appsActions
+					return run, CheckRunRef{Name: tc.name, ID: d.id, Conclusion: d.conclusion, AppID: 15368}
+				}
+				first, firstRef := actions(row.first)
+				newer := recordRunsCheck(tc.name, 300, "completed", "success", at+"5:00Z")
+				newer.AppID = tc.app
+				own := CheckRunRef{Name: tc.name, ID: 300, Conclusion: "success", AppID: appIDNumber(tc.app)}
+				recordAll(t, s, first)
+				before, _ := recordRunsStored(t, s)
+				recordAll(t, s, newer)
+				after, _ := recordRunsStored(t, s)
+				want := []CheckRunRef{firstRef, own}
+				if got := settledRunsByApp(t, after); !slices.Equal(got, want) {
+					t.Errorf("settlement App runs = %+v, want %+v", got, want)
+				}
+				delete(after.ChecksByApp, tc.name)
+				if got := settledRunsByApp(t, MergeStates(before, after)); !slices.Equal(got, want) {
+					t.Errorf("merged records' App runs = %+v, want %+v", got, want)
+				}
+
+				settled, revision := settleRecordRunsHead(t, s, fake)
+				fake.Advance(time.Second)
+				then, thenRef := actions(row.then)
+				recordAll(t, s, then)
+				st, written := recordRunsStored(t, s)
+				if written <= revision || st.SettledEmitted || st.SettledHash != "" ||
+					st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
+					t.Fatalf("Actions' run %d, older than App %s's run 300, did not change the record as a change does: before %+v, after %+v", then.CheckRunID, tc.app, settled, st)
+				}
+				want = []CheckRunRef{thenRef, own}
+				if got := settledRunsByApp(t, st); !slices.Equal(got, want) {
+					t.Fatalf("after Actions' run %d the settlement App runs are %+v, want Actions' newest state beside run 300: %+v", then.CheckRunID, got, want)
+				}
+			})
+		}
 	}
 }
 

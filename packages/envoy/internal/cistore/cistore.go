@@ -1740,6 +1740,14 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (c
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
 			kept = st.keepRun(key, run)
+			// keepRun keeps no run of these names, so another App's older run reaches ChecksByApp
+			// here rather than through Runs.
+			if contracts.SelfDependentCheck(key) && run.AppID != s.ownCheckApp(key) && st.keepLegacyApp(key, run.AppID, run.appRun()) {
+				st.LastEventAt = s.clock.Now().UnixMilli()
+				rearm(st)
+				st.SettledHash = ""
+				kept = true
+			}
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
 				folded := current
 				foldBeforeCIOKEnd(key, &folded, run)

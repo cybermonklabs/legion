@@ -207,8 +207,8 @@ func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 // the younger record beside it, or answers no record where it was the head's only one, and the
 // version is a head with no record's, so no answer is kept from a record the version no longer
 // names. Both follow a change of the bucket's MaxAge within revisionsProbeEvery: a shorter one
-// leaves the younger record out of the version, and a longer one brings the record the old MaxAge
-// left out back into the read.
+// leaves the younger record out of the version, and a longer one brings each record the old MaxAge
+// left out, and the server still holds, back into the read and into the version.
 func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testing.T) {
 	url := testnats.URL(t)
 	conn := bustest.Connect(t, url)
@@ -300,6 +300,12 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	fake.Set(newerPut.Add(time.Hour + revisionsProbeEvery))
 	if _, held := read("43"); !held {
 		t.Fatal("past its old MaxAge but within the bucket's longer one the settler's read of #43 answered no record, want its record")
+	}
+	for _, back := range []struct{ key, version string }{{single, written}, {pair, both}} {
+		testwait.Until(t, "the version of "+back.key+" to name again the records the bucket's longer MaxAge keeps", func() (string, bool) {
+			version, _, watched := revisions.Revisions([]string{back.key})
+			return version, watched && version == back.version
+		})
 	}
 }
 

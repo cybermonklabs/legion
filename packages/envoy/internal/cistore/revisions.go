@@ -96,7 +96,8 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
 }
 
 // Run watches the bucket until ctx ends, and watches it again after its connection changes, its
-// watch ends or an attempt fails, waiting between failed attempts from a second up to 30 seconds.
+// MaxAge grows, its watch ends or an attempt fails, waiting between failed attempts from a second
+// up to 30 seconds.
 func (r *RecordRevisions) Run(ctx context.Context) {
 	wait := revisionsFirstRetry
 	for {
@@ -170,8 +171,14 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 				return err
 			}
 			r.mu.Lock()
+			// The shorter MaxAge had forgetKey drop spellings the longer one keeps in the bucket,
+			// and only a scan reads them back.
+			raised := r.watched && r.maxAge > 0 && (current.MaxAge == 0 || current.MaxAge > r.maxAge)
 			r.maxAge = current.MaxAge
 			r.mu.Unlock()
+			if raised {
+				return nil
+			}
 			probe.Reset(revisionsProbeEvery)
 		case <-forget.C():
 			r.forget(r.clock.Now())
