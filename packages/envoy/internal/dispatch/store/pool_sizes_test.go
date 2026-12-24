@@ -215,6 +215,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
+	// Configured idle time alone keeps the shared pool at SharedPoolSize and sets
+	// HealthCheckPeriod=idle/5 across the shared pool and every copied purpose pool.
 	const idle15s = 15 * time.Second
 	wantPeriod15s := 3 * time.Second
 	withIdle, err := Open(ctx, databaseURL, WithMaxConnIdleTime(idle15s))
@@ -236,6 +238,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
+	// Coexistence with WithBudget and observable idle retirement plus subsequent reuse across
+	// the shared pool and copied purpose pools, with HealthCheckPeriod floored at 1s.
 	budget := MinBudget(testBudgetFixed, testBudgetedPools...)
 	const shortIdle = 100 * time.Millisecond
 	scaled, err := NewBudget(budget, testBudgetFixed, testBudgetedPools...)

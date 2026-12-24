@@ -310,6 +310,8 @@ func InsertTextTrees(ctx context.Context, pool *Pool, versions *TextTreeVersions
 	return insert(ctx)
 }
 
+// ensureTextTreePartitionOnce is the plain ensure (ensureTextTreePartition) for a version versions
+// does not hold, and nothing for one it holds.
 func ensureTextTreePartitionOnce(ctx context.Context, pool *Pool, versions *TextTreeVersions, version int) error {
 	if versions.holds(version) {
 		return nil

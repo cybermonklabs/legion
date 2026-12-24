@@ -33,14 +33,45 @@ import (
 
 var leasePurpose = store.Purpose{Name: duty.LeasePoolName, Size: duty.LeasePoolSize, MinSize: duty.LeasePoolMinSize}
 
+// listenPoolSize bounds the listener pool (listenPurpose). Five connections dial through it - the
+// delivery hub's and the event stream relay's listeners, each held only while something subscribes
+// to them, the events outbox's listener, the process's shared listener hub (pglisten.Hub, on which
+// the document rooms' room sync and the woken background loops are registered, one connection for
+// all of their channels) and the document rooms' NOTIFY sender - and a sixth, the test hooks'
+// (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never sets. Each
+// connection is hijacked as soon as it is opened, so it leaves with its caller and the pool holds
+// none between dials: what one bounds is dials in flight, not connections held. A caller
+// redialling while another dials waits that dial out, which is what a loop that dials and then
+// waits for notifications for the life of the process can afford, and what the sender's first send
+// after a failure can afford too.
 const listenPoolSize = 1
 
 var listenPurpose = store.Purpose{Name: "listener", Size: listenPoolSize}
 
+// listenerConnections is how many connections the listener pool (listenPurpose) dials and hands off
+// at once in production: the events outbox's LISTEN (outbox/lease.go) and the document rooms' two (store.Dedicated) - the shared listener hub that
+// room sync and the woken background loops are registered on, and the NOTIFY sender, which opens at
+// the first send and then stays open - each held for the life of the process, and the delivery
+// hub's and the event stream relay's, each held only while something subscribes to them. A process
+// nobody streams from and no Delivery page is open on holds at most three of the five: the outbox's
+// LISTEN, the shared listener hub's, and the sender's once it has sent; the count is what it may
+// hold at once. The outbox's LISTEN is its own rather than a registration on the hub: the LISTEN
+// starts and stops inside outbox.Outbox.Run, while the hub takes no registration once it runs. The
+// test hooks' fan-out holds a sixth (testHooksListenerConnections), which production never sets, so
+// it is not counted here. connectionsPerProcess counts these rather than listenPoolSize, since the
+// pool holds none of them.
 const listenerConnections = 5
 
+// testHooksListenerConnections is the listener connection a process holds beyond
+// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
+// (api/test_hooks_fanout.go). No deployment sets the hooks, so listenerConnections leaves it out; a
+// connection budget is only ever a test process's, which runs with them, so a budget counts it
+// (budgetFixed, testlimits.ConnectionsPerTestProcess).
 const testHooksListenerConnections = 1
 
+// healthPoolSize bounds the connections the health probe uses. The probe answers one question -
+// is Postgres reachable, and at which schema - and asks it on a connection nothing else can take,
+// so one is not a ration but the whole design.
 const healthPoolSize = 1
 
 var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, ApplicationName: "dispatch-health"}
@@ -55,6 +86,10 @@ var budgetedPools = []store.Purpose{
 	ratelimit.BulkGraphQLPurpose, ratelimit.TargetedGraphQLPurpose,
 }
 
+// budgetFixed is what a process given a connection budget opens outside budgetedPools, whatever its
+// budget: the health probe's pool and retirement allowance (store.HealthRetirementAllowance), the
+// registry's pool, the HNSW freeze's direct connection (hnswfreeze.Connections) and one connection
+// per listener it may hold at once, the test hooks' included.
 const budgetFixed = healthPoolSize + store.HealthRetirementAllowance + processes.RegistryPoolSize + hnswfreeze.Connections +
 	listenerConnections + testHooksListenerConnections
 

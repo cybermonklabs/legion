@@ -13,6 +13,8 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
+// beforeCommitOf is the step begin installs on a transaction opened under ctx: its request-write
+// steps, in installation order, then its ordinary steps, in installation order.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)

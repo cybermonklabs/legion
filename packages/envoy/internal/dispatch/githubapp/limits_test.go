@@ -204,6 +204,8 @@ func (f *limitGitHub) newClient(t *testing.T, options ...Option) *Client {
 	return client
 }
 
+// twoProcesses is two clients on one database, each through a pool of its own, as two Dispatch
+// processes hold them, both calling one GitHub, and each built with options as well.
 func twoProcesses(t *testing.T, fake *limitGitHub, options ...Option) (database *store.Store, a, b *Client) {
 	t.Helper()
 	database, _, a, b = twoProcessesWithLanes(t, fake, options...)
