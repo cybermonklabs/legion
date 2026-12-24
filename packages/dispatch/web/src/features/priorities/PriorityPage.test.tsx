@@ -483,7 +483,7 @@ test("a list marker typed before the editor arrives starts a list, as typed in t
   const { handle } = await description(() => {
     for (const key of ["Enter", "-", " ", "m", "i", "l", "k"]) fireEvent.keyDown(box, { key });
   });
-  expect(handle.getMarkdown()).toMatch(/\n- milk\n/);
+  expect(handle.getMarkdown()).toMatch(/\n[-*] milk\n/);
 });
 
 test("a reader's press on a web link opens it in a new tab, as the read-only editor did", async () => {

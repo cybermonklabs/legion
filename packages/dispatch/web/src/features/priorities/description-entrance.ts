@@ -8,14 +8,14 @@ import {
   textblockCandidates,
 } from "@legion/proof-editor/reference-titles";
 import {
-  type ClipboardEvent as ReactClipboardEvent,
   type ComponentProps,
   createElement,
+  type ClipboardEvent as ReactClipboardEvent,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useMemo,
