@@ -34,6 +34,9 @@ func (s *server) judgeDocumentEdit(ctx context.Context, q queryer, caller ruleCa
 	if err := openOwnerRefusal(ctx, q, ownerForArtifact(artifact), refusedWhenClosed); err != nil {
 		return nil, err
 	}
+	if err := tokenlessPreconditionRefusal(input.Precondition); err != nil {
+		return nil, err
+	}
 	if input.Precondition != nil {
 		return ruleAtCallOf(apicode.PreconditionFailed,
 			"the document service holds the precondition to the live document's tokens, which only the call itself reads"), nil

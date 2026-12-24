@@ -502,16 +502,87 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 	census.Implementers = map[string][]string{"plantinert.Pinger": {"plantinert.ghost"}, "plantinert.Unmet": nil}
 	plant := "internal/dispatch/plantinert/inert.go"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree),
-		inertReports[0], inertReports[1], inertReports[2], inertReports[3], inertReports[4], inertReports[5],
-		inertReports[6], inertReports[7],
-		reported(plant, 330, checkUnread, "plantinert.Pinged", "it calls plantinert.Pinger.Ping, whose implementers in Census.Implementers include "+
-			"plantinert.ghost, which package api's program does not hold"),
-		inertReports[8], inertReports[9],
-		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
-		inertReports[10], inertReports[11], inertReports[12], inertReports[13], inertReports[14], inertReports[15],
-		inertReports[16], inertReports[17], inertReports[18], inertReports[19], inertReports[20], inertReports[21],
-		inertReports[22], inertReports[23], inertReports[24], inertReports[25],
+		slices.Concat(inertReports[:23],
+			[]string{reported(plant, 330, checkUnread, "plantinert.Pinged", "it calls plantinert.Pinger.Ping, whose implementers in Census.Implementers include "+
+				"plantinert.ghost, which package api's program does not hold")},
+			inertReports[23:25],
+			[]string{reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it")},
+			inertReports[25:])...,
 	)
+}
+
+func TestAnAdmissionEntryFaultsOnChangedCodeNoFunctionOrAnUnpinnedGate(t *testing.T) {
+	t.Parallel()
+	census := inertCensus(t)
+	census.Implementers = map[string][]string{"plantinert.Pinger": nil}
+	census.Admission.Code["api.admitsController"] = "0123456789abcdef"
+	census.Admission.Code["api.server.gateGone"] = "0123456789abcdef"
+	delete(census.Admission.Code, "api.server.gateControllerRule")
+	want := append(slices.Clone(inertReports),
+		reported(controllerFile, 11, checkStop, "api.server.gateControllerRule", "routeLayers' walk enters it, and it calls the installer "+
+			"api.server.withControllerAdmission, whose install Census.Admission holds to the routes that name a controller rule, and the entry pins no code of it"),
+		reported(controllerFile, 20, checkStop, "api.admitsController", "the entry of Census.Admission pins its code as 0123456789abcdef, and that code "+
+			"now hashes to "+inertAdmission["api.admitsController"]),
+		reported("internal/dispatch/api/census.go", 4, checkStop, "api.server.gateGone", "Census.Admission pins its code, and the program holds no such function"))
+	slices.Sort(want)
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree), want...)
+}
+
+func TestEveryRouteNamesTheControllerRuleWherePackageAPIDeclaresNoConstantOfIt(t *testing.T) {
+	t.Parallel()
+	census := inertCensus(t)
+	census.Implementers = map[string][]string{"plantinert.Pinger": nil}
+	tree := inertTreeWith(t, "const (\n\tnoScopeRule scopeRule = iota\n\tcontrollerRule\n)", "const noScopeRule scopeRule = iota\n\nvar controllerRule = noScopeRule + 1")
+	linttest.Expect(t, linttest.Reported(t, tree, newAnalyzer(census), linttest.Unmatched, apiTree), everyRouteAdmits()...)
+}
+
+func TestAControllerRuleOfItsTypesZeroValueFaultsAndEveryRouteNamesIt(t *testing.T) {
+	t.Parallel()
+	census := inertCensus(t)
+	census.Implementers = map[string][]string{"plantinert.Pinger": nil}
+	tree := inertTreeWith(t, "\tnoScopeRule scopeRule = iota\n\tcontrollerRule\n", "\tcontrollerRule scopeRule = iota\n\tnoScopeRule\n")
+	linttest.Expect(t, linttest.Reported(t, tree, newAnalyzer(census), linttest.Unmatched, apiTree), everyRouteAdmits(
+		reported("internal/dispatch/api/routes_table.go", 27, checkInput, "api.controllerRule", "it holds its type's zero value, so a declaration that "+
+			"leaves out OAuthAlternative, or an authority that leaves out Alternative, names it where the census reads no value"))...)
+}
+
+func inertTreeWith(t *testing.T, old, replacement string) string {
+	t.Helper()
+	tree := copiedTree(t, filepath.Join(analysistest.TestData(), "inert"))
+	file := filepath.Join(tree, "src", "github.com", "sjawhar", "envoy", "internal", "dispatch", "api", "routes_table.go")
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(text), old) {
+		t.Fatalf("routes_table.go of the inert tree holds no %q", old)
+	}
+	if err := os.WriteFile(file, []byte(strings.Replace(string(text), old, replacement, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+func everyRouteAdmits(extra ...string) []string {
+	want := slices.DeleteFunc(slices.Clone(inertReports), func(line string) bool {
+		return strings.Contains(line, controllerFile+":32: ") || strings.Contains(line, controllerFile+":40: ")
+	})
+	want = append(want, extra...)
+	want = append(want,
+		reported(controllerFile, 32, checkRule, "api.server.withControllerAdmission", "each covered route: api.server.withControllerAdmission "+
+			"(internal/dispatch/api/controller.go:32) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+		reported(controllerFile, 40, checkRule, "api.recheckAdmittedController", "each covered route: the function literal #1 in "+
+			"api.recheckAdmittedController (internal/dispatch/api/controller.go:40) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"))
+	slices.Sort(want)
+	return want
+}
+
+const controllerFile = "internal/dispatch/api/controller.go"
+
+var inertAdmission = map[string]string{
+	"api.server.gateControllerRule":      "667a0102d461e8a2",
+	"api.admitsController":               "c1d214db15ab8556",
+	"api.server.withControllerAdmission": "d0da91c4aab12247",
 }
 
 func inertCensus(t *testing.T) Census {
@@ -534,14 +605,50 @@ func inertCensus(t *testing.T) Census {
 	}
 	census := frame.census(held(t, Census{}, "inert").Held)
 	census.RequestScoped = map[string]string{
-		"plantinert.Queue": "each route's handler declares its own Queue and runs it before it answers",
-		"api.Gone":         "it names no type, which the census reports",
+		"plantinert.Queue":     "each route's handler declares its own Queue and runs it before it answers",
+		"plantcommit.stepKey":  "each route's handler stores its own steps on its request's context and commits under it before it answers",
+		"plantcommit.auditKey": "each route's handler stores its own audit on its request's context and commits under it before it answers",
+		"api.Gone":             "it names no type, which the census reports",
+	}
+	census.Admission = Admission{
+		Reason: "withControllerAdmission refuses and installs its step on every call, and its one caller is the literal gateControllerRule returns " +
+			"only where admitsController holds for the route, which is where its OAuthAlternative or an authority's Alternative is controllerRule",
+		Code: maps.Clone(inertAdmission),
 	}
 	return census
 }
 
 var inertReports = []string{
 	reported("internal/dispatch/api/census.go", 4, checkStop, "api.Gone", "Census.RequestScoped names it, and package api declares no type of that name"),
+	reported("internal/dispatch/api/commits.go", 36, checkRule, "api.server.handleInertAudited", "POST /api/v2/inert/audited: "+
+		"api.server.handleInertAudited (internal/dispatch/api/commits.go:36) a code it cannot read, from its handler, is not reached from its judge"),
+	reported("internal/dispatch/api/commits.go", 45, checkRule, "api.refuseInstalledStep", "POST /api/v2/inert/installs: api.refuseInstalledStep "+
+		"(internal/dispatch/api/commits.go:45) 409 ISSUE_CLOSED, from its handler, is not reached from its judge"),
+	reported("internal/dispatch/api/commits.go", 61, checkStop, "plantcommit.stepKey", "a context plantcommit.WithStep stores a value under it on "+
+		"can outlive the run that makes it here, assigned to parked.ctx"),
+	reported("internal/dispatch/api/commits.go", 66, checkStop, "plantcommit.stepKey", "it stores a value under it in api.server.startCommits, "+
+		"which no route's handler or route layer reaches on its request path"),
+	reported(controllerFile, 32, checkRule, "api.server.withControllerAdmission", "POST /api/v2/inert/admitted: api.server.withControllerAdmission "+
+		"(internal/dispatch/api/controller.go:32) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+	reported(controllerFile, 32, checkRule, "api.server.withControllerAdmission", "POST /api/v2/inert/authorized: api.server.withControllerAdmission "+
+		"(internal/dispatch/api/controller.go:32) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+	reported(controllerFile, 32, checkRule, "api.server.withControllerAdmission", "POST /api/v2/inert/reassigned: api.server.withControllerAdmission "+
+		"(internal/dispatch/api/controller.go:32) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+	reported(controllerFile, 32, checkRule, "api.server.withControllerAdmission", "POST /api/v2/inert/unread: api.server.withControllerAdmission "+
+		"(internal/dispatch/api/controller.go:32) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+	reported(controllerFile, 40, checkRule, "api.recheckAdmittedController", "POST /api/v2/inert/admitted: the function literal #1 in "+
+		"api.recheckAdmittedController (internal/dispatch/api/controller.go:40) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+	reported(controllerFile, 40, checkRule, "api.recheckAdmittedController", "POST /api/v2/inert/authorized: the function literal #1 in "+
+		"api.recheckAdmittedController (internal/dispatch/api/controller.go:40) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+	reported(controllerFile, 40, checkRule, "api.recheckAdmittedController", "POST /api/v2/inert/reassigned: the function literal #1 in "+
+		"api.recheckAdmittedController (internal/dispatch/api/controller.go:40) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+	reported(controllerFile, 40, checkRule, "api.recheckAdmittedController", "POST /api/v2/inert/unread: the function literal #1 in "+
+		"api.recheckAdmittedController (internal/dispatch/api/controller.go:40) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
+	reported(controllerFile, 45, checkStop, "api.stampAdmitted", "routeLayers' walk enters it, and it calls a setter whose parameter a key of "+
+		"Census.RequestScoped stores, so the walk that answers a covered route that names no controller rule leaves it out only where Census.Admission "+
+		"pins its code, and the entry pins no code of it"),
+	reported(controllerFile, 46, checkRule, "api.stampAdmitted", "each covered route: the function literal #1 in api.stampAdmitted "+
+		"(internal/dispatch/api/controller.go:46) 409 ISSUE_CLOSED, from routeLayers, is not reached from judgeStep"),
 	reported("internal/dispatch/api/inert.go", 189, checkUnread, "api.checkInertForms", "it calls tieredChecks[0][\"closed\"], a func value that is "+
 		"no function literal, which a judge's walk and a stop's pin walk follow only where they can name the literal it runs"),
 	reported("internal/dispatch/api/inert.go", 294, checkStop, "plantinert.Queue", "a value of it can outlive the run that makes it here, in the "+
@@ -550,6 +657,8 @@ var inertReports = []string{
 		"in a capabilityMatrixStates literal"),
 	reported("internal/dispatch/api/inert.go", 71, checkRule, "api.lateStates.States", "POST /api/v2/inert/late: api.lateStates.States "+
 		"(internal/dispatch/api/inert.go:71) 409 ISSUE_CLOSED, from its handler, is not reached from its judge"),
+	reported("internal/dispatch/plantcommit/commit.go", 29, checkUnread, "plantcommit.Audit", "it calls audit, which plantcommit.WithAudit stores "+
+		"from its parameter 1, and a call of plantcommit.WithAudit passes there a value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 218, checkCarry, "plantinert.NewHook", "its parameter 0, which the judge passes a function, is stored, "+
 		"returned or captured, so the census cannot tell that the judge carries what that function answers: call the parameter, or hand it on, and nothing else"),
 	reported("internal/dispatch/plantinert/inert.go", 230, checkUnread, "plantinert.Probe.Run", "it calls p.check, which plantinert.NewProbe stores from its "+

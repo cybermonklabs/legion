@@ -204,8 +204,9 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	}
 	r.readStartup(rows, layers)
 	r.beneath = map[*node][]beneathRead{}
-	inventory := r.inventory(rows, layers)
-	findings = append(findings, r.controllerBindingFaults()...)
+	inventory := r.inventory(rows, layers, table.Admission)
+	findings = append(findings, r.scopedSetterFaults()...)
+	findings = append(findings, r.admissionFaults(table.Admission)...)
 	reaches, faults := r.judgeReach(judges, step)
 	findings = append(findings, faults...)
 	findings = append(findings, r.unknown(inventory)...)

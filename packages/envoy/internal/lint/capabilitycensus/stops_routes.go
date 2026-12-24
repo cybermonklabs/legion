@@ -24,9 +24,10 @@ var routeStops = map[string]map[string]RouteStop{
 		"asks.Settled.Queue":        {Kind: Holds, Reason: askTransitionReason},
 		"docs.WriteAskResolution":   {Kind: Holds, Reason: askTransitionReason},
 		"docs.WriteAskResolutionAt": {Kind: Holds, Reason: askTransitionReason},
-		"docs.Ledger.Commit":        {Kind: Holds, Reason: askTransitionCommitReason},
+		"docs.Ledger.Commit":        {Kind: Holds, Reason: askTransitionCommitReason, Facts: ledgerPublishFacts},
 		"docs.Ledger.CommitReading": {Kind: Holds, Reason: askTransitionCommitReason + "; the read it runs before the commit is the route's read " +
-			"back of the ask the transition wrote in that transaction (askReadBack), and no statement deletes an ask (Census.Undeleted)"},
+			"back of the ask the transition wrote in that transaction (askReadBack), and no statement deletes an ask (Census.Undeleted)",
+			Facts: ledgerPublishFacts},
 		"specform.ExtractStoredDocument": {Kind: Holds, Reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
 			specFormParseReason},
 		"docs.Service.SettleCopiesOf": {Kind: Holds, Reason: "the answer's marking of the copies of a block ask owed a settlement: it reads, by the ask's " +
@@ -47,6 +48,10 @@ var routeStops = map[string]map[string]RouteStop{
 					{Constraint: "artifacts_issue_key_fkey", Column: "artifacts.issue_key", Key: "issues.key", Nullable: true},
 				},
 			}},
+		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+	},
+	"PUT /api/v2/comments/{id}/state": {
+		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
 	},
 	"PUT /api/v2/asks/{id}/followers/{session_id}": {
 		"asks.Follow":            {Kind: Holds, Reason: askFollowReason},
@@ -63,10 +68,12 @@ var routeStops = map[string]map[string]RouteStop{
 	"POST /api/v2/artifacts/{id}/edits": {
 		"docs.Service.AcquireConditionalEdit": {Kind: Holds, Reason: "the bound of the conditional edits that wait on one document, which only the edits waiting at the call decide, " +
 			"as a lock not taken in time: no read can judge it"},
+		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
 	},
 	"POST /api/v2/artifacts/{id}/approval-requests": approvalRequestStops,
 	"POST /api/v2/artifacts/{id}/plan-reviews": {
-		"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger refuses only the document writes it applies, and a plan review queues none: its review row and its event"},
+		"docs.Ledger.Commit": {Kind: Holds, Reason: "the ledger refuses only the document writes it applies, and a plan review queues none: its review row and its event; " +
+			ledgerPublishReason, Facts: ledgerPublishFacts},
 	},
 	"POST /api/v2/issues/{key}/lenses": {
 		"api.lockIssueOwner": {Kind: Holds, Reason: "it reads, by its key, the path's issue, which the handler's requireIssueV2 read first (issueHeld, as " +
@@ -78,6 +85,17 @@ var routeStops = map[string]map[string]RouteStop{
 		"graphstore.QueueNodes":  {Kind: Holds, Reason: removalNodesReason},
 		"graphstore.QueueCaused": {Kind: Holds, Reason: removalNodesReason},
 		"graphstore.WriteState":  {Kind: Holds, Reason: removalNodesReason},
+		"docs.Ledger.Commit": {Kind: Holds, Reason: "the walk reaches it only through commitUnderBound's call of committer.Commit, an interface the " +
+			"census lists *docs.Ledger as implementing: removeArtifact, commitUnderBound's only production caller, hands it the pgx.Tx s.begin opened " +
+			"(beginRemovalWrite, openArtifactWrite), which *docs.Ledger does not implement, and joins no docs.Ledger (it calls no docs.Service.Join), so " +
+			"no Ledger.Commit runs on this route and none of its refusals can answer it",
+			Facts: Facts{
+				Code: map[string]string{
+					"api.server.removeArtifact": "fd0deac92313375f",
+					"api.commitUnderBound":      "cac0dd1332eed29e",
+				},
+				Callers: map[string][]string{"api.commitUnderBound": {"api.server.removeArtifact"}},
+			}},
 	},
 	"POST /api/v2/issues/{key}/messages": messageCreateStops,
 	"POST /api/v2/agents/{session_id}/messages": withStops(messageCreateStops, map[string]RouteStop{
@@ -98,15 +116,15 @@ var approvalRequestStops = map[string]RouteStop{
 	"graphstore.QueueNodes":    {Kind: Holds, Reason: approvalNodesReason},
 	"graphstore.QueueCaused":   {Kind: Holds, Reason: approvalNodesReason},
 	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: approvalNodesReason},
-	"docs.Ledger.Commit":       {Kind: Holds, Reason: approvalLedgerReason},
+	"docs.Ledger.Commit":       {Kind: Holds, Reason: approvalLedgerReason, Facts: ledgerPublishFacts},
 	"docs.Ledger.CommitReading": {Kind: Holds, Reason: approvalLedgerReason + "; the read it runs before the commit is the request's read back of " +
-		"the approval ask it opened in that transaction (askReadBack), and no statement deletes an ask (Census.Undeleted)"},
+		"the approval ask it opened in that transaction (askReadBack), and no statement deletes an ask (Census.Undeleted)", Facts: ledgerPublishFacts},
 }
 
 const (
 	approvalNodesReason  = "the request's node, its facts and its requester's follow (openApprovalAsk, renewApprovalAsk), over nodes and words the server builds"
 	approvalLedgerReason = "the ledger refuses only the document writes it applies, and an approval request queues none: " +
-		"the request is on no block and has no anchor"
+		"the request is on no block and has no anchor; " + ledgerPublishReason
 	removalNodesReason = "the removal's writes of the document's node, gone, of the first node the store did not hold, and of the stale lenses on it, " +
 		"gone, over nodes the server builds from the row it removes and the person who removes it"
 )
@@ -122,6 +140,7 @@ func withStops(stops ...map[string]RouteStop) map[string]RouteStop {
 var commentCreateStops = map[string]RouteStop{
 	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: "the follow of the ask a session's reply joins (asks.PlanFollowAuthor): the writer's own follow, over nodes the server builds; " +
 		"and " + askBlockFollowReason},
+	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
 }
 
 var commentEditStops = map[string]RouteStop{
@@ -130,7 +149,7 @@ var commentEditStops = map[string]RouteStop{
 	"docs.Ledger.CommitReading": {Kind: Holds, Reason: ifMatchReason + "; every PATCH commits through docs.Ledger.Commit, which is CommitReading " +
 		"with no read, and the document writes that commit applies are the margin projection of an anchored thread's record, which the judge " +
 		"answers at-call with this commit (judgeCommentEdit's threadMarkAtCall, projectMarkAtCall); an edit in no anchored thread projects none; " +
-		newerContentReason},
+		newerContentReason + "; " + ledgerPublishReason, Facts: ledgerPublishFacts},
 }
 
 var commentDeleteStops = map[string]RouteStop{
@@ -152,9 +171,10 @@ const architectureImportReason = "the import of the project's sources (architect
 var architectureImportUnread = map[string]string{
 	"events.Broker.QueueAppendWithLogins":                           "672cb24eaa3d6606",
 	"events.lockEventOwner":                                         "1ab14c505aee1f65",
-	"store.QueueLockOwner":                                          "053033f591d7c935",
+	"store.WriteBatch.QueueLockWait":                                "04a0d4d1a87a9b75",
 	"store.WriteBatch.Send":                                         "e1fbc8c3fdcdfc9a",
 	"store.argumentReleaser.TraceRelease":                           "39b0e692fcc02cde",
+	"the function literal #1 in store.WriteBatch.QueueLockWait":     "40008c8346333a9e",
 	"the function literal #1 in store.ensureTextTreePartitionInTx":  "713b78e3604f9e7b",
 	"the function literal #1 in store.guardedDropTextTreePartition": "4e411d4f94744f66",
 	"the function literal #1 in store.withTextTreePartitionKey":     "63bdaf924fbb7bb1",
@@ -169,8 +189,9 @@ var runOnlyWrites = map[string]RouteStop{
 const runOnlyReason = "a run-only graph write graphstore.PlanChangedForRun plans, which writes nothing for a call made for no going run"
 
 var documentGraphWrites = map[string]RouteStop{
-	"graphstore.QueueNodes":  {Kind: Holds, Reason: runOnlyReason + "; and " + documentNodesReason},
-	"graphstore.QueueCaused": {Kind: Holds, Reason: runOnlyReason + "; and " + answerFactsReason},
+	"graphstore.QueueNodes":                   {Kind: Holds, Reason: runOnlyReason + "; and " + documentNodesReason},
+	"graphstore.QueueCaused":                  {Kind: Holds, Reason: runOnlyReason + "; and " + answerFactsReason},
+	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
 }
 
 const (
@@ -210,7 +231,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"(artifactIsUntouched), and no statement deletes an ask (Census.Undeleted); and " + newerContentReason,
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.removeArtifact":    "04fe60d94bba1607",
+				"api.server.removeArtifact":    "fd0deac92313375f",
 				"api.server.openArtifactWrite": "e4c6af8ffefa18b9",
 				"api.artifactIsUntouched":      "f970104474d95a24",
 				"api.artifactRemovalClears":    "57b4d8d22edc77c4",
@@ -224,7 +245,8 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"(docs.Service.WriteIssueAskStates), whose refusals the judge answers at-call with this commit where the issue holds an ask to write, and " +
 		"which write nothing where it holds none (issueAskStatesAtCall); of the close's sweep of its asks' blocks, which runs once the close has " +
 		"committed and logs its failure, so it is never the call's answer (sweepClosedIssueAsks); of a status change's comment of Dispatch's system " +
-		"actor, which has no anchor and writes no document (statusChangeRun.finish, queueIssueComment); and " + newerContentReason},
+		"actor, which has no anchor and writes no document (statusChangeRun.finish, queueIssueComment); and " + newerContentReason + "; " +
+		ledgerPublishReason, Facts: ledgerPublishFacts},
 	"api.SpecForm.approvedSpecTexts": {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.specFormMarkdown":           {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.artifactMetadata": {Kind: Holds, Reason: "the read of each document a withdrawn approval request names, which a reopen's judgment of the request " +
@@ -237,7 +259,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"api.SpecForm.readSpecForm":       "0e311898903bc2a7",
 				"api.artifactIsUntouched":         "f970104474d95a24",
 				"api.server.openRestoredRequests": "c8725ca3094009ea",
-				"api.server.removeArtifact":       "04fe60d94bba1607",
+				"api.server.removeArtifact":       "fd0deac92313375f",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}},
 		}},
@@ -259,13 +281,13 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"docs.Service.ClosedIssueVersions": "278fa66fcd1cbf75",
 				"docs.lockArtifactOwner":           "ec94ed964e2a7faf",
 				"docs.latestVersion":               "36c13917e50767c8",
-				"api.server.removeArtifact":        "04fe60d94bba1607",
+				"api.server.removeArtifact":        "fd0deac92313375f",
 				"api.server.openArtifactWrite":     "e4c6af8ffefa18b9",
 				"api.artifactRemovalClears":        "57b4d8d22edc77c4",
 				"versions.DeleteVersionsOf":        "3003f11fa9f8d0c7",
-				"api.server.createIssueFrom":       "b9278ff6e3ea82bb",
+				"api.server.createIssueFrom":       "502ce87f07e6cfcf",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
-				"api.server.storeArtifact":         "2182f2c1c68f5ba5",
+				"api.server.storeArtifact":         "9ccc7e542b0e99c2",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
 			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact", "main.seedRun.writeDocument",
@@ -316,14 +338,15 @@ var issueCreateStops = map[string]RouteStop{
 	"graphstore.QueueCaused": {Kind: Holds, Reason: issueCreateNodesReason},
 	"docs.Ledger.Commit": {Kind: Holds, Reason: "it commits an empty document for a create whose body holds no spec, which it cannot refuse, and for one " +
 		"whose body holds a spec the spec's seed, whose refusals the judge answers at-call with this commit (judgeIssueCreateWrite, which names " +
-		"docs.Service.SeedText and docs.Ledger.Commit); and " + newerContentReason},
+		"docs.Service.SeedText and docs.Ledger.Commit); and " + newerContentReason + "; " + ledgerPublishReason, Facts: ledgerPublishFacts},
 	"api.requireIssueForAdvances": {Kind: Holds, Reason: "the create inserts the issue before it writes the priorities the issue advances, so the issue this reads always exists"},
 	"docs.documentOwner": {Kind: Holds, Reason: "the one document a create seeds is its spec, which the create registers pending " +
 		"(Ledger.RegisterPendingArtifact) before SeedText, so documentOwner answers its owner from the ledger and reads no row"},
 	"api.server.loadIssue": {Kind: Holds, Reason: "the create reads back, in its own transaction, the issue it inserted just before (createIssueFrom); " +
 		"for an external link another issue already holds, it reads the issue resolveIssueRef found by that link, which no write of this server deletes; " +
 		"neither read can find no row"},
-	"api.server.outageJoin": {Kind: Holds, Reason: "the outage route's join, which a create reaches only through the hooks of an outage create (outageCreate.Retry): POST /api/v2/issues passes none, so no step reaches it"},
+	"api.server.outageJoin":                   {Kind: Holds, Reason: "the outage route's join, which a create reaches only through the hooks of an outage create (outageCreate.Retry): POST /api/v2/issues passes none, so no step reaches it"},
+	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
 }
 
 const issueCreateNodesReason = "the issue's node and its spec's node, which the server builds from the key it numbers, the project the body names and the writer it resolves"
@@ -374,6 +397,7 @@ var askCreateStops = map[string]RouteStop{
 	"graphstore.QueueCaused": {Kind: Holds, Reason: askCreateNodesReason + "; and " + answerFactsReason},
 	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: "the asker's follow of the ask it opened, over the writer the server resolves and the ask's node it builds; " +
 		"and " + askBlockFollowReason},
+	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
 }
 
 const (
@@ -382,9 +406,20 @@ const (
 		"document no write of this server produces; a block ask's write of its state into its block, which the document's bounds can refuse, the judge " +
 		"answers at-call with this commit (blockStateAtCall); and a closed owner the transition refuses under the owner's lock before it writes " +
 		"(requireOpenOwner), which the close takes too, and the judge refuses first by the same check (judgeAskUnderOwner, openOwnerRefusal), so " +
-		"the commit never writes into a closed issue's document; " + newerContentReason
+		"the commit never writes into a closed issue's document; " + newerContentReason + "; " + ledgerPublishReason
 	askFollowReason = "the follower's node and the followed_by the follow states on the ask's node, which the server builds from the path's ask and session; the route's body sets no value of either"
 )
+
+const ledgerPublishReason = "docs.readLiveDeletes's 404 of a document marked deleted is beneath the ledger's commit only in CommitReading's publish of " +
+	"the live writes it committed (Ledger.publish, Service.publishLiveWrite, publishLiveUpdate, applyCaptured, whose srv.Apply loads the room " +
+	"through onLoadDocument), which runs once the commit has succeeded and answers nothing: publishLiveWrite logs a failed publish and fails the " +
+	"room, and CommitReading answers nil after it, so that refusal is never the call's answer"
+
+var ledgerPublishFacts = Facts{Code: map[string]string{
+	"docs.Ledger.CommitReading":     "5dbed0d65aaa7376",
+	"docs.Ledger.publish":           "59bb35881a48d210",
+	"docs.Service.publishLiveWrite": "51a70bb3e712143a",
+}}
 
 var uploadStops = map[string]RouteStop{
 	"docs.QueueNewArtifact": {Kind: Holds, Reason: "the new artifact's node, which the server builds from the owner the path names, the slug it mints and the writer it resolves: " +
@@ -392,15 +427,34 @@ var uploadStops = map[string]RouteStop{
 	"graphstore.QueueCaused": {Kind: Holds, Reason: "the new artifact's node the server builds (docs.QueueNewArtifact)"},
 	"docs.Ledger.CommitReading": {Kind: Holds, Reason: "it commits an empty document's seed, which it cannot refuse, and nothing for a file; the " +
 		"read it runs before the commit is the answer's read of the artifact's row (loadArtifactRowByID), which the upload inserted in that " +
-		"transaction or updated there under the document owner's lock, which removeArtifact, the one statement that deletes the row, takes first"},
-	"docs.Service.Blocks":           {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.KeptText":         {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.KeptTexts":        {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.TextWithAsks":     {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.TextsWithAsks":    {Kind: Holds, Reason: uploadAnswerReason},
-	"docs.Service.VersionAskedText": {Kind: Holds, Reason: uploadAnswerReason},
+		"transaction or updated there under the document owner's lock, which removeArtifact, the one statement that deletes the row, takes first; " +
+		ledgerPublishReason, Facts: ledgerPublishFacts},
+	"docs.Service.Blocks":                     {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.KeptText":                   {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.KeptTexts":                  {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.TextWithAsks":               {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.TextsWithAsks":              {Kind: Holds, Reason: uploadAnswerReason},
+	"docs.Service.VersionAskedText":           {Kind: Holds, Reason: uploadAnswerReason},
+	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
 }
 
 const uploadAnswerReason = "the upload's answer reads its row with no include (answerUploadV2), so it reads no document text and no blocks"
+
+var socketProjectAccessStop = RouteStop{Kind: Holds, Reason: "the read of the project access of the credential a document socket was admitted " +
+	"with: a write runs it only as the SocketWriteCheck withDocumentSocketCaller hands docs.WithDecidedSocketCaller, which " +
+	"docs.checkSocketProjectAccess calls where the write's transaction stores the socket's unstored updates (Ledger.flushThrough); that function " +
+	"answers every error of the check wrapped in errSocketProjectAccess, itself docs.ErrServiceUnavailable, which writeHandlerError answers 503 " +
+	"DOC_SERVICE_UNAVAILABLE (documentErrorCode) before its pgx.ErrNoRows branch, and only api's own types and refs.ErrPrefixAmbiguous, which a " +
+	"pgx read's error carries none of, come before it; each function between hands the error on as it is or with %w; its one other caller, " +
+	"documentSocketStillReadsRoom, is the document socket's (GET /ws/doc/{room}), no write's, so no write answers this not-found",
+	Facts: Facts{
+		Code: map[string]string{
+			"docs.checkSocketProjectAccess": "eb5afad3dda9db05",
+			"api.documentErrorCode":         "0e9d8eb1440585d9",
+		},
+		Callers: map[string][]string{
+			"api.socketProjectCredential.canReadRoom": {"api.withDocumentSocketCaller", "api.server.documentSocketStillReadsRoom"},
+		},
+	}}
 
 var artifactVersionDeleters = []string{"api.artifactRemovalClears", "github.com/sjawhar/envoy/internal/dispatch/versions.DeleteVersionsOf"}

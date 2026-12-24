@@ -418,13 +418,18 @@ func (r rule) String(c *checker) string {
 	return text.String()
 }
 
-func (r *run) inventory(rows []row, layers *node) map[string][]rule {
-	var layerRules []rule
+func (r *run) inventory(rows []row, layers *node, admission Admission) map[string][]rule {
+	var layerRules, uninstalled []rule
 	if layers != nil {
 		r.layers = r.walkFrom("", layers)
 		r.layers.answers = true
 		layerRules = r.layers.rules(fromLayers, nil)
+		uninstalled = layerRules
+		if w := r.uninstalledLayers(layers, admission); w != nil {
+			uninstalled = w.rules(fromLayers, nil)
+		}
 	}
+	admitting := r.c.admittingRoutes()
 	inventory := map[string][]rule{}
 	for _, each := range rows {
 		var handlers []*node
@@ -434,7 +439,11 @@ func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 		w := r.walkFrom(each.name, handlers...)
 		w.answers = true
 		r.walks[each.name] = w
-		inventory[each.name] = append(w.rules(fromHandler, handlers), layerRules...)
+		applied := uninstalled
+		if admitting[each.name] {
+			applied = layerRules
+		}
+		inventory[each.name] = append(w.rules(fromHandler, handlers), applied...)
 	}
 	return inventory
 }

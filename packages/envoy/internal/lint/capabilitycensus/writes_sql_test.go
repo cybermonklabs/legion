@@ -219,3 +219,26 @@ func stringLiteral(expression ast.Expr) (string, bool) {
 	text, err := strconv.Unquote(literal.Value)
 	return text, err == nil
 }
+
+func TestAParenthesisAfterANameThatCallsNothingIsReadAsNoCall(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]string{
+		"select page.email from (select count(*) as total from people) tally left join (select email from people) page on true": nil,
+		"select a from runs join (select 1 as a) s on true":                                                                     nil,
+		"update heads set (repo, number) = (select $1, $2) where id = $3":                                                       nil,
+		"insert into heads (repo) values ($1) on conflict (repo) do update set (repo) = row(excluded.repo)":                     nil,
+		"vacuum (index_cleanup on) public.runs":                                                                                 nil,
+		"analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)":                                     nil,
+		"with recursive , pull_request_heads (repo, number) as not materialized ( select repo, number from public.pull_request_heads) " +
+			"select repo from pull_request_heads": nil,
+		"with recursive , heads (repo) as ( select repo from pull_request_heads) select repo from heads":   nil,
+		"with moved (repo) as (update heads set repo = lower(repo) returning repo) select repo from moved": nil,
+		"select join(1)": {"join"},
+		"select * from runs, rows_of($1) as (a int)":               {"rows_of"},
+		"select * from runs r join rows_of($1) as (a int) on true": {"rows_of"},
+	} {
+		if got := scanSQL(text, nil).unproven; !slices.Equal(got, want) {
+			t.Errorf("scanSQL(%q) reads the unproven calls %q, want %q", text, got, want)
+		}
+	}
+}

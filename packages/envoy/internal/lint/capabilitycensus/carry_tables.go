@@ -41,10 +41,10 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "the function literal #1 in api.server.judgeIssueWrite", Form: "documents != nil", Ordinal: 1}: {Reason: "the " +
 		"document work's pending at-call comes first in the write's order, so it is the step's at-call where it is held, before any found later", Code: "95ceee1bf6ae4cb5"},
 	{Function: "api.server.judgeIssueWrite", Form: "api.issueAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call is held until the rules after it in the " +
-		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "9fe84cde3f14b7d3"},
+		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "6cd4a4e94920064b"},
 	{Function: "api.server.judgeIssueWrite", Form: "api.reopenAboveAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call of the issues the rule " +
 		"reopens above, read only where the issue's own document work holds none, is held as that one is, until the rules after it in the write's order are " +
-		"judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "9fe84cde3f14b7d3"},
+		"judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "6cd4a4e94920064b"},
 	{Function: "api.patchLabelsOf", Form: "api.labelsMergeRefusal", Ordinal: 1}: {Reason: "the cap only decides here whether the merge is written; the judge " +
 		"calls patchLabelsMergeRefusal right after patchLabelsOf, on the check's one read-only snapshot, and returns its refusal where the write refuses " +
 		"the merge, after the rules writeIssueAttempt runs before it, as the write does; patchLabelsMergeRefusal answers nil to a PATCH with no labels_add, " +
@@ -90,7 +90,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.seenByViewer":                                        "cc458832e7d472cb",
 			"api.seenConflictIssues":                                  "b2799377d3559771",
 			"api.server.authorizeChildStatus":                         "c1d9493fe4a17ff5",
-			"api.server.judgeIssueWrite":                              "9fe84cde3f14b7d3",
+			"api.server.judgeIssueWrite":                              "6cd4a4e94920064b",
 			"api.server.patchStatusRights":                            "03779f6207fd3af4",
 			"api.server.writeIssueAttempt":                            "6bd1f4680f0f42e2",
 			"api.stringPointersEqual":                                 "472c0f4284304a57",
@@ -192,7 +192,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.refuseP0BeforeSettlement":                       "8330df29a72709bd",
 			"api.refusedRow.Scan":                                "b506e80239cf61e3",
 			"api.server.authorizeChildStatus":                    "c1d9493fe4a17ff5",
-			"api.server.judgeIssueWrite":                         "9fe84cde3f14b7d3",
+			"api.server.judgeIssueWrite":                         "6cd4a4e94920064b",
 			"api.server.readyPool":                               "0e4b43bdedfb4bc9",
 			"api.server.refuseUnauthorizedCloseBeforeSettlement": "0eb185fdeaa47093",
 			"api.server.settleIssueBeforeClose":                  "154f3c48796b49b1",
@@ -271,7 +271,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.editCommentRefusal", Form: "itemblocks.Check", Ordinal: 1}:                                                                       {Reason: "blockBoundError answers the decision-block check's error as DECISION_BLOCK_IN_BODY or CAP_EXCEEDED, as the write does through the same function", Code: "cce8717276ab848c"},
 	{Function: "api.loadLiveArtifactRowByID", Form: "api.loadArtifactRowByID", Ordinal: 1}:                                                           {Reason: "liveArtifact answers a deleted document as artifactDeletedError, the write's own refusal, and any read error as it stands; the write runs this same read", Code: "ee08824731ee89ad"},
 	{Function: "api.messageBody", Form: "itemblocks.Check", Ordinal: 1}:                                                                              {Reason: "blockBoundError answers the decision-block check's error as DECISION_BLOCK_IN_BODY or CAP_EXCEEDED, as the write does through the same function", Code: "486b8b1e49b47999"},
-	{Function: "api.server.judgeComment", Form: "itemblocks.Check", Ordinal: 1}:                                                                      {Reason: "blockBoundError answers the decision-block check's error as DECISION_BLOCK_IN_BODY or CAP_EXCEEDED, as the write does through the same function", Code: "573d372fbe8642ef"},
+	{Function: "api.server.judgeComment", Form: "itemblocks.Check", Ordinal: 1}:                                                                      {Reason: "blockBoundError answers the decision-block check's error as DECISION_BLOCK_IN_BODY or CAP_EXCEEDED, as the write does through the same function", Code: "bcf44423a54ead7b"},
 	{Function: "api.server.loadAnchorArtifact", Form: "api.server.readAnchorArtifact", Ordinal: 1}:                                                   {Reason: "liveArtifact answers a deleted document as artifactDeletedError, the write's own refusal, and any read error as it stands; the write runs this same read", Code: "86f540815b06e374"},
 	{Function: "api.server.loadDocumentOfStep", Form: "api.server.loadDocumentOfPath", Ordinal: 1}:                                                   {Reason: "liveArtifact answers a deleted document as artifactDeletedError, the write's own refusal, and any read error as it stands; the write runs this same read", Code: "b521f9a65974cbec"},
 	{Function: "api.heldUnlessNotFound", Form: "errors.As(err, &refusal) && refusal.code.Status() == http.StatusNotFound", Ordinal: 1}: {Reason: "a read's 404 is a row no one " +
@@ -284,9 +284,9 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.server.stepTargetsReadable", Form: "err == nil && read != targetsRead", Ordinal: 1}:                               {Reason: "a read that reaches not every target answers errStepTargetUnreadable, which judgeStep answers at-call TARGET_NOT_READABLE; the read's error is returned after it", Code: "03b0ec9da6e8eb7a"},
 	{Function: "api.server.judgeAskSetterAtCall", Form: "api.askStateRefusal", Ordinal: 1}:                                            {Reason: "a resolved ask's refusal is answered at-call ASK_RESOLVED naming askStateRefusal; any other refusal is returned", Code: "303e539466287092"},
 	{Function: "api.server.judgeAskFollower", Form: "api.sessionActorOf", Ordinal: 1}:                                                 {Reason: "a caller that holds the person scope acts as the person (stepActingPerson, actSessionOf), so the session read does not decide for it; any other caller's error is handed to followerRefusal, which the function returns", Code: "3096f702bf582c48"},
-	{Function: "api.server.judgeMessageReply", Form: "api.server.planReplyBlock", Ordinal: 1}:                                         {Reason: "its error is handed to deferredRefusal, which splits it into the reply's refusal, held in planned and returned only where the reply would be posted after the message's other rules, and any other failure, returned at once", Code: "ca9cbe0624f6ad5c"},
-	{Function: "api.server.judgeMessageReply", Form: "api.deferredRefusal", Ordinal: 1}:                                               {Reason: "planned is the reply block's refusal, returned only where the reply would be posted after the message's other rules; a failure is returned at once, and a follow-up or error report does not post this planned reply", Code: "ca9cbe0624f6ad5c"},
-	{Function: "api.server.judgeResultRetraction", Form: "err != nil && setter", Ordinal: 1}:                                          {Reason: "where the caller set the standing retraction and sends no reason, the refusal is answered at-call 409 RESULT_RETRACTED naming resultRetractionRefusal; any other error is returned", Code: "77d11f2737f7a3ad"},
+	{Function: "api.server.judgeMessageReply", Form: "api.server.planReplyBlock", Ordinal: 1}:                                         {Reason: "its error is handed to deferredRefusal, which splits it into the reply's refusal, held in planned and returned only where the reply would be posted after the message's other rules, and any other failure, returned at once", Code: "91681ffce812df6f"},
+	{Function: "api.server.judgeMessageReply", Form: "api.deferredRefusal", Ordinal: 1}:                                               {Reason: "planned is the reply block's refusal, returned only where the reply would be posted after the message's other rules; a failure is returned at once, and a follow-up or error report does not post this planned reply", Code: "91681ffce812df6f"},
+	{Function: "api.server.judgeResultRetraction", Form: "err != nil && setter", Ordinal: 1}:                                          {Reason: "where the caller set the standing retraction and sends no reason, the refusal is answered at-call 409 RESULT_RETRACTED naming resultRetractionRefusal; any other error is returned", Code: "f4f56f8cc511a556"},
 	{Function: "api.server.judgeUpload", Form: "api.blankUploadRefusal", Ordinal: 1}:                                                  {Reason: "a blank upload's refusal is answered at-call where the call sends no content (blankUploadAtCall) and returned where it sends a blank one; content that is not blank makes no blank upload", Code: "54c1c070ca26bd30"},
 	{Function: "api.server.resolveStepPrefixes", Form: "api.server.resolveShortIDs", Ordinal: 1}:                                      {Reason: "missing is the 404 of a prefix with no candidate visible to caller.viewer, answered as readable false, which judgeIDPrefixes answers in layerJudgement.unreadable; the resolution's error is returned", Code: "755103d5758bd272"},
 	{Function: "api.server.readIssueCreate", Form: "api.resolveIssueRef", Ordinal: 1}:                                                 {Reason: "an external link no issue holds is a new import, which the function goes on to judge; any other error is returned (if !errors.Is(err, pgx.ErrNoRows))", Code: "7e4bdef069bae7ec"},
@@ -402,13 +402,19 @@ var carryTranslations = map[SiteKey]Translation{
 var carryResults = map[SiteKey]ResultCarry{
 	{Function: "api.server.closedOwnerRefusal", Form: "api.pooledOwnerRead", Ordinal: 1}:                  {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "89a71cae4104722b"},
 	{Function: "api.server.correctedComment", Form: "api.pooledOwnerRead", Ordinal: 1}:                    {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "cf660a55fac776cb"},
-	{Function: "api.server.judgeCommentState", Form: "api.pooledOwnerRead", Ordinal: 1}:                   {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "3cbb270089886eaf"},
+	{Function: "api.server.judgeCommentState", Form: "api.pooledOwnerRead", Ordinal: 1}:                   {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "61acfc5bffaf29c4"},
 	{Function: "api.server.judgeDocumentRemoval", Form: "api.pooledOwnerRead", Ordinal: 1}:                {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "6e199200351bf282"},
 	{Function: "api.openOwnerRefusal", Form: "api.pooledOwnerRead", Ordinal: 1}:                           {Reason: "ownerRead is a func whose error is the owner row's read; ownerStatus calls it and answers that error through refuseMissingArtifact, a carry helper", Code: "5e2803868880a943"},
 	{Function: "api.server.projectScopeRefusal", Form: "api.server.resolverOf", Ordinal: 1}:               {Reason: "projectResolver is a func whose error is the read of the row's project; the function calls it and returns its error before any other use of the result", Code: "f4f4b59f834e96c2"},
 	{Function: "api.server.projectScopeRefusal", Form: "api.server.secondProjectResolverFor", Ordinal: 1}: {Reason: "projectResolver is a func whose error is the read of the row's project; the function calls it and returns its error before any other use of the result", Code: "f4f4b59f834e96c2"},
 	{Function: "api.server.controllerAdmissionFor", Form: "api.server.resolverOf", Ordinal: 1}: {Reason: "the projectResolver is called only after the addressed and " +
 		"caller-proof checks; its error is returned before controllerRole is read, and only the project's string is kept in the admission", Code: "35cb6827ac28a7ef"},
+	{Function: "api.server.judgeAskHandOn", Form: "api.askProjectUnlessHidden", Ordinal: 1}: {Reason: "the closure answers the path's ask's project, or " +
+		"\"\" where ctx marks the ask hidden, and askProject's read error; the judge hands it to allowedProjectLogin alone, which calls it only for a " +
+		"restricted member and returns its error at once, and the judge returns allowedProjectLogin's error", Code: "d399fcdad3667ff7"},
+	{Function: "api.server.judgeAskCreate", Form: "api.askOwnerProject", Ordinal: 1}: {Reason: "the closure answers the path's owner's project, or \"\" " +
+		"where ctx marks the path's target hidden, and graphstore.ScopeOf's read error; the judge hands it to allowedProjectLogin alone, which calls it " +
+		"only for a restricted member and returns its error at once, and the judge returns allowedProjectLogin's error", Code: "ac7891d4e094fa94"},
 	{Function: "store.Pool.Query", Form: "store.Pool.pgxFor", Ordinal: 1}: {Reason: "the selected pool is used only to call Query; that call's error is returned at once, " +
 		"and its rows are returned as they stand or inside trackedRows, whose Scan and Values return their errors", Code: "bf94372cdd8be52e"},
 	{Function: "store.Pool.QueryRow", Form: "store.Pool.pgxFor", Ordinal: 1}: {Reason: "the selected pool is used only to call QueryRow, whose row is returned as it " +

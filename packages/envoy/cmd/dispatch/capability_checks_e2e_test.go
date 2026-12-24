@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -179,7 +178,7 @@ func capabilityLiveProjectScoped(rig *e2eRig) openAPILiveCredential {
 	rig.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: "capability-checks-project-session", Person: e2ePerson,
 		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{capabilityLiveProject}, Scope: "dispatch.write",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
 	})
 	return openAPILiveCredential{name: "project-scoped", headers: func(t *testing.T, method, path string) http.Header {
 		return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
@@ -190,7 +189,7 @@ func capabilityLivePersonPod(rig *e2eRig) openAPILiveCredential {
 	const token = "capability-person-pod"
 	rig.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: "capability-checks-pod-session", Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID,
 		Thumbprint: rig.agent.JKT(), PersonPod: true,
 	})
 	return openAPILiveCredential{name: "person-pod", headers: func(t *testing.T, method, path string) http.Header {
@@ -204,7 +203,7 @@ func capabilityLiveDelegated(rig *e2eRig) openAPILiveCredential {
 		Active: true, Subject: session, Session: session, Person: e2ePerson,
 		ProjectScope: ciphertoken.ProjectScopeDelegated, Projects: []string{capabilityLiveProject},
 		Act:       &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + capabilityLiveProject},
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
 	})
 	return openAPILiveCredential{name: "delegated", headers: func(t *testing.T, method, path string) http.Header {
 		return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
@@ -315,26 +314,6 @@ func capabilityLiveCredential(t *testing.T, credentials []openAPILiveCredential,
 	return openAPILiveCredential{}
 }
 
-func openAPILiveBinary(t *testing.T, setting string) string {
-	t.Helper()
-	raw := os.Getenv(setting)
-	if raw == "" {
-		t.Fatalf("%s must name a built executable", setting)
-	}
-	path, err := filepath.Abs(raw)
-	if err != nil {
-		t.Fatalf("%s: %v", setting, err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("%s: %v", setting, err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("%s=%s is not an executable file", setting, path)
-	}
-	return path
-}
-
 type openAPILiveCredential struct {
 	name    string
 	headers func(*testing.T, string, string) http.Header
@@ -373,6 +352,7 @@ func openAPILiveCredentials(t *testing.T, rig *e2eRig, server *e2eServer, client
 	const brokerService = "openapi-broker-worker"
 	expires := time.Now().Add(time.Hour).Unix()
 	broker := func(token string, answer ciphertoken.Introspection) func(*testing.T, string, string) http.Header {
+		answer.ValidFor = new(int64(8))
 		rig.broker.Says(token, answer)
 		return func(t *testing.T, method, path string) http.Header {
 			return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)

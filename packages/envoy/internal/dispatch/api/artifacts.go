@@ -1904,8 +1904,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	if input.Precondition != nil && input.Precondition.Document == "" && len(input.Precondition.Blocks) == 0 {
-		s.writeHandlerError(w, r, &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"})
+	if err := tokenlessPreconditionRefusal(input.Precondition); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, documentPrecondition(input.Precondition, input.DeleteCount))
@@ -2009,6 +2009,13 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+}
+
+func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
+	if precondition != nil && precondition.Document == "" && len(precondition.Blocks) == 0 {
+		return &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"}
+	}
+	return nil
 }
 
 func artifactIssueKey(artifact model.Artifact) string {

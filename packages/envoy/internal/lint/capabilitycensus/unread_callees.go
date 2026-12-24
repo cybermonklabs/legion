@@ -140,6 +140,9 @@ func (w *walk) paramCallees(n *node, c *call, key paramKey) []*node {
 	incoming := w.arguments().incoming[key.fn]
 	if len(incoming) == 0 {
 		got := w.run.c.paramFuncs(key.fn, key.param, map[any]bool{})
+		if scoped, ok := w.scopedParam(n, c, key); ok {
+			got.fns = scoped.fns
+		}
 		if got.unread {
 			w.run.unread.unresolved = append(w.run.unread.unresolved, unresolved{w: w, n: n, c: c, key: key})
 		}
@@ -168,7 +171,7 @@ func (w *walk) argumentAt(n *node, c *call, e edge, index int, seen map[argued]b
 		last = r.c.callArity(e.caller, e.call) - 1
 	}
 	for position := at; position <= last; position++ {
-		if local := r.c.localArgument(e.caller, e.call, position); local != "" {
+		if local := r.c.localArgument(e.caller, e.call, position); local != "" && !literalsOnly(r.c.argumentFuncs(e.caller, e.call, position)) {
 			r.unreadAt(n, c, "it calls its parameter "+paramName(key)+", which "+e.caller.function()+" passes the local variable "+local+
 				", which names no function the walk follows there: "+paramAdvice)
 			return nil
@@ -176,6 +179,9 @@ func (w *walk) argumentAt(n *node, c *call, e edge, index int, seen map[argued]b
 	}
 	argument := r.c.paramArgument(e.caller, e.call, e.callee, index, at)
 	got := r.c.funcsOf(e.caller, argument, false, false, map[any]bool{})
+	if scoped, ok := r.c.scopedRead(e.caller, argument); ok {
+		got = w.heldArgument(n, c, scoped)
+	}
 	fns := slices.Clone(got.fns)
 	unread, inert := got.unread || len(got.seams) > 0, got.inert
 	for _, param := range got.params {
@@ -214,6 +220,11 @@ func paramName(key paramKey) string {
 		return key.fn.params[key.param].Name()
 	}
 	return strconv.Itoa(key.param)
+}
+
+func literalsOnly(got funcs) bool {
+	return !got.unread && len(got.fns) > 0 && len(got.params)+len(got.held)+len(got.captured)+len(got.seams)+len(got.unkept) == 0 &&
+		!slices.ContainsFunc(got.fns, func(fn *node) bool { return !fn.literal() })
 }
 
 func (n *node) literal() bool {

@@ -519,56 +519,41 @@ func guardedStepsStatement(table string, seeded bool) string {
 	return "select key" + clause + " from " + table
 }
 
-// A statement built at run time, under its entry of Census.BuiltReads, whose two texts each call
-// a built-in readOnlyBuiltins does not name, md5 and sha256: its one report names both.
 // corpus: writes/built-read-texts-call-two-unlisted
 func readStepsDigested(ctx context.Context, q queryer) error {
 	_, err := q.Exec(ctx, digestedStepsStatement(heldStepsTable))
 	return err
 }
 
-// digestedStepsStatement is a read of a digest of each key of table, an md5 one or a sha256 one
-// as the table's name is long or short.
 func digestedStepsStatement(table string) string {
-	digest := "select md5(key) from "
+	digest := "select sha224(key::bytea) from "
 	if len(table) > 4 {
-		digest = "select sha256(key::bytea) from "
+		digest = "select sha512(key::bytea) from "
 	}
 	return digest + table
 }
 
-// A statement built at run time, under its entry of Census.BuiltReads, whose one text calls md5
-// and whose other calls sha256 and locks its rows: the report of the lock comes with the one that
-// names both calls.
 // corpus: writes/built-read-texts-lock-and-call-two-unlisted
 func readStepsDigestedLocked(ctx context.Context, q queryer) error {
 	_, err := q.Exec(ctx, lockedDigestStatement(heldStepsTable))
 	return err
 }
 
-// lockedDigestStatement is a read of a digest of each key of table, a sha256 one of the rows it
-// locks or an md5 one as the table's name is long or short.
 func lockedDigestStatement(table string) string {
 	if len(table) > 4 {
-		return "select sha256(key::bytea) from " + table + " for" + " update"
+		return "select sha512(key::bytea) from " + table + " for" + " update"
 	}
-	return "select md5(key) from " + table
+	return "select sha224(key::bytea) from " + table
 }
 
-// A statement built at run time, under its entry of Census.BuiltReads, whose code can build more
-// texts than the census reads, and whose string literals call two built-ins readOnlyBuiltins does
-// not name, md5 and sha256: the report that names both comes with the one of the texts it does not
-// read.
 // corpus: writes/built-read-past-the-cap-calls-two-unlisted
 func readStepsSprawled(ctx context.Context, q queryer, wide bool) error {
 	_, err := q.Exec(ctx, sprawledStepsStatement(heldStepsTable, wide))
 	return err
 }
 
-// sprawledStepsStatement is a read of an md5 and a sha256 digest of each key of table, with eleven
-// more columns where wide.
 func sprawledStepsStatement(table string, wide bool) string {
-	return "select md5(key), sha256(key::bytea)" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
+	return "select sha224(key::bytea), sha512(key::bytea)" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
 		sprawledColumn(wide, ", d") + sprawledColumn(wide, ", e") + sprawledColumn(wide, ", f") + sprawledColumn(wide, ", g") +
 		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
 }
@@ -598,19 +583,14 @@ func sprawledSeededStatement(table string, wide bool) string {
 		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
 }
 
-// A statement built at run time, under its entry of Census.BuiltReads, whose code can build more
-// texts than the census reads, and whose call of md5 the code splits across three string literals,
-// its name across the first two: the report names md5 whole.
 // corpus: writes/built-read-past-the-cap-call-name-across-three-literals
 func readStepsSprawledDigested(ctx context.Context, q queryer, wide bool) error {
 	_, err := q.Exec(ctx, sprawledDigestStatement(heldStepsTable, wide))
 	return err
 }
 
-// sprawledDigestStatement is a read of an md5 digest of each key of table, with eleven more
-// columns where wide.
 func sprawledDigestStatement(table string, wide bool) string {
-	return "select m" + "d" + "5(key)" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
+	return "select sha" + "22" + "4(key::bytea)" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
 		sprawledColumn(wide, ", d") + sprawledColumn(wide, ", e") + sprawledColumn(wide, ", f") + sprawledColumn(wide, ", g") +
 		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
 }
@@ -714,7 +694,7 @@ func readStepChains(ctx context.Context, q queryer) error {
 // still calls it.
 // corpus: writes/from-list-call-with-column-definitions
 func readStepRecords(ctx context.Context, q queryer) error {
-	_, err := q.Exec(ctx, `select s.key, n from steps s, json_to_recordset(s.payload) as (n int)`)
+	_, err := q.Exec(ctx, `select s.key, n from steps s, json_to_record(s.payload) as (n int)`)
 	return err
 }
 

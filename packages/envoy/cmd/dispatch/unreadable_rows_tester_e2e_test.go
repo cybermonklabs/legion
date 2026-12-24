@@ -116,7 +116,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 
 	expires := time.Now().Add(time.Hour).Unix()
 	broker := func(name, token string, answer ciphertoken.Introspection) unreadableCaller {
-		answer.Active, answer.ExpiresAt = true, expires
+		answer.Active, answer.ExpiresAt, answer.ValidFor = true, expires, new(int64(8))
 		answer.ClientID, answer.Thumbprint = ciphertoken.ExchangeClientID, rig.agent.JKT()
 		rig.broker.Says(token, answer)
 		return unreadableCaller{name: name, scoped: answer.ProjectScope == ciphertoken.ProjectScopeNamed,

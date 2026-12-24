@@ -76,6 +76,8 @@ atcall docs.Ledger.CommitReading	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Ledger.CommitReading	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Ledger.CommitReading	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Ledger.CommitReading	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall docs.Ledger.CommitReading	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Ledger.CommitReading	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Ledger.CommitReading	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall docs.Ledger.CommitReading	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall docs.MoveApprovalAsk	docs.newerContent 409 DOC_NEWER_CONTENT	1
@@ -150,6 +152,8 @@ atcall docs.Service.AcceptSuggestion	docs.refuseMisreadAccept 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.AcceptSuggestion	docs.refuseReshapedReplacement 400 INVALID_OP	1
+atcall docs.Service.AcceptSuggestion	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.AcceptSuggestion	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.AcceptSuggestion	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.AcceptSuggestion	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.Service.AcceptSuggestion	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -268,6 +272,8 @@ atcall docs.Service.ApplyOps	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEP
 atcall docs.Service.ApplyOps	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.ApplyOps	docs.refuseReshapedReplacement 400 INVALID_OP	1
+atcall docs.Service.ApplyOps	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.ApplyOps	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.ApplyOps	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.ApplyOps	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.Service.ApplyOps	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -382,6 +388,8 @@ atcall docs.Service.KeepAskBlockInStep	docs.refuseDroppedAnsweredAsks 409 ANSWER
 atcall docs.Service.KeepAskBlockInStep	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseReshapedReplacement 400 INVALID_OP	1
+atcall docs.Service.KeepAskBlockInStep	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.KeepAskBlockInStep	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.Service.KeepAskBlockInStep	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -495,6 +503,8 @@ atcall docs.Service.MarkQuote	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KE
 atcall docs.Service.MarkQuote	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.MarkQuote	docs.refuseReshapedReplacement 400 INVALID_OP	1
+atcall docs.Service.MarkQuote	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.MarkQuote	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.MarkQuote	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.MarkQuote	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.Service.MarkQuote	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -560,6 +570,8 @@ atcall docs.Service.NamedVersion	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.NamedVersion	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.NamedVersion	docs.newerContent 409 DOC_NEWER_CONTENT	1
 atcall docs.Service.NamedVersion	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+atcall docs.Service.NamedVersion	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.NamedVersion	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.NamedVersion	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 atcall docs.Service.NamedVersion	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 atcall docs.Service.NamedVersion	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -589,6 +601,8 @@ atcall docs.Service.ProjectMark	docs.liveOperation.rebuildRefused 413 REQUEST_TO
 atcall docs.Service.ProjectMark	docs.marginWatch.refusal 413 REQUEST_TOO_LARGE	2
 atcall docs.Service.ProjectMark	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.ProjectMark	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall docs.Service.ProjectMark	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.ProjectMark	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.ProjectMark	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.ProjectMark	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 atcall docs.Service.ProjectMark	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
@@ -670,6 +684,8 @@ atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseMisreadAccept 400 
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseReshapedReplacement 400 INVALID_OP	1
+atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.Service.RejectDeletedCommentSuggestion	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -792,6 +808,8 @@ atcall docs.Service.RejectSuggestion	docs.refuseMisreadAccept 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.RejectSuggestion	docs.refuseReshapedReplacement 400 INVALID_OP	1
+atcall docs.Service.RejectSuggestion	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.RejectSuggestion	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.RejectSuggestion	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.RejectSuggestion	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.Service.RejectSuggestion	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -922,6 +940,8 @@ atcall docs.Service.SetAskBlockText	docs.refuseOptionMovedOutOfOpenAsk 400 INVAL
 atcall docs.Service.SetAskBlockText	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.SetAskBlockText	docs.refuseReshapedReplacement 400 INVALID_OP	1
 atcall docs.Service.SetAskBlockText	docs.refuseRewrittenOptionLine 400 ASK_BLOCK_TEXT	1
+atcall docs.Service.SetAskBlockText	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.SetAskBlockText	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.SetAskBlockText	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.SetAskBlockText	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.Service.SetAskBlockText	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -991,6 +1011,8 @@ atcall docs.Service.SettleVersion	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.SettleVersion	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.SettleVersion	docs.newerContent 409 DOC_NEWER_CONTENT	1
 atcall docs.Service.SettleVersion	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+atcall docs.Service.SettleVersion	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.SettleVersion	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.SettleVersion	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 atcall docs.Service.SettleVersion	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 atcall docs.Service.SettleVersion	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -1020,6 +1042,8 @@ atcall docs.Service.SnapshotVersion	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.SnapshotVersion	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.SnapshotVersion	docs.newerContent 409 DOC_NEWER_CONTENT	1
 atcall docs.Service.SnapshotVersion	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
+atcall docs.Service.SnapshotVersion	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.SnapshotVersion	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.SnapshotVersion	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 atcall docs.Service.SnapshotVersion	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 atcall docs.Service.SnapshotVersion	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -1038,6 +1062,8 @@ atcall docs.Service.SuggestionKind	docs.documentThrough 409 DOCUMENT_UNLOADABLE	
 atcall docs.Service.SuggestionKind	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.SuggestionKind	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.SuggestionKind	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall docs.Service.SuggestionKind	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.SuggestionKind	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.SuggestionKind	docs.suggestionKind 409 DOC_SCHEMA	3
 atcall docs.Service.SuggestionKind	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.SuggestionKind	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
@@ -1047,6 +1073,8 @@ atcall docs.Service.Text	docs.documentSchemaError 409 DOC_SCHEMA	1
 atcall docs.Service.Text	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.Text	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.Text	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall docs.Service.Text	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.Text	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.Text	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.Text	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall docs.Service.TextWithBlocks	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
@@ -1055,6 +1083,8 @@ atcall docs.Service.TextWithBlocks	docs.documentSchemaError 409 DOC_SCHEMA	1
 atcall docs.Service.TextWithBlocks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.TextWithBlocks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.TextWithBlocks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+atcall docs.Service.TextWithBlocks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.TextWithBlocks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.TextWithBlocks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.TextWithBlocks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 atcall docs.Service.VerifyMark	docs.Service.VerifyMark 409 ANCHOR_MISSING	1
@@ -1066,6 +1096,8 @@ atcall docs.Service.VerifyMark	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.VerifyMark	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 atcall docs.Service.VerifyMark	docs.newerContent 409 DOC_NEWER_CONTENT	1
 atcall docs.Service.VerifyMark	docs.readAnchored 409 ANCHOR_MISSING	1
+atcall docs.Service.VerifyMark	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.VerifyMark	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.VerifyMark	pmdoc.BlockIDForRange 404 TARGET_NOT_FOUND	1
 atcall docs.Service.VerifyMark	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.VerifyMark	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
@@ -1137,6 +1169,8 @@ atcall docs.Service.WriteIssueAskStates	docs.refuseNonParagraphs 400 ASK_BLOCK_T
 atcall docs.Service.WriteIssueAskStates	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseReshapedReplacement 400 INVALID_OP	1
+atcall docs.Service.WriteIssueAskStates	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.Service.WriteIssueAskStates	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.Service.WriteIssueAskStates	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -1252,6 +1286,8 @@ atcall docs.WriteDocumentText	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KE
 atcall docs.WriteDocumentText	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 atcall docs.WriteDocumentText	docs.refuseReshapedReplacement 400 INVALID_OP	1
+atcall docs.WriteDocumentText	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+atcall docs.WriteDocumentText	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 atcall docs.WriteDocumentText	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 atcall docs.WriteDocumentText	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 atcall docs.WriteDocumentText	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -1340,6 +1376,7 @@ notfound api.server.outageJoin	api.resolveIssueRef 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.scanIssueRow 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.server.joinExistingOutage 404 NOT_FOUND	1
 notfound api.server.outageJoin	api.server.readIssueCreate 404 NOT_FOUND	3
+notfound api.server.outageJoin	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.ScanArtifact 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1349,6 +1386,7 @@ notfound api.server.outageJoin	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound api.server.outageJoin	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.reviewedArtifact 404 NOT_FOUND	1
 notfound api.server.outageJoin	docs.stateBeforeRetraction 404 NOT_FOUND	1
 notfound api.server.outageJoin	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
@@ -1359,10 +1397,15 @@ notfound api.server.recordResultUnderOwnerLocks	api.insertCheckResult 404 NOT_FO
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound api.server.settleIssueBeforeClose	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
+notfound api.server.settleIssueBeforeClose	docs.readLiveDeletes 404 NOT_FOUND	1
+notfound api.socketProjectCredential.canReadRoom	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound api.specFormRestoreReason	api.specFormRefusal.heldToAskReaders 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	docs.reviewedArtifact 404 NOT_FOUND	1
 notfound docs.CarryUploadedApproval	docs.stateBeforeRetraction 404 NOT_FOUND	1
+notfound docs.Ledger.Commit	docs.readLiveDeletes 404 NOT_FOUND	1
+notfound docs.Ledger.CommitReading	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound docs.ScanArtifact	docs.ScanArtifact 404 NOT_FOUND	1
+notfound docs.Service.AcceptSuggestion	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1378,6 +1421,7 @@ notfound docs.Service.AcceptSuggestion	processes.ExcerptsOwedByRow 404 NOT_FOUND
 notfound docs.Service.AcceptSuggestion	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.AcceptSuggestion	refs.readBlockStand 404 NOT_FOUND	1
+notfound docs.Service.ApplyOps	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1388,6 +1432,7 @@ notfound docs.Service.ApplyOps	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound docs.Service.ApplyOps	docs.readDeletes 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.readStoredLog 404 NOT_FOUND	1
 notfound docs.Service.ApplyOps	docs.reviewedArtifact 404 NOT_FOUND	1
@@ -1408,6 +1453,7 @@ notfound docs.Service.FollowClosedIssueVersions	docs.reviewedArtifact 404 NOT_FO
 notfound docs.Service.FollowClosedIssueVersions	docs.stateBeforeRetraction 404 NOT_FOUND	1
 notfound docs.Service.FollowClosedIssueVersions	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.JoinWrite	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound docs.Service.KeepAskBlockInStep	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1425,6 +1471,7 @@ notfound docs.Service.KeepAskBlockInStep	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.KeepAskBlockInStep	refs.readBlockStand 404 NOT_FOUND	1
 notfound docs.Service.KeptText	docs.ownerIssueClosed 404 NOT_FOUND	1
 notfound docs.Service.KeptTexts	docs.ownerIssueClosed 404 NOT_FOUND	1
+notfound docs.Service.MarkQuote	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1440,6 +1487,7 @@ notfound docs.Service.MarkQuote	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.MarkQuote	refs.readBlockStand 404 NOT_FOUND	1
+notfound docs.Service.NamedVersion	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.addressOfDocument 404 NOT_FOUND	1
@@ -1448,6 +1496,7 @@ notfound docs.Service.NamedVersion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound docs.Service.NamedVersion	docs.readDeletes 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.readStoredLog 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	docs.reviewedArtifact 404 NOT_FOUND	1
@@ -1456,6 +1505,7 @@ notfound docs.Service.NamedVersion	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.NamedVersion	refs.readBlockStand 404 NOT_FOUND	1
+notfound docs.Service.ProjectMark	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1471,6 +1521,7 @@ notfound docs.Service.ProjectMark	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.ProjectMark	refs.readBlockStand 404 NOT_FOUND	1
+notfound docs.Service.RejectDeletedCommentSuggestion	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1486,6 +1537,7 @@ notfound docs.Service.RejectDeletedCommentSuggestion	processes.ExcerptsOwedByRow
 notfound docs.Service.RejectDeletedCommentSuggestion	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.RejectDeletedCommentSuggestion	refs.readBlockStand 404 NOT_FOUND	1
+notfound docs.Service.RejectSuggestion	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1501,6 +1553,7 @@ notfound docs.Service.RejectSuggestion	processes.ExcerptsOwedByRow 404 NOT_FOUND
 notfound docs.Service.RejectSuggestion	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.RejectSuggestion	refs.readBlockStand 404 NOT_FOUND	1
+notfound docs.Service.SetAskBlockText	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1517,6 +1570,7 @@ notfound docs.Service.SetAskBlockText	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.SetAskBlockText	refs.readBlockStand 404 NOT_FOUND	1
 notfound docs.Service.SettleCopiesOf	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound docs.Service.SettleVersion	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.addressOfDocument 404 NOT_FOUND	1
@@ -1525,6 +1579,7 @@ notfound docs.Service.SettleVersion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound docs.Service.SettleVersion	docs.readDeletes 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.readStoredLog 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	docs.reviewedArtifact 404 NOT_FOUND	1
@@ -1533,6 +1588,7 @@ notfound docs.Service.SettleVersion	processes.ExcerptsOwedByRow 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.SettleVersion	refs.readBlockStand 404 NOT_FOUND	1
+notfound docs.Service.SnapshotVersion	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.addressOfDocument 404 NOT_FOUND	1
@@ -1541,6 +1597,7 @@ notfound docs.Service.SnapshotVersion	docs.loadAnchorRefreshedAsks 404 NOT_FOUND
 notfound docs.Service.SnapshotVersion	docs.loadAnchorRefreshedCommentPayloads 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.loadAnchorRefreshedComments 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound docs.Service.SnapshotVersion	docs.readDeletes 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.readStoredLog 404 NOT_FOUND	1
 notfound docs.Service.SnapshotVersion	docs.reviewedArtifact 404 NOT_FOUND	1
@@ -1553,6 +1610,7 @@ notfound docs.Service.SuggestionKind	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.SuggestionKind	docs.appendGateRead.scan 404 NOT_FOUND	1
 notfound docs.Service.SuggestionKind	docs.currentHeadAndDeletes 404 NOT_FOUND	1
 notfound docs.Service.SuggestionKind	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound docs.Service.SuggestionKind	docs.readDeletes 404 NOT_FOUND	1
 notfound docs.Service.SuggestionKind	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound docs.Service.SuggestionKind	docs.readStoredLog 404 NOT_FOUND	1
 notfound docs.Service.Text	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1573,9 +1631,11 @@ notfound docs.Service.VerifyMark	docs.Service.issueOpen 404 NOT_FOUND	1
 notfound docs.Service.VerifyMark	docs.appendGateRead.scan 404 NOT_FOUND	1
 notfound docs.Service.VerifyMark	docs.currentHeadAndDeletes 404 NOT_FOUND	1
 notfound docs.Service.VerifyMark	docs.lockArtifactOwner 404 NOT_FOUND	1
+notfound docs.Service.VerifyMark	docs.readDeletes 404 NOT_FOUND	1
 notfound docs.Service.VerifyMark	docs.readLiveDeletes 404 NOT_FOUND	1
 notfound docs.Service.VerifyMark	docs.readStoredLog 404 NOT_FOUND	1
 notfound docs.Service.VersionAskedText	docs.ownerIssueClosed 404 NOT_FOUND	1
+notfound docs.Service.WriteIssueAskStates	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1591,6 +1651,7 @@ notfound docs.Service.WriteIssueAskStates	processes.ExcerptsOwedByRow 404 NOT_FO
 notfound docs.Service.WriteIssueAskStates	refs.IssueDescendants 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	refs.ReadIndexedVersion 404 NOT_FOUND	1
 notfound docs.Service.WriteIssueAskStates	refs.readBlockStand 404 NOT_FOUND	1
+notfound docs.WriteDocumentText	api.socketProjectCredential.canReadRoom 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.PgVersioned.headAfterPrune 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.ScanArtifact 404 NOT_FOUND	1
 notfound docs.WriteDocumentText	docs.Service.issueOpen 404 NOT_FOUND	1
@@ -1818,6 +1879,14 @@ returns specform.ExtractStoredDocument	pmdoc.markdownReader.parse returns local 
 returns specform.ExtractStoredDocument	pmdoc.nestingRefusal returns local refused pmdoc.nestingError	1
 returns specform.ExtractStoredDocument	pmdoc.parseMarkdownSource returns built github.com/sjawhar/envoy/internal/dispatch/pmdoc.nestingError	1
 returns specform.ExtractStoredDocument	pmdoc.refuseBlocks returns call github.com/yuin/goldmark/ast.Walk error	1
+route DELETE /api/v2/artifacts/{id} docs.Ledger.Commit	caller api.commitUnderBound	1
+route DELETE /api/v2/artifacts/{id} docs.Ledger.Commit	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
+route DELETE /api/v2/artifacts/{id} docs.Ledger.Commit	docs.documentSchemaError 409 DOC_SCHEMA	1
+route DELETE /api/v2/artifacts/{id} docs.Ledger.Commit	docs.itemCapRefusal 413 REQUEST_TOO_LARGE	1
+route DELETE /api/v2/artifacts/{id} docs.Ledger.Commit	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
+route DELETE /api/v2/artifacts/{id} docs.Ledger.Commit	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route DELETE /api/v2/artifacts/{id} docs.Ledger.Commit	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
+route DELETE /api/v2/artifacts/{id} docs.Ledger.Commit	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route DELETE /api/v2/artifacts/{id} graphstore.QueueCaused	caller the function literal #1 in api.server.appendCausingEvent	1
 route DELETE /api/v2/artifacts/{id} graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route DELETE /api/v2/artifacts/{id} graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -1859,6 +1928,7 @@ route DELETE /api/v2/asks/{id}/followers/{session_id} graphstore.QueueCaused	gra
 route DELETE /api/v2/asks/{id}/followers/{session_id} graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route DELETE /api/v2/asks/{id}/followers/{session_id} graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route DELETE /api/v2/asks/{id}/followers/{session_id} graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+route DELETE /api/v2/comments/{id} api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route DELETE /api/v2/comments/{id} graphstore.PlanChangedForRun	caller api.planCommentChangedForRun	1
 route DELETE /api/v2/comments/{id} graphstore.QueueCaused	caller asks.Settled.Queue	1
 route DELETE /api/v2/comments/{id} graphstore.QueueCaused	caller the function literal #1 in api.server.commitArtifactVersionEvent	1
@@ -1900,6 +1970,7 @@ route DELETE /api/v2/messages/{id} graphstore.QueueNodes	the function literal #1
 route DELETE /api/v2/messages/{id} refs.PlanItemIndex	caller api.server.planItemWrite	1
 route DELETE /api/v2/messages/{id} refs.PlanItemIndex	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route DELETE /api/v2/messages/{id} refs.PlanItemIndex	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route PATCH /api/v2/asks/{id} api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route PATCH /api/v2/asks/{id} graphstore.PlanChangedForRun	caller api.server.writeAskEdit	1
 route PATCH /api/v2/asks/{id} graphstore.QueueCaused	caller asks.Settled.Queue	1
 route PATCH /api/v2/asks/{id} graphstore.QueueCaused	caller the function literal #1 in docs.answerApprovalAsk	1
@@ -1924,6 +1995,7 @@ route PATCH /api/v2/comments/{id} api.commentBodyPrecondition	caller api.server.
 route PATCH /api/v2/comments/{id} api.readCommentBody	caller the function literal #4 in api.server.editCommentAs	1
 route PATCH /api/v2/comments/{id} api.readCommentBody	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route PATCH /api/v2/comments/{id} api.readCommentBody	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route PATCH /api/v2/comments/{id} api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route PATCH /api/v2/comments/{id} docs.Ledger.CommitReading	caller api.server.editCommentAs	1
 route PATCH /api/v2/comments/{id} docs.Ledger.CommitReading	caller docs.Ledger.Commit	1
 route PATCH /api/v2/comments/{id} docs.Ledger.CommitReading	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
@@ -1992,6 +2064,7 @@ route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.element
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	store.argumentReleaser.TraceRelease writes unread	1
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route PATCH /api/v2/issues/{key} api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route PATCH /api/v2/issues/{key} api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 route PATCH /api/v2/issues/{key} api.specFormMarkdown	caller api.specFormJudge.read	1
 route PATCH /api/v2/issues/{key} api.specFormRestoreReason	api.specFormRefusal.heldFrom 409 SPEC_FORM	1
@@ -2061,6 +2134,7 @@ route PATCH /api/v2/messages/{id} graphstore.QueueNodes	caller the function lite
 route PATCH /api/v2/messages/{id} graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route PATCH /api/v2/messages/{id} graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route PATCH /api/v2/messages/{id} graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/agents/{session_id}/artifacts api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Ledger.CommitReading	api.parseArtifactID 404 ARTIFACT_NOT_FOUND	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Ledger.CommitReading	api.scanArtifactOrNotFound 404 ARTIFACT_NOT_FOUND	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Ledger.CommitReading	caller api.server.storeArtifact	1
@@ -2082,6 +2156,8 @@ route POST /api/v2/agents/{session_id}/artifacts docs.Service.Blocks	docs.docume
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.Blocks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.Blocks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.Blocks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.Blocks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.Blocks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.Blocks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.Blocks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	caller api.server.documentText	1
@@ -2091,6 +2167,8 @@ route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	docs.docu
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptText	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	caller api.server.documentTexts	1
@@ -2100,6 +2178,8 @@ route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	docs.doc
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.KeptTexts	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	caller api.server.documentText	1
@@ -2109,6 +2189,8 @@ route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	docs.
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextWithAsks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	caller api.server.documentTexts	1
@@ -2118,6 +2200,8 @@ route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	docs
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.TextsWithAsks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/agents/{session_id}/artifacts docs.Service.VersionAskedText	caller api.server.artifactTextAtTheCut	1
@@ -2156,6 +2240,8 @@ route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCove
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	store.argumentReleaser.TraceRelease writes unread	1
@@ -2197,7 +2283,8 @@ route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocume
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	caller api.specFormJudge.read	1
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	caller the function literal #3 in api.server.openAsk	1
+route POST /api/v2/artifacts/{id}/asks api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
+route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2210,7 +2297,7 @@ route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	the function lit
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller asks.Settled.Queue	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #1 in api.server.commitArtifactVersionEvent	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #1 in docs.answerApprovalAsk	1
-route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #4 in api.server.openAsk	2
+route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #3 in api.server.openAsk	2
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
@@ -2221,11 +2308,12 @@ route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.pointer
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
+route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #1 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
-route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/artifacts/{id}/comments api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/artifacts/{id}/comments asks.PlannedFollow.Queue	caller the function literal #1 in api.server.queueCommentCreated	1
 route POST /api/v2/artifacts/{id}/comments asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/comments asks.PlannedFollow.Queue	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2257,6 +2345,7 @@ route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller the func
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/comments graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/artifacts/{id}/edits api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/artifacts/{id}/edits docs.Service.AcquireConditionalEdit	caller api.server.applyEdits	1
 route POST /api/v2/artifacts/{id}/edits docs.Service.AcquireConditionalEdit	docs.Service.admitConditionalEdit 429 EDIT_QUEUE_FULL	3
 route POST /api/v2/artifacts/{id}/plan-reviews docs.Ledger.Commit	caller api.server.recordPlanReview	1
@@ -2371,6 +2460,8 @@ route POST /api/v2/issues api.server.outageJoin	docs.refuseDroppedAnsweredAsks 4
 route POST /api/v2/issues api.server.outageJoin	docs.refuseOptionMovedOutOfOpenAsk 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.refuseReadingsWithoutAnswers 400 INVALID_ASK_BLOCK	1
 route POST /api/v2/issues api.server.outageJoin	docs.refuseReshapedReplacement 400 INVALID_OP	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/issues api.server.outageJoin	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/issues api.server.outageJoin	docs.refuseUndecodable 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues api.server.outageJoin	docs.refuseUnreadableReplacement 400 INVALID_OP	1
 route POST /api/v2/issues api.server.outageJoin	docs.refuseWrittenBlocks 400 INVALID_OP	1
@@ -2416,6 +2507,7 @@ route POST /api/v2/issues api.server.outageJoin	the function literal #1 in api.p
 route POST /api/v2/issues api.server.outageJoin	the function literal #1 in api.parseIssueDueDate 400 DUE_DATE_INPUT	2
 route POST /api/v2/issues api.server.outageJoin	the function literal #1 in api.parseIssuePriority 400 INVALID_PRIORITY	1
 route POST /api/v2/issues api.server.outageJoin	the function literal #1 in docs.Service.ReplaceText 400 INVALID_ASK_BLOCK	2
+route POST /api/v2/issues api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/issues docs.Ledger.Commit	caller api.server.createIssueFrom	1
 route POST /api/v2/issues docs.Ledger.Commit	docs.Service.allowInjectOf 409 ISSUE_CLOSED	2
 route POST /api/v2/issues docs.Ledger.Commit	docs.documentSchemaError 409 DOC_SCHEMA	1
@@ -2444,6 +2536,7 @@ route POST /api/v2/issues graphstore.QueueNodes	caller the function literal #1 i
 route POST /api/v2/issues graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+route POST /api/v2/issues/{key}/artifacts api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/issues/{key}/artifacts docs.Ledger.CommitReading	api.parseArtifactID 404 ARTIFACT_NOT_FOUND	1
 route POST /api/v2/issues/{key}/artifacts docs.Ledger.CommitReading	api.scanArtifactOrNotFound 404 ARTIFACT_NOT_FOUND	1
 route POST /api/v2/issues/{key}/artifacts docs.Ledger.CommitReading	caller api.server.storeArtifact	1
@@ -2465,6 +2558,8 @@ route POST /api/v2/issues/{key}/artifacts docs.Service.Blocks	docs.documentSchem
 route POST /api/v2/issues/{key}/artifacts docs.Service.Blocks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.Blocks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.Blocks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.Blocks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.Blocks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.Blocks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.Blocks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	caller api.server.documentText	1
@@ -2474,6 +2569,8 @@ route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	docs.documentSch
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptText	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	caller api.server.documentTexts	1
@@ -2483,6 +2580,8 @@ route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	docs.documentSc
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.KeptTexts	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	caller api.server.documentText	1
@@ -2492,6 +2591,8 @@ route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	docs.documen
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextWithAsks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	caller api.server.documentTexts	1
@@ -2501,6 +2602,8 @@ route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	docs.docume
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/issues/{key}/artifacts docs.Service.TextsWithAsks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/issues/{key}/artifacts docs.Service.VersionAskedText	caller api.server.artifactTextAtTheCut	1
@@ -2519,7 +2622,8 @@ route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.poin
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
-route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	caller the function literal #3 in api.server.openAsk	1
+route POST /api/v2/issues/{key}/asks api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
+route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2532,7 +2636,7 @@ route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	the function liter
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller asks.Settled.Queue	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #1 in api.server.commitArtifactVersionEvent	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #1 in docs.answerApprovalAsk	1
-route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #4 in api.server.openAsk	2
+route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #3 in api.server.openAsk	2
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
@@ -2543,12 +2647,13 @@ route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.pointerEn
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
+route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #1 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
-route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 route POST /api/v2/issues/{key}/comments api.server.ownerAddress	caller api.server.writeComment	1
+route POST /api/v2/issues/{key}/comments api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/issues/{key}/comments asks.PlannedFollow.Queue	caller the function literal #1 in api.server.queueCommentCreated	1
 route POST /api/v2/issues/{key}/comments asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/comments asks.PlannedFollow.Queue	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2636,12 +2741,13 @@ route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectu
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	events.lockEventOwner writes unread	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.QueueLockOwner writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.WriteBatch.QueueLockWait writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.WriteBatch.Send writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.argumentReleaser.TraceRelease writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	texttrees.Table.storeTrees writes text_trees	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	the function literal #1 in architecture.Importer.resolve writes architecture_sources	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	the function literal #1 in architecture.Importer.touch writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	the function literal #1 in store.WriteBatch.QueueLockWait writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	the function literal #1 in store.ensureTextTreePartitionInTx writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	the function literal #1 in store.guardedDropTextTreePartition writes unread	3
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	the function literal #1 in store.withTextTreePartitionKey writes unread	1
@@ -2660,15 +2766,17 @@ route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSou
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	events.lockEventOwner writes unread	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.QueueLockOwner writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.WriteBatch.QueueLockWait writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.WriteBatch.Send writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.argumentReleaser.TraceRelease writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	texttrees.Table.storeTrees writes text_trees	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	the function literal #1 in architecture.Importer.resolve writes architecture_sources	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	the function literal #1 in architecture.Importer.touch writes architecture_sources	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	the function literal #1 in store.WriteBatch.QueueLockWait writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	the function literal #1 in store.ensureTextTreePartitionInTx writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	the function literal #1 in store.guardedDropTextTreePartition writes unread	3
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	the function literal #1 in store.withTextTreePartitionKey writes unread	1
+route POST /api/v2/projects/{key}/artifacts api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route POST /api/v2/projects/{key}/artifacts docs.Ledger.CommitReading	api.parseArtifactID 404 ARTIFACT_NOT_FOUND	1
 route POST /api/v2/projects/{key}/artifacts docs.Ledger.CommitReading	api.scanArtifactOrNotFound 404 ARTIFACT_NOT_FOUND	1
 route POST /api/v2/projects/{key}/artifacts docs.Ledger.CommitReading	caller api.server.storeArtifact	1
@@ -2690,6 +2798,8 @@ route POST /api/v2/projects/{key}/artifacts docs.Service.Blocks	docs.documentSch
 route POST /api/v2/projects/{key}/artifacts docs.Service.Blocks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.Blocks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.Blocks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.Blocks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.Blocks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.Blocks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.Blocks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	caller api.server.documentText	1
@@ -2699,6 +2809,8 @@ route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	docs.documentS
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptText	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	caller api.server.documentTexts	1
@@ -2708,6 +2820,8 @@ route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	docs.document
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.KeptTexts	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	caller api.server.documentText	1
@@ -2717,6 +2831,8 @@ route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	docs.docum
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextWithAsks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	caller api.server.documentTexts	1
@@ -2726,6 +2842,8 @@ route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	docs.docu
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	docs.newerContent 409 DOC_NEWER_CONTENT	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/projects/{key}/artifacts docs.Service.TextsWithAsks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/projects/{key}/artifacts docs.Service.VersionAskedText	caller api.server.artifactTextAtTheCut	1
@@ -2762,6 +2880,7 @@ route PUT /api/v2/asks/{id}/followers/{session_id} graphstore.QueueCaused	graphs
 route PUT /api/v2/asks/{id}/followers/{session_id} graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route PUT /api/v2/asks/{id}/followers/{session_id} graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route PUT /api/v2/asks/{id}/followers/{session_id} graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
+route PUT /api/v2/asks/{id}/state api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 route PUT /api/v2/asks/{id}/state asks.Settled.Queue	caller the function literal #1 in api.answerTransition	1
 route PUT /api/v2/asks/{id}/state asks.Settled.Queue	caller the function literal #1 in docs.answerApprovalAsk	1
 route PUT /api/v2/asks/{id}/state asks.Settled.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2794,6 +2913,7 @@ route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	caller api.defi
 route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	caller api.specFormJudge.read	1
 route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route PUT /api/v2/asks/{id}/state specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route PUT /api/v2/comments/{id}/state api.socketProjectCredential.canReadRoom	caller the function literal #1 in docs.checkSocketProjectAccess	1
 unread built encoding/json.UnmarshalTypeError	githubapp.shownErr built encoding/json.UnmarshalTypeError	1
 unread built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError	api.scanAskRead built github.com/sjawhar/envoy/internal/dispatch/docs.UndecodableAskError	11
 unread built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError	envoy.Client.transportCause built github.com/sjawhar/envoy/internal/dispatch/envoy.callWindowError	1
@@ -2877,6 +2997,7 @@ unread call github.com/reearth/ygo/provider/websocket.Server.Apply	docs.Service.
 unread call github.com/reearth/ygo/provider/websocket.Server.Apply	docs.Service.warmLiveDocument call github.com/reearth/ygo/provider/websocket.Server.Apply error	5
 unread call github.com/yuin/goldmark/ast.Walk	pmdoc.browserListSpacing call github.com/yuin/goldmark/ast.Walk error	21
 unread call github.com/yuin/goldmark/ast.Walk	pmdoc.refuseBlocks call github.com/yuin/goldmark/ast.Walk error	21
+unread call internal/dispatch/api.committer.Commit	api.commitUnderBound call internal/dispatch/api.committer.Commit error	1
 unread call internal/dispatch/graphstore.attributeShape.decode	graphstore.decodeNodeAttributes call internal/dispatch/graphstore.attributeShape.decode (graphstore.Attributes, error)	2
 unread call internal/dispatch/refs.Execer.Exec	refs.ForgetDocument call internal/dispatch/refs.Execer.Exec (pgconn.CommandTag, error)	1
 unread call internal/dispatch/store.OwnerLocker.Query	store.lockOwnersAt call internal/dispatch/store.OwnerLocker.Query (pgx.Rows, error)	34
@@ -3047,6 +3168,8 @@ walk api.server.anchorBlock	docs.documentSchemaError 409 DOC_SCHEMA	1
 walk api.server.anchorBlock	docs.documentThrough 409 DOCUMENT_UNLOADABLE	1
 walk api.server.anchorBlock	docs.mergedThrough 409 DOCUMENT_UNLOADABLE	1
 walk api.server.anchorBlock	docs.newerContent 409 DOC_NEWER_CONTENT	1
+walk api.server.anchorBlock	docs.refuseStaleContentAt 409 DOCUMENT_DELETED_SINCE_READ	1
+walk api.server.anchorBlock	docs.refuseStaleContentAt 409 EARLIER_PAGE_REFUSED	1
 walk api.server.anchorBlock	pmdoc.BlockPathOf 404 TARGET_NOT_FOUND	1
 walk api.server.anchorBlock	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.server.anchorBlock	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
@@ -3065,7 +3188,7 @@ walk api.server.keyedWrites	api.server.answerHeldKey 422 KEY_REUSED	1
 walk api.server.keyedWrites	api.server.claimRequestKey 404 NOT_FOUND	1
 walk api.server.keyedWrites	api.server.refuseAnswerNotKept ANSWER_NOT_KEPT (status from its call)	2
 walk api.server.keyedWrites	api.server.replayAnswer a code it cannot read	1
-walk api.server.keyedWrites	api.server.replayStoredAnswer a code it cannot read	1
+walk api.server.keyedWrites	api.server.replayStoredAnswer a code it cannot read	2
 walk api.server.keyedWrites	api.server.rereadComment a code it cannot read	1
 walk api.server.keyedWrites	api.server.rereadDeletedComment a code it cannot read	1
 walk api.server.keyedWrites	api.server.rereadMessage a code it cannot read	1
@@ -3086,12 +3209,13 @@ walk api.server.missingDocumentAnswer	api.server.missingDocumentAnswer a code it
 walk api.server.missingDocumentAnswer	caller the function literal #1 in api.server.hiddenDocumentAnswer	1
 walk api.server.missingDocumentAnswer	caller the function literal #2 in api.server.hiddenDocumentAnswer	1
 walk api.server.optionalActor	access.TieSession 404 NOT_FOUND	1
-walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_KEY_MISMATCH	1
-walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_ACTIVE	1
-walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_A_SESSION	2
-walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_PROOF_INVALID	1
+walk api.server.optionalActor	api.server.brokerTokenActor 401 BROKER_TOKEN_NOT_A_SESSION	1
 walk api.server.optionalActor	api.server.brokerTokenActor 401 UNAUTHORIZED	1
-walk api.server.optionalActor	api.server.brokerTokenActor 429 BROKER_TOKEN_RATE_LIMITED	1
+walk api.server.optionalActor	api.server.brokerTokenRefusal 401 BROKER_TOKEN_KEY_MISMATCH	1
+walk api.server.optionalActor	api.server.brokerTokenRefusal 401 BROKER_TOKEN_NOT_ACTIVE	1
+walk api.server.optionalActor	api.server.brokerTokenRefusal 401 BROKER_TOKEN_NOT_A_SESSION	1
+walk api.server.optionalActor	api.server.brokerTokenRefusal 401 BROKER_TOKEN_PROOF_INVALID	1
+walk api.server.optionalActor	api.server.brokerTokenRefusal 429 BROKER_TOKEN_RATE_LIMITED	1
 walk api.server.optionalActor	api.server.optionalActor 401 UNAUTHORIZED	2
 walk api.server.optionalActor	api.server.personalTokenActor 401 TOKEN_EXPIRED	1
 walk api.server.optionalActor	api.server.personalTokenActor 401 TOKEN_REVOKED	1
@@ -3105,6 +3229,7 @@ walk api.server.optionalActor	caller api.server.actingViewer	1
 walk api.server.optionalActor	caller api.server.actorFrom	1
 walk api.server.optionalActor	caller api.server.adminReaches	1
 walk api.server.optionalActor	caller api.server.answerLenses	1
+walk api.server.optionalActor	caller api.server.appendTestEvent	1
 walk api.server.optionalActor	caller api.server.brokerCredentialActor	1
 walk api.server.optionalActor	caller api.server.callerHoldsScope	1
 walk api.server.optionalActor	caller api.server.callerOf	1
@@ -3141,6 +3266,7 @@ walk api.server.optionalActor	caller api.server.getReaderWords	1
 walk api.server.optionalActor	caller api.server.getReferenceQuestions	1
 walk api.server.optionalActor	caller api.server.getReferenceTargets	1
 walk api.server.optionalActor	caller api.server.getReferences	1
+walk api.server.optionalActor	caller api.server.getRequestKeyReceived	1
 walk api.server.optionalActor	caller api.server.githubAccount	1
 walk api.server.optionalActor	caller api.server.goingAsker	1
 walk api.server.optionalActor	caller api.server.goingGrantOf	1
@@ -3158,6 +3284,7 @@ walk api.server.optionalActor	caller api.server.listSessionAnswers	1
 walk api.server.optionalActor	caller api.server.listSessionAnswersV2	1
 walk api.server.optionalActor	caller api.server.markHiddenTargets	1
 walk api.server.optionalActor	caller api.server.mergeBotDayViewer	1
+walk api.server.optionalActor	caller api.server.pageCallerOf	1
 walk api.server.optionalActor	caller api.server.pathDocument	1
 walk api.server.optionalActor	caller api.server.postDeliveryRank	1
 walk api.server.optionalActor	caller api.server.postDeliveryRankOrder	1
@@ -3189,13 +3316,13 @@ walk api.server.optionalActor	caller api.server.threadReplacedSession	1
 walk api.server.optionalActor	caller api.server.whoami	1
 walk api.server.optionalActor	caller api.server.withDocumentWriter	1
 walk api.server.optionalActor	caller api.server.withResolvedCaller	1
+walk api.server.optionalActor	caller api.server.writeDeleteMarkHook	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.decideDocumentSocketCaller	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.decideServiceToken	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.gateApproveOnlyAskAnswer	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.gateControllerRule	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.gateRouteScopes	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.gateV2Authorities	1
-walk api.server.optionalActor	caller the function literal #1 in api.server.refuseChangedLogin	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.refuseUploadToAClosedIssue	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.resolveIDPrefixes	1
 walk api.server.optionalActor	caller the function literal #1 in api.server.withinGoingRun	1
@@ -3210,7 +3337,6 @@ walk api.server.optionalActor	identity.HeaderIdentity.Login 401 NO_IDENTITY	1
 walk api.server.optionalActor	identity.IAPIdentity.verify 401 NO_IDENTITY	5
 walk api.server.optionalActor	identity.Membership.refresh 401 NO_IDENTITY	2
 walk api.server.optionalActor	identity.NoBrowserIdentity.Login 401 NO_IDENTITY	1
-walk api.server.optionalActor	peoplestore.PgPeopleStore.Membership 404 NOT_FOUND	1
 walk api.server.queueIssueComment	api.blockBoundError 400 CAP_EXCEEDED	1
 walk api.server.queueIssueComment	api.blockBoundError 400 DECISION_BLOCK_IN_BODY	1
 walk api.server.queueIssueComment	caller api.MergeBotTeller.Tell	1
@@ -3240,6 +3366,7 @@ walk api.server.readThroughPullRequests	delivery.leaveHeadsUnread writes pull_re
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes check_states_rekey_former_heads()	1
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.upsertHeadRow writes unread	1
+walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes delivery_pull_requests	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes merge_bot_pull_request_claims	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_link_reads	1
@@ -3249,11 +3376,14 @@ walk api.server.readThroughPullRequests	delivery.writeHeadLifetime writes pull_r
 walk api.server.readThroughPullRequests	delivery.writeHeadLifetime writes pull_request_heads	1
 walk api.server.readThroughPullRequests	events.Broker.QueueAppendWithLogins writes unread	2
 walk api.server.readThroughPullRequests	events.lockEventOwner writes unread	2
-walk api.server.readThroughPullRequests	store.QueueLockOwner writes unread	1
+walk api.server.readThroughPullRequests	store.QueueLockWait writes unread	1
+walk api.server.readThroughPullRequests	store.WriteBatch.QueueLockWait writes unread	1
 walk api.server.readThroughPullRequests	store.WriteBatch.Send writes unread	1
 walk api.server.readThroughPullRequests	store.argumentReleaser.TraceRelease writes unread	1
 walk api.server.readThroughPullRequests	store.lockOwnersAt writes unread	3
 walk api.server.readThroughPullRequests	the function literal #1 in delivery.writeHeadAttributionAndLinkRead writes unread	1
+walk api.server.readThroughPullRequests	the function literal #1 in store.WriteBatch.QueueLockWait writes unread	1
+walk api.server.refuseChangedLogin	api.server.pageCallerOf 401 UNAUTHORIZED	1
 walk api.server.refuseChangedLogin	caller api.server.refuseChangedLoginLayer	1
 walk api.server.refuseChangedLogin	the function literal #1 in api.server.refuseChangedLogin 409 LOGIN_CHANGED	1
 walk api.server.scheduleSettlement	caller api.server.applyEdits	1
@@ -3341,6 +3471,7 @@ walk docs.Service.scheduleSettleAfterLocked	docs.mergedThrough 409 DOCUMENT_UNLO
 walk docs.Service.scheduleSettleAfterLocked	docs.newerContent 409 DOC_NEWER_CONTENT	1
 walk docs.Service.scheduleSettleAfterLocked	docs.questionBlocks 400 ASK_BLOCK_TEXT	1
 walk docs.Service.scheduleSettleAfterLocked	docs.questionMarkdownBlocks 400 ASK_BLOCK_TEXT	1
+walk docs.Service.scheduleSettleAfterLocked	docs.readLiveDeletes 404 NOT_FOUND	1
 walk docs.Service.scheduleSettleAfterLocked	docs.refuseDroppedAnsweredAsks 409 ANSWERED_ASK_KEPT	1
 walk docs.Service.scheduleSettleAfterLocked	docs.refuseNonParagraphs 400 ASK_BLOCK_TEXT	2
 walk docs.Service.scheduleSettleAfterLocked	docs.renderTreeError 409 DOC_SCHEMA	1
@@ -3359,10 +3490,9 @@ walk docs.Service.scheduleSettleAfterLocked	pmdoc.WriteBudget.RefusePlainText 41
 walk docs.Service.scheduleSettleAfterLocked	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk docs.Service.scheduleSettleAfterLocked	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk docs.Service.scheduleSettleAfterLocked	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+walk pmdoc.ReadBodyReferences	caller api.answerPartiesOf	1
 walk pmdoc.ReadBodyReferences	caller api.bodyPersonMentions	1
-walk pmdoc.ReadBodyReferences	caller api.server.judgeAskAnswer	1
 walk pmdoc.ReadBodyReferences	caller api.server.judgeComment	1
-walk pmdoc.ReadBodyReferences	caller api.server.recordAnswer	1
 walk pmdoc.ReadBodyReferences	caller api.server.writeComment	1
 walk pmdoc.ReadBodyReferences	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk pmdoc.ReadBodyReferences	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
@@ -3396,9 +3526,11 @@ writer api.server.writeHandlerError	api.server.writeHandlerError 404 TARGET_NOT_
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 ANCHOR_MISSING	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 ANCHOR_ORPHANED	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 ANSWERED_ASK_KEPT	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 DOCUMENT_DELETED_SINCE_READ	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 DOCUMENT_UNLOADABLE	4
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 DOC_NEWER_CONTENT	4
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 DOC_SCHEMA	4
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 EARLIER_PAGE_REFUSED	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 EDIT_LOST_TO_CONCURRENT_CHANGE	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 FOREIGN_CHILD_OPEN	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 ISSUE_CLAIMED	1

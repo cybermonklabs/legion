@@ -23,15 +23,17 @@ var walkStops = map[string]WalkStop{
 		"and commit reads, the branch's commits, the check states it moves to a head's new key, the effects it applies once (applied_deliveries), and the " +
 		"owner locks and events that record them", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
-		"delivery.Attributor.resolveAttributionCandidates":                    "100c926dfffb6262",
+		"delivery.Attributor.resolveAttributionCandidates":                    "9130625d62298b6e",
 		"delivery.upsertHeadRow":                                              "cb10009921713122",
-		"delivery.upsertPullRequestHeadInTx":                                  "86d8950f8f07b601",
+		"delivery.upsertPullRequestHeadInTx":                                  "a0495ca6bc84535f",
 		"events.Broker.QueueAppendWithLogins":                                 "672cb24eaa3d6606",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
-		"store.QueueLockOwner":                                                "053033f591d7c935",
+		"store.QueueLockWait":                                                 "49a2074b1385fbcc",
+		"store.WriteBatch.QueueLockWait":                                      "04a0d4d1a87a9b75",
 		"store.WriteBatch.Send":                                               "e1fbc8c3fdcdfc9a",
 		"store.argumentReleaser.TraceRelease":                                 "39b0e692fcc02cde",
-		"store.lockOwnersAt":                                                  "5df00ec6d75fad5d",
+		"store.lockOwnersAt":                                                  "5e4a870d38dda0d1",
+		"the function literal #1 in store.WriteBatch.QueueLockWait":           "40008c8346333a9e",
 		"the function literal #1 in delivery.writeHeadAttributionAndLinkRead": "a88250755cb1d56b",
 	}},
 	"api.blockContent": {Kind: Drops, Reason: "a typed block's content for its tree, rendered apart from its document: a content pmdoc.Render refuses is logged " +
@@ -182,7 +184,7 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.recordHandoffInput":               {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.recordPlanReview":                 {"": {Count: 4, Reason: unreadOriginsReason}},
 	"api.server.recordResolution":                 {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.removeArtifact":                   {"": {Count: 10, Reason: unreadOriginsReason}},
+	"api.server.removeArtifact":                   {"": {Count: 11, Reason: unreadOriginsReason}},
 	"api.server.reopenCommentAs":                  {"": {Count: 7, Reason: unreadOriginsReason}},
 	"api.server.requestApproval":                  {"": {Count: 12, Reason: unreadOriginsReason}},
 	"api.server.respondWithExistingExternalIssue": {"": {Count: 1, Reason: unreadOriginsReason}},
@@ -220,9 +222,6 @@ var siteStops = map[string]map[string]SiteStop{
 	"the function literal #1 in api.markRequestKeyCommitted": {"KEY_IN_FLIGHT": {Count: 1, Code: "34e99e6cef442360", Reason: "the commit hook refuses a " +
 		"request whose Idempotency-Key another attempt took over while it ran (errRequestKeyTakenOver), which only that concurrent writer decides, and the " +
 		"hook runs only as a write's transaction commits, which the check's rolled-back transaction never does"}},
-	"the function literal #1 in api.recheckAdmittedController": {"OAUTH_SCOPE_REQUIRED": {Count: 1, Code: "ee31e0f3ae38be09", Reason: "the commit hook " +
-		"rechecks the project/session binding admission already matched; only another writer's replacement or clear can make that binding absent, " +
-		"because no controller-admitted handler or earlier commit step writes it; the static scope and authority refusals are judged separately"}},
 	"the function literal #1 in api.server.refuseUploadToAClosedIssue": {
 		"ISSUE_NOT_FOUND": {Count: 1, Code: "dcb63dd5be2a4af7", Reason: "the upload gate's not-found of its issue is the target's answer, which judgeStep " +
 			"answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
@@ -308,13 +307,19 @@ var unreadOrigins = map[string]string{
 		"end as it stands and any other error under ErrServiceUnavailable, and to the persistence adapter's LoadDoc, whose error ygo's Apply wraps " +
 		"back to its callers (docTree, VerifyMark, captureLiveTextAndAuthors, warmLiveDocument), where it is ErrDocumentUnloadable or carries no " +
 		"error a writer maps",
-	"call github.com/reearth/ygo/provider/websocket.Server.Apply": "ygo's own errors of the inject (inject.go:305): ctx.Err's context errors, " +
+	"call github.com/reearth/ygo/provider/websocket.Server.Apply": "ygo's own errors of the inject (inject.go:306): ctx.Err's context errors, " +
 		"ErrServerShutdown, ErrInvalidRoomName, ErrTooManyRooms, ErrNoChanges, ErrUpdateTooLarge, a merge error, and its wraps of a room load's " +
 		"failure; package api imports no ygo package, so no writer tests for them, and the errors of the module's functions it runs and wraps " +
 		"(its OnInject and OnLoadDocument fields, its persistence adapter's LoadDoc) are followed into those functions (program.ReadHook)",
 	"call github.com/yuin/goldmark/ast.Walk": "the error of the walker ast.Walk runs, which it returns as it is: browserListSpacing's and " +
 		"refuseBlocks's (blockRefusal's), ErrSchema-wrapped fmt.Errorf texts, ErrBlockHTML, itself ErrSchema-wrapped, and a wide table row " +
 		"wrapped beside ErrSchema, whose type has no Unwrap or Is; CountTasksMarkdown's walker answers no error: " + pmdocMapped,
+	"call internal/dispatch/api.committer.Commit": "the error of the Commit commitUnderBound runs on the transaction removeArtifact, its only " +
+		"production caller, hands it: the pgx.Tx s.begin opened, pgx's own transaction or store's trackedTx or cutTx over it, of which only trackedTx " +
+		"declares a Commit, running the request's before-commit steps, which the walk runs beneath the call as it runs the module's implementation, " +
+		"so the census counts their refusals there, and then pgx's; what is left is pgx's and pgconn's commit errors and the context's end: a COMMIT " +
+		"reads no row, so it never answers pgx.ErrNoRows, and writeHandlerError maps none of them to a refusal, only, through transactionTimeoutError, " +
+		"to 503 TRANSACTION_TIMEOUT or TRANSACTION_OUTCOME_UNKNOWN",
 	"call internal/dispatch/graphstore.attributeShape.decode": "the error of the one implementation of the unexported interface, " +
 		"attributeShapeOf.decode, decodeAttributes's: its fmt.Errorf text, refuseNullAttributes's (jsontextReason's errors and a fmt.Errorf text) " +
 		"and json/v2.Unmarshal's of a byte slice, none of which writeHandlerError maps",
@@ -442,6 +447,7 @@ var rowIndependent = map[string]string{
 	"text.ExtractAt":                  "it parses references and their offsets from the supplied text against configured origins, the request's shape",
 	"pmdoc.ReadBodyReferences":        "it parses references from the supplied markdown and excludes reference-image alt text against configured origins, the request's shape",
 	"api.retractionReasonRefusal":     "it refuses a retraction reason by its text, the request's shape",
+	"api.retractionReason":            "it rewrites the body's retraction reason with line feeds alone, trimmed, the request's shape",
 	"api.messageBody":                 "it refuses a blank or an over-bound message body by its text, the request's shape",
 	"api.rewordInputRefusal":          "it refuses an ask edit that names no field, the request's shape",
 	"api.personPodRequest":            "it reads whether the request's credential is a person's pod's token, the caller's class",
@@ -563,7 +569,7 @@ var builtStops = map[string]map[string]string{
 	"access.RecordedViewer": {"0ae3e990f5b6c325": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.server.openAsk": {"25d67eaa4e64765e": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+	"api.server.openAsk": {"a7e49ec2694235f1": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
 	"api.deferredCarryViewer": {"a2d13e596cd1efb7": "carryContributorsSQL selects two array(…) subselects, the limited authors among the carried " +
 		"version's and the projects each of them sees, with no FROM at its top, so it answers one row; the read before it, of the carried version's " +

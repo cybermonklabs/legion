@@ -92,6 +92,18 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/unread/param-local-literal", Handler: s.handleParamLocalLiteral, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/unread/param-returned-closure", Handler: s.handleParamReturnedClosure, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/unread/param-returned-named", Handler: s.handleParamReturnedNamed, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/unread/is-method", Handler: s.handleIsMethod, Versions: onlyV2}
 })
 

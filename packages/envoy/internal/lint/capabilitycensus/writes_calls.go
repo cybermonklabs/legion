@@ -269,6 +269,7 @@ func (w *writesWalk) readSummary(n *node) {
 		case !ok:
 			w.outside(n, at, outside, via)
 		case statementAt[call.At]:
+		case kind == sendsSQL && via != "" && w.paramSent(n, at):
 		case kind == sendsSQL && (call.SQL == nil || via != ""):
 			w.report(n, at, "it calls "+outside.String()+", which sends a statement whose SQL the program summary keeps no text of, so the walk of the "+
 				"capability route's writes cannot judge it", "send it from a function of the module with a constant")
@@ -338,6 +339,28 @@ func (w *writesWalk) readSummary(n *node) {
 	for _, literal := range w.c.held[fn] {
 		w.edge(w.c.nodes[literal], writeSite{caller: n, at: placeOf(n, literal.Function.At), passed: true})
 	}
+}
+
+func (w *writesWalk) paramSent(n *node, at place) bool {
+	entry, named := w.table.ParamSent[n.name]
+	if !named {
+		return false
+	}
+	w.paramMet[n.name] = true
+	if w.c.code == nil {
+		w.c.code = newBuiltCode(w.c.prog)
+	}
+	hash, missing := w.c.code.codeOf(append([]string{textName(n)}, entry.Functions...))
+	switch {
+	case len(missing) > 0:
+		w.report(n, at, "it calls a func value that sends a statement whose SQL the program summary keeps no text of, and its entry of Census.ParamSent pins the "+
+			"code of "+strings.Join(missing, ", ")+", which the census holds no code of", "name each function and declaration as program.TextName does")
+	case hash != entry.Code:
+		w.report(n, at, "it calls a func value that sends a statement whose SQL the program summary keeps no text of, and Census.ParamSent pins the code "+
+			"that builds and sends it as "+entry.Code+", and that code now hashes to "+hash, "read again each function and declaration that builds or sends "+
+			"those statements, and pin its hash where the entry's reason holds for it, or take the entry off")
+	}
+	return true
 }
 
 func builtinCall(site *program.CallSite) bool {

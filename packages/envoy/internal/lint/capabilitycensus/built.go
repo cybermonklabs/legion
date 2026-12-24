@@ -165,6 +165,23 @@ func (code *builtCode) pinned(name string) (hash string, found bool) {
 	return hashes[0], true
 }
 
+func (code *builtCode) codeOf(names []string) (hash string, missing []string) {
+	lines := map[string]bool{}
+	for _, name := range names {
+		switch fn, declared, hashed := code.funcs[name], code.decls[name], code.hashes[name]; {
+		case fn != nil:
+			lines["func "+fn.Name+" "+fn.Code] = true
+		case declared != nil:
+			lines["decl "+declared.Name+" "+declared.Code] = true
+		case hashed != "":
+			lines["func "+name+" "+hashed] = true
+		default:
+			missing = append(missing, name)
+		}
+	}
+	return linesHash(lines), missing
+}
+
 func linesHash(lines map[string]bool) string {
 	sum := sha256.Sum256([]byte(strings.Join(slices.Sorted(maps.Keys(lines)), "\n")))
 	return hex.EncodeToString(sum[:8])
@@ -237,7 +254,7 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 				}
 				visit(&frame{fn: each.caller}, each.call.Of[text.Value])
 			}
-		case program.TextPure, program.TextAll, program.TextJoin, program.TextNumber, program.TextIdent:
+		case program.TextPure, program.TextAll, program.TextJoin:
 			for _, each := range text.Of {
 				visit(at, each)
 			}

@@ -14,7 +14,11 @@ import (
 
 type server struct{}
 
-type apiRoute struct{ Handler http.HandlerFunc }
+type apiRoute struct {
+	Handler          http.HandlerFunc
+	OAuthAlternative scopeRule
+	Authorities      []authorityRule
+}
 
 type apiError struct {
 	code    apicode.Code
@@ -76,10 +80,17 @@ func declareCapabilityJudge(route string, judge any) {}
 func init() {
 	declareCapabilityJudge("POST /api/v2/inert/forms", (*server).judgeInertForms)
 	declareCapabilityJudge("POST /api/v2/inert/late", (*server).judgeInertLate)
+	declareCapabilityJudge("POST /api/v2/inert/installs", (*server).judgeInertInstalls)
+	declareCapabilityJudge("POST /api/v2/inert/plain", (*server).judgeInertPlain)
+	declareCapabilityJudge("POST /api/v2/inert/audited", (*server).judgeInertAudited)
+	declareCapabilityJudge("POST /api/v2/inert/admitted", (*server).judgeInertAdmitted)
+	declareCapabilityJudge("POST /api/v2/inert/authorized", (*server).judgeInertAuthorized)
+	declareCapabilityJudge("POST /api/v2/inert/unread", (*server).judgeInertUnread)
+	declareCapabilityJudge("POST /api/v2/inert/reassigned", (*server).judgeInertReassigned)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
-	return route.Handler
+	return s.gateControllerRule(route, route.Handler)
 }
 
 func (s *server) judgeStep(input string) error { return nil }

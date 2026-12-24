@@ -347,6 +347,107 @@ func refuseVariableCallback(state string) error {
 	return nil
 }
 
+func (s *server) handleParamLocalLiteral(w http.ResponseWriter, r *http.Request) {
+	check := func(state string) error { return refuseLocalLiteralCallback(state) }
+	if err := applyLocalLiteralCheck(check, r.Header.Get("State")); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+}
+
+func (s *server) judgeParamLocalLiteral(input string) (*ruleAtCall, error) {
+	if err := refuseLocalLiteralCallback(input); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// corpus: unread/admitted-param-callback-local-literal
+// Its one caller passes check a local variable whose one store is a function literal.
+func applyLocalLiteralCheck(check func(string) error, state string) error {
+	return check(state)
+}
+
+func refuseLocalLiteralCallback(state string) error {
+	if state == "stale" {
+		return errorf(apicode.PreconditionFailed, "the write's precondition no longer holds")
+	}
+	return nil
+}
+
+func (s *server) handleParamReturnedClosure(w http.ResponseWriter, r *http.Request) {
+	var check func(string) error
+	if r.Header.Get("Kind") != "" {
+		check = returnedCheckOf(r.Header.Get("Kind"))
+	}
+	if err := applyReturnedClosureCheck(check, r.Header.Get("State")); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+}
+
+func (s *server) judgeParamReturnedClosure(input string) (*ruleAtCall, error) {
+	if err := refuseReturnedCallback(input); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func returnedCheckOf(kind string) func(string) error {
+	if kind == "any" {
+		return func(string) error { return nil }
+	}
+	return func(state string) error { return refuseReturnedCallback(state) }
+}
+
+// corpus: unread/admitted-param-callback-local-returned-closure
+// Its one caller passes check a local variable that holds nil or the closure a call returns.
+func applyReturnedClosureCheck(check func(string) error, state string) error {
+	if check == nil {
+		return nil
+	}
+	return check(state)
+}
+
+func refuseReturnedCallback(state string) error {
+	if state == "anchorless" {
+		return errorf(apicode.AnchorMissing, "the anchor is gone")
+	}
+	return nil
+}
+
+func (s *server) handleParamReturnedNamed(w http.ResponseWriter, r *http.Request) {
+	check := namedCheckOf()
+	if err := applyReturnedNamedCheck(check, r.Header.Get("State")); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+}
+
+func (s *server) judgeParamReturnedNamed(input string) (*ruleAtCall, error) {
+	if err := refuseNamedReturnCallback(input); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+func namedCheckOf() func(string) error {
+	return refuseNamedReturnCallback
+}
+
+// corpus: unread/param-callback-local-returned-named
+// Its one caller passes check a local variable that holds the named function a call returns.
+func applyReturnedNamedCheck(check func(string) error, state string) error {
+	return check(state)
+}
+
+func refuseNamedReturnCallback(state string) error {
+	if state == "retired" {
+		return errorf(apicode.DocumentRetired, "the document is retired")
+	}
+	return nil
+}
+
 func (s *server) handleIsMethod(w http.ResponseWriter, r *http.Request) {
 	if err := refuseLocked(r.Header.Get("Holder")); err != nil {
 		s.writeLockError(w, r, err)

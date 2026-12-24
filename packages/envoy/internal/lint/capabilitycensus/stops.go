@@ -260,6 +260,9 @@ type Census struct {
 	// package's pass reports a place a value of such a type can outlive its run (scopedEscapes), and
 	// an entry that names no type of its package.
 	RequestScoped map[string]string
+	// Admission is why the walk of routeLayers that answers a covered route whose declaration
+	// names no controller rule leaves out routeLayers' installers (Admission).
+	Admission Admission
 	// Resolution is the caller resolution's list of writes: each statement site the walk from the
 	// capability route's handler admits, but no judge reaches, with the table and the columns
 	// its write writes, or no table for a statement that writes none, and each lock, notify,
@@ -282,6 +285,12 @@ type Census struct {
 	// statements of that name), each with the hash of the code that builds its text, as a
 	// built-statement stop pins it, and why every text it builds only reads.
 	BuiltReads map[SiteKey]BuiltRead
+	// ParamSent are the functions the walk of the capability route's writes meets that send, through
+	// a func value they hand another function of the module, a statement whose SQL the program
+	// summary keeps no text of (OutsideCall.Via), by the census's name for the sending function,
+	// each with the hash of the code that builds and sends those statements and why each one
+	// writes nothing another transaction reads.
+	ParamSent map[string]ParamSent
 	// Views are the views the migrations create, each with each call of its query, and of each
 	// view it reads, that provenCall cannot prove: a statement that names one runs those calls,
 	// which its text does not show (writesWalk.throughViews).
@@ -349,11 +358,6 @@ type Census struct {
 	// one, and its ordinal among the function's defer statements of that form), each with why,
 	// and the code it pins (CarryEntry).
 	Rewrites map[SiteKey]CarryEntry
-	// ControllerBinding is what the site stop of recheckAdmittedController's OAUTH_SCOPE_REQUIRED
-	// leans on: the functions that may write project_controllers, the tables and functions of the
-	// migrations through which a statement can write it, and the statements the census cannot read
-	// that cannot write it, each with why (controller_binding.go).
-	ControllerBinding ControllerBinding
 }
 
 // Translation is an entry of Census.Translations. Reason says why the judge carries the site's
@@ -424,6 +428,17 @@ type BuiltRead struct {
 	Functions    []string
 	Leaves       []string
 	Uncalled     []string
+}
+
+// ParamSent is how the walk of the capability route's writes passes the statements a function
+// sends through a func value it hands on, which no summary keeps a text of (Census.ParamSent):
+// Code, the hash of the code of the sending function and of each function and declaration of
+// Functions, named as program.TextName does, which build or send those statements; and the
+// reason, read from that code. It holds only while that code still hashes to Code, and only for
+// the sending function's own such statements.
+type ParamSent struct {
+	Code, Reason string
+	Functions    []string
 }
 
 // ThirdPartyRead is a function or a method of another module that computes only its result
@@ -594,6 +609,28 @@ type Callback struct {
 	Code       map[string]string
 }
 
+// Admission is the entry under which the walk of routeLayers that answers a covered route whose
+// declaration names no controller rule does not enter routeLayers' installers. An installer is a
+// function routeLayers' walk enters that calls a setter whose parameter a key of
+// Census.RequestScoped stores. A route names the rule where its OAuthAlternative, or the
+// Alternative of one of its Authorities, is package api's constant controllerRule; a route whose
+// declaration the census cannot read so counts as naming it: a value that is no constant, an
+// authority list that is no literal the census can follow, or a package-level variable it follows
+// that a function assigns. Every route counts as naming it where package api declares no constant
+// controllerRule, or one that holds its type's zero value, which a declaration names by leaving
+// the field out (admittingRoutes). Reason says why an installer installs nothing for a route that
+// names no controller rule. Code pins, by the census's name, the hash of the code of each function
+// that reason reads (program.TextFunc.Code): the gates that decide the admission, the functions
+// that copy a route's alternatives from its declaration, each installer, and each declared
+// function whose code calls an installer on routeLayers' walk. The walk leaves out only the
+// installers Code pins. A pin whose code now hashes otherwise, a pin of a function the program
+// does not hold, an installer, or a function that calls one on routeLayers' walk, that Code does
+// not pin, and a controllerRule of its type's zero value, are faults.
+type Admission struct {
+	Reason string
+	Code   map[string]string
+}
+
 // Stops is the census of the server's routes.
 var Stops = Census{
 	Walk:            walkStops,
@@ -625,6 +662,7 @@ var Stops = Census{
 	ValueMethods:    valueMethods,
 	ResolutionCalls: resolutionCalls,
 	BuiltReads:      builtReads,
+	ParamSent:       paramSent,
 	Views:           viewCalls,
 	ReadFunctions:   readOnlyFunctions,
 	CheckLayers: []string{
@@ -639,6 +677,7 @@ var Stops = Census{
 	Seams:          testSeams,
 	BatchCallbacks: batchCallbacks,
 	RequestScoped:  requestScoped,
+	Admission:      admission,
 	NotFoundReads:  notFoundReads,
 	Mappings:       mappings,
 	CarryHelpers:   carryHelpers,
@@ -649,8 +688,6 @@ var Stops = Census{
 	DepsFields:     depsFields,
 	MainHashes:     mainHashes,
 	Implementers:   implementers,
-
-	ControllerBinding: controllerBinding,
 }
 
 //go:embed stops_held.txt
