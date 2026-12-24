@@ -1588,7 +1588,7 @@ No system-account, census or Kubernetes access is used.
 `native_day_flags.sql` flags a candidate UTC day for an accepted context head in its 72-hour lookback or day, a missing or unread terminal observation, or a gap of at least 72 hours between accepted observations.
 The terminal observation starts at or after the day's end and completes within 60 seconds afterward; each gap runs from the earlier request's start to the later completion.
 The measurement runs both files unchanged and exports the `day` and boolean `native` rows to the existing `-day-flags` input.
-`TestTheFanOutNumbersOfNativeDayLiveAccountReads` writes its own NATS configuration from the Readers row's account structure and proves the request, response classes and day flags, not the deployed account graph.
+`TestTheFanOutNumbersOfNativeDayLivePairedStores` and `TestTheFanOutNumbersOfNativeDayLiveAccountReads` write their own NATS configuration from the Readers row's account structure and prove the request, response classes and day flags, not the deployed account graph.
 
 ### The tools that check the lines
 

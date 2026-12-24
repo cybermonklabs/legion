@@ -8,6 +8,7 @@ _QUERY_FILE_PARTS = {
     "linequery_lines_test": ["TestTheQueryFilesOfLines"],
     "linequery_native_day_answer_classes_test": ["TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses"],
     "linequery_native_day_candidate_days_test": ["TestTheFanOutNumbersOfNativeDaySevenCandidateDays"],
+    "linequery_native_day_live_paired_stores_test": ["TestTheFanOutNumbersOfNativeDayLivePairedStores"],
     "linequery_native_day_live_reads_test": ["TestTheFanOutNumbersOfNativeDayLiveAccountReads"],
     "linequery_native_day_terminal_and_gaps_test": ["TestTheFanOutNumbersOfNativeDayTerminalAndGapRules"],
     "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
@@ -52,7 +53,6 @@ go_test(
     env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     deps = [
         ":linequery",
-        "//packages/envoy/docs/queries",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",

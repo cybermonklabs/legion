@@ -224,7 +224,7 @@ func nativeBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
 	return kv
 }
 
-func fanOutNativeLive(t *testing.T) {
+func fanOutNativePairedStores(t *testing.T) {
 	request := nativeRequestFile(t)
 	t.Run("paired stores", func(t *testing.T) {
 		f := nativePairFixture(t, []string{"JETSTREAM", "Store"}, false, request)
@@ -324,6 +324,10 @@ func fanOutNativeLive(t *testing.T) {
 		}
 		nativeCheck(t, "two successes h.sync only", nativeReadPair(t, request, f), true, false, []control{nativeEitherSuccess})
 	})
+}
+
+func fanOutNativeLive(t *testing.T) {
+	request := nativeRequestFile(t)
 	t.Run("JETSTREAM-only reader topology", func(t *testing.T) {
 		f := nativePairFixture(t, []string{"JETSTREAM"}, false, request)
 		row := nativeReadLive(t, request, f.readers["JETSTREAM"], false, linequery.NativeRead{

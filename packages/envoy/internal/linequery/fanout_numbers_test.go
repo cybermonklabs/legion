@@ -16,6 +16,10 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 	fanOutAbsentPopulation(t)
 }
 
+func TestTheFanOutNumbersOfNativeDayLivePairedStores(t *testing.T) {
+	fanOutNativePairedStores(t)
+}
+
 func TestTheFanOutNumbersOfNativeDayLiveAccountReads(t *testing.T) {
 	fanOutNativeLive(t)
 }
