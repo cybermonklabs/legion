@@ -1,0 +1,16 @@
+["TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"]	120
+["TestAForcePushBackFromTheNewestPushIsNewestWhereAHeadReadRacesIt"]	120
+["TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued"]	120
+["TestALeftPodWithALiveRoleIsReadBeforeItsClose"]	120
+["TestAPauseStopCommittedBeforeTheCommitLetsAReleaseOverACleanReadOfEveryHeadGo"]	120
+["TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction"]	120
+["TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterTheMove"]	120
+["TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound"]	120
+["TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade"]	120
+["TestBlockerMergeNextChangeBeforeFirstStepHoldsDependentLive"]	120
+["TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides"]	120
+["TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce"]	120
+["TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt"]	120
+["TestTheBootAppliesNothingToTheWorkflowCore"]	120
+["TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches"]	120
+["TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue"]	120

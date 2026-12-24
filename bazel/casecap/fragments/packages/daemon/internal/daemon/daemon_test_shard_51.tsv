@@ -1,0 +1,16 @@
+["TestABusyRecordedClaimIsNotBackstopped"]	120
+["TestACloseReadKeepsTheGenerationOfItsIssueSnapshot"]	120
+["TestALaneRunsOnWhileTheClaimsWakeWaits"]	120
+["TestALeftPodCloseCheckWhoseLeaseWasLostWritesNothing"]	120
+["TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod"]	120
+["TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart"]	120
+["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]	120
+["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
+["TestBlockerMergeHoldsAfterAForeignDaemonRollsBackLive"]	120
+["TestBootQueuesEveryRecentIssue"]	120
+["TestPodUpdateBoundKeepsTheTaskOfTheTurnItCutsOffForTheRelaunch"]	120
+["TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothing"]	120
+["TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired"]	120
+["TestSlotAndRoleWaitsAreDatedAndNamed"]	120
+["TestTheDaemonsCompletionRouteAppliesThroughTheWorkflowCore"]	120
+["TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles"]	120

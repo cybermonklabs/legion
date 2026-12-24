@@ -247,4 +247,5 @@ go_test(
     srcs = ["cifiles_test.go"],
     embed = [":spec-check_lib"],
     package_test_files = False,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_scanner_test.tsv",
 )

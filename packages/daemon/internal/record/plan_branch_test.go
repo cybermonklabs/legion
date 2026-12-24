@@ -245,7 +245,8 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
 		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		assign(t, tx, planIssue, 1, "a")
-		must(t, NewStore().SetJoinResult(ctx, tx, planIssue, 1, "a", []string{"c"}, false))
+		_, err := tx.Exec(ctx, `update plan_tasks set join_conflicts = array['c'] where issue = $1 and generation = 1 and task = 'a'`, planIssue)
+		must(t, err)
 		assign(t, tx, planIssue, 1, "b")
 		removeTask(t, tx, planIssue, 1, "b")
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -268,11 +269,6 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 			t.Fatalf("the first task to start in the generation started from its start took %q, want the issue's branch", a)
 		}
 	})
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return NewStore().SetJoinResult(ctx, tx, planIssue, 1, "z", []string{"c"}, false)
-	}); err == nil || !strings.Contains(err.Error(), "z") {
-		t.Fatalf("the join conflicts of a task the plan does not hold = %v, want a refusal naming it", err)
-	}
 }
 
 func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {

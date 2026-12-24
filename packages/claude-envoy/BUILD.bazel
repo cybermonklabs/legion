@@ -240,6 +240,7 @@ bun_test(
         "claude",
         "codex",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
 )
 
 bun_test(
@@ -247,7 +248,7 @@ bun_test(
     srcs = [_BUILD_INPUTS_TEST],
     before = _BUILD_READS,
     bun_args = [
-        "--timeout=150000",
+        "--timeout=60000",
         _BUILD_INPUTS_TEST,
     ],
     data = _BUILD_DATA + _PACKS + [
@@ -257,6 +258,7 @@ bun_test(
     env = _BUILT_ENV,
     script = None,
     tmpdir_left_empty = True,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
 )
 
 bun_script_test(

@@ -54,6 +54,10 @@ func (l *listenerRecorder) server(t *testing.T) *httptest.Server {
 }
 
 func (l *listenerRecorder) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/legion/") {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	l.mu.Lock()
 	asked := &l.recorded.read
 	if r.Method == http.MethodDelete {

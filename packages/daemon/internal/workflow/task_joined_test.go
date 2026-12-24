@@ -3,7 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -20,15 +20,10 @@ func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	t.Helper()
 	var attempt int
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		attempt, err = record.NewStore().WaitForJoin(t.Context(), tx, key, generation, task, stepClock)
+		attempt, err = recordtest.SeedLegacyJoinWait(t.Context(), tx, key, generation, task, stepClock)
 		return err
 	})
 	return attempt
-}
-
-func joinedFact(key string, generation uint64) intake.TaskJoined {
-	return intake.TaskJoined{Issue: key, Generation: generation, Task: "d", Branch: "legion/" + key + ".d", Needs: []string{"c"},
-		Conflicts: []string{"c"}, Unmerged: true, Attempt: 1}
 }
 
 func countedStarts(t *testing.T, pool *pgxpool.Pool, key, task string, place record.TaskPlace) string {
@@ -51,60 +46,38 @@ func joinFactSpent(t *testing.T, what string, result intake.Result) {
 	}
 }
 
-func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
+func TestAnObsoletePreparationResultDoesNotRepeatACarriedStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
-	root := stepRoot(t, pool, phase.Implementing)
+	root := stepRoot(t, pool, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"tester"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
-	joinWaits(t, pool, root.Key, root.Generation, "d")
-	apply := applyFactsRaw(t, pool, engine)
-	unchanged := func(what string) {
-		t.Helper()
-		tasks := tasksOf(t, pool, engine, root.Key)
-		assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitJoin)
-		if conflicts := tasks["d"].JoinConflicts; len(conflicts) != 0 || tasks["d"].JoinUnmerged {
-			t.Fatalf("after %s task d holds the join conflicts %v (unmerged %t), want none", what, conflicts, tasks["d"].JoinUnmerged)
-		}
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 0 {
-			t.Fatalf("after %s the implementer's starts of %s = %+v, want none: d's step waits for its join", what, root.Key, starts)
-		}
-		assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
-	}
-
-	joinFactSpent(t, "the end of a join of an earlier generation", apply("task-joined:earlier", joinedFact(root.Key, root.Generation-1)))
-	unchanged("the end of a join of an earlier generation")
-	otherBranch := joinedFact(root.Key, root.Generation)
-	otherBranch.Branch = "legion/" + root.Key
-	joinFactSpent(t, "the end of a join onto another branch", apply("task-joined:other-branch", otherBranch))
-	unchanged("the end of a join onto another branch")
-	otherNeeds := joinedFact(root.Key, root.Generation)
-	otherNeeds.Needs = []string{"b", "c"}
-	joinFactSpent(t, "the end of a join from other needs", apply("task-joined:other-needs", otherNeeds))
-	unchanged("the end of a join from other needs")
-
-	joinFactSpent(t, "the end of d's join", apply("task-joined:1", joinedFact(root.Key, root.Generation)))
+	attempt := joinWaits(t, pool, root.Key, root.Generation, "d")
+	settleOnce(t, pool, engine, root.Key)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitNone)
-	if conflicts := tasks["d"].JoinConflicts; !slices.Equal(conflicts, []string{"c"}) || !tasks["d"].JoinUnmerged {
-		t.Fatalf("task d's join conflicts = %v (unmerged %t), want [c] and unmerged", conflicts, tasks["d"].JoinUnmerged)
+	if tasks["d"].JoinAttempt != attempt || len(joinRowsOf(t, pool, root.Key)) != 0 {
+		t.Fatalf("recovering the carried start changed its attempt or enqueued branch preparation: %+v", tasks["d"])
 	}
-	starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
 	if len(starts) != 1 {
-		t.Fatalf("the implementer's starts of %s = %+v, want d's one", root.Key, starts)
+		t.Fatalf("the tester's starts of %s = %+v, want d's one", root.Key, starts)
 	}
 	assertStartOf(t, starts[0], "d")
 	counted := countedStarts(t, pool, root.Key, "d", stepPlace(1))
+	apply := applyFactsRaw(t, pool, engine)
+	fact := intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: tasks["d"].BranchOf(root.Key),
+		Needs: []string{"c"}, Conflicts: []string{"c"}, Unmerged: true, Attempt: attempt}
 
 	for _, id := range []string{"task-joined:1", "task-joined:2"} {
-		apply(id, joinedFact(root.Key, root.Generation))
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
-			t.Fatalf("after the end of d's join applied again as %s the implementer's starts = %+v, want d's one", id, starts)
+		joinFactSpent(t, "an obsolete preparation result", apply(id, fact))
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 1 {
+			t.Fatalf("after the end of d's join applied again as %s the tester's starts = %+v, want d's one", id, starts)
 		}
 		if again := countedStarts(t, pool, root.Key, "d", stepPlace(1)); again != counted {
 			t.Fatalf("after the end of d's join applied again as %s d's step counts the starts %q, want %q", id, again, counted)
@@ -112,7 +85,8 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 	}
 }
 
-func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
+// Once a legacy wait is ready, its step still cannot take a busy agent.
+func TestACarriedStartWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
@@ -126,51 +100,124 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	joinWaits(t, pool, root.Key, root.Generation, "d")
 
-	joinFactSpent(t, "the end of d's join", applyFactsRaw(t, pool, engine)("task-joined:1", joinedFact(root.Key, root.Generation)))
+	settleOnce(t, pool, engine, root.Key)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitAgent)
-	if conflicts := tasks["d"].JoinConflicts; !slices.Equal(conflicts, []string{"c"}) {
-		t.Fatalf("task d's join conflicts = %v, want [c]", conflicts)
-	}
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
 		t.Fatalf("the tester's starts of %s = %+v, want none: k runs m's step", root.Key, starts)
 	}
 	assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
 }
 
+func TestALegacyAttesterWaitKeepsItsLaterStepAndSavedStart(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"planner", "tester"}, agents: []claim.Agent{"planner-c", "test-c"}, needs: []string{"a"}, state: record.TaskWaiting})
+	key, gen := f.issue.Key, f.issue.Generation
+	const brief = "Review the corrected inputs without repeating the plan."
+	start := record.WaitedStart{StartTask: brief, StartMovedBack: true, StepWaitFrom: phase.Testing}
+	var attempt int
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), f.engine.store
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, gen, "c"), stepPlace(2), record.TaskRunning); err != nil {
+			return err
+		}
+		var err error
+		attempt, err = recordtest.SeedLegacyJoinWait(ctx, tx, key, gen, "c", stepClock)
+		if err != nil {
+			return err
+		}
+		return records.KeepWaitedStart(ctx, tx, key, gen, "c", start)
+	})
+	settleOnce(t, f.pool, f.engine, key)
+	if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.Place != stepPlace(2) || c.StepWait != record.StepWaitJoin ||
+		c.JoinAttempt != attempt || c.StartTask != brief {
+		t.Fatalf("while the input runs C = %+v; want its exact saved start still waiting at step 2, attempt %d", c, attempt)
+	}
+	assertNothingStarted(t, f.pool, key, "c", stepPlace(2))
+
+	mustTake(t, "A's completed implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
+	if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.Place != stepPlace(2) || c.StepWait != record.StepWaitNone ||
+		c.JoinAttempt != attempt || c.JoinedHead != "" || c.JoinedInputs["a"] != "head-a" {
+		t.Fatalf("after the input passed C = %+v; want step 2 on head-a at unchanged attempt %d", c, attempt)
+	}
+	if starts := startsOfTask(t, f.pool, key, claim.RoleTester, "c"); len(starts) != 1 || !strings.Contains(starts[0].Task, brief) {
+		t.Fatalf("C's tester starts = %+v; want one with its saved work", starts)
+	}
+	if starts := startsOfTask(t, f.pool, key, claim.RolePlanner, "c"); len(starts) != 0 {
+		t.Fatalf("C repeated its planner instead of recovering the saved tester step: %+v", starts)
+	}
+	if rows := joinRowsOf(t, f.pool, key); len(rows) != 0 {
+		t.Fatalf("recovering C's wait queued branch preparation: %v", rows)
+	}
+}
+
+func TestAStoppedAttesterPinsUpdatedInputsAtANewAttempt(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskWaiting})
+	key, gen := f.issue.Key, f.issue.Generation
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), f.engine.store
+		task := storedTaskID(t, tx, records, key, gen, "c")
+		if err := records.MoveTask(ctx, tx, task, stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, key, gen, "c", "old-c", map[string]string{"a": "old-a"}); err != nil {
+			return err
+		}
+		if _, err := records.AdvanceJoinAttempt(ctx, tx, key, gen, "c"); err != nil {
+			return err
+		}
+		return records.StopTask(ctx, tx, task, "review the repair")
+	})
+	onTask(t, f.pool, f.engine, key, "c", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.startAtFirstStep(ctx, tx, s, "Read A's corrected revision.")
+	})
+	if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.State != record.TaskRunning || c.StepWait != record.StepWaitNone ||
+		c.JoinAttempt != 2 || c.JoinedHead != "" || c.JoinedInputs["a"] != "head-a" {
+		t.Fatalf("restarted C = %+v; want it running on head-a at attempt 2 with no prepared head", c)
+	}
+	if starts := startsOfTask(t, f.pool, key, claim.RoleTester, "c"); len(starts) != 1 ||
+		!strings.Contains(starts[0].Task, "a at `head-a`") || len(joinRowsOf(t, f.pool, key)) != 0 {
+		t.Fatalf("restarted C's starts = %+v; want one that names head-a and no branch preparation", starts)
+	}
+}
+
 func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(string, intake.Fact) intake.Result) (record.Issue, record.ChildrenWait) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
+	zSteps := []string{"implementer:z", "tester:check-z"}
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"},
 			state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "z", steps: zSteps, agents: []claim.Agent{"impl-z", "test-z"}, needs: []string{"a"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "a")
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	wait := cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.AwaitingChildren, "in_progress")
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f"}),
-		keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+		keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f", "tester:check-f"}),
+		keyed(t, "z", "", zSteps, "a", "f"))))
 	return root, wait
 }
 
-func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.T) {
+func TestAnUnrelatedImplementationTaskStartsWhileTheOwnerWaitsForChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root, wait := ownerAndAddedTask(t, pool, engine, applyFactsRaw(t, pool, engine))
 
-	t.Run("an unrelated task joins and starts while the child is open", func(t *testing.T) {
-		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"f at 1"}) {
-			t.Fatalf("the task_branch rows of %s while the child is open = %v, want f's join alone: f inherits no wait", root.Key, rows)
+	t.Run("only f starts while the child is open", func(t *testing.T) {
+		if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+			t.Fatalf("while the child is open, got branch preparation rows %v; want none", rows)
 		}
-		assertWaits(t, tasksOf(t, pool, engine, root.Key), "f", stepPlace(1), record.StepWaitJoin)
-
-		joinEnds(t, pool, engine, root.Key, "f")
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "f", stepPlace(1), record.StepWaitNone)
 
 		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "f"); len(starts) != 1 {
-			t.Fatalf("f's implementer's starts after its join ended while the child is open = %+v, want one", starts)
+			t.Fatalf("f's implementer starts while the child is open = %+v, want one", starts)
 		}
 		if reviews := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(reviews) != 0 {
 			t.Fatalf("the reviewer's starts while the child is open = %+v, want none: a's start waits", reviews)
@@ -188,13 +235,13 @@ func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.
 		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "f"); len(starts) != 1 {
 			t.Fatalf("f's implementer's starts after the return = %+v, want the one it had", starts)
 		}
-		if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"f at 1"}) {
-			t.Fatalf("the task_branch rows of %s after the return = %v, want f's one join: the return queues none again", root.Key, rows)
+		if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+			t.Fatalf("after the return, got branch preparation rows %v; want none", rows)
 		}
 	})
 }
 
-func TestAStartHeldByChildrenQueuesNoJoinAtANewGenerationUntilReturnFromChildren(t *testing.T) {
+func TestAnUnrelatedImplementationStartIsNotRepeatedWhenTheChildWaitDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -214,11 +261,9 @@ func TestAStartHeldByChildrenQueuesNoJoinAtANewGenerationUntilReturnFromChildren
 	})
 	seedRunAt(t, pool, root.Key, root.Generation+1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
 		wakeTokenOf(t, root.Key, claim.RoleReviewer), record.RunEntry{}, stepClock, true)
-	at := fmt.Sprintf("f at %d", root.Generation+1)
-
-	t.Run("an unrelated task at a new generation joins and starts while the child is open", func(t *testing.T) {
-		if rows := joinRowsOf(t, pool, root.Key); !slices.Contains(rows, at) {
-			t.Fatalf("the task_branch rows of %s after its re-admission = %v, want %s: f's join queued at the generation it runs at", root.Key, rows, at)
+	t.Run("f's existing start does not repeat at the new generation", func(t *testing.T) {
+		if rows := joinRowsOf(t, pool, root.Key); len(rows) != 0 {
+			t.Fatalf("after re-admission, got branch preparation rows %v; want none", rows)
 		}
 		onTask(t, pool, engine, root.Key, "a", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
 			if s.issue.ChildrenWait != nil || s.at() == phase.AwaitingChildren {
@@ -227,10 +272,9 @@ func TestAStartHeldByChildrenQueuesNoJoinAtANewGenerationUntilReturnFromChildren
 			return nil
 		})
 
-		joinEnds(t, pool, engine, root.Key, "f")
-
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "f", stepPlace(1), record.StepWaitNone)
 		if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "f"); len(starts) != 1 {
-			t.Fatalf("f's implementer's starts after its join at generation %d ended = %+v, want one, while the child is open", root.Generation+1, starts)
+			t.Fatalf("f's total implementer starts across generations = %+v, want the initial one", starts)
 		}
 	})
 	t.Run("no wait carries to the new generation", func(t *testing.T) {

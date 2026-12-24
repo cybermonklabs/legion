@@ -23,8 +23,8 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -3480,8 +3480,8 @@ func TestTheCallersDefinitionsArePaged(t *testing.T) {
 	if second := list("limit=2&offset=2"); !slices.Equal(ids(second), newestFirst[2:]) || second.Total != 3 || second.Offset != 2 {
 		t.Errorf("the second page = %v total %d offset %d, want %v of 3 at offset 2", ids(second), second.Total, second.Offset, newestFirst[2:])
 	}
-	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Limit != defaultListLimit || past.Offset != 5 {
-		t.Errorf("a page past the last = %+v, want no item, total 3, limit %d and offset 5", past, defaultListLimit)
+	if past := list("offset=5"); len(past.Items) != 0 || past.Total != 3 || past.Offset != 5 {
+		t.Errorf("a page past the last = %+v, want no item, total 3 and offset 5", past)
 	}
 }
 

@@ -171,6 +171,7 @@ def ci_run_targets():
 
     harness_test(
         name = "deadline_timeouts_test",
+        size = "small",
         src = "//bazel/sh:python-unittest.sh",
         args = [
             ".github/scripts",
@@ -220,8 +221,11 @@ def ci_run_targets():
             "bun_test_run.py",
             "test-lib.sh",
             "//:.bun-version",
+            "//bazel/bun:case-timeout.sh",
+            "//bazel/casecap:check",
         ],
         tools = ["bun"],
+        env = {"LEGION_WORKFLOW_CASE_CHECKER_RUNFILE": "$(rlocationpath //bazel/casecap:check)"},
     )
 
     harness_test(

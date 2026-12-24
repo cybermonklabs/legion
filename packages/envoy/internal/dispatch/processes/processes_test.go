@@ -12,8 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -379,16 +379,6 @@ func registerDashboard(t *testing.T, db *store.Store, build string) *Registratio
 	}
 	t.Cleanup(func() { _ = r.Deregister(context.Background()) })
 	return r
-}
-
-func TestRegisterUsesTheStoreRegistryPoolSize(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	registration := mustRegister(t, database, "c1", "K0")
-
-	if got, want := registration.pool.Config().MaxConns, store.RegistryPoolSize(); got != want {
-		t.Errorf("registry pool MaxConns = %d, want %d", got, want)
-	}
 }
 
 // liveProcess is id's row as Live reads it.

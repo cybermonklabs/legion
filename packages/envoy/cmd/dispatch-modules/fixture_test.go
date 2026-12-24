@@ -5,6 +5,8 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -278,4 +280,118 @@ func entriesNaming(rules map[string]rule, entry string) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+func removeFiles(t *testing.T, root string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			full := filepath.Join(root, filepath.FromSlash(dir))
+			if entries, err := os.ReadDir(full); err != nil || len(entries) > 0 {
+				break
+			}
+			if err := os.Remove(full); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") }),
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=Moves test", "GIT_AUTHOR_EMAIL=moves@example.com",
+		"GIT_COMMITTER_NAME=Moves test", "GIT_COMMITTER_EMAIL=moves@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func claimPath(rel string) string { return dispatchDir + "/" + rel }
+
+func carryModules() map[string]*moduleSpec {
+	return map[string]*moduleSpec{
+		"lib":      {nil, []string{claimPath("text"), tables.EnvoyTree + "/cmd/dispatch"}},
+		"platform": {[]string{"dispatch-lib"}, []string{claimPath("outbox")}},
+		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access")}},
+		"identity": {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("identity")}},
+		"graph":    {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("graphstore"), tables.WireRoot + "/graph"}},
+		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-graph"}, []string{claimPath("asks")}},
+		"deploys": {[]string{"dispatch-lib", "dispatch-platform"},
+			[]string{claimPath("delivery"), tables.EnvoyTree + "/internal/cistore/reader.go", tables.EnvoyTree + "/internal/sharedpiece/part.go"}},
+		"model": {[]string{"dispatch-lib"}, []string{claimPath("model")}},
+		"api": {[]string{"dispatch-model", "dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-identity", "dispatch-graph", "dispatch-asks", "dispatch-deploys"},
+			[]string{claimPath("api")}},
+	}
+}
+
+func carryFiles() map[string]string {
+	return map[string]string{
+		claimPath("text/text.go"):                            "package text\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":           "package main\n",
+		claimPath("outbox/outbox.go"):                        "package outbox\n",
+		claimPath("access/access.go"):                        "package access\n",
+		claimPath("identity/identity.go"):                    "package identity\n",
+		claimPath("graphstore/graphstore.go"):                "package graphstore\n",
+		claimPath("asks/asks.go"):                            "package asks\n",
+		claimPath("delivery/delivery.go"):                    "package delivery\n",
+		tables.EnvoyTree + "/internal/cistore/reader.go":     "package cistore\n",
+		tables.EnvoyTree + "/internal/cistore/cistore.go":    "package cistore\n",
+		tables.EnvoyTree + "/internal/sharedpiece/part.go":   "package sharedpiece\n",
+		tables.EnvoyTree + "/internal/sharedpiece/shared.go": "package sharedpiece\n",
+		tables.EnvoyTree + "/internal/pglisten/pglisten.go":  "package pglisten\n",
+		claimPath("model/model.go"):                          "package model\n",
+		claimPath("api/api.go"):                              "package api\n",
+	}
+}
+
+func carryBase(t *testing.T) string {
+	t.Helper()
+	root := writeRepo(t, moduleRepo(carryModules(), carryFiles()))
+	mustWrite(t, root)
+	_, exact := checkBoth(t, root)
+	requirePasses(t, exact)
+	return root
+}
+
+func prepare(t *testing.T, root, destination string) {
+	t.Helper()
+	putFiles(t, root, map[string]string{destination + "/doc.go": "package " + path.Base(destination) + "\n"})
+	mustWrite(t, root)
+}
+
+func carry(t *testing.T, root string, put map[string]string, emptied ...string) {
+	t.Helper()
+	putFiles(t, root, put)
+	removeFiles(t, root, emptied...)
+}
+
+func sharedPieceCarryHead(t *testing.T) string {
+	t.Helper()
+	root := carryBase(t)
+	prepare(t, root, claimPath("delivery/zzpart"))
+	carry(t, root, map[string]string{claimPath("delivery/zzpart/part.go"): "package zzpart\n\nfunc Part() {}\n"},
+		tables.EnvoyTree+"/internal/sharedpiece/part.go")
+	return root
+}
+
+func proofRepo(t *testing.T, modules map[string]*moduleSpec, files map[string]string) string {
+	t.Helper()
+	root := writeRepo(t, moduleRepo(modules, files))
+	gitIn(t, root, "init", "-q")
+	return root
+}
+
+func holding(lines []string, parts ...string) []string {
+	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
+		return slices.ContainsFunc(parts, func(part string) bool { return !strings.Contains(line, part) })
+	})
 }

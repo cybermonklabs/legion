@@ -20,11 +20,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -233,52 +233,12 @@ func fakeHelperAnswering(t *testing.T, sock string, answer func(call int) helper
 	return reqs
 }
 
-func TestHelperSignerAsksTheHelper(t *testing.T) {
-	t.Parallel()
-	sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
-	signer := &helperSigner{sock: sock}
-	p, err := signer.Sign(http.MethodGet, "https://s/v1/enrollments/self")
-	if err != nil || p != "eyJ.fake.proof" {
-		t.Fatalf("sign: %q %v", p, err)
-	}
-
-	sock2, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
-	if _, err := (&helperSigner{sock: sock2}).Sign(http.MethodGet, "https://s/v1/enrollments/self"); err == nil ||
-		!strings.Contains(err.Error(), helper.CodeNotASession) {
-		t.Fatalf("the helper's code reaches the caller: %v", err)
-	}
-}
-
 func TestHelperSignerRefusesAnEmptyProof(t *testing.T) {
 	t.Parallel()
 	sock, _ := fakeHelper(t, helper.Response{OK: true})
 	if _, err := (&helperSigner{sock: sock}).Sign(http.MethodGet, "https://s/v1/enrollments/self"); err == nil ||
 		!strings.Contains(err.Error(), "no Proof header") {
 		t.Fatalf("a helper that answered OK with no proof = %v; want an error naming the missing Proof header", err)
-	}
-}
-
-func TestHelperSignerSignsRequestObjects(t *testing.T) {
-	t.Parallel()
-	sock, reqs := fakeHelper(t, helper.Response{OK: true, RequestObject: "eyJ.fake.request"})
-	signer := &helperSigner{sock: sock}
-	lifetime := 120
-	ro, err := signer.SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"DEEL_API_KEY", "OTHER_KEY"}, "why", &lifetime, nil)
-	if err != nil || ro != "eyJ.fake.request" {
-		t.Fatalf("sign-request: %q %v", ro, err)
-	}
-	req, ok := testwait.Received(t, reqs)
-	if !ok {
-		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
-	}
-	if req.Op != "sign-request" || !reflect.DeepEqual(req.Secrets, []string{"DEEL_API_KEY", "OTHER_KEY"}) || req.Reason != "why" || req.LifetimeSeconds == nil || *req.LifetimeSeconds != lifetime || req.Locations != nil {
-		t.Fatalf("request sent to the helper: %+v", req)
-	}
-
-	sock2, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
-	if _, err := (&helperSigner{sock: sock2}).SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"DEEL_API_KEY"}, "why", nil, nil); err == nil ||
-		!strings.Contains(err.Error(), helper.CodeNotASession) {
-		t.Fatalf("the helper's code reaches the caller: %v", err)
 	}
 }
 

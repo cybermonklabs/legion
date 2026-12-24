@@ -37,4 +37,5 @@ go_test(
     embed = [":ci-size_lib"],
     env = {"CI_SIZE_BINARY_RLOCATION": "$(rlocationpath :ci-size)"},  # keep
     deps = ["//tools/bazelci/ciruns"],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/ci-size/ci-size_test.tsv",
 )

@@ -26,9 +26,9 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1328,7 +1328,7 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 					from = s.Generation
 				}
 				close(hold)
-				old := g.pod(name) // the pod that died, nil for a first launch
+				old := g.pod(name)
 				g.launcher(spec.Claim)
 				result := spawnAsync(g, spec)
 				ended := func() bool { return len(result) > 0 }
@@ -2247,7 +2247,6 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 	return nil
 }
 
-// StampStop is the store's mark of a retired claim's stop, which no case here reads.
 func (s *supervisedSandboxStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
 	return false, nil
 }

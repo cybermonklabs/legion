@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// An engine transaction may join only keys it already holds: in particular Global cannot silently
-// acquire a tree key inside its transaction, and a second-level join cannot expand the key set.
 func TestJoinedTaskCannotAcquireANewKey(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -36,7 +34,6 @@ func TestJoinedTaskCannotAcquireANewKey(t *testing.T) {
 	}
 }
 
-// Two tasks that hold different keys cannot join each other's key and deadlock at the database.
 func TestJoinedTasksCannotTakeEachOthersKeys(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -106,8 +103,6 @@ func TestJoinedTaskOutsideAnEngineCannotAcquireKeys(t *testing.T) {
 	}
 }
 
-// A second-level join may use any key held by the original task, even if its immediate caller
-// named a smaller subset of those keys.
 func TestNestedJoinedTaskUsesOriginalHeldKeys(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table joined_control (v text not null)`)
@@ -127,7 +122,6 @@ func TestNestedJoinedTaskUsesOriginalHeldKeys(t *testing.T) {
 	}
 }
 
-// Leaving the transaction for a worker does not release the enclosing task's keys.
 func TestAWorkerSubmitInsideAJoinedTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"direct", "joined"} {

@@ -13,12 +13,12 @@ import (
 
 var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
-	steps: map[string]string{"a": "implementer", "b": "implementer tester reviewer", "c": "tester"}}
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer tester reviewer", "c": "implementer input-check"}}
 
 func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(implementerTesterReviewer)
+	r.giveTasksPlanWithInputCheck(implementerTesterReviewer)
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("a", "b")
 	for _, task := range []string{"a", "b"} {
@@ -62,13 +62,13 @@ func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 		runs++
 		if !strings.HasSuffix(run, " -> "+dir) {
 			r.pod.mu.Unlock()
-			t.Fatalf("a run of `legion working-copy --branch %s` answered %q, want the copy its implementer made, %s", branch, run, dir)
+			t.Fatalf("a working-copy command for %s answered %q, want the copy its implementer made, %s", branch, run, dir)
 		}
 	}
 	copies := len(r.pod.copies)
 	r.pod.mu.Unlock()
 	if runs < 3 {
-		t.Fatalf("the roles of b ran `legion working-copy --branch %s` %d times, want one run in the turn of each of its implementer, tester and reviewer", branch, runs)
+		t.Fatalf("the roles of b ran the working-copy command for %s %d times, want one run in each implementer, tester and reviewer turn", branch, runs)
 	}
 	if copies != 1 {
 		t.Fatalf("the rig made %d task copies, want the one of %s", copies, branch)

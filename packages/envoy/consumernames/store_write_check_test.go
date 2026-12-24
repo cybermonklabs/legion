@@ -7,15 +7,6 @@ import (
 	"time"
 )
 
-// EncodeRecord, which every store's write encodes through, refuses a record every read of the key
-// would refuse, as ErrMalformedRecord naming the key, so a writer outside Names that builds one,
-// such as an operator's cleanup that drops a retired name from Retired alone, fails at its own
-// write and the key stays readable for every other reader. The records: an abandoned name that is
-// not retired, an abandoned name with no time, and an operation reserved at no time. Before, each
-// was written, and every later read of the key, every listener's among them, was
-// ErrMalformedRecord. The control is the same record with the abandoned name retired, which is
-// encoded and reads back as written. (That each store writes nothing for such a record is
-// TestEachStoreKeepsTheRecordContract's.)
 func TestEncodeRecordRefusesARecordNoReaderWouldRead(t *testing.T) {
 	const key = "ses-1"
 	until := time.Unix(1_700_000_000, 0)

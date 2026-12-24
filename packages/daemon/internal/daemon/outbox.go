@@ -28,12 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -121,7 +119,6 @@ type outbox struct {
 	provisions              provisionLocks
 	githubAPI               string
 	repositories            *repositories
-	privateNameRules        *leakguard.RuleSet
 	limitsMu                sync.Mutex
 	limits                  map[githubrest.Budget]rateLimit
 	release                 *projectRelease
@@ -623,29 +620,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
 		}
-	case record.IssueBranch:
-		kind, _ := ghbranch.PermanentRefusal(cause)
-		refusal := record.BranchRefusal{Issue: row.Issue, Generation: value.Generation, Row: row.ID, Write: record.BranchWriteCreate,
-			Kind: string(kind), Reason: kept, RefusedAt: r.now().UTC()}
-		if value.From != nil {
-			refusal.Write = record.BranchWriteMove
-		}
-		var first bool
-		follow = func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			if first, err = r.records.RefuseBranch(ctx, tx, refusal); err != nil || !first {
-				return err
-			}
-			notice, err := record.NewOutboxRow(row.Issue, branchRefusedNotice(refusal), r.now().UTC())
-			if err != nil {
-				return err
-			}
-			return r.records.Enqueue(ctx, tx, notice)
-		}
-		told = func() {
-			r.log.Error("outbox issue branch refused for good and dropped, and its architect is told once a generation",
-				"row", row.ID, "issue", row.Issue, "write", refusal.Write, "refusal", refusal.Kind, "told", first, "error", kept)
-		}
 	case record.ControllerNotice:
 		told = func() {
 			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and the controller is told no alert",
@@ -842,10 +816,8 @@ type rateLimit struct {
 }
 
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
-	record.OutboxKindIssueBranch:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindTaskBranch:            {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindTaskPullRequestsClose: {githubrest.BudgetCore, githubrest.BudgetSecondary},
-	record.OutboxKindMergeRead:             {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskAttestationRead: {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindMergeRead:           {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
 
 func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKind, now time.Time) (rateLimit, bool) {
@@ -865,9 +837,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
-		return permanent
-	case record.OutboxKindIssueBranch:
-		_, permanent := ghbranch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindDesignGatesPublish:
 		var refusal *dispatch.Error
@@ -968,8 +937,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.releaseIssue(ctx, row, value)
 	case record.WorkspaceRemove:
 		return r.removeWorkspace(ctx, row, value)
-	case record.TaskCopyRemove:
-		return r.removeTaskCopy(ctx, row, value)
 	case record.RoleMessage:
 		return r.roleMessage(ctx, row, value)
 	case record.GatedStepsPublish:
@@ -1013,12 +980,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishPlanRecord(ctx, row, value)
 	case record.AttestationRecord:
 		return r.publishAttestationRecord(ctx, row, value)
-	case record.IssueBranch:
-		return r.issueBranch(ctx, row, value)
-	case record.TaskBranch:
-		return r.taskBranch(ctx, row, value)
-	case record.TaskPullRequestsClose:
-		return r.closeTaskPullRequests(ctx, row, value)
+	case record.TaskAttestationRead:
+		return r.readTaskAttestations(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckLook:
@@ -3137,7 +3100,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
 		var startAt supervise.StartAt
-		if at := payload.StartAt; at != nil && carriesTask {
+		if at := payload.StartAt; at != nil && carriesTask && supervise.RolePreparesNextChange(payload.Role, at.ImplementationRole) {
 			head, err := r.startMergedHead(ctx, issue, *at)
 			if err != nil {
 				return err
@@ -3148,7 +3111,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 				return mergedHeadWait(issue, payload, at.Bookmark)
 			}
-			startAt = supervise.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head}
+			startAt = supervise.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head, ImplementationRole: at.ImplementationRole}
 		}
 		if afterCloseStart(payload) {
 			if err := r.reopenTreeForRetro(ctx, row, issue); err != nil {
@@ -3789,14 +3752,6 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 		}
 		if waits {
 			waitsFor = fmt.Sprintf("the tree of %s to run again", root.Key)
-			return nil
-		}
-		branch, err := r.records.BranchQueued(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if branch {
-			waitsFor = fmt.Sprintf("the branch of %s, which a row of the outbox has still to create", issue.Key)
 		}
 		return nil
 	}); err != nil {
@@ -5372,120 +5327,6 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 	return carried, nil
 }
 
-func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload record.IssueBranch) error {
-	issue, err := r.issue(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	if payload.Generation != issue.Generation {
-		r.log.Info("outbox issue branch serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
-			"generation", payload.Generation, "current", issue.Generation)
-		return nil
-	}
-	root, err := r.root(ctx, issue)
-	if err != nil {
-		return err
-	}
-	if root != nil && root.Lingers() {
-		r.log.Info("outbox issue branch of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key, "tree", issue.Tree)
-		return nil
-	}
-	if !record.OnNextChange(issue) {
-		merged, err := r.recordedOwnMerge(ctx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if merged != nil {
-			r.log.Info("outbox issue branch of a run whose own pull request merged; finished without acting", "row", row.ID, "issue", issue.Key,
-				"generation", payload.Generation, "pullRequest", merged.Number, "head", merged.HeadSHA)
-			return nil
-		}
-	}
-	if payload.From != nil {
-		return r.startBranchAtBase(ctx, row, issue, *payload.From)
-	}
-	if err := r.createBranch(ctx, issue); err != nil {
-		return fmt.Errorf("create the branch of %s, which its roles' starts wait for: %w", issue.Key, err)
-	}
-	return r.branchWritten(ctx, issue.Key)
-}
-
-func (r *outbox) recordedOwnMerge(ctx context.Context, key string) (*record.PullRequest, error) {
-	var pr *record.PullRequest
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		pr, err = r.records.PullRequestRowOnBranch(ctx, tx, key, claim.IssueBranch(key))
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("read the pull request of %s before its branch is made: %w", key, err)
-	}
-	if !record.IssueMerged(pr) {
-		return nil, nil
-	}
-	return pr, nil
-}
-
-func (r *outbox) branchWritten(ctx context.Context, issue string) error {
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.ClearBranchRefusals(ctx, tx, issue)
-	}); err != nil {
-		return fmt.Errorf("the branch of %s was written, and its refusals were not cleared: %w", issue, err)
-	}
-	return nil
-}
-
-func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
-	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
-	defer cancel()
-	github, repo, err := r.branchClient(ctx, issue)
-	if err != nil {
-		return err
-	}
-	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
-}
-
-func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, issue record.Issue, from record.BranchFrom) error {
-	base := from.Base
-	if base == "" {
-		base = issue.DefaultBranch
-	}
-	moving, cancel := context.WithTimeout(ctx, branchRowTimeout)
-	defer cancel()
-	github, repo, err := r.branchClient(moving, issue)
-	if err != nil {
-		return err
-	}
-	graphql := githubrest.Client{Token: github.Token, API: githubrest.GraphQLEndpoint(r.githubAPI)}
-	result, err := ghbranch.Reset(moving, github, graphql, repo, workspace.Bookmark(issue.Key), base, issue.DefaultBranch, from.MergedHead, r.privateNameRules)
-	if err != nil {
-		return fmt.Errorf("move the branch of %s to %s for its next change, which its roles' starts wait for: %w", issue.Key, base, err)
-	}
-	r.log.Info("outbox issue branch of a next change", "row", row.ID, "issue", issue.Key, "outcome", string(result.Outcome),
-		"base", result.Base, "head", result.Head, "tip", result.Tip, "mergedHead", from.MergedHead)
-	switch result.Outcome {
-	case ghbranch.Moved, ghbranch.Made:
-		return r.branchWritten(ctx, issue.Key)
-	case ghbranch.Stands:
-		return nil
-	case ghbranch.Left:
-		notice, err := record.NewOutboxRow(issue.Key, branchLeftNotice(issue.Key, from, result), r.now().UTC())
-		if err != nil {
-			return err
-		}
-		return store.TransactWith(ctx, r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-			fresh, err := r.records.MarkProcessed(ctx, tx, branchLeftSource, fmt.Sprintf("%s:%d", issue.Key, issue.Generation))
-			if err != nil || !fresh {
-				return err
-			}
-			return r.records.Enqueue(ctx, tx, notice)
-		})
-	}
-	return fmt.Errorf("move the branch of %s to %s for its next change: the move answered the outcome %q, which the row does not handle",
-		issue.Key, result.Base, result.Outcome)
-}
-
-const branchLeftSource = "branch-left"
-
 func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at record.StartAt) (string, error) {
 	if at.MergedHead != "" {
 		return at.MergedHead, nil
@@ -5575,33 +5416,6 @@ func noStartMergedHeadKey(issue record.Issue, payload record.SuperviseRequest) s
 func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest, branch string) record.Notice {
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: payload.Phase,
 		Reason: fmt.Sprintf("Legion starts no role of the next change of %s at %s: it knows no head of the merge the change's branch starts from, from the record or from GitHub. Each role's start waits, and runs at %s once that head is recorded on the issue or read from GitHub.", issue.Key, branch, branch)}
-}
-
-func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Result) record.Notice {
-	branch := workspace.Bookmark(issue)
-	why := fmt.Sprintf("Its tip is neither the merged head %s nor a commit that head holds, and does not hold the head %s of %s, so Legion did not move it.",
-		from.MergedHead, result.Head, result.Base)
-	if from.MergedHead == "" {
-		why = fmt.Sprintf("Legion does not know the head of the merge the next change's branch starts from. The tip does not hold the head %s of %s, so Legion did not move it.",
-			result.Head, result.Base)
-	}
-	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Legion left branch %s where it stands, at %s. %s",
-			branch, result.Tip, why)}
-}
-
-func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
-	branch := workspace.Bookmark(refusal.Issue)
-	wrote := fmt.Sprintf("Legion could not create branch %s on GitHub, and this create is not retried.", branch)
-	start := "The issue's next branch row — its first phase's start or a re-admission — tries the create again, and until one passes a role's first push must create the branch."
-	if refusal.Write == record.BranchWriteMove {
-		wrote = fmt.Sprintf("Legion could not move branch %s to the head of its base for the next change of %s, and this move is not retried.",
-			branch, refusal.Issue)
-		start = "The next change starts on the branch as it stands."
-	}
-	return record.Notice{Kind: record.BranchRefusedNotice, Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s The refusal is %s. The error of the write, in quotes, is: %s. %s Ask a person to fix the refusal.",
-			wrote, refusal.Kind, strconv.Quote(refusal.Reason), start)}
 }
 
 func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payload record.WorkspaceRemove) error {

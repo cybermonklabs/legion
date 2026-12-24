@@ -22,6 +22,7 @@ go_test(
         "keyword_fill_test.go",
         "legiontest_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legiontest/legiontest_test.tsv",
     embed = [":legiontest"],
     services = ["postgres"],
     deps = [

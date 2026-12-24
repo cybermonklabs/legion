@@ -39,7 +39,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
@@ -68,6 +68,7 @@ go_test(
         "sent_test.go",
         "storetest_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":storetest"],

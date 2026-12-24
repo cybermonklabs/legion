@@ -47,15 +47,6 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	}
 }
 
-// A plan of an earlier generation is carried to a new one by one of two rules (CanCarryPlan). A copy
-// from its start, which starts each task again, takes a plan of two or more tasks only where at most
-// one task no task needs. A copy that keeps each task where it stood takes one only where a task
-// takes the merge as the rows stand (MergingTaskOf): of two tasks no task needs, the one at its merge
-// with the other done or left. No plan, and a plan of one task, are taken by both.
-//
-// The fault it catches is a copy from its start judged on the places of the earlier run's rows (its
-// control: CanCarryPlan reading MergingTaskOf for both copies, under which a at its merge with b done
-// or left is taken from its start, where neither task stands at its merge any more).
 func TestAPlanIsCarriedFromItsStartWithOneSinkAndWithItsRunWhereATaskTakesTheMerge(t *testing.T) {
 	t.Parallel()
 	task := func(id string, state TaskState, place TaskPlace, needs ...string) PlanTask {

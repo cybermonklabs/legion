@@ -1,0 +1,10 @@
+["TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset"]	120
+["TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead"]	120
+["TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound"]	120
+["TestAReplayOfAMoveALevelReadPassedStopsNothing"]	120
+["TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet"]	120
+["TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake"]	120
+["TestRunServesTheStateOfItsOwnBoot"]	120
+["TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge"]	120
+["TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute"]	120
+["TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren"]	120

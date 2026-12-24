@@ -1,0 +1,17 @@
+["TestABaselineHoldsMigrateThroughTargets"]	1800
+["TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection"]	1800
+["TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce"]	1800
+["TestGithubTokenSealDrawsAFreshNonce"]	1800
+["TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed"]	1800
+["TestMeaningVectorPartitionLockTimeoutIsInformational"]	1800
+["TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits"]	1800
+["TestMigrationIndexesTheDefinitionsCascadingColumns"]	1800
+["TestRetireIndexesDropsNothingWhileAnotherSessionHoldsItsKey"]	1800
+["TestSearchTableNormalizesNames"]	1800
+["TestTheBlockEmbeddingMigrationsLockOneTableEach"]	1800
+["TestTheBySessionMigrationWayBackDropsTheNewTable"]	1800
+["TestTheP0MigrationKeepsEveryStoredTokensScopesAndTakesP0"]	1800
+["TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds"]	1800
+["TestTheRefsFormsDeleteRelaysToTheDecisionsQueue"]	1800
+["TestTheSwapsRollbackTakesBackEveryStateARetentionPassLeaves"]	1800
+["TestTheVectorMigrationLeavesAVectorAnotherRoleOwns"]	1800

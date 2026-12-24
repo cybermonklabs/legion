@@ -6,7 +6,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -150,15 +149,13 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 	for _, task := range []string{"c", "d"} {
 		l.committedInItsCopy(task)
 	}
-	starts := map[string]string{}
-	for _, task := range []string{"d", "e"} {
-		if made, ok := l.copyOf(claim.TaskBranch(l.key, task)); ok {
-			starts[task] = made.start
-		}
+	starts := map[string]string{"d": l.preparedHeads["d"]}
+	if made, ok := l.copyOf(claim.TaskBranch(l.key, "e")); ok {
+		starts["e"] = made.start
 	}
 	if l.control == "starts-unrecorded" {
 		delete(starts, "d")
-		l.note("control starts-unrecorded: forgot the commit d's working copy started at")
+		l.note("control starts-unrecorded: forgot the head d began its own work from")
 	}
 	for _, from := range []struct {
 		task  string
@@ -169,14 +166,14 @@ func (l *taskCopiesLive) dStartsFromTheJoin() {
 		for _, need := range from.holds {
 			last := l.lasts[need]
 			if start == "" || last == "" {
-				l.nothingRead("task %s's working copy started at %q and task %s's last commit is %q: the walk recorded no such commit", from.task, start, need, last)
+				l.nothingRead("task %s's start head is %q and task %s's last commit is %q: the walk recorded no such commit", from.task, start, need, last)
 			}
 			if !l.ancestor(last, start) {
-				l.t.Fatalf("task %s's working copy started at %s, which does not hold %s's last commit %s", from.task, start, need, last)
+				l.t.Fatalf("task %s began work at %s, which does not hold %s's last commit %s", from.task, start, need, last)
 			}
 			held = append(held, need+"'s "+last)
 		}
-		l.note("%s's working copy started at %s, which holds %s", from.task, start, strings.Join(held, ", "))
+		l.note("%s began work at %s, which holds %s", from.task, start, strings.Join(held, ", "))
 	}
 }
 
@@ -187,23 +184,19 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 	l.openGate(phase.Implementing)
 	c, d := l.walkUntil("the first step of task d", func(step taskStep) bool { return step.task == "d" && step.place == 1 })
 	l.tasksNow("once d's first step was taken")
-	join := claim.TaskBranch(l.key, "d") + claim.JoinBranchSuffix
-	if !slices.Equal(l.conflictsAtStart["d"], []string{"c"}) {
-		l.t.Fatalf("when d's first step was given, the store held %v as the needs GitHub refused to join, want c", l.conflictsAtStart["d"])
-	}
-	if told := "GitHub could not join the work of task c into the join branch " + join; !strings.Contains(d.text, told) {
-		l.t.Fatalf("d's first step is told %q, want it told %q and how to repair the join", d.text, told)
-	}
-	l.note("d's first step, given to %s in %s, is told that GitHub could not join c into %s, and how to repair it", c.token, d.dir, join)
+	branch := claim.TaskBranch(l.key, "d")
 	if l.control == "implementer-gone" {
 		c, d = l.implementerGone(c)
 	}
 	followed := d
 	if l.control == "no-repair" {
-		followed.text = joinRepairPattern.ReplaceAllString(d.text, "")
-		l.note("control no-repair: d's agent acts on its task with the repair taken out of it")
+		followed.text = inputRevisionsLine.ReplaceAllString(d.text, "")
+		l.note("control no-repair: d's agent ignores the input revisions")
 	}
 	l.implement(c, followed)
+	if l.conflictedInput != "c" {
+		l.t.Fatalf("d's agent hit a conflict merging %q, want c", l.conflictedInput)
+	}
 	lasts := maps.Clone(l.lasts)
 	if l.control == "lasts-unrecorded" {
 		delete(lasts, "a")
@@ -212,7 +205,7 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 	}
 	joined := l.joinRepaired
 	if joined == "" {
-		l.t.Fatalf("GitHub holds no join branch %s of d once d's implementer pushed its work", join)
+		l.t.Fatalf("d's agent recorded no repaired merge on %s", branch)
 	}
 	for _, need := range []string{"a", "c"} {
 		last := lasts[need]
@@ -220,24 +213,24 @@ func (l *taskCopiesLive) joinConflictRepaired() {
 			l.nothingRead("the walk recorded no last commit of %s's task %s", l.key, need)
 		}
 		if !l.ancestor(last, joined) {
-			l.t.Fatalf("d's join branch %s stands at %s once d's implementer pushed its work, which lacks %s's last commit %s", join, joined, need, last)
+			l.t.Fatalf("the repair on %s at %s lacks task %s's last commit %s", branch, joined, need, last)
 		}
 	}
 	x := l.fileAt(joined, "x.txt")
 	for _, line := range []string{"the line task a wrote\n", "the line task c wrote\n"} {
 		if !strings.Contains(x, line) {
-			l.t.Fatalf("x.txt on d's join branch %s at %s holds %q, want the line of a and the line of c", join, joined, x)
+			l.t.Fatalf("x.txt in the repair on %s at %s holds %q, want the lines of a and c", branch, joined, x)
 		}
 	}
 	for _, marker := range []string{"<<<<<<<", "=======", ">>>>>>>"} {
 		if strings.Contains(x, marker) {
-			l.t.Fatalf("x.txt on d's join branch %s at %s holds the conflict marker %q: %q", join, joined, marker, x)
+			l.t.Fatalf("x.txt in the repair on %s at %s holds the conflict marker %q: %q", branch, joined, marker, x)
 		}
 	}
 	if !l.ancestor(joined, lasts["d"]) {
 		l.t.Fatalf("d's own work, %s, does not start from its repaired join %s", lasts["d"], joined)
 	}
-	l.note("%s stands at %s, which holds a's and c's last commits and x.txt %q with no conflict marker; d's own work %s starts from it", join, joined, x, lasts["d"])
+	l.note("the repair on %s at %s holds a's and c's last commits and x.txt %q with no conflict marker; d's own work %s starts from it", branch, joined, x, lasts["d"])
 }
 
 func (l *taskCopiesLive) onePod() {

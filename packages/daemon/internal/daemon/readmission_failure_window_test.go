@@ -339,12 +339,6 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	wantLaunchedAfresh(t, planner)
 }
 
-// A person's move back to todo of a root its owner's stop holds, whose tree does not linger, starts
-// the stopped task again at its first step in the root's own generation (workflow's
-// releaseStoppedRoot, startAtFirstStep): that step's worker is started again, and no new generation
-// opens. Re-admission launches the planner at once even though it reached its one-hour launch
-// failure limit. After the launches fail again, the owner stops the task again, and a second move
-// back to todo in the same generation and hour launches the planner at once again.
 func TestAStoppedRootMovedBackToTodoLaunchesItsFirstStepsWorkerEachTime(t *testing.T) {
 	t.Parallel()
 	root := heldRoot()
@@ -383,11 +377,6 @@ func TestAStoppedRootMovedBackToTodoLaunchesItsFirstStepsWorkerEachTime(t *testi
 	wantLaunchedAfresh(t, machine)
 }
 
-// A root its owner's stop holds, moved back to todo while an open Dispatch child holds the start
-// of its task's first step, goes to awaiting_children holding that step's start, and starts no
-// worker (workflow's startAtFirstStep, awaitChildren). Once no child is open, admission's pass takes
-// it back (ReturnFromChildren) on a later fact, and that start is the todo's own: the planner whose
-// failed launches filled its hour is launched at once, without waiting out the hour.
 func TestAStoppedRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
@@ -418,12 +407,6 @@ func TestAStoppedRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheRetur
 	wantLaunchedAfresh(t, machine)
 }
 
-// A root its owner's stop holds, moved back to todo with no open child, starts its stopped task
-// again at its first step and queues that step's start, and a Dispatch child that opens under it
-// before the outbox runs that start has admission's pass hold the start for the child (workflow's
-// StopForChildren). The return out of awaiting_children, once the child closes, writes the start in
-// its place, and that start is the todo's own: the planner whose failed launches filled its hour is
-// launched at once.
 func TestAStoppedRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTheReturn(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"

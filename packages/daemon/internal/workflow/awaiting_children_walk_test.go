@@ -37,7 +37,6 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 		}
 		return engine.ReturnFromChildren(ctx, tx, *issue)
 	})
-	joinsEnd(t, pool, engine, key)
 }
 
 func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {

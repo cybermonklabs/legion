@@ -24,9 +24,9 @@ const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
-beforeEach(rowStarted)
-setDefaultTimeout(ROW_GUARD_MS)
-beforeEach(() => useRowGuard(ROW_GUARD_MS))
+beforeEach(rowStarted, 150_000)
+setDefaultTimeout(60_000)
+beforeEach(() => useRowGuard(ROW_GUARD_MS), 120_000)
 
 const rootPrefix = "claude-envoy-legion-pane-"
 const rootParent = socketRoot("legion-pane-mcp.test.ts's inbox", (parent) =>

@@ -18,8 +18,6 @@ import (
 
 const pingKind engine.MessageKind = "ping"
 
-// messageEngine is an engine of project p over st whose ping handler writes the payload's key to
-// handled, or fails while fail answers an error.
 func messageEngine(t *testing.T, st *store.Store, fail func() error) *engine.Engine {
 	t.Helper()
 	return newEngine(t, engine.Config{Pool: st.PG(), Project: "p", Messages: []engine.MessageHandler{{
@@ -35,7 +33,6 @@ func messageEngine(t *testing.T, st *store.Store, fail func() error) *engine.Eng
 	}}})
 }
 
-// pump runs e's pump until the returned stop is called, which waits for the pump to return.
 func pump(t *testing.T, e *engine.Engine) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -56,7 +53,6 @@ func pump(t *testing.T, e *engine.Engine) (stop func()) {
 	return stop
 }
 
-// send commits a task on from whose body sends one ping to to, due at due (zero: at once).
 func send(t *testing.T, e *engine.Engine, st *store.Store, from, to engine.Key, payload string, due time.Time) {
 	t.Helper()
 	_, err := e.Submit(context.Background(), engine.Task{Name: "send", Keys: []engine.Key{from}, Root: engine.RootOf(from),
@@ -104,8 +100,6 @@ func TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake(t *testing.T) {
 	}
 }
 
-// A message is delivered while another transaction holds the outbox table locked: the messages
-// table is apart from the outbox.
 func TestAnOutboxOutageDelaysNoMessage(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)
@@ -156,7 +150,6 @@ func TestADueTimerIsDeliveredOnceAcrossACrash(t *testing.T) {
 	}
 }
 
-// A delivery that fails counts an attempt and waits its backoff before it is delivered again.
 func TestAFailingMessageWaitsItsBackoff(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)
@@ -181,8 +174,6 @@ func TestAFailingMessageWaitsItsBackoff(t *testing.T) {
 	})
 }
 
-// Send refuses a payload over PayloadMax, a payload that is not JSON, a send from an engine with
-// no project and a send outside a task.
 func TestAPayloadOverItsBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)

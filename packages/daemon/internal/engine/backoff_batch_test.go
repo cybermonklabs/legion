@@ -27,8 +27,6 @@ func (r *backoffTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.T
 }
 func (*backoffTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A round with twelve failing keys writes their backoff in one transaction, after the deliveries,
-// instead of starting twelve further transactions concurrently.
 func TestFailingMessagesShareOneBackoffWritePerRound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

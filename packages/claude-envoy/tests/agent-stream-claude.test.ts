@@ -532,31 +532,35 @@ test.each([
     "Architect · CORE-1",
   ],
   ["an issue's", { id: "legion", kind: "system" }, "CORE-1", "legion · CORE-1"],
-] as const)("a stamped card of %s message is its tagged card frame", (_, actor, issue, sender) => {
-  const live = harness({
-    appendedRow: (row) => row === "row-card",
-    tagFor: (row) => (row === "row-card" ? "dispatch-sent" : undefined),
-  })
-  const body = "Ship the fix.\n\nThen say what changed."
-  live.feed(stampedCard("row-card", dispatchCard(body, actor, issue)))
+] as const)(
+  "a stamped card of %s message is its tagged card frame",
+  (_, actor, issue, sender) => {
+    const live = harness({
+      appendedRow: (row) => row === "row-card",
+      tagFor: (row) => (row === "row-card" ? "dispatch-sent" : undefined),
+    })
+    const body = "Ship the fix.\n\nThen say what changed."
+    live.feed(stampedCard("row-card", dispatchCard(body, actor, issue)))
 
-  const kept = messages(live.replay())
-  expect(kept).toEqual([
-    {
-      at: expect.any(Number),
-      dispatchMessageId: "dispatch-sent",
-      id: "u:row-card",
-      parts: [
-        { text: `Envoy message from ${sender}:`, type: "text" },
-        { text: body, type: "text" },
-      ],
-      role: "user",
-      sender,
-      streaming: false,
-    },
-  ])
-  expect(messages({ ...live.replay(), frames: live.published })).toEqual(kept)
-})
+    const kept = messages(live.replay())
+    expect(kept).toEqual([
+      {
+        at: expect.any(Number),
+        dispatchMessageId: "dispatch-sent",
+        id: "u:row-card",
+        parts: [
+          { text: `Envoy message from ${sender}:`, type: "text" },
+          { text: body, type: "text" },
+        ],
+        role: "user",
+        sender,
+        streaming: false,
+      },
+    ])
+    expect(messages({ ...live.replay(), frames: live.published })).toEqual(kept)
+  },
+  150_000,
+)
 
 test("a stamped card of a cut body is tagged with the cut words, its note a part of its own", () => {
   const live = harness({
@@ -717,6 +721,7 @@ test.each([
     ])
     expect(read[0]).not.toHaveProperty("sender")
   },
+  150_000,
 )
 
 // If this test fails because it is brittle, delete it.
@@ -1062,6 +1067,7 @@ test.each([
     ])
     expect(JSON.stringify(live.published)).not.toContain("<local-command-")
   },
+  150_000,
 )
 
 function bashRow(text: string, uuid: string): ModEvent {
@@ -1133,6 +1139,7 @@ test.each(commandShapes)(
       [`${ownKind}:row-own`, "user", ownText],
     ])
   },
+  150_000,
 )
 
 test("a pane's submitted prompt of a `!` command's output's shape shows under Legion with all of its words", () => {
@@ -1242,6 +1249,7 @@ test.each([
       /<\/?(?:bash-|persisted-output>|pasted_content)/,
     )
   },
+  150_000,
 )
 
 test.each([
@@ -1291,6 +1299,7 @@ test.each([
       ],
     ])
   },
+  150_000,
 )
 
 // If this test fails because it is brittle, delete it.
@@ -1439,6 +1448,7 @@ test.each(quotedTags)(
       ["u:row-unsubmitted", "user", undefined, [{ text: words, type: "text" }]],
     ])
   },
+  150_000,
 )
 
 test("a Dispatch Send whose whole text is a `!` command's output stays the person's tagged row", () => {
@@ -1553,6 +1563,7 @@ test.each([
     ])
     expect(stringsIn(live.published).filter((text) => CONTROL_BYTE.test(text))).toEqual([])
   },
+  150_000,
 )
 
 test("a `!` command with a picture put before it shows the picture, then the line typed", () => {
@@ -1699,6 +1710,7 @@ test.each(["ordinary", "recovered"] as const)(
       }
     }
   },
+  150_000,
 )
 
 test("a command typed at the terminal shows while a command this session ran is still waiting", () => {
@@ -1904,13 +1916,17 @@ test.each([
   ["a note of where it put a picture's bytes", [PATH_NOTE]],
   ["a note of where it put a picture's bytes without its sizes", [BARE_PATH_NOTE]],
   ["notes of where it put two pictures' bytes", [BARE_PATH_NOTE, PATH_NOTE]],
-] as const)("Claude Code's row of %s records nothing", (_label, notes) => {
-  const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
-  live.feed(...pictureRows(notes, "note", { kind: "engine" }))
+] as const)(
+  "Claude Code's row of %s records nothing",
+  (_label, notes) => {
+    const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
+    live.feed(...pictureRows(notes, "note", { kind: "engine" }))
 
-  expect(messages(live.replay()).map((message) => message.id)).toEqual(["u:row-picture"])
-  expect(JSON.stringify(live.published)).not.toContain("/work/")
-})
+    expect(messages(live.replay()).map((message) => message.id)).toEqual(["u:row-picture"])
+    expect(JSON.stringify(live.published)).not.toContain("/work/")
+  },
+  150_000,
+)
 
 // If this test fails because it is brittle, delete it.
 test.each([
@@ -1971,6 +1987,7 @@ test.each([
     ])
     expect(JSON.stringify(live.published)).not.toContain("/work/")
   },
+  150_000,
 )
 
 test.each([
@@ -2007,6 +2024,7 @@ test.each([
     ])
     expect(messages(live.replay())).toEqual(shown)
   },
+  150_000,
 )
 
 // If this test fails because it is brittle, delete it.
@@ -2042,6 +2060,7 @@ test.each([
     expect(said?.type === "text" ? said.text.slice(0, 20) : "").toBe(words.slice(0, 20))
     expect(took).toBeLessThan(1_000)
   },
+  150_000,
 )
 
 test("a line typed while a turn runs shows the person's words and none of the wrapper", () => {

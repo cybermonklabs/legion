@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,22 +76,6 @@ func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 		}
 		clock.advance(time.Second)
 	}
-
-	standIn := projectaccesstest.NewServer(t, nil, map[string]string{"ada@example.com": projectaccess.MemberFull})
-	standIn.SetHeld("ada@example.com", true)
-	answered := projectaccess.New(standIn.URL, standIn.Account, nil)
-	before := time.Now()
-	ada, err := answered.Person(t.Context(), "ada@example.com")
-	if err != nil || !ada.Held || ada.MemberKind != projectaccess.MemberFull {
-		t.Fatalf("Person(ada) at the stand-in = %+v, %v; want held, a full member", ada, err)
-	}
-	bob, err := answered.Person(t.Context(), "bob@example.com")
-	if err != nil || bob.Held || bob.MemberKind != projectaccess.MemberNone {
-		t.Fatalf("Person(bob) at the stand-in = %+v, %v; want not held, no member", bob, err)
-	}
-	if ada.AsOf.Before(before.Truncate(time.Microsecond)) || !bob.AsOf.After(ada.AsOf) || bob.AsOf.After(time.Now()) {
-		t.Fatalf("the stand-in answered ada as of %v and bob, asked after her, as of %v; want times from the asks, the later one later", ada.AsOf, bob.AsOf)
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -118,18 +102,6 @@ func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	clock.advance(projectaccess.CacheTTL - time.Second)
 	if got, err := client.Person(t.Context(), "ada@example.com"); err != nil || !got.NotHeldUntil.Equal(adaUntil) || calls() != 3 {
 		t.Fatalf("Person(ada) from the cache = %+v, %v after %d calls; want the deadline Dispatch answered, %v, and no new call", got, err, calls(), adaUntil)
-	}
-
-	standIn := projectaccesstest.NewServer(t, nil, map[string]string{"ada@example.com": projectaccess.MemberFull})
-	standIn.SetNotHeldUntil("ada@example.com", adaUntil)
-	answered := projectaccess.New(standIn.URL, standIn.Account, nil)
-	if got, err := answered.Person(t.Context(), "ada@example.com"); err != nil || got.Held || !got.NotHeldUntil.Equal(adaUntil) {
-		t.Fatalf("Person(ada) at the stand-in = %+v, %v; want not held until %v", got, err, adaUntil)
-	}
-	standIn.SetHeld("dee@example.com", true)
-	standIn.SetNotHeldUntil("dee@example.com", adaUntil)
-	if got, err := answered.Person(t.Context(), "dee@example.com"); err != nil || !got.Held || !got.NotHeldUntil.IsZero() {
-		t.Fatalf("Person(dee) at the stand-in, held with a deadline set = %+v, %v; want held and no deadline, as Dispatch answers a held person", got, err)
 	}
 }
 

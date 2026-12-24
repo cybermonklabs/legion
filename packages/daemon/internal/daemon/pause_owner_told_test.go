@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A pause's stop that writes an architect's claim with a confirmed delivery carrying an
-// acceptance's owner step (supervise.Delivery.OwnerStep, the boot's start for an architect on an
-// older plugin) records whom that step reached in the stop's own transaction (markOwnerToldTx), as
-// the supervision's own write of such a confirmation does (ownerToldStore): the machine sends a
-// confirmation it makes while a pause stop is owed through the stop (putStops), so without it the
-// receipt is never written and the owner's next ready in the same session tells the step again.
-//
-// Its control (prs2-plant-pause-owner-told.patch): the stop's call taken out, under which the run
-// records nobody.
 func TestAPauseStopOfAConfirmedOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleArchitect)
