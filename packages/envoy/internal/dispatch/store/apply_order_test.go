@@ -717,6 +717,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
 	"refs_decisions_forms_seed_owed.kind": {meets: "refs_decisions_forms_seed_owed_kind_check", literal: "'comment'"},
+	"refs_one_source_owed.kind":           {meets: "refs_one_source_owed_kind_check", literal: "'comment'"},
+	"refs_one_source_seed_owed.kind":      {meets: "refs_one_source_seed_owed_kind_check", literal: "'comment'"},
 	"refs_result_forms_owed.kind":         {meets: "refs_result_forms_owed_kind_check", literal: "'comment'"},
 	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {

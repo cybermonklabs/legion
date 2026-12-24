@@ -67,6 +67,7 @@ go_test(
     size = "small",
     srcs = [
         "ask_nodes_test.go",
+        "ask_rebuild_test.go",
         "decision_step_tick_test.go",
         "expert_press_test.go",
         "inbox_reader_test.go",

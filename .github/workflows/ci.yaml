@@ -192,6 +192,10 @@ jobs:
           CI_LEG_FRESH: ${{ inputs.fresh }}
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-targets/select.sh
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          python3 bazel/stage-change-base.py --fetch-missing-blobs \
+            "$(<"$RUNNER_TEMP/ci-targets/base.txt")" "$RUNNER_TEMP/ci-targets/change-base"
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok
@@ -485,6 +489,10 @@ jobs:
         id: restores
         name: Read what this leg's part needs
         run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
+      - &change-base-snapshots
+        name: Give Bazel the staged change base
+        if: steps.restores.outputs.empty != 'true'
+        run: printf 'LEGION_BASE_SNAPSHOTS=%s/ci-targets/change-base\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       # The Go version go.work names, for the Go cache keys below: setup-bazel puts Bazel's Go SDK
       # of that version on PATH, after these restores.
       - &setup-go
@@ -767,6 +775,7 @@ jobs:
       - *history
       - *selection
       - *restores
+      - *change-base-snapshots
       - *setup-go
       # go-daemon, then go-envoy-test, for the tests that run the host go, before setup-bazel and
       # any module download; setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the
@@ -913,6 +922,7 @@ jobs:
       - *history
       - *selection
       - *restores
+      - *change-base-snapshots
       - *setup-bun
       - *setup-bazel
       - *graph-tests
