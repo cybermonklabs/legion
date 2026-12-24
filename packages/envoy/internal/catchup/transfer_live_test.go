@@ -517,7 +517,9 @@ var gateRows = []gateRow{
 	{name: "round trip, moved again under an open key", key: native.TransferOpen, run: func(g *gate) {
 		transferID := id.New()
 		g.histories.Set(g.sid, roundTrip(g.t, transferID))
-		key := g.put(g.key(native.TransferOpen, transferID, ""))
+		key := g.key(native.TransferOpen, transferID, "")
+		key.Commit.Transition.Place = 9
+		key = g.put(key)
 		c, answer := g.register(0, nil)
 		g.activation(c, answer, key)
 	}},
@@ -530,7 +532,9 @@ var gateRows = []gateRow{
 		again := id.New()
 		move := transition(catchup.ProfileNative, 9, moveReason(g.t, again))
 		g.histories.Set(g.sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move})
-		newest := g.put(g.key(native.TransferOpen, again, ""))
+		newest := g.key(native.TransferOpen, again, "")
+		newest.Commit.Transition.Place = 9
+		newest = g.put(newest)
 		c, answer = g.register(1, nil)
 		g.activation(c, answer, newest)
 	}},

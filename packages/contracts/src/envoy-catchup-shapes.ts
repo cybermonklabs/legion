@@ -729,7 +729,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupFramesResult: {
     kind: "body",
-    doc: "What a read that sends frames answers after its last frame: the identity, tail and time it captured, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended at the read bound.",
+    doc: "What a read that sends frames answers after its last frame: the identity, tail and time it captured, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended before its tail, so the library asks again.",
     fields: [
       ...tailFields,
       {

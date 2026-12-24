@@ -11,6 +11,37 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// A transfer key whose transition stands at another place than the session's newest move in the
+// chain activates nothing (R2): under an open key naming the move's transfer whose transition is at
+// place 8, while the chain holds the move at place 7, the registration is refused transfer_pending
+// with its retry, writes nothing, counts envoy_catchup_transfer_key_missing_total once and logs an
+// error naming the session; and an activated key at that other place is refused the same way, so no
+// latch at the key's place is written back.
+func TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing(t *testing.T) {
+	for _, state := range []native.TransferState{native.TransferOpen, native.TransferActivated} {
+		t.Run(string(state), func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			a, histories, logs := startGate(r)
+			g := &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: state}
+			transferID := id.New()
+			histories.Set(rigSession, moved(t, transferID))
+			key := g.key(state, transferID, "")
+			key.Commit.Transition.Place = 8
+			g.put(key)
+			before := counter(t, a.service, "envoy_catchup_transfer_key_missing_total")
+			c, answer := g.register(0, nil)
+			g.refused(c, answer, listenerwire.CatchupRefusalTransferPending)
+			if n := counter(t, a.service, "envoy_catchup_transfer_key_missing_total") - before; n != 1 {
+				t.Errorf("the registration under a key at place 8 counted %d missing keys, want one", n)
+			}
+			if n := logs.errorsNaming(rigSession); n != 1 {
+				t.Errorf("the replica logged %d errors naming the session, want one\n%s", n, logs)
+			}
+			latchIs(t, r, "the registration under a key at another place", rigSession, nil)
+		})
+	}
+}
+
 // The R2 schedule with V2c's repair: host A's context activates the moved session's transfer T1,
 // the transfer key turns activated and host B's context registers ordinary beside it. A restore of
 // envoy_context_records then drops the session's activation latch from its slot record and marks A's

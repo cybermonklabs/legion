@@ -705,9 +705,9 @@ type CatchupCatchupRequest struct {
 
 // CatchupFramesResult is what a read that sends frames answers after its last frame: the identity,
 // tail and time it captured, its last frame's sequence (its start cursor when it sent none), its
-// gap, and whether it ended at the read bound. Compatibility: a field added later is optional, and
-// a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
-// do, so a client already deployed reads a later service's body.
+// gap, and whether it ended before its tail, so the library asks again. Compatibility: a field
+// added later is optional, and a decoder ignores a field it does not know, as native's receipt
+// answer and catch-up gap decoders do, so a client already deployed reads a later service's body.
 type CatchupFramesResult struct {
 	// The identity of ENVOY_MAILBOXES, read from its stream metadata at the read.
 	MailboxStreamID string `json:"mailbox_stream_id"`
