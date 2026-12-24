@@ -282,9 +282,6 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 			t.Fatalf("seed the historical versions: %v\n%s", err, statement.sql)
 		}
 	}
-	// A1's version 1 is stored as a delta of version 2, whose text it equals. A read of version 1
-	// reconstructs that text (versions.TextOf), so it reads as the whole row did; a read of its null
-	// markdown would take it for a version with no text.
 	turnIntoDelta(t, database, historyA1, 1)
 	before := historyTableDigests(t, database.Pool)
 
@@ -462,10 +459,6 @@ func TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent(t *test
 	}
 }
 
-// turnIntoDelta stores whole version number of document artifactID as the delta that builds its
-// text from the next version's (versions.Encode), in one statement: its form row records text_form
-// 2, delta_base number + 1, the delta, and its text's SHA-256 and length, and its markdown is set
-// null, as the version form stores an older version.
 func turnIntoDelta(t *testing.T, database *store.Store, artifactID string, number int) {
 	t.Helper()
 	ctx := context.Background()

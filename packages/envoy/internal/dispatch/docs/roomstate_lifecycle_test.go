@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Every condition unusedLocked names keeps an otherwise detached document state until that holder
-// ends. Removing any clause would let a later operation on that document create a second state.
 // If this test fails because it is brittle, delete it.
 func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 	t.Parallel()
@@ -86,8 +84,6 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 	}
 }
 
-// A transaction's writer slot pins its state, so another transaction sees the slot and waits rather
-// than taking a fresh state and a second writer slot for the same document.
 func TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone(t *testing.T) {
 	t.Parallel()
 	service, _ := newRoomReleaseService(t)
@@ -104,8 +100,6 @@ func TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone(t *testing.T) {
 	}
 }
 
-// A room ygo has published but not finished loading is still live: releaseIfUnusedLocked must see
-// it in Rooms even before GetDoc can return it. Otherwise the load would attach to a forgotten state.
 func TestAStillLoadingRoomKeepsItsState(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

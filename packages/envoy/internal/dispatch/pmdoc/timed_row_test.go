@@ -1,12 +1,3 @@
-// This row uses CPU time to detect a search in the standard library over the remaining text from
-// each opener: a strings.IndexByte search for ';' from each '&'. No such call is in the renderer
-// today, so no counter can wrap it, and statement coverage would not see the bytes it reads. The
-// counted a_b&/Render leaf detects the first repeated scan when it runs in pmdoc code. The row
-// checks a growth ratio measured in one process, with the small and the large input timed in turn
-// (cputest.Growth): a busy machine slows both, and linear growth (16 times) stays well under the
-// bound of 48 that quadratic growth (256 times) passes. The unclosed-comment rows, whose search
-// is a real call, count its bytes instead (commentCloser, unclosedCommentCutShapes).
-
 package pmdoc
 
 import (
@@ -30,9 +21,6 @@ const (
 	timedRenderShape  = "a_b&"
 )
 
-// timedRow is one shape and operation held by its CPU time: name labels its runs, full is its
-// largest size, walk is the call no counter sees that a fault would repeat over the rest of the
-// text, and input builds the call at a size.
 type timedRow struct {
 	shape, operation, name string
 	full                   int
@@ -40,7 +28,6 @@ type timedRow struct {
 	input                  func(int) func() (string, error)
 }
 
-// timedRows holds each test's timed rows, which the child finds by shape and operation.
 var timedRows = map[string][]timedRow{
 	"TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText": {{
 		shape:     timedRenderShape,
@@ -66,7 +53,6 @@ func (row timedRow) marker() string {
 	return fmt.Sprintf("linear row ran: %s %d %q: timed", timedMode, row.full, row.name)
 }
 
-// runTimedRow measures each of the test's timed rows in its own process with one processor.
 func runTimedRow(t *testing.T, testName string) {
 	t.Helper()
 	for _, row := range timedRows[testName] {
@@ -99,15 +85,12 @@ func runTimedRowChild(t *testing.T) {
 	if row.input == nil {
 		t.Fatalf("%s has no timed shape %q with operation %q", testName, shape, operation)
 	}
-	// Growth collects before each window. A collection inside the window would charge
-	// the row's goroutine for assists that depend on when the collector runs.
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	defer debug.SetMemoryLimit(debug.SetMemoryLimit(min(debug.SetMemoryLimit(-1), windowMemoryLimit)))
 	timeGrowsLinearly(t, row)
 	t.Log(row.marker())
 }
 
-// timeGrowsLinearly checks both 16-fold steps in input size and stops at the first failure.
 func timeGrowsLinearly(t *testing.T, row timedRow) {
 	t.Helper()
 	input := func(size int) func() func() {
@@ -136,7 +119,6 @@ func timeGrowsLinearly(t *testing.T, row timedRow) {
 	}
 }
 
-// sizeText is size, a count of bytes, in KiB or MiB.
 func sizeText(size int) string {
 	if size >= 1<<20 && size%(1<<20) == 0 {
 		return fmt.Sprintf("%d MiB", size>>20)

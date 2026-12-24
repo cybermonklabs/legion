@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// The five children of the parent change whose writes the sizing sums (R4), each with the kinds
-// R20 gives it: this one; the one that moves decisions, readings, asks and their answers; the one
-// that moves the inbox, the messages and the read state; the one that moves interactions, lenses,
-// lens kinds, constraints and risks; and the one that moves issues, their documents, a block's
-// text and rank, results and components.
 const (
 	movedHere       = "this-change"
 	movedWithAsks   = "asks-child"
@@ -28,103 +23,18 @@ const (
 	movedWithBlocks = "blocks-child"
 )
 
-// StoreKind is one term of the projection: a kind of graph write, the change that projects it,
-// how many nodes and tuples one such write appends, and how many such writes the window holds.
-// Rows a day is the sum over the terms of writes a day times tuples a write (R4).
-//
-// Every term a table can count reads tables that exist before this branch's first migration, so
-// the sizing reads the same history on a database the store does not exist in yet, which is the
-// database R4 takes its readings from. Where a writer's tuples vary from one write to the next,
-// each fact is a term of its own, counted over the writes that state it: a comment states its
-// node and three base attributes always - its visibility, its state, and its project or the
-// parties it is between - and an authored_by, an anchored_to, an owned_by and its
-// author's aliases only where its row names each. A person, a session, a role and a role's page
-// are each written once, by the write that first records them, so each is a term counted over
-// the ones the window records for the first time.
-//
-// A kind production writes no row of before its child ships - a decision and a reading of
-// the asks child, a criterion of the blocks child and every kind of the lenses child - has no
-// history to read, so its term carries an assumed rate (Assumed),
-// which its Driver states with the reason for it and the report marks as assumed, rather than
-// reading zero and leaving the kind out of the sum. A decision, a reading and a criterion are
-// blocks of a document, whose node and placement the block terms count already, so each of their
-// terms counts only the tuples it states beyond a block's.
 type StoreKind struct {
-	Name, MovedBy, Driver string
-	Nodes, Tuples         int
-	// Writes is how many writes of the kind the window holds.
-	Writes int64
-	// RowsADay is what the database was written at over the window, TuplesADay and
-	// NodeRowsADay what that puts in graph_tuples and in graph_nodes a day, and Share the
-	// kind's part of every term's tuples a day.
+	Name, MovedBy, Driver                     string
+	Nodes, Tuples                             int
+	Writes                                    int64
 	RowsADay, TuplesADay, NodeRowsADay, Share float64
-	// Replayed and Unreadable are the version rows the moved-parent term parsed and how many
-	// of them did not parse (replayParents), zero for every other term.
-	Replayed, Unreadable int64
-	// Assumed is the writes the window is taken to hold for a kind with no history to read,
-	// and zero for every term a statement or the replay counts.
-	Assumed int64
-	// count is the scalar SQL that counts the kind's writes inside the window, over the rows
-	// sizingWritesWith names, and empty for the term replayParents counts and for an assumed
-	// term.
-	count string
+	Replayed, Unreadable                      int64
+	Assumed                                   int64
+	count                                     string
 }
 
-// movedParents is the name of the term no statement can count: a block's parent is the nesting
-// of its rendered version, which no table written before the store holds (replayParents).
 const movedParents = "block_parent_moved"
 
-// storeKinds are the terms R4 states, each beside the writer or the requirement whose tuples it
-// counts:
-//   - a comment's node and its visibility, state and project or parties (graphstore.Write), the
-//     authored_by and the aliases of whoever wrote it (graphstore.AuthorFacts), and the artifacts
-//     it is anchored to and owned by (api's commentStored);
-//   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
-//     one tuple for each session or role the bus reached with a comment event
-//     (outbox.deliveredGraph) and for each fallback copy the outbox published
-//     (outbox.fallbackDelivered);
-//   - a version's blocks as refs.IndexBlocks states them: a block it inserts afresh, its node, its
-//     three base attributes (its project being its document's), its in_document and its part_of;
-//     a block it restores, its state and its in_document, with at most the retraction and the
-//     assertion of a parent the restore moved; a block it drops, its state gone; a block whose
-//     parent moved, the retraction of the old parent and the assertion of the new; and a block
-//     reference, the pair's assertion and, at most, the retraction that ends it, which no table
-//     records once the pair is gone;
-//   - the node and three base attributes of an issue, an artifact, an ask and a message, each
-//     written by this build's own create, and the gone state of the node of a document a removal
-//     took away, which the build that removed it or this build's block-index tick states;
-//   - the blocks child's text value and rank value of each block whose text a version wrote;
-//   - the inbox child's delivered_to of a message, and one tuple for each read mark, clear,
-//     dismissal and snooze. Each of the tables those four are written to keeps the newest mark of
-//     a key and no earlier one, so its term counts every key marked inside the window once;
-//   - the person, session, role and page nodes the first write that records each makes
-//     (graphstore.AuthorFacts, graphstore.QueueReached, outbox.deliveredGraph), each with its two
-//     base attributes: a page's part_of its role, and a session's part_of the role it claimed,
-//     with that role's held_by and the retraction that ends it, or else a page of its own with
-//     that page's base attributes and its part_of the session (R14);
-//   - the inbox child's message's author and parent, and the tuples its target and its
-//     broadcast become, a reply's meaning tuple and its part_of, a comment's mentions, a
-//     person's part in a thread, the delivered_to of each write to every other participant and of
-//     an ask to the person it waits on, the move of that person, the body blocks of a comment, a
-//     message and an ask with their links, and a delivery attempt's node (its spec's
-//     #b-r-kinds-move, #b-r-delivery-written, #b-r-participation and #b-r-mentions);
-//   - the blocks child's document version node, an artifact's part_of its issue, an issue's
-//     child_of and needs, a result's node with its values and tuples, its screenshots and its
-//     retraction, a component's node with its part_of, depends_on and affects, and a criterion's
-//     authored_by (#b-r-issue-relations, #b-r-result-node, #b-r-artifacts-in-tree,
-//     #b-r-reasoning-tree);
-//   - the asks child's ask's answer_state, question, options, authored_by, anchored_to and
-//     owned_by, and what its other events state - an edit, an answer, a resolution, a follower - a
-//     Keep, and an agent's decision and its reading (#b-r-ask-node, #b-r-decision-node,
-//     #b-r-reading);
-//   - the lenses child's interaction and its frames, a lens and its finding blocks, a lens
-//     kind, a constraint and a risk (#b-r-interaction, #b-r-lens, #b-r-lens-catalogue,
-//     #b-r-constraint-risk), every one of them assumed.
-//
-// Every node of an issue, a document, an ask, a message, a comment and a block states its project
-// or its parties beside its visibility and state, written by the create that makes it: each of
-// those kinds' terms counts that tuple, and none has a second term for its node, which its own
-// term counts already.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
@@ -264,11 +174,6 @@ func storeKinds() []StoreKind {
 	}, {
 		Name: "mention", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target",
-		// The mentions a comment of the window was written with, joined to that window's comments
-		// alone (sized_comments), plus the ones an edit added inside it, which name their own
-		// moment and need no comment. The two are disjoint - added_at is null for the first and
-		// set for the second - so no mention is counted twice, and no mention of a comment older
-		// than the window is read.
 		count: `((select count(*) from comment_mentions m join sized_comments c on c.id = m.comment_id
 			where m.added_at is null)
 			+ (select count(*) from comment_mentions where added_at > ` + sizingWindow + `))`,
@@ -465,14 +370,6 @@ func storeKinds() []StoreKind {
 			" the asks child ships: its authored_by, its node and its part_of its decision being a block's, which the" +
 			" block terms count",
 	}, {
-		// Counted off graphstore.InteractionFacts, which the going POST (api's recordGoingRequest), the
-		// frame path and the backfill (graphstore.WriteRun) write a run through, the backfill each run
-		// recorded before this release: the words, ends_at and source values, and
-		// graphstore.AuthorFacts' authored_by with its author's aliases (an alias_of and a recorded_as
-		// at most); graphstore.Write's base attributes of the node it makes, the visibility, the state
-		// and the project where the run names one; the changed_by_run a write made for the run appends
-		// out of a node it changed (store.WithRun); and the state the sweep states the run's node gone
-		// at, an hour after it was asked (api's goRunGone, through graphstore.WriteState).
 		Name: "interaction", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 10 * sizingWindowDays,
 		Driver: "assumed at 10 runs a day, since production writes no interaction before this release and" +
 			" going_requests holds a run for an hour alone (contracts.GoingRequestTTL): the release before" +
@@ -481,8 +378,6 @@ func storeKinds() []StoreKind {
 			" most its project, its words, ends_at and source values, its authored_by, at most two aliases of" +
 			" its author, one changed_by_run into it and its state gone an hour on",
 	}, {
-		// Counted off graphstore.FrameTuple, the one value tuple the frame path (api's
-		// appendGoingEvent) and the backfill (graphstore.ReadRunFrames) write of each frame.
 		Name: "frame", MovedBy: movedWithLenses, Tuples: 1, Assumed: 500 * sizingWindowDays,
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
@@ -492,21 +387,12 @@ func storeKinds() []StoreKind {
 			" because going_runs keeps no full window: each run's interaction node, visibility, state, optional project," +
 			" source, conversation, authored_by and the gone state on expiry",
 	}, {
-		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
-		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
-		// verdict value and the triggered_by; the artifact_id value of a lens placed on a document or
-		// on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names a
-		// writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases, stated
-		// once a write.
 		Name: "lens", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 2 * sizingWindowDays,
 		Driver: "assumed at 2 a day, a pre-mortem and one other, since production writes no lens before" +
 			" this release: its node, its visibility, state and project, its part_of the node it analyses," +
 			" its has_kind, at most its verdict value, its artifact_id value and its triggered_by, its authored_by" +
 			" and at most two aliases of its author",
 	}, {
-		// Counted off api's retireConvertedDocument, the one writer of a moved_to out of a document's
-		// address, which appends one through writeReasoningPointer each time the pre-mortem conversion
-		// (api.ConvertPremortem) retires a document.
 		Name: "document_move", MovedBy: movedWithLenses, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, the pre-mortem the lens term assumes a day, since the one writer of a moved_to" +
 			" out of a document's address is the pre-mortem conversion, which moves the address of each pre-mortem" +
@@ -514,39 +400,23 @@ func storeKinds() []StoreKind {
 			" the document's moved_to, its lens and risks being counted by the lens and risk terms and its" +
 			" retirement by artifact_removed",
 	}, {
-		// Counted off api's newFinding and writeReasoningNodes, a finding written with its lens
-		// (invokeLens) or on its own (addLensFinding): the visibility, state and project, the part_of
-		// and the text value, and graphstore.AuthorFacts' authored_by and aliases, which a finding
-		// written with its lens shares with that write.
 		Name: "lens_finding", MovedBy: movedWithLenses, Nodes: 1, Tuples: 8, Assumed: 10 * sizingWindowDays,
 		Driver: "assumed at 5 under each assumed lens, 10 a day: a finding block's node, its visibility, state and" +
 			" project, its part_of its lens, its text value, its authored_by and at most two aliases of its author," +
 			" which over-states a finding written with its lens, whose write states those aliases once",
 	}, {
-		// Counted off the seed of migrations 20261123174710, ten kinds, and 20261123174720, twelve,
-		// which graphstore.AddLensKind writes the shape of: the lens_kind node's visibility, state and
-		// words values and its constrained_by, and its constraint node's visibility, state, standard
-		// and reference values, in no project and by no author.
 		Name: "lens_kind", MovedBy: movedWithLenses, Nodes: 2, Tuples: 8, Assumed: 22,
 		Driver: "assumed at the 22 kinds the catalogue's seed writes, R7's ten and twelve further ones, taken as" +
 			" landing inside the window, which over-states a write made once: its node, its visibility and state, its" +
 			" words, its constrained_by, and its source's constraint node with that node's visibility, state, source" +
 			" and reference",
 	}, {
-		// Counted off api's writeConstraint and writeReasoningNodes: the visibility, state and project,
-		// the part_of its issue, one value of each field the body names (constraintAttributes), and
-		// graphstore.AuthorFacts' authored_by and aliases; and the constrained_by the requirement's
-		// pointer write appends (POST .../nodes/{id}/pointers).
 		Name: "constraint", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at 1 a day, since production writes no constraint before this release: its node, its" +
 			" visibility, state and project, its part_of its issue, at most three values, a standard and its" +
 			" reference or a measurement, its value and where it was taken, its authored_by, at most two aliases of" +
 			" its author, and the constrained_by of the requirement it forced",
 	}, {
-		// Counted off api's writeRisk and writeReasoningNodes, which the pre-mortem conversion
-		// (api.ConvertPremortem) writes its risks through too: the visibility, state and project, the
-		// part_of its lens, the heading, early_warning and prevention values the route requires, and
-		// graphstore.AuthorFacts' authored_by and aliases, with one prevented_by.
 		Name: "risk", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 11 * sizingWindowDays,
 		Driver: "assumed at 11 a day, one pre-mortem's risks a day as the one this tree holds has eleven, since" +
 			" production writes no risk before this release: its node, its visibility, state and project, its" +
@@ -555,20 +425,8 @@ func storeKinds() []StoreKind {
 	}}
 }
 
-// sizingAuthors is the relation recordedSessions reads storedAuthors as when the sizing reads it:
-// a FROM item named stored, of (kind, id, at), that holds no row. Every writer storedAuthors adds
-// is read off the store itself - a decision's or a reading's decided_by or authored_by, an ask
-// node's authored_by - and the sizing reads no table of the store, so it runs on a database the
-// store does not exist in yet. A session that asked is counted all the same, by the asks rows and
-// the ask.opened events recordedSessions reads beside it, and a decision or a reading is a kind
-// production writes none of yet, whose rate the sizing assumes.
 const sizingAuthors = `(select null::text, null::text, null::timestamptz where false) stored (kind, id, at)`
 
-// reachesANode is true of a topic the outbox reads as a node of the store (outbox's
-// nodeOfSubject): a session's own topic or a role's, with a name after the prefix, and that name
-// inside the store's address bound, since the outbox leaves out a delivered_to whose far end is
-// past it (outbox.deliveredGraph, outbox.fallbackDelivered). topic is the SQL expression that
-// holds the topic. The prefixes are ASCII, so the bytes past the prefix are the name's.
 func reachesANode(topic string) string {
 	names := func(prefix string) string {
 		return `(` + topic + ` like '` + prefix + `_%' and octet_length(` + topic + `) - ` +
@@ -577,26 +435,6 @@ func reachesANode(topic string) string {
 	return `(` + names(contracts.AgentTopicPrefix) + ` or ` + names(contracts.RoleTopicPrefix) + `)`
 }
 
-// sizingWritesWith is the sets of rows several terms count over, each read once for every term
-// that counts it: the comments written inside the window with the facts each one's write states
-// beside its node; the document_block_texts rows of the versions written inside it, each with
-// whether the block's row before it held a text (null for the block's first row); the messages
-// written inside it, and each issue message's thread root, found up in_reply_to as
-// user_threads_message finds it; the thread of each comment, issue message and answer written
-// inside it, with its writer as user_threads_record names one; the ask events inside it; the
-// people a comment first names, the roles an event first addresses, and the components an
-// import inside it wrote.
-//
-// A comment's facts are read off its row as their writers read them: its authored_by as the
-// census reads it off the row (authoredLink, graphstore.AuthorOf), a document it is anchored to or
-// owned by only where the document's address fits the store's bound, and its aliases as
-// graphstore's aliases states them - the owner a session's credential proved, the session a
-// person's credential proved, and the raw id a person was recorded under where that is not their
-// canonical login. The person of the last two is the author actorAuthor reads off the row, where
-// that author is a person, as actorPeople's first arm reads one.
-//
-// The people are the ones the census holds to a node (commentWriterPeople), each with the time
-// the first comment naming them was written.
 var sizingWritesWith = `
 	with recursive sized_comments as (
 		select c.id, coalesce(c.ask_id, c.reply_to, c.id) as thread,
@@ -678,10 +516,6 @@ var sizingWritesWith = `
 		where s.imported_at > ` + sizingWindow + `
 	)`
 
-// readStoreKinds reads how many writes of each term the window holds: every term a statement
-// counts in one statement over sizingWritesWith, so each set of rows it names is read once, the
-// moved parents by replayParents, over a database of form, and an assumed term from the writes it
-// is assumed at.
 func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]StoreKind, error) {
 	if err := installStoreBlockSchema(ctx, tx); err != nil {
 		return nil, err

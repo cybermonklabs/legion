@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAPendingAttemptAnOldBuildLeftIsFinishedOnce: the relay finishes, once each, the attempts a
-// build before delivery intents left pending (dispatch://INFRA-7343, R3, "the new relay finishes
-// once each attempt an old build left"; plan v9, W1 and W6's adoption). A comment's mention of
-// s-old and a message to s-old are seeded as that build writes them: the post, its event, which
-// that build's outbox published, and attempt 1, pending, its claim lapsed and opened more than
-// model.DeliveryClaimLapse ago (the sweep owes it), with no delivery intent. The relay's intent
-// pass adopts each: an intent of attempt 1 carrying the attempt's own idempotency key, the
-// mention's and the message's in its mode. It sends each once under that key and settles it sent;
-// a later pass, which a later event of the issue wakes, sends nothing more and adopts nothing
-// again.
 func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,8 +44,6 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	`, message, relayIssue, author, messageBody, target); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
-	// Attempt 1 as the old build's create committed it, unclaimed (api/messages.go), and its sender
-	// then claimed it and died before its settle, more than a lapse ago.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
 		values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $4::interval)
@@ -105,7 +93,6 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 		t.Fatalf("the message's attempt 1 reads %s (error %v), want sent", attempt.state, attempt.failure)
 	}
 
-	// A later event of the issue wakes the holder for another scan and another intent pass.
 	later := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "A later word on the issue."},
@@ -122,24 +109,10 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	}
 }
 
-// TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses is R3 for the attempt whose sender still
-// held it when the holder's first intent pass ran. The adoption takes an attempt only once no
-// sender does (model.OwedMentionAttemptSQL and owedMessageAttemptSQL, both on
-// model.DeliveryClaimFreeSQL), so a sender that wrote its claim and then died leaves an attempt
-// the first pass must pass over. Nothing is written to this database after the seed - no post, no
-// event, no delivery intent - so none of the pass's other wakes can come: a
-// dispatch_delivery_intents notice, a batch that recorded an event carrying intents and a new
-// LISTEN connection are all of them (Outbox.signalIntents). The pass must therefore arm its own
-// timer for the moment those claims lapse, and adopt and send each attempt then, once, under the
-// attempt's own key. The timer is on the outbox's clock, which this test moves past every
-// deadline the outbox armed (awaitFiring); the lapse itself is on the database's clock, which
-// runs on its own.
 func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const session = "s-held"
-	// What is left of each sender's claim when the seed is written: long enough that the holder's
-	// first pass reads both attempts as another sender's, and all this test waits for them.
 	const claimLeft = 8 * time.Second
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 	rig := newRelayRig(t, listener)
@@ -155,8 +128,6 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(session)}},
 		}},
 	})
-	// The attempt is past the lease it was left to its own process for, as that build's sweep
-	// reads it ("resumed"), and the claim on it is the one its sender wrote just before it died.
 	seedDelivery(t, rig.database, comment, target, session, "resumed")
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set claimed_at = now() - $3::interval where comment_id = $1 and target = $2
@@ -196,9 +167,6 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	timers := clocktest.New(time.Time{})
 	_, atRest := rig.runRelay(t, timers)
 	atRest("the holder resting with both attempts still claimed")
-	// No attempt is taken out of a sender's hands: the claim and the intent are read in the one
-	// statement, so an attempt whose claim lapsed before this reading answers no rather than a
-	// failure this test's own pace caused.
 	leftAlone := func(what, query string, args ...any) {
 		t.Helper()
 		var taken bool
@@ -231,9 +199,6 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 			  )
 		)`, message)
 
-	// Nothing more is written: the claims lapse on the database's clock, which no fake moves, and
-	// the pass's own timer is what brings it back to them. The lapse is waited out first, so what
-	// follows reads the timer and not the lease.
 	waitFor(t, "both senders' claims to lapse on the database's clock", func() bool {
 		var held bool
 		if err := rig.database.Pool.QueryRow(ctx, `
@@ -283,8 +248,6 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	}
 }
 
-// An old sweep can take an attempt that already has a new build's intent. If the new
-// publisher takes over before that claim lapses, its intent pass must wake at the lapse.
 func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"comment", "message"} {

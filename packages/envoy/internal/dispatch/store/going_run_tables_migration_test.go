@@ -35,7 +35,6 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	// The preceding build uses owner-lock protocol 1 but does not register a run shape.
 	const register = `insert into server_processes (instance, signing_keys, owner_lock_protocol) values ($1::uuid, '{fingerprint}', 1)`
 	const before = "00000000-0000-4000-8000-0000000000b1"
 	const after = "00000000-0000-4000-8000-0000000000b2"
@@ -121,8 +120,6 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 	})
 }
 
-// The only existing-table locks above AccessShare are for the grant foreign key and the
-// registration column. The latter must not rewrite the registry while it is locked.
 func TestGoingRunMigrationLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

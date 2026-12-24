@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cursorFillCase is one boot fill of this release on CursorFill, with what the tests below need
-// of it. The log test runs one body over every case, and the wait test over every case that has a
-// wait fixture (seedWaiting), so each fill's own wiring - its progress row, its recompute, its
-// lines and the exported calls the boot loop makes - runs under the same assertions.
 type cursorFillCase struct {
 	name                                              string
 	fill                                              CursorFill
@@ -25,25 +21,15 @@ type cursorFillCase struct {
 	beganLine, fillingLine, finishedLine, nothingLine string
 	tableVersion                                      int
 
-	// seedLogged writes the log test's fixture: a project, count issues the projection lacks the
-	// rows of, and what else the projection reads beside them.
 	seedLogged func(t *testing.T, ctx context.Context, database *Store, count int)
-	// filled, where set, holds the projection's rows after the log test's pass.
-	filled func(t *testing.T, ctx context.Context, database *Store, count int)
+	filled     func(t *testing.T, ctx context.Context, database *Store, count int)
 
-	// seedWaiting writes the wait test's fixture before the fill's migrations run. The wait test
-	// runs no case that has none: the fill of the fields priority_members stores has none.
-	seedWaiting func(t *testing.T, ctx context.Context, database *Store)
-	// whileWaiting, where set, holds the projection while the pass waits; inOlderTransaction, where
-	// set, writes in the transaction older than the migration before it commits; and waited, where
-	// set, holds the projection after the pass.
+	seedWaiting        func(t *testing.T, ctx context.Context, database *Store)
 	whileWaiting       func(t *testing.T, ctx context.Context, database *Store)
 	inOlderTransaction func(t *testing.T, ctx context.Context, tx pgx.Tx)
 	waited             func(t *testing.T, ctx context.Context, database *Store)
 }
 
-// execFixture runs one statement of a test's fixture on database, failing the test with what it
-// writes if the statement fails.
 func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, sql, arguments...); err != nil {
@@ -51,8 +37,6 @@ func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql s
 	}
 }
 
-// seedPriorityMembersLogged is the log test's fixture of the two fills of priority_members: a
-// project, count issues, a priority tuple of the first, and no row of priority_members.
 func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Store, count int) {
 	execFixture(t, ctx, database, "seed project", `insert into projects (key, name, default_assignee) values ('PMFL', 'Priority Fill', 'alice@d.example')`)
 	execFixture(t, ctx, database, "seed issues", `
@@ -67,9 +51,6 @@ func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Stor
 	execFixture(t, ctx, database, "clear priority_members", `delete from priority_members`)
 }
 
-// cursorFillCases are the fills of priority_members (PriorityMembersFill), of the fields it
-// stores (PriorityMembersFieldsFill), of its order (PriorityMembersOrderFill) and of
-// issue_resolved (IssueResolvedFill).
 var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members", fill: PriorityMembersFill,
@@ -134,10 +115,6 @@ var cursorFillCases = []cursorFillCase{
 				t.Errorf("the fill wrote %d rows that resolve IRFL-01's priority, want %d", inherited, count)
 			}
 		},
-		// A root and its child written before the triggers exist, so no trigger fires for them:
-		// neither has a row while the fill waits, and each resolves its values from the chain after
-		// it, which the fill alone can have written. A child the older transaction writes under the
-		// root once the triggers exist resolves the root's values too.
 		seedWaiting: func(t *testing.T, ctx context.Context, database *Store) {
 			execFixture(t, ctx, database, "seed project", `insert into projects (key, name, default_assignee) values ('IRXW', 'Xid Wait', 'alice@d.example')`)
 			execFixture(t, ctx, database, "seed the issues written before the triggers", `
@@ -184,11 +161,6 @@ var cursorFillCases = []cursorFillCase{
 	},
 }
 
-// TestEachCursorFillLogsItsStartItsProgressAndItsFinish verifies, of each fill, that a pass of
-// several batches writes the projection of every issue it lacks, logs its start, intermediate
-// progress lines, and its finish with issue and batch counts and duration, and that the exported
-// pass logs its single nothing-to-do line when called again after done is true.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads, and so does each of its subtests.
 func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 	for _, fill := range cursorFillCases {
@@ -198,7 +170,6 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			const issueCount = 12
 			fill.seedLogged(t, ctx, database, issueCount)
 
-			// A pass of four issues a batch, using the same store override as the two-build tests.
 			database.CursorFillBatchSize = 4
 			paced := fill.fill
 			paced.progressEvery = 0
@@ -256,7 +227,6 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 				t.Errorf("finish duration = %v, want > 0", duration)
 			}
 
-			// A second call reads done = true and logs nothing-to-do once.
 			after := &logtest.Recorder{}
 			restore := logtest.Swap(t, after)
 			defer restore()
@@ -284,8 +254,6 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			database := openMigratedTestStore(t, migrationBefore(t, fill.tableVersion))
 			fill.seedWaiting(t, ctx, database)
 
-			// A transaction opened before the fill's migrations run, with an xid strictly older than
-			// its progress row's migration_xid.
 			oldConn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 			if err != nil {
 				t.Fatalf("connect the pre-migration writer: %v", err)

@@ -10,14 +10,11 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 )
 
-// StatusOptions names the ordinary status plan to read as the person.
 type StatusOptions struct {
 	Issue, Status                   string
 	IncludeChildren, UnlinkChildren bool
 }
 
-// StatusStep is one ordinary status plan step. An empty Status identifies an
-// unlink; ParentBefore names the parent used to order this change with its neighbours.
 type StatusStep struct{ Issue, ParentBefore, Status string }
 
 func statusOptionsOf(args map[string]any) StatusOptions {
@@ -33,7 +30,6 @@ func (opts StatusOptions) active() bool {
 	return opts.IncludeChildren || opts.UnlinkChildren
 }
 
-// The range of output rows an input change became. A create has one row.
 type rowSpan struct{ first, count int }
 
 func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Backend) ([]agentwire.PlanChange, error) {
@@ -99,8 +95,6 @@ func renumberRefs(input proposalInput, spans []rowSpan) {
 	}
 }
 
-// These rows keep the ordinary planner's order. A parent/child pair also carries
-// an explicit dependency so a failed or unticked neighbour cannot be skipped over.
 func addStatusRows(rows []agentwire.PlanChange, steps []StatusStep, inherited []int) ([]agentwire.PlanChange, error) {
 	first := len(rows)
 	for index, step := range steps {

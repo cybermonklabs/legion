@@ -31,16 +31,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// TestAnOldPublisherHoldingPastAClaimLapseSharesTheNewRelaysKey models an old sweep with the
-// current OwedMentionAttemptSQL predicate; it does not execute an old binary or freeze the old
-// predicate. A real duty.Hold renews on the test database's clock, and a real new outbox stands by.
-// The listener's HTTP and registry are a stand-in, but its send publishes to real JetStream with
-// the same message ID as the listener's keyed send. JetStream decides whether a second copy is stored.
-//
-// The old sweep sends after the claim lapses and dies before recording its answer. Once that claim
-// lapses too, the new holder retries the intent. The key-mismatch control changes only the intent's
-// key after the old send and requires the same one-copy oracle to reject the resulting two copies.
-// The unclaimed-write control exercises the old selection inside a rolled-back transaction.
 func TestAnOldPublisherHoldingPastAClaimLapseSharesTheNewRelaysKey(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -75,8 +65,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	endpoint := oldHoldListener(t, listener, js)
 
 	base := storetest.Open(t)
-	// now() in the reopened store follows this clock. Table defaults were bound to Postgres's
-	// built-in now() at migration time, so align this attempt's created_at below with its claim.
 	var start time.Time
 	if err := base.Pool.QueryRow(ctx, `select pg_catalog.now() + interval '5 minutes'`).Scan(&start); err != nil {
 		t.Fatalf("read the test clock's start: %v", err)
@@ -124,8 +112,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 
 	comment := rig.mention(t, body, nil, target)
 	intent := requireCommittedIntents(t, database, comment, 1)[0]
-	// This literal is the old sender's <comment>:<target>:<mention mode> key, not a value
-	// obtained from the new intent or the new sender's key builder.
 	oldKey := comment + ":" + target + ":steer"
 	if intent.DedupeID != oldKey {
 		t.Fatalf("new intent key %q, old sender's key %q", intent.DedupeID, oldKey)
@@ -149,8 +135,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	if !oldSweepOwesMention(t, database.Pool, comment, target) {
 		t.Fatal("the old sweep did not find the new attempt owed after its claim and creation aged past a minute")
 	}
-	// The base's sweep reads the owed predicate and its bound send takes a free attempt's claim.
-	// This models those two steps, then the sender stops after the HTTP send and before settle.
 	tag, err = database.Pool.Exec(ctx, `
 		update comment_deliveries d set claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = 1 and d.state = 'pending'
@@ -169,8 +153,6 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		}
 	}
 
-	// The old sender did not settle. It was a separate old server's sweep from the publisher
-	// holding the lease. Its claim lapses while that old publisher continues to renew the hold.
 	advanceOldHoldPastLapse(t, holdClock, moveClock, oldHold)
 	if got := holdingProcess(t, database); got != oldID || newOutbox.Publishing() {
 		t.Fatalf("the old holder changed before release: holder=%s new publishing=%v", got, newOutbox.Publishing())
@@ -293,9 +275,6 @@ func oldHoldSend(t *testing.T, endpoint, session, body, key string) {
 	}
 }
 
-// oldHoldListener substitutes only the listener's HTTP/registry. Each send is published to the
-// real stream with the message ID used by AgentSendEnvelope and PublishAckByKeyOn; its response
-// reflects JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
 func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

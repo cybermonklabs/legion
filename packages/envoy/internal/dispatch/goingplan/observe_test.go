@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The v2 PATCH returns model.Issue at top level, plus needs_change on a
-// blocker delta. It does not return the prototype's previous snapshot.
 type e3NeedsChange struct {
 	Added   []string `json:"added"`
 	Removed []string `json:"removed"`
@@ -92,8 +90,6 @@ func TestE3ObserveFieldResponses(t *testing.T) {
 				t.Fatalf("claim compared for plan approval = %+v; want the holder from the read", shown.Claim)
 			}
 			row.Observation = shown
-			// An after observation comes from the route answer, not a later
-			// read that could see another writer's values.
 			landed, err := Observe(e3Context(t), newE3Lookups(t, nil), row, &Response{http.StatusOK, e3JSON(t, tc.answer)})
 			if err != nil {
 				t.Fatal(err)

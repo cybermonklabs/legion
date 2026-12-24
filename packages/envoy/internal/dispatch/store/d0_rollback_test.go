@@ -13,8 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// d0RollbackVersions are the migrations whose triggers add to the commits of other writes, newest
-// first, the order their .down.sql files run in by hand.
 var d0RollbackVersions = []string{
 	"20261222175308_task_progress_owe_issues",
 	"20261222175307_task_progress_owe_versions",
@@ -24,7 +22,6 @@ var d0RollbackVersions = []string{
 	"20261222175300_server_processes_membership_notify",
 }
 
-// d0Triggers are the triggers and d0Functions the functions those migrations create.
 var (
 	d0Triggers = []string{
 		"search_items_queue_notify", "server_build_announcements_notify", "server_processes_joined",
@@ -36,7 +33,6 @@ var (
 	}
 )
 
-// presentD0Objects is which of d0Triggers and of d0Functions the database holds, sorted.
 func presentD0Objects(t *testing.T, store *Store) (triggers, functions []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -71,8 +67,6 @@ func presentD0Objects(t *testing.T, store *Store) (triggers, functions []string)
 	return triggers, functions
 }
 
-// registrationNotifies registers a server process and answers whether its commit notified
-// dispatch_server_processes, read on a connection that listens on that channel.
 func registrationNotifies(t *testing.T, store *Store) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -96,22 +90,6 @@ func registrationNotifies(t *testing.T, store *Store) bool {
 	return err == nil
 }
 
-// The rollback scripts of D-0's trigger migrations, run by hand newest first as an operator runs
-// them with psql, each statement on its own (runDownScript), remove every trigger and function those
-// migrations add to the commits of other writes, so a registration's commit notifies nothing; run a
-// second time they change nothing and fail nothing, so an operator can run them again after a lock
-// timeout. The function of the two task-progress triggers refuses to drop while either trigger
-// stands, and that refusal rolls its script back whole, version row included, so it cannot run out
-// of order: psql by default goes on past the refused drop to the script's delete of its version row,
-// which only the script's own transaction takes back. Each script takes its migration's version off
-// schema_migrations and the seed keeps its own, so the migration runner, as the next boot of a build
-// carrying them runs it, applies the six again and restores all of it.
-//
-// Control: with begin and commit taken out of 20261222175306_task_progress_owe.down.sql, psql's
-// default run deletes the version row after the refused drop, and the test fails at its check that
-// 20261222175306 is still recorded. The test passed that file while it sent each script whole in one
-// Exec, which PostgreSQL ran as one implicit transaction. Before the scripts, the database holds
-// every trigger and function and a registration notifies, so the checks after them can fail.
 func TestTheRollbackScriptsOfD0sTriggersRemoveTheirCommitCost(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, 20261222175310)
@@ -167,23 +145,6 @@ func TestTheRollbackScriptsOfD0sTriggersRemoveTheirCommitCost(t *testing.T) {
 	}
 }
 
-// Each rollback script of D-0's trigger migrations is one transaction. Run as an operator runs it
-// with psql, each statement on its own (runDownScript), a script whose last statement, the delete
-// of its version row, fails keeps every trigger and function it dropped before that statement, and
-// keeps the row, whether psql goes on past the failure or stops at it. An operator whose run fails
-// partway then finds the migration whole and recorded, as before the run, and runs the script
-// again. A trigger on schema_migrations refuses each delete. The scripts run newest first, as by
-// hand: each one refused, then run for real with that trigger disabled, so that the next one finds
-// what it drops. The function's script reaches its delete only after the triggers that run the
-// function are gone.
-//
-// Control: with begin and commit taken out of
-// 20261222175300_server_processes_membership_notify.down.sql, its two trigger drops and its
-// function drop each commit before the refused delete, and the test fails, naming them gone. The
-// test before this one, which sent each script whole in one Exec, passed that file, because
-// PostgreSQL ran the file as one implicit transaction. Each real run must remove its script's
-// version and some of its objects, so the check that a refused run changed nothing can see the
-// script's drops.
 func TestEachRollbackScriptOfD0sTriggersChangesNothingWhenItFailsPartway(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -255,8 +216,6 @@ func TestEachRollbackScriptOfD0sTriggersChangesNothingWhenItFailsPartway(t *test
 	}
 }
 
-// recordedD0Versions is which of D-0's six trigger migrations and its seed schema_migrations
-// records, in order.
 func recordedD0Versions(t *testing.T, store *Store) []int64 {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `
@@ -273,20 +232,10 @@ func recordedD0Versions(t *testing.T, store *Store) []int64 {
 	return versions
 }
 
-// stampTableRollback names the rollback script of 20261209152803, which made
-// issue_task_progress_rules, the table of the task count stamps: migrations/<stampTableRollback>.down.sql.
 const stampTableRollback = "20261209152803_issue_task_progress_rules"
 
-// stampTableReaders are the versions of D-0's migrations that read issue_task_progress_rules at the
-// commit of other writes, the two task-progress triggers and the function they run, newest first,
-// the order their rollback scripts run in.
 var stampTableReaders = []int64{20261222175308, 20261222175307, 20261222175306}
 
-// stampTableState is what the stamps table's rollback script drops or deletes, beside what D-0's
-// migrations add: whether issue_task_progress_rules stands, whether 20261222175305's index on it
-// stands and is valid, the table's stamps as "<issue_key> <counted_version> <rule>" in key order,
-// D-0's triggers and functions (presentD0Objects), and every version schema_migrations records, in
-// order.
 type stampTableState struct {
 	table, index        bool
 	stamps              []string
@@ -294,14 +243,12 @@ type stampTableState struct {
 	versions            []int64
 }
 
-// sameAs is whether s and other hold the same.
 func (s stampTableState) sameAs(other stampTableState) bool {
 	return s.table == other.table && s.index == other.index && slices.Equal(s.stamps, other.stamps) &&
 		slices.Equal(s.triggers, other.triggers) && slices.Equal(s.functions, other.functions) &&
 		slices.Equal(s.versions, other.versions)
 }
 
-// readStampTableState reads store's stampTableState.
 func readStampTableState(t *testing.T, store *Store) stampTableState {
 	t.Helper()
 	ctx := context.Background()
@@ -331,7 +278,6 @@ func readStampTableState(t *testing.T, store *Store) stampTableState {
 	return state
 }
 
-// owedRowsOf is how many rows of task_progress_owed owe issue.
 func owedRowsOf(t *testing.T, store *Store, issue string) int {
 	t.Helper()
 	var owed int
@@ -341,32 +287,6 @@ func owedRowsOf(t *testing.T, store *Store, issue string) int {
 	return owed
 }
 
-// The rollback script of 20261209152803, run as an operator runs it with psql (runDownScript),
-// drops issue_task_progress_rules, which the function of D-0's task-progress triggers reads at the
-// commit of every insert into issues and artifact_versions, so with the triggers standing each such
-// commit would fail. While schema_migrations records 20261222175308, 20261222175307 or
-// 20261222175306, the script refuses, naming the ones recorded and the rollback scripts to run
-// first, newest first, and changes nothing: the table, its stamp, 20261222175305's index on it,
-// D-0's triggers and functions and every version row stay, whether psql goes on past the refusal
-// or stops at it. D-0's six rollback scripts run in turn, in d0RollbackVersions' order, and the
-// script runs before each of the first three, so it is refused with all three recorded, with
-// 20261222175307 and 20261222175306, and with 20261222175306 alone. After the six it drops the
-// table, the index with it, and deletes the version rows of 20261209152803, 20261222175305 and the
-// seed, 20261222175309, and no other. The migration runner, as the next boot of a build carrying
-// them runs it, then creates the table again, empty, builds the index again and runs the seed
-// again, which owes the issue whose count was current until its stamp went with the table.
-//
-// The script also refuses on the function itself: with D-0's three version rows deleted by hand
-// and its function and triggers left standing, it refuses, naming the function, and changes
-// nothing, in both of psql's modes. Postgres tracks no dependency of the function's body on the
-// table, so nothing else would stop the drop. The test then puts the rows back as they were.
-//
-// Control: with the refusal on the function taken out of the script, the run with D-0's rows
-// deleted by hand drops the table and answers no error, and the test fails there; with both
-// refusals taken out, the same run fails it. With the refusal on recorded versions taken out, the
-// loop's first run answers the function's refusal, not the one the test requires, and fails it.
-// Before the scripts the table, its stamp and the index stand, every version the script deletes is
-// recorded, and the issue is owed nothing, so each check after them can fail.
 func TestTheStampTablesRollbackRefusesUnderD0sTriggersAndLetsTheNextBootOweEveryIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -395,7 +315,6 @@ func TestTheStampTablesRollbackRefusesUnderD0sTriggersAndLetsTheNextBootOweEvery
 		t.Fatalf("before the rollbacks the database holds %+v, want the stamps table, its index, the issue's stamp and every trigger and function of D-0", initial)
 	}
 
-	// D-0's version rows deleted by hand, its function and triggers left standing.
 	if _, err := store.Pool.Exec(ctx, `
 		create table stamp_rollback_saved_versions as
 			select * from schema_migrations where version in (20261222175306, 20261222175307, 20261222175308);

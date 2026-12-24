@@ -32,8 +32,6 @@ var readRoutes = map[string][]Route{
 	},
 }
 
-// Reads lists the installed read bindings in the generated specification's tool order.
-// The people directory supports planning but is not a Dispatch tool.
 func Reads() []Tool {
 	reads := make([]Tool, 0, len(readRoutes))
 	for _, spec := range toolspec.DispatchTools {

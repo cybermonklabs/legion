@@ -104,16 +104,6 @@ func requireRoomStillWrites(t *testing.T, service *Service, artifactID string, c
 	}
 }
 
-// A settlement from a room behind the head catches that room up under the document's lock it
-// holds, and the room stays: the same instance, not failed, at the head. The rows it applied are a
-// content change, which arms the settlement again, so this one writes no version and clears no
-// pending settlement, and the one it armed versions every update, this process's and the other's,
-// at the head, crediting the other process's author. Without the gate task A's settlement would
-// version its own room's text alone, record doc_update_version at a head that includes task B's
-// update, and delete the doc_settlements_pending row that says the work is still owed: task B's
-// words would then be past no cursor any later settlement looks behind (corruptions 1 and 2 of the
-// two-process audit). Without the catch-up the refusal could only close the room, or count
-// failures against it until it failed.
 func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -169,13 +159,6 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 	}
 }
 
-// A settlement whose room a close retires while the settlement holds the document's lock to catch
-// that room up to the head, a close that moves no room generation - ygo's idle sweep, the close of
-// the room at its issue's reopen, a repeated close of a record that already reads closed; the test
-// closes the room through ygo (CloseRoom), which moves none - finds the room gone (catchUpGone),
-// and no load of the document follows to arm its settlement again: the timer that ran it was its
-// only arming. It stops short (errRoomReplaced), its rollback lets the close finish, and its retry
-// loads the room at the head and settles both processes' text.
 func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -214,12 +197,6 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	}
 }
 
-// A settlement from a room behind the head keeps its room, catches it up and writes no version
-// while this process still has work in flight on it - an open live write, which arms the
-// settlement when it ends, or an append the room's persistence has not stored, whose settlement is
-// armed again - and once the work is done the document settles both processes' text at the head.
-// A shutdown's settlement catches its room up and settles it then and there, since nothing about
-// the room is left for the next process.
 func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *testing.T) {
 	t.Parallel()
 	for _, inFlight := range []struct {
@@ -293,13 +270,6 @@ func TestASettlementFromARoomBehindTheHeadKeepsItsRoomWithWorkInFlightOnIt(t *te
 	}
 }
 
-// A close of a room whose stored history was replaced - a settlement's, or the catch-up's - refuses
-// a write that would open on that room between the check that found no write in flight and the
-// close: the close forgets the room's state, so the write would be forgotten with it, and the room
-// that replaces it would load knowing nothing of the write while the write's commit moved that
-// room's cursor past its update, so a version read from it would record text missing the write
-// at a cursor claiming to hold it. The write answers 503, and once the room has reloaded the same
-// write is made and stored.
 func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, closer := range []struct {
@@ -356,13 +326,6 @@ func TestAWriteOpeningWhileAReplacedRoomClosesIsRefused(t *testing.T) {
 	}
 }
 
-// A close of a room whose stored history was replaced - a settlement's, or the catch-up's - closes
-// the instance it checked and no other, however that instance goes before the close reaches it.
-// ygo's idle sweep retires a room without the close gate, so the room can be retired, and a
-// browser's or a read's load can replace it at the head, after the close checked it and before
-// ygo looks the room up by name: ygo's CloseRoom then closed the replacement, dropping its
-// browsers, and the reservation stayed on the state the replacement loaded onto, refusing every
-// write on it as reloading. The replacement stays open and writable, and the document settles.
 // If this test fails because it is brittle, delete it.
 func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
@@ -437,13 +400,6 @@ func TestACloseOfAReplacedRoomLeavesTheRoomThatReplacedIt(t *testing.T) {
 	}
 }
 
-// The close of a room whose stored history was replaced is the service's own, so a closed issue
-// does not refuse it. The close runs inside a Server.Apply, and an injection a browser or an agent
-// makes is refused once the document's issue is closed (allowInject): without the service's own
-// mark on that context (withOwnerVerified), the close of a room whose issue closed between its load
-// and the notification was refused ErrIssueClosed, and the room stayed resident with text the
-// store no longer holds until its idle minute ran out. The issue closes in the database alone
-// here, as a room this process holds sees an issue the other process closed.
 func TestACloseOfAReplacedRoomIsNotRefusedByItsClosedIssue(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -464,12 +420,6 @@ func TestACloseOfAReplacedRoomIsNotRefusedByItsClosedIssue(t *testing.T) {
 	waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
 }
 
-// A close that fails lifts the reservation it took. The reservation refuses every transaction the
-// room's writer slot (openLiveWrite, errRoomReloading), so a close that returned without lifting
-// it would leave a resident room answering 503 to every write until it unloaded - and a connected
-// browser keeps it resident, so that is an outage a person sees rather than one access. The close
-// is made to fail here as a rebuild makes it fail: a rebuild holds the document and refuses every
-// injection into its room, the one refusal the close's own mark does not pass (refuseIfRebuilding).
 func TestACloseOfAReplacedRoomThatFailsLiftsItsReservation(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -510,12 +460,6 @@ func TestACloseOfAReplacedRoomThatFailsLiftsItsReservation(t *testing.T) {
 	}
 }
 
-// An open live write that starts after the catch-up found the history replaced, and before the
-// close takes the room's state lock, leaves the room open. The close reads it under the lock that
-// admits a writer (closeRoomBehindHead): without that read the close would retire the room under
-// a write whose commit still advances the replacement room's cursor, which is the stale-text-at-a-
-// head-cursor corruption the reservation exists to prevent. The room is left as it was found, and
-// the catch-up arms a retry of its own for it.
 // If this test fails because it is brittle, delete it.
 func TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen(t *testing.T) {
 	t.Parallel()
@@ -556,12 +500,6 @@ func TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen(t *testing.T
 	waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
 }
 
-// ygo closes no room another caller is inside: a browser's join, or an Apply - a write's publish,
-// a read loading the room. The close of a room whose stored history was replaced meets one as it
-// meets an open write: it closes nothing, arms a retry of the catch-up's own, lifts its
-// reservation, so the caller inside keeps the room it is in and a write after it is not refused,
-// and warns of nothing, since a browser joining the room is no fault. Once the caller has left,
-// the same close closes the room.
 // If this test fails because it is brittle, delete it.
 func TestARoomOnAReplacedHistoryAnotherCallerIsInsideIsClosedOnceItLeaves(t *testing.T) {
 	t.Parallel()
@@ -615,10 +553,6 @@ func TestARoomOnAReplacedHistoryAnotherCallerIsInsideIsClosedOnceItLeaves(t *tes
 	waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
 }
 
-// A replaced room that is already another close's is an answer for the catch-up, not an attempt to
-// try again: one that failed is closed and reloaded by its own eviction (evictFailed), and one a
-// settlement has reserved is closed by that close or has the settlement armed again on it
-// (reloadReplacedRoom). Either answers for the room, so the catch-up arms no retry for it.
 // If this test fails because it is brittle, delete it.
 func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 	t.Parallel()
@@ -706,14 +640,6 @@ func TestAReplacedRoomThatIsAnotherClosesIsAnAnswerForTheCatchUp(t *testing.T) {
 	}
 }
 
-// A close reserved for one instance of a room does not answer for the instance that replaced it.
-// A settlement's close reserves the room and holds the reservation until its close returns; ygo
-// can retire the instance it checked meanwhile, and a browser's reconnect loads a replacement onto
-// the same record, whose writer slot that reservation refuses. When the other process then
-// replaces the stored history under the replacement too, the catch-up finds the record reserved.
-// Taken as an answer, that left the replacement to a settlement the reservation's close re-arms,
-// which does nothing once the document's issue has closed, and so to its reader leaving and the
-// idle minute. The catch-up tries it again instead, and closes it once that close returns.
 func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -762,15 +688,6 @@ func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 	}
 }
 
-// The close of a replaced room holds the room it checked against ygo's idle sweep until it
-// has closed it: the sweep retires a room no peer is in once it has been idle for the room idle
-// timeout, and it takes no close gate, so a check of the instance ahead of the close would not
-// hold the instance ygo then looks up by name. The close runs inside a Server.Apply, which the
-// sweep never retires. A browser keeps the room resident until the close holds it, so nothing can
-// retire it sooner; inside the hold the browser leaves, which stamps the room idle, and a second
-// document's room is loaded and left idle after it. Once the sweep has retired that sentinel, a
-// sweep pass has run with the held room idle for longer than the timeout as well, and it is still
-// the room the document holds when the close closes it.
 func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -828,14 +745,6 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	waitForNoLiveDocument(t, service, artifactID)
 }
 
-// A write that opens while a settlement runs moves the room's generation, which ends that
-// settlement, so the write takes it over and arms it when the write ends - also when the write
-// changed nothing, which publishes no update whose observer would arm one. Here the settlement
-// meets the write at its gate, on a room behind the head that it catches up there: a settlement
-// that handed itself to such a write only when it found the write still open left nothing armed
-// for one that had ended, and the document stayed owed until the minute-old resumption came back
-// for it. The first row is the control, a write still open; the second is the take-over of a
-// settlement already running (settling).
 func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct {
@@ -900,12 +809,6 @@ func TestAWriteOpenedWhileASettlementRunsArmsItWhenItEnds(t *testing.T) {
 	}
 }
 
-// A write that opens as a settlement starts - its timer fired and its callback not yet past the
-// generation it compares, or the last browser leaving and settleLastPeer having taken the timer -
-// ends that settlement too, and takes it over though no timer is left to stop: a fired timer is
-// still registered until its callback returns, and settleLastPeer counts its settlement running
-// from the moment it takes the timer. Taking over only the timer it stopped, the write that changed
-// nothing armed nothing, and the document stayed owed until the minute-old resumption.
 func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, start := range []struct {
@@ -971,10 +874,6 @@ func TestAWriteOpenedAsASettlementStartsArmsItWhenItEnds(t *testing.T) {
 	}
 }
 
-// A named version on a process whose room stands behind the head records the stored document,
-// which holds the other process's paragraph, at the head it records. Rendered from the room it
-// recorded text missing Bob's paragraph at a cursor saying it held it, so no later settlement saw
-// those words past that cursor (INFRA-218; corruption 1 of INFRA-66, on the version path).
 func TestANamedVersionFromARoomBehindTheHeadRecordsTheStoredDocument(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -995,12 +894,6 @@ func TestANamedVersionFromARoomBehindTheHeadRecordsTheStoredDocument(t *testing.
 	}
 }
 
-// A browser edit a room behind the head takes is not listed on a version that room's process names
-// while the edit is in flight: the version is rendered from the stored document, which does not
-// hold the edit, so it lists none of the room's in-flight credits, and the edit's append, which
-// the gate admits from the room behind the head, records its author for the next version. Listed
-// from the room's in-flight credits, alice was listed on that version and again on the one holding
-// her stored edit.
 func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1036,12 +929,6 @@ func TestAnEditInFlightOnARoomBehindTheHeadIsListedOnlyOnceItIsStored(t *testing
 	}
 }
 
-// A transaction whose own write takes the cold path because its room is behind the head lists none
-// of that room's in-flight credits on the version it writes: the version is rendered from the
-// stored document and the transaction's write, neither of which holds the in-flight edit, and that
-// edit's append, admitted from the room behind the head, records its author for the next version.
-// Listed from the room's in-flight credits, alice was listed on the transaction's version and again
-// on the one holding her stored edit.
 func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1082,11 +969,6 @@ func TestAColdWritesVersionListsNoneOfItsRoomsEditsInFlight(t *testing.T) {
 	}
 }
 
-// An open ask whose block only the other process's room held when its settlement began is not
-// retracted: the settlement catches its room up before it reconciles anything, so the tree it
-// reconciles on holds the block. Without the gate task A's stale tree holds no such block, and
-// reconcileAskBlocks retracts the ask and publishes its `ask.resolved` event, over a question
-// nobody answered (corruption 3 of the two-process audit).
 func TestAnOpenAskIsNotRetractedByASettlementFromARoomBehindTheHead(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1125,11 +1007,6 @@ func askState(t *testing.T, database *store.Store, artifactID, blockID string) s
 	return state
 }
 
-// An upload from a room behind the head is rendered from the stored document, so the document it
-// leaves is the one its version records. Without the gate the replacement is computed on the stale
-// fork, which never held task B's paragraph: the replacement deletes what the fork held and the
-// paragraph survives the merge, so the stored document holds text the version does not
-// (corruption 6 of INFRA-66).
 func TestAnUploadFromARoomBehindTheHeadReplacesTheStoredDocument(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1147,10 +1024,6 @@ func TestAnUploadFromARoomBehindTheHeadReplacesTheStoredDocument(t *testing.T) {
 	}
 }
 
-// An agent's edit whose room is behind the head is made on the stored document and succeeds: the
-// cold path is what keeps the gate from answering 503 for a write this process can still make
-// correctly. The edit lands beside task B's paragraph, which the room it would otherwise have
-// forked never held (corruption 7 of INFRA-66: a write made over text its writer never saw).
 func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1170,9 +1043,6 @@ func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 	}
 }
 
-// The load is where a room's cursor starts: the head its load read (keepInstance), including the
-// update the other process appended before it. A load that recorded anything else would leave
-// this room behind, refusing its derived writes until a catch-up.
 func TestARoomLoadedAfterAnotherProcessesAppendStandsAtTheHead(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1191,9 +1061,6 @@ func TestARoomLoadedAfterAnotherProcessesAppendStandsAtTheHead(t *testing.T) {
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 2)
 }
 
-// A browser append takes in the version it stored, so the room still stands at the head after it
-// and its next edit is stored too. Without that advance the room's cursor falls behind its own
-// appends, and its derived writes are refused until a catch-up reads them back.
 func TestARoomWritesAgainAfterItsOwnBrowserAppend(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1204,9 +1071,6 @@ func TestARoomWritesAgainAfterItsOwnBrowserAppend(t *testing.T) {
 	requireRoomStillWrites(t, service, artifactID, 2)
 }
 
-// A committed live write is appended outside the room and published into it, so the publish is
-// what takes its version in (publishLiveUpdate). Without that advance a room left behind by its
-// own process's write refuses its derived writes until a catch-up reads that write back.
 func TestARoomWritesAgainAfterACommittedWritePublishesIntoIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1226,9 +1090,6 @@ func TestARoomWritesAgainAfterACommittedWritePublishesIntoIt(t *testing.T) {
 	requireRoomStillWrites(t, service, artifactID, 1)
 }
 
-// A settlement that stamps block ids writes that repair into its own room and appends it in its
-// transaction, so the room takes the version it is stored at there (settleRoomWithin). Without
-// that advance every settlement that repairs anything would leave its own room behind the head.
 func TestARoomWritesAgainAfterItsSettlementAppendsARepair(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1247,8 +1108,6 @@ func TestARoomWritesAgainAfterItsSettlementAppendsARepair(t *testing.T) {
 	requireRoomStillWrites(t, service, artifactID, 1)
 }
 
-// A settlement superseded after it wrote its repair commits that repair alone, on its own path,
-// and the room takes that version in there too.
 func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1285,13 +1144,6 @@ func TestARoomWritesAgainAfterASupersededSettlementAppendsItsRepair(t *testing.T
 	requireRoomStillWrites(t, service, artifactID, 1)
 }
 
-// A cold write is outside the gate: it holds no room, so nothing says the document it was made
-// on is behind the head. A browser that opens the document behind the write's store read and
-// types reaches a room the write did not read; the browser's append waits on the advisory lock the
-// write holds from its read, so the head cannot move under the write, and the write's own append
-// lands, then the browser's - its update is a Yjs update, which commutes with the browser's, and
-// the room that holds the document after the publish holds both edits. Gated on that room, the
-// write would answer 503 for a conflict Yjs resolves (coldFork, appendingCursor).
 func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1329,12 +1181,6 @@ func TestAColdWriteAppendsUnderABrowserThatOpenedBehindItsRead(t *testing.T) {
 	}
 }
 
-// A browser's append waits on the document's advisory lock while a transaction of this process
-// writes the same document, and takes that lock the instant the commit drops it. The commit
-// records its versions on the room's cursor before it commits (takeRoomCursors), so the append
-// finds a cursor at the head that commit wrote, is stored, and leaves the room at the head.
-// Recorded after the commit instead, they left the room one version behind the head it reads under
-// that lock, and the room's derived writes were refused until something took that version in.
 func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1367,19 +1213,6 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 	}
 }
 
-// A browser's append raises the document's head when it commits and takes that version into its
-// room's cursor a moment later, both inside the document's advisory lock
-// (PgVersioned.appendUpdate). A write that reads the cursor and the head without that lock lands
-// between the two and reads a healthy room as one another process left behind, so it forks from
-// the stored document rather than from the room (forkLive). The store of a room still writing
-// holds less than that room - what its persistence worker has not appended yet - and takes what
-// it does hold in the order the room's update observers fired, not the order the room applied
-// them (consumeUpdateClass), so a write that forks it can read a state the document never held:
-// an update whose deletes landed without the inserts they replaced leaves a tree with no block in
-// it at all, which every write starting from it refuses (ErrDocOutsideSchema). That is the
-// intermittent failure of TestTheUpdateObserverNeverRendersAWriteHalfWay. Here the room holds a
-// second browser edit the store has not taken, so a fork of the store is one the write can see is
-// not the whole document.
 func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1450,19 +1283,6 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	}
 }
 
-// A read made inside an append's cursor window answers with the room's own text, which the stored
-// document at that head does not hold. The window is the same one a write must not fork the store
-// in (the test above): a browser's append raises the head when it commits and takes that version
-// into its room's cursor a moment later, and a read compares the head it reads without the
-// document's lock against that cursor (heldTree, docTree), so inside the window it finds a healthy
-// room one version behind the head. The store at that head holds less than the room - the
-// keystroke the room took while the append was committing has not been appended yet - so a read
-// that took the stored document alone would answer without text the room has already sent the
-// browser that typed it. That is how TestDeleteColumnWithAListedColumnRemovesThatCell (package
-// api) read a document holding only its intro paragraph after a browser peer had added a table
-// the room answered its sync with (CI run 41548117572). The read merges what only the room holds
-// into the stored document instead (storedWithUpdates), so it holds both, and once the room's
-// appends have landed the stored document holds both by itself.
 func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1643,21 +1463,6 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 	return kept, fresh
 }
 
-// A comment's margin write changes only the marks map, and the update it publishes carries only
-// what its own transaction did: ygo encodes a transaction's update with that transaction's own
-// deletions (reearth/ygo#350), as Yjs does, not with every deletion the fork holds. Here task A's
-// room stands behind the head because task B, the other process, appended a browser's deletion of
-// "Second." that the room never took, so the margin write - ProjectMark in a joined transaction, as
-// a reply, a resolve, a reopen and a comment edit run it - forks the stored document (coldFork),
-// which holds that deletion, and publishes into a room that does not. The publish brings the
-// margin record and nothing of the fork's text: the room keeps "Second." until the catch-up or its
-// settlement loads it again at the head. A cold fork carries no rendering of the room, so the
-// room's commit note renders the publish as it renders any other update: it records no
-// content change, and the rendering the room keeps is the room's own. A note that took
-// the fork's rendering, which lacks "Second.", for the room's would record the publish as a
-// content change and then measure the next browser update against that rendering: a browser's
-// margin note alone would count as a content change, credited to that browser's person and settled
-// as their edit.
 func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1717,15 +1522,6 @@ func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testin
 	}
 }
 
-// A margin write a transaction makes after its own text edit, on a fork warm-built from the room,
-// is published into that room right after the edit, at the next commit position. The edit's update
-// carries its deletion of "Second." and the margin write's carries only its own transaction, the
-// marks map, so the margin update changes no text there and its note renders nothing. The edit's
-// publish is a content change: one classified as none - a margin write's class taken for every
-// update of a warm-forked transaction - would record the edit as no change and keep "Second." in
-// the rendering every later browser update is measured against. The test tells the two publishes
-// by the positions they land at, the margin write's right after the edit's, the order it writes
-// them in.
 func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1791,12 +1587,6 @@ func TestAMarginWriteFromAWarmForkKeepsTheRenderingOfTheRoomItWasForkedFrom(t *t
 	}
 }
 
-// A room that loads while this process's own write commits is not born behind the head. ygo
-// publishes no document for a room that is still loading (Server.GetDoc), so the commit finds no
-// cursor of that room to record its version on and the publish that would is behind the load: the
-// version goes to the record the load leaves its instance (roomLoad, tookResidentVersion), and the
-// room the load starts stands at the head. Born one behind, that room's derived writes would be
-// refused until a catch-up read back from the store an update the room was about to receive.
 func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1870,23 +1660,6 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	}
 }
 
-// A room that fails under a repair of this process's is not evicted and reloaded while that
-// repair commits. A repair - the block-id backfill's stamp here, settlement's on the same
-// shape - is written into one room instance before it is appended (applySuppressed), and nothing
-// replays it into a room that loaded since but that room's own catch-up: such a room would hold
-// none of the repair, stand behind the head, and have to be refused its derived writes, since
-// crediting it with the version (tookResidentVersion, which a live write's commit does call
-// because its publish then applies the update to the room it reaches) would let its catch-up skip
-// the repair and this process version text it never saw.
-//
-// What keeps this process out of that case is the lock: the writer holds the document's advisory
-// lock from before it reads the room's queue until it commits (backfillBlockIDs, settleRoomWithin),
-// and a failed room's eviction compacts under that same lock (Compact), so the eviction stands
-// there until the repair has committed and allowInject holds every loader behind that eviction.
-// The room that loads next therefore reads the repair from the store and is born at the head.
-//
-// A room of the OTHER process does stand behind the head across such an append, and recovers
-// through its catch-up: TestARoomBehindTheHeadKeepsWritingAndCatchesUp pins that case.
 func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1952,11 +1725,6 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	}
 }
 
-// A room that does stand behind the head - the other process appended what this one's room has
-// not caught up - keeps writing: its browser's append is stored at the head, the room is not
-// failed or replaced, and once its catch-up takes the other process's row in it stands at the head
-// with both edits. Recovery from behind used to be a refusal, a failure and a reload, and a room
-// refused, failed, reloaded and refused again was the loop the two-process reproduction fell into.
 func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1988,13 +1756,6 @@ func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 	requireRoomStillWrites(t, pair.taskA, pair.artifactID, 3)
 }
 
-// A browser's append admitted on a history a compaction folded past its room's cursor
-// (storedHistoryHolds) lands at the head, past a gap the cursor can never fill: no row at or below
-// it is left for a catch-up to read. Left open, the room would send every later keystroke down that
-// path again - the whole stored document decoded under the document's lock for each - until a
-// notification or a settlement found the history replaced and closed it, which can take tens of
-// seconds while the listener redials. So the room is closed once that append is stored, with no
-// room sync running here, and the browser's next keystroke reaches a room loaded at the head.
 func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

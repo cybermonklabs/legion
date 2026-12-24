@@ -12,16 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The cap is a setting: a change of DISPATCH_MERGE_WINDOW_QUEUE_CAPS's value changes the verdicts
-// at the next evaluation, with no change of code, and each repository keeps its own cap. Each
-// evaluation takes its cap from the setting's own parsed value (ParseQueueCaps), through the
-// evaluator's own step that loads a repository's snapshot and gives it its cap (PassSnapshot), never
-// from a value handed to the snapshot.
 func TestQueueCapSetting(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/gadgets"}
-	// freed is the numbers of the ready pull requests the window frees in repo, its queue holding
-	// one entry and three ready pull requests waiting, under the setting's value.
 	freed := func(t *testing.T, value, repo string) []int {
 		t.Helper()
 		caps, err := mergewindow.ParseQueueCaps(value, repos)
@@ -64,9 +57,6 @@ func TestQueueCapSetting(t *testing.T) {
 	}
 }
 
-// The setting's rules: comma-separated owner/name=<n>, each repository one the window serves,
-// named once, as the repository list names it (trimmed and lowercased), and n a whole number of
-// at least 1. Anything else is refused, naming the entry.
 func TestParseQueueCaps(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/gadgets"}
@@ -103,8 +93,6 @@ func TestParseQueueCaps(t *testing.T) {
 	}
 }
 
-// The configured cap applies only while the required checks name the window's own check.
-// Each pass reuses the previous snapshot, so dropping that requirement must also clear its cap.
 func TestQueueCapRequiresTheWindowCheck(t *testing.T) {
 	t.Parallel()
 	s := window()
@@ -151,8 +139,6 @@ func TestQueueCapRequiresTheWindowCheck(t *testing.T) {
 	}
 }
 
-// Disabling the cap changes no other rule: a higher-ranked ready head still holds a conflicting
-// head, and a pull request whose checks are unread gets no success.
 func TestQueueCapWithoutRequiredCheckKeepsOtherHolds(t *testing.T) {
 	t.Parallel()
 	s := window(append(queuedPulls(1, 2, 3, 4),

@@ -80,15 +80,6 @@ func seedAnsweredAskBlock(t *testing.T, service *Service, artifactID string) str
 		answer.At.Format(time.RFC3339Nano) + "\" selected=\"[]\"}\nShip it?\n:::\n\nContext.\n"
 }
 
-// While another build serves, settlement keeps the server-owned attributes of an ask block in step
-// with its asks row in the live document, for that build's pages (rollWindowAskAttributes), and
-// the text routes take them off all the same (TextWithAsks): read through the room that holds the
-// document and through the cache once no room does, with its blocks and without, the markdown an
-// agent reads holds none of them, the blocks' byte ranges index that markdown, the token is the
-// document's own, and the answer reads in the asks member. The kept form a reader of a release
-// before reads (KeptText) takes off only the answer's words and selection, keeps the state, the
-// answerer and the time as the live document holds them, and answers the same token, blocks that
-// index its own markdown, and the same asks.
 // If this test fails because it is brittle, delete it.
 func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServes(t *testing.T) {
 	t.Parallel()
@@ -151,16 +142,6 @@ func TestTheTextAnAgentReadsHoldsNoServerOwnedAskAttributeWhileAnotherBuildServe
 	read("the cached read")
 }
 
-// A batched read of many documents' text (TextsWithAsks, a list's page) answers each as
-// TextWithAsks answers it alone, one text per document. Here the first document's room stands at
-// its latest version when the read weighs that version's stored text, which holds an ask block's
-// opener (storedText), and behind the head once the read takes the room (heldDocument): another
-// process stored an update between the two, which the commit armed on the read of the stored
-// text lands as (storetest.CommitBetweenReads), on a pool the service does not trace. The read
-// then takes the stored document (storedWithUpdates), whose history that update leaves undecodable
-// (ErrDocumentUnloadable), and answers the version's stored text read back instead of the error
-// (storedAskedText). The batch reads on past it to the second document, a cold read, rather than
-// ending its texts there with no error, which would leave a list a text short of its rows.
 // If this test fails because it is brittle, delete it.
 func TestTextsWithAsksReadsPastADocumentServedFromItsStoredTextOverAnUnloadableHead(t *testing.T) {
 	t.Parallel()

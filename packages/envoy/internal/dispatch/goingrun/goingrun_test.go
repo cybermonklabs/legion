@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	_ "github.com/sjawhar/envoy/internal/dispatch/refs" // Register the graph's author-private reads as the server does.
+	_ "github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -99,7 +99,6 @@ func TestAnExpiredRunLeaseCanBeTakenOver(t *testing.T) {
 	if err := Recover(t.Context(), pool); err != nil {
 		t.Fatal(err)
 	}
-	// A new claim, even by the same instance, must issue a fresh token and preserve queue time.
 	second := claimTestRun(t, pool, "first", run.ID)
 	if second.LeaseToken == first.LeaseToken || !second.LeaseEndsAt.After(first.LeaseEndsAt) || second.Used.QueuedMS != 17 {
 		t.Fatalf("takeover did not replace lease and preserve queue time: %+v", second)
@@ -157,7 +156,7 @@ func TestOnlyTheLiveLeaseCanWriteARun(t *testing.T) {
 		}
 	}
 	execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, run.ID)
-	assertFenced() // Expiry itself fences, even with no replacement yet.
+	assertFenced()
 	live := claimTestRun(t, pool, "second", run.ID)
 	assertFenced()
 	if _, err := Renew(ctx, pool, run.ID, "first", live.LeaseToken); !errors.Is(err, pgx.ErrNoRows) {
@@ -241,7 +240,6 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 			if _, err := Step(ctx, pool, run.ID, claimed.LeaseToken, NewStep{Number: 1, Kind: "model", Body: json.RawMessage(`{}`), Frames: []Frame{{Name: "reply", Data: []byte(`{"text":"private answer"}`)}}}); err != nil {
 				t.Fatal(err)
 			}
-			// Give the record an unambiguous timing control; these are the stored times it must read.
 			execTest(t, pool, `update going_runs set created_at = now() - interval '5 seconds', first_text_at = now() - interval '3 seconds' where id = $1`, run.ID)
 			if records.Len() != 0 {
 				t.Fatalf("active run logged a terminal record: %s", &records)

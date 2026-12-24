@@ -21,16 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// otherHook is a second App's webhook beside the harness's own: its own delivery log at GitHub,
-// whose attempts take ids the harness's App's never do, and its own App client, whose JWT calls are
-// held and recorded under that App's own scope.
 type otherHook struct {
 	name    string
 	webhook *githubtest.Webhook
 	client  *githubapp.Client
 }
 
-// otherAppID is the other App's numeric ID.
 const otherAppID = 9
 
 func (h *harness) otherHook(name string) *otherHook {
@@ -49,7 +45,6 @@ func (h *harness) otherHook(name string) *otherHook {
 	return &otherHook{name: name, webhook: webhook, client: client}
 }
 
-// sweep runs one sweep of the other hook over the harness's bucket.
 func (o *otherHook) sweep(h *harness, opts redeliver.Options) redeliver.Report {
 	h.t.Helper()
 	sweeper := h.sweeper()
@@ -61,7 +56,6 @@ func (o *otherHook) sweep(h *harness, opts redeliver.Options) redeliver.Report {
 	return report
 }
 
-// record is the record a sweeper of hook keeps of guid, decoded to its members.
 func (h *harness) record(hook, guid string) map[string]any {
 	h.t.Helper()
 	entry, err := h.state.Get(redeliver.RecordKey(hook, guid))
@@ -77,7 +71,6 @@ func (h *harness) record(hook, guid string) map[string]any {
 	return members
 }
 
-// foreign returns the requests of requests that name no attempt of log.
 func foreign(requests []int64, log []githubtest.Delivery) []int64 {
 	own := map[int64]bool{}
 	for _, attempt := range log {
@@ -96,18 +89,6 @@ func requested(requests []int64, id int64) int {
 	return len(slices.DeleteFunc(slices.Clone(requests), func(request int64) bool { return request != id }))
 }
 
-// While a deployment moves its webhook from one App to another, two sweeps write one bucket: the
-// running sweep of the App the server holds and the sweep of the other App, which also runs as a
-// sweep given a window of its own and reads every record. GitHub gives an event one GUID on every
-// webhook it reaches ("shared with all deliveries for all webhooks that subscribe to this event",
-// the REST description of a hook delivery), so with the listener down both webhooks fail a
-// delivery of one GUID. Each sweep lists its own App's webhook alone, keeps its own record of that
-// GUID, and asks its own App for its own delivery alone: the other's delivery is none its App can
-// ask for, GitHub would answer 404, and the sweep would close it as gone while its own hook still
-// owes it a request. Here both GitHubs refuse every request, so each delivery stays open and
-// leaves its listing within a few sweeps, after which its index entry alone brings it back; the
-// other App's first request meets a rate limit, which undoes its claim; and the sweeps take turns
-// going first, so each meets the other's record when it falls due.
 func TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -139,7 +120,6 @@ func TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries(t *testing.T) {
 			ownSweep()
 		}
 		if turn == 0 {
-			// The limits are judged by the database's clock, which the test's clock does not move.
 			other.webhook.Limit(http.MethodPost, 0, nil)
 			ratelimittest.PassLimits(t, h.database)
 		}
@@ -169,8 +149,6 @@ func TestTwoHooksOverOneBucketNeverTouchEachOthersDeliveries(t *testing.T) {
 	}
 }
 
-// A hook a sweeper keeps its state under is one key token: letters, digits, '-' and '_', and none
-// of the first tokens of the App hook's own keys, so no scan of one hook's keys meets another's.
 func TestAHookIsOneKeyToken(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"legion-implementer", "app_5341240", "A1"} {
@@ -185,9 +163,6 @@ func TestAHookIsOneKeyToken(t *testing.T) {
 	}
 }
 
-// A named hook's sweep names its hook on the lines it logs, the pass line and the line of a
-// delivery it gives up among them, so two Apps' sweeps writing one log are told apart; the App
-// hook's lines carry no hook, as they never have.
 func TestANamedHooksSweepNamesItsHookOnItsLines(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -209,10 +184,6 @@ func TestANamedHooksSweepNamesItsHookOnItsLines(t *testing.T) {
 	}
 }
 
-// A delivery a sweep gives up at GitHub's three-day keep is logged once with its
-// hook, its sender's id and its delivery time. GitHub's sender's id is the X-GitHub-Delivery GUID
-// it sends the delivery under, which intake keys its receipts on and the record holds as the
-// delivery's GUID; the delivery time is that of the attempt the record holds.
 func TestADeliveryGivenUpAtGitHubsKeepIsLoggedWithItsHookSenderIDAndTime(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -231,9 +202,6 @@ func TestADeliveryGivenUpAtGitHubsKeepIsLoggedWithItsHookSenderIDAndTime(t *test
 	}
 }
 
-// Each App's sweep keeps its own backoff and obeys its own App's limit, so a rate limit one App
-// meets holds that App's sweep alone: the other sweep keeps listing and asking, and neither its
-// backoff nor its App's limit records the first App's.
 func TestOneAppsRateLimitHoldsOnlyItsOwnSweep(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -266,10 +234,6 @@ func TestOneAppsRateLimitHoldsOnlyItsOwnSweep(t *testing.T) {
 	}
 }
 
-// A sweep that holds and records its App's limits under that App's own scope also honours a limit
-// recorded under the primary App's scope: redeliver-webhooks run in Dispatch's own pod signs as
-// the server's App, which GitHub limits as one App whatever scope the server recorded it under.
-// Its own limits stay under its own scope (TestOneAppsRateLimitHoldsOnlyItsOwnSweep).
 func TestASweepUnderItsAppsOwnScopeHonoursThePrimaryAppsLimit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

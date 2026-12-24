@@ -17,13 +17,10 @@ import (
 
 var errDatabaseGone = errors.New("the database is not answering")
 
-// failingRow is the row of a read the database did not answer.
 type failingRow struct{}
 
 func (failingRow) Scan(...any) error { return errDatabaseGone }
 
-// failAtTx is a transaction whose statement number failAt fails as a database that stopped
-// answering fails it, and whose every other statement runs on the real transaction.
 type failAtTx struct {
 	pgx.Tx
 	failAt, seen int
@@ -55,8 +52,6 @@ func (tx *failAtTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
-// SendBatch counts a batch as one statement: where it is the one that fails, each of its results
-// answers the failure as it is read, as a database that stopped answering mid-batch does.
 func (tx *failAtTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if tx.fails() {
 		return failingBatch{}
@@ -64,8 +59,6 @@ func (tx *failAtTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	return tx.Tx.SendBatch(ctx, batch)
 }
 
-// failingBatch is the results of a batch the database did not answer. It embeds the interface for
-// the methods no read of a batch calls.
 type failingBatch struct{ pgx.BatchResults }
 
 func (failingBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, errDatabaseGone }
@@ -73,15 +66,12 @@ func (failingBatch) Query() (pgx.Rows, error)         { return nil, errDatabaseG
 func (failingBatch) QueryRow() pgx.Row                { return failingRow{} }
 func (failingBatch) Close() error                     { return errDatabaseGone }
 
-// The person every read and write below is about, a full member. Each part of the address is
-// distinctive, so a part that reached an error is found whichever part it is.
 const (
 	hiddenLocal  = "zq.hidden.person"
 	hiddenDomain = "zq-secret.example"
 	hiddenEmail  = hiddenLocal + "@" + hiddenDomain
 )
 
-// namesThePerson reports the part of hiddenEmail that text holds, or "" when it holds none.
 func namesThePerson(text string) string {
 	for _, part := range []string{hiddenEmail, hiddenLocal, hiddenDomain} {
 		if strings.Contains(strings.ToLower(text), part) {
@@ -91,14 +81,6 @@ func namesThePerson(text string) string {
 	return ""
 }
 
-// TestNoAccessErrorNamesAPerson: every read and write of the access package, about one person,
-// is run once for each statement it makes, with that statement failing as a database that
-// stopped answering fails it. Each failure answers an error that wraps the database's and names
-// no part of the person's email: every caller knows whom it asked, and a caller that logs an error
-// (the API's failed-handler line, which the access routes write through) would otherwise
-// write the address (CodeQL go/clear-text-logging, alert #143). The person is named wherever a
-// read or a write takes one: the login read, the listed person, the owner given, the group's owner
-// and member, and the actor of each write.
 func TestNoAccessErrorNamesAPerson(t *testing.T) {
 	database := seedAccess(t)
 	ctx := context.Background()
@@ -141,8 +123,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0123456789"}, by, model.ServerViewer)
 			return err
 		}},
-		// OTHER lists C0SHARED001, so this write is refused once it has read who lists the channel:
-		// the refusal itself is this step succeeding.
 		{"SetSlackChannels of a channel another private project lists", func(tx pgx.Tx) error {
 			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, by, model.ServerViewer)
 			if errors.Is(err, ErrSlackChannelShared) {
@@ -176,9 +156,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"DeleteGroup", func(tx pgx.Tx) error { _, err := DeleteGroup(ctx, tx, broker, "crew", by); return err }},
-		// The person's machine-login approval lock, the record of a revocation of their machine
-		// logins and an approval's hold of their lock, which a removal and an approve reach and
-		// whose errors the handler's error line writes.
 		{"store.LockMachineLoginApprovals", func(tx pgx.Tx) error { return store.LockMachineLoginApprovals(ctx, tx, hiddenEmail) }},
 		{"store.RecordMachineLoginRevocation", func(tx pgx.Tx) error { return store.RecordMachineLoginRevocation(ctx, tx, hiddenEmail) }},
 		{"store.HoldMachineLoginApprovals", func(tx pgx.Tx) error {
@@ -186,25 +163,17 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"ListMembers", func(tx pgx.Tx) error { _, _, err := ListMembers(ctx, tx, 10, 0); return err }},
-		// A change of the person's kind to restricted, which reads every project they see as a full
-		// member, holds their row and records what they lost, and back to full.
 		{"SetMemberKind to restricted", func(tx pgx.Tx) error {
 			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberRestricted)
 			return err
 		}},
 		{"SetMemberKind to full", func(tx pgx.Tx) error {
-			// The person is made restricted on the real transaction, so this step's counted
-			// statements are SetMemberKind's alone.
 			if _, err := tx.(*failAtTx).Tx.Exec(ctx, `update people set member_kind = 'restricted' where email = $1`, hiddenEmail); err != nil {
 				t.Fatalf("make the person restricted: %v", err)
 			}
 			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberFull)
 			return err
 		}},
-		// A removal's read before its locks, and the approval lock of the person it takes off, which
-		// it takes where that read finds the list names them and they are a restricted member: the
-		// step makes the person one that PRIV lists, and comes last, since SetOwner and PutGroup above
-		// need them a full member.
 		{"LockForAccessWrite of a removal of the person, a restricted member PRIV lists", func(tx pgx.Tx) error {
 			for _, statement := range []string{
 				`update people set member_kind = 'restricted' where email = $1`,
@@ -235,7 +204,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 				t.Fatalf("roll back: %v", rollback)
 			}
 			if tx.seen < failAt {
-				// The step ended before it made statement failAt: every statement it makes has failed.
 				if err != nil {
 					t.Errorf("%s with no statement failing = %v, want it to succeed", step.name, err)
 				}

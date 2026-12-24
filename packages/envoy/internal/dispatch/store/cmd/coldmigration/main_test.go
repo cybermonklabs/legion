@@ -2,9 +2,6 @@ package main
 
 import "testing"
 
-// The verdict holds at its boundary: a cold migration of exactly the bound's blocks passes, one
-// block more fails, and the failing line names both the count and the bound, so a red step says by
-// how much the migration missed without a second run.
 func TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound(t *testing.T) {
 	t.Parallel()
 	const bound = 900_000

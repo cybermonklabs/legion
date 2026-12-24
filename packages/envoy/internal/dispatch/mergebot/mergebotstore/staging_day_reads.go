@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// DayTreeChecks answers checks intended on the UTC day, including unfinished rows.
 func (s *Store) DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]mergebot.TreeCheck, error) {
 	start, end := dayBounds(day)
 	rows, err := s.pool.Query(ctx, `select repo,id,kind,head_sha,head_ref,base_sha,members,
@@ -43,26 +42,19 @@ func queueEntriesOf(rows []queueEntryRow) []mergebot.QueueEntry {
 	return entries
 }
 
-// DayEndedStagings answers the stagings that ended on the day, oldest ending first, whatever day
-// they started.
 func (s *Store) DayEndedStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.ended_at >= $2 and s.ended_at < $3 order by s.ended_at,s.id`, repo, from, to)
 }
 
-// DayStagingLeft answers departures of stagings started on the day. The tell joins
-// on the full identity: another head, repository or staging is not this departure.
 func (s *Store) DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	return s.stagingLeft(ctx, "s.started_at", repo, day)
 }
 
-// DayEndedStagingLeft answers departures of stagings that ended on the day, as DayStagingLeft.
 func (s *Store) DayEndedStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	return s.stagingLeft(ctx, "s.ended_at", repo, day)
 }
 
-// stagingLeft answers departures of the stagings whose time at, a column of merge_bot_stagings s,
-// falls on the day.
 func (s *Store) stagingLeft(ctx context.Context, at, repo string, day time.Time) ([]mergebot.StagingLeftTold, error) {
 	start, end := dayBounds(day)
 	rows, err := s.pool.Query(ctx, `select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,

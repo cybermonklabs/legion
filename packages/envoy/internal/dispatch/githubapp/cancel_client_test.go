@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The cancel App of these tests, its installation on acme/web, and the primary App beside it.
 const (
 	cancelTestAppID         = 4242
 	cancelTestClientID      = "Iv1.cancel"
@@ -39,20 +38,10 @@ const (
 	primaryTestInstallation = 77
 )
 
-// cancelRequest is one request cancelGitHub was sent: "METHOD path?query signer", the signer being
-// "jwt <issuer>" for an App JWT the test key signed and the bearer token otherwise, with the
-// headers and the body the tests judge.
 type cancelRequest struct {
 	line, accept, ifNoneMatch, contentType, body string
 }
 
-// cancelGitHub is a GitHub of one repository, acme/web, for the merge-group cancel's tests. Each
-// App, named by the issuer of its JWT, has one installation on acme/web (installations) and a grant
-// (grants); a mint by an App's JWT answers a token named for the installation, its set and the
-// mint's number ("ghs_88_read_1"), live for an hour past now. A scoped mint's answer lists acme/web
-// as its one repository, which mintAnswer can change. Every read of acme/web answers `{}` and every
-// force-cancel 202, unless answer names the route ("METHOD path"); limited names "issuer METHOD
-// path" routes ("" for a token's call) answered as GitHub answers a spent limit.
 type cancelGitHub struct {
 	t      *testing.T
 	server *httptest.Server
@@ -86,7 +75,6 @@ func startCancelGitHub(t *testing.T) *cancelGitHub {
 	return fake
 }
 
-// cancelClient is the cancel App's client of this GitHub, built with options.
 func (f *cancelGitHub) cancelClient(t *testing.T, options ...Option) *CancelClient {
 	t.Helper()
 	_, pemText := githubtest.Key(t)
@@ -155,7 +143,6 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// mint answers a token mint of installation whose body is body.
 func (f *cancelGitHub) mint(w http.ResponseWriter, installation int64, body []byte) {
 	var mint struct {
 		Repositories  []string          `json:"repositories"`
@@ -189,7 +176,6 @@ func (f *cancelGitHub) mint(w http.ResponseWriter, installation int64, body []by
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
-// issuer is the iss of token, an App JWT, after its signature verifies against the test key.
 func (f *cancelGitHub) issuer(token string) string {
 	parts := strings.Split(token, ".")
 	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
@@ -211,7 +197,6 @@ func (f *cancelGitHub) issuer(token string) string {
 	return claims.Iss
 }
 
-// sent is every request's line, in the order the fake was sent them.
 func (f *cancelGitHub) sent() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -222,12 +207,10 @@ func (f *cancelGitHub) sent() []string {
 	return lines
 }
 
-// since is the lines sent after the first n.
 func (f *cancelGitHub) since(n int) []string {
 	return f.sent()[n:]
 }
 
-// mintBodies is the body of every token mint, in order.
 func (f *cancelGitHub) mintBodies() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -240,7 +223,6 @@ func (f *cancelGitHub) mintBodies() []string {
 	return bodies
 }
 
-// change runs change on the fake under its lock.
 func (f *cancelGitHub) change(change func(*cancelGitHub)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -253,13 +235,6 @@ func setHeaders(w http.ResponseWriter, headers map[string]string) {
 	}
 }
 
-// The cancel's two tokens are minted by the repository's name for that repository alone, with
-// exactly their permission set, and with no installation-wide token minted first. GitHub's answer
-// is proved before a token is used: another repository, every repository, a permission past the
-// request or short of it, and an expired token are each refused, and a refused token is neither
-// registered nor cached. An answer that omits the repository list is read under the new token,
-// bounded to two rows. A grant short of a set mints nothing, and a grant without Actions write
-// sends no force-cancel.
 func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -285,19 +260,16 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 		return func(answer map[string]any) { answer[field] = value }
 	}
 	for _, row := range []struct {
-		name   string
-		grant  map[string]string
-		answer func(map[string]any)
-		list   string
-		call   func(context.Context, *CancelClient) error
-		// token is the token minted and registered, empty for a refusal; refusal is the error a
-		// refused row's errors.Is finds, nil where any error will do.
+		name    string
+		grant   map[string]string
+		answer  func(map[string]any)
+		list    string
+		call    func(context.Context, *CancelClient) error
 		token   string
 		refusal error
-		// minted is the refused token a row's answer named, which must not be registered.
-		minted string
-		bodies []string
-		sent   []string
+		minted  string
+		bodies  []string
+		sent    []string
 	}{
 		{name: "the read token names the repository and asks for Actions and Contents read", call: readToken,
 			token: "ghs_88_read_1", bodies: []string{readBody}, sent: []string{lookup, mint}},
@@ -387,7 +359,6 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 			if got := fake.sent(); !slices.Equal(got, row.sent) {
 				t.Errorf("requests %q, want %q", got, row.sent)
 			}
-			// A refused answer is not kept: the next call mints again.
 			if row.minted != "" {
 				sent := len(fake.sent())
 				_ = row.call(t.Context(), cancel)
@@ -399,12 +370,6 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 	}
 }
 
-// Each verified token is cached until tokenExpirySlack before GitHub's expiry, one per repository
-// and set, so a second use within that makes no token call, and the token past it is minted again.
-// A use GitHub refuses with a 401, or with a 403 that is no rate limit, drops the token and makes
-// the next use read the installation's grant again before it mints; a rate-limited 403 drops
-// nothing. A grant taken away stops the write token's mint, and is found again once the grant read
-// lapses, so no token or grant becomes a permanent no-op.
 func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	t.Parallel()
 	fake := startCancelGitHub(t)
@@ -444,14 +409,12 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	}
 	requireSent(t, sent, "GET /repos/acme/web/actions/runs/5 ghs_88_read_1")
 
-	// The write token is cached apart from the read token, and minted with no new lookup.
 	sent = len(fake.sent())
 	forceCancel(t, 5, http.StatusAccepted)
 	forceCancel(t, 6, http.StatusAccepted)
 	requireSent(t, sent, mint, "POST /repos/acme/web/actions/runs/5/force-cancel ghs_88_write_2",
 		"POST /repos/acme/web/actions/runs/6/force-cancel ghs_88_write_2")
 
-	// Until tokenExpirySlack before GitHub's expiry the token serves; from then it is minted again.
 	clock.advance(time.Hour - tokenExpirySlack - time.Second)
 	sent = len(fake.sent())
 	if again, err := cancel.ReadToken(ctx, "acme", "web"); err != nil || !again.Equal(expires) {
@@ -464,7 +427,6 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	}
 	requireSent(t, sent, lookup, mint)
 
-	// A 401 drops the token: the next use reads the installation and its grant again, then mints.
 	fake.change(func(f *cancelGitHub) {
 		f.answer["POST /repos/acme/web/actions/runs/7/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -478,7 +440,6 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	forceCancel(t, 8, http.StatusAccepted)
 	requireSent(t, sent, lookup, mint, "POST /repos/acme/web/actions/runs/8/force-cancel ghs_88_write_5")
 
-	// A rate-limited 403 keeps the token.
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	fake.change(func(f *cancelGitHub) {
 		f.answer["POST /repos/acme/web/actions/runs/9/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
@@ -497,7 +458,6 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	forceCancel(t, 10, http.StatusAccepted)
 	requireSent(t, sent, "POST /repos/acme/web/actions/runs/10/force-cancel ghs_88_write_5")
 
-	// A 403 that is no rate limit drops the read token too.
 	fake.change(func(f *cancelGitHub) {
 		f.answer["GET /repos/acme/web/actions/runs/11"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
@@ -515,8 +475,6 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	}
 	requireSent(t, sent, lookup, mint, "GET /repos/acme/web/actions/runs/12 ghs_88_read_6")
 
-	// A grant without Actions write, found after a refusal, sends no mint and no force-cancel; the
-	// grant read lapses, and the restored grant mints again.
 	fake.change(func(f *cancelGitHub) {
 		f.grants[cancelTestClientID] = map[string]string{"actions": "read", "contents": "read", "metadata": "read"}
 		f.answer["POST /repos/acme/web/actions/runs/13/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
@@ -546,9 +504,6 @@ func isRateLimit(err error) bool {
 	return ok
 }
 
-// The cancel App's JWT calls are held and recorded under its own scope, app:<id>, and the primary
-// App's under AppScope, so a limit either App meets holds that App alone, across processes. Calls
-// made with a token stay under the token's installation, each App's installation apart.
 func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	fake := startCancelGitHub(t)
 	fake.change(func(f *cancelGitHub) {
@@ -574,7 +529,6 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 		return n
 	}
 
-	// A limit on the primary App holds its JWT calls and none of the cancel App's.
 	if _, err := ledger.Record(ctx, AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the primary App's limit: %v", err)
 	}
@@ -591,8 +545,6 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 		t.Fatalf("the primary App signed %d calls inside its own limit, want none", got)
 	}
 
-	// A limit GitHub answers the cancel App's JWT is recorded under app:<id>, and holds the cancel
-	// App's calls alone.
 	ratelimittest.PassLimits(t, database)
 	fake.change(func(f *cancelGitHub) {
 		f.limited[cancelTestClientID+" POST /app/installations/88/access_tokens"] = true
@@ -620,7 +572,6 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 		t.Fatalf("the primary App's mint inside the cancel App's limit: %v", err)
 	}
 
-	// Each App's token calls are held under its own installation's scope.
 	ratelimittest.PassLimits(t, database)
 	if _, err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the cancel installation's limit: %v", err)
@@ -640,13 +591,6 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	}
 }
 
-// Every attempt the cancel client makes is observed with its endpoint's template, never its path or
-// query, the cancel App's ID, the installation, GitHub's status and the rate-limit headers the
-// answer carried, absent ones absent: the installation lookup and the mints its JWT signs, each
-// kind of read with the read token, a conditional read GitHub answers 304, and force-cancels
-// answered 202 and 409 with the write token. Each request carries the headers its kind needs and
-// no other, and each call made with a token is counted on the process's rate counter under the
-// caller kind its context carries.
 func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	t.Parallel()
 	const (
@@ -719,7 +663,6 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 			t.Fatalf("force-cancel of run %d: %d, %v; want %d", cancelled.run, status, err, cancelled.want)
 		}
 	}
-	// A path outside the repository is refused before anything is sent.
 	for _, path := range []string{"/repos/acme/other/actions/runs/5", "/repos/acme/web/../other/actions/runs/5", "/repos/acme/web/%2e%2e/other", "/repos/acme/web/", "/installation/repositories"} {
 		if _, _, _, err := cancel.Read(ctx, "acme", "web", path, ""); err == nil {
 			t.Errorf("read of %s: want a refusal", path)
@@ -790,23 +733,14 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 		t.Errorf("%d requests sent If-None-Match, want the one conditional read", conditional)
 	}
 
-	// Each call made with a token, the 304 aside, which GitHub charges nothing for, and the ref read,
-	// whose answer named no budget, is counted under the caller kind its context carried.
 	if core, _ := counter.Own(strconv.Itoa(cancelTestInstallation)); !maps.Equal(core, map[string]int{"merge_group_cancel": 5}) {
 		t.Errorf("the rate counter counted %v on installation %d's core budget, want 5 under merge_group_cancel", core, cancelTestInstallation)
 	}
-	// The installation lookup and the two token mints use the cancel App's JWT, not an
-	// installation token, even though their rate-limit scope is AppIDScope rather than AppScope.
 	if got := counter.AppJWT(); !maps.Equal(got, map[string]int{"merge_group_cancel": 3}) {
 		t.Errorf("the App-JWT counter recorded %v, want the lookup and both mints under merge_group_cancel", got)
 	}
 }
 
-// The cancel client's installation reaches the process's github_rate set: each token it mints is
-// of its App's installation on the repository's owner, which it tells the counter of
-// (githubrate.Counter.SeeInstallation), and its reads and force-cancels are counted under that
-// installation, the message the set now holds. No list of the process names the cancel App's
-// installations, so without the word its calls reach no message.
 func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
 	t.Parallel()
 	fake := startCancelGitHub(t)
@@ -848,10 +782,6 @@ func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
 	}
 }
 
-// A short page still follows its next link, using the original repository path and
-// filters rather than the link's URL. Cancellation alone requires consecutive pages;
-// malformed, repeated, skipped, foreign and oversized next links fail without another
-// request. A caller splitting an oversized window can stop after its first page.
 func TestCancelListingFollowsOnlyConsecutiveLinks(t *testing.T) {
 	t.Parallel()
 	const (

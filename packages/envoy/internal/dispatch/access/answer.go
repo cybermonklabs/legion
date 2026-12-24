@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-// Answer is the membership answer for one project and one person (K3), which the secrets broker
-// reads with a token of its own, outside any transaction, through GET
-// /api/v1/projects/{key}/membership: the person's member kind as the answer spells it, whether the rule
-// lets that person see the project, and the project's Slack channels with when that list last
-// changed. It names no repositories. A person no people row holds reads as the broker reads them,
-// a full member, since the broker signs in only people of its own sign-in domain; the answer still
-// names their kind none. A question naming no person reads as the rule reads a viewer with no
-// person: it sees the project only when the project is public, so visible says whether it is, as
-// the broker reads it (projectaccess.Client.States). An unknown project is ErrProjectNotFound; a
-// project the person cannot see still answers, with visible false.
 func Answer(ctx context.Context, q store.Queryer, key, person string) (model.AccessAnswer, error) {
 	login := model.CanonicalLogin(person)
 	answer := model.AccessAnswer{Person: login}
@@ -47,10 +37,6 @@ func Answer(ctx context.Context, q store.Queryer, key, person string) (model.Acc
 	return answer, nil
 }
 
-// PersonAnswer is one person's member kind as the membership answer spells it, and AsOf, the
-// database's now() read in the same statement: the time the answer rests on. Held and NotHeldUntil
-// are the route's to set (api's access_answer.go). Its error names the read that failed and never
-// the person, as MemberKind's does.
 func PersonAnswer(ctx context.Context, q store.Queryer, person string) (model.PersonAnswer, error) {
 	login := model.CanonicalLogin(person)
 	var kind string

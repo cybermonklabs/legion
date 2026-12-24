@@ -1,4 +1,3 @@
-// Package goingrun owns command-bar runs in Dispatch's database.
 package goingrun
 
 import (
@@ -15,7 +14,6 @@ import (
 )
 
 const (
-	// Shape is the highest persisted run shape this package can claim.
 	Shape         = 1
 	RunsChannel   = "dispatch_going_runs"
 	EventsChannel = "dispatch_going_run_events"
@@ -26,7 +24,6 @@ const (
 	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 
-	// Read paths use the same window as the sweep, based on the newest run of the conversation.
 	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
 		greatest(r.created_at, (select max(c.created_at) from going_runs c where c.conversation_id = r.conversation_id))
 		> now() - make_interval(secs => $3)`
@@ -42,7 +39,6 @@ func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	return store.ExecLockWait(ctx, tx, personLock, login)
 }
 
-// Context is the page and optional item named on the command bar when the person asked.
 type Context struct {
 	Path    string `json:"path"`
 	Project string `json:"project"`
@@ -50,7 +46,6 @@ type Context struct {
 	Block   string `json:"block"`
 }
 
-// Used is the run's budget consumption and its queue, model, pacer and tool timings.
 type Used struct {
 	Calls     int   `json:"calls"`
 	WorkingMS int64 `json:"working_ms"`
@@ -61,7 +56,6 @@ type Used struct {
 	QueuedMS  int64 `json:"queued_ms,omitempty"`
 }
 
-// Run is the owner's projection of one turn of a conversation.
 type Run struct {
 	ID           string     `json:"id"`
 	Conversation string     `json:"conversation"`
@@ -80,7 +74,6 @@ type Run struct {
 	FinishedAt   *time.Time `json:"finished_at"`
 }
 
-// NewRun names the validated request. Create derives its conversation from Continues.
 type NewRun struct {
 	ID, Login, Words        string
 	Context                 *Context
@@ -89,7 +82,6 @@ type NewRun struct {
 	Continues               *string
 }
 
-// Grant is the credential reference that authorized the run. Token is a row ID, not a secret.
 type Grant struct {
 	Kind, Login string
 	Generation  *int64
@@ -97,8 +89,6 @@ type Grant struct {
 	Token       *string
 }
 
-// Create admits a queued run, records its interaction and grant, and announces it on commit.
-// The caller owns tx and has already resolved the grant and validated the request vocabulary.
 func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error) {
 	if grant.Login != run.Login {
 		return Run{}, errors.New("run and grant name different people")
@@ -118,8 +108,6 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if run.Continues != nil {
 		var state string
 		var latest bool
-		// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
-		// this also holds if two start transactions began in a different order than they locked.
 		err := tx.QueryRow(ctx, `
 			select coalesce(r.conversation_id, r.id)::text, r.state,
 			  not exists (select 1 from going_runs n where n.continues = r.id)
@@ -172,12 +160,10 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	return written, nil
 }
 
-// Read returns a run only to its owner, while its conversation is still in the retention window.
 func Read(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
 }
 
-// ReadContext returns saved hints for the model-input resolver, not for a run response.
 func ReadContext(ctx context.Context, q store.Queryer, id, login string) (*Context, error) {
 	var chip []byte
 	if err := q.QueryRow(ctx, `select r.context from going_runs r where `+visibleRun, id, login, kept.Seconds()).Scan(&chip); err != nil {
@@ -213,7 +199,6 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 	return run, nil
 }
 
-// Ended reports whether state can no longer change.
 func Ended(state string) bool {
 	return state == "done" || state == "stopped" || state == "failed"
 }

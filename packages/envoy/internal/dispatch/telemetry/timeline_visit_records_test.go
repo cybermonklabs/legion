@@ -7,19 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// recordsQuery reads one issue's visits with the columns the records that start and end a visit
-// give it, in start order.
 const recordsQuery = "SELECT stage, visit, formatDateTime(started_at, '%H:%i'), start_record, formatDateTime(ended_at, '%H:%i'), end_record, minutes, " +
 	"slug, attempt, model, exit_code, return_row, return_number, session FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY started_at, vid"
 
-// A Legion step run and a farm launch (a `Stage started` comment) of the same stage and session
-// whose times overlap are one visit, as agent-infra's issue-stages-fill.py makes them (merge_steps,
-// issue-stages-fill.py:446-465; its fixture VLX-9011): the step run's start, the later of the two
-// ends, and the launch's name, model and exit code, the step run's attempt where the launch's name
-// has no -r<n>, and the step run's return. TL-31 is VLX-9011's records: three visits, not four.
-// TL-32's launches each stay a visit of their own: one of another session that overlaps the step
-// run, and one of the step run's session after the step run ended. Control: the rule before this
-// change, which makes the step run and its launch two visits.
 func TestAStepRunAndItsOverlappingLaunchAreOneVisit(t *testing.T) {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)
@@ -69,15 +59,6 @@ func TestAStepRunAndItsOverlappingLaunchAreOneVisit(t *testing.T) {
 	restore()
 }
 
-// A `Stage ended: <launch>, exit ` comment with no exit code ends its launch's visit, as the fill's
-// ENDED pattern reads it (`exit ?(\S*)`, issue-stages-fill.py:58 and 513-518; its fixture VLX-9012):
-// the launch's first Stage ended ends it, and a later one (`exit unknown`, which the launcher writes
-// when it reads no code) is a record of the same visit, which a return's Record line can name (the
-// fill's later_ends). TL-33 is VLX-9012's records with a planner launch between the two ends: the
-// architect's visit ends at 06:50 after 20 minutes with no exit code, and the return that names
-// the 21:11 comment marks it, not the planner's visit, the newest visit ended before the return.
-// Controls: the end pattern before this change, which needs a code (the visit runs to 21:11), and
-// a launch whose records hold no later Stage ended (the return marks the planner's visit).
 func TestAStageEndedWithNoExitCodeEndsItsVisit(t *testing.T) {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)

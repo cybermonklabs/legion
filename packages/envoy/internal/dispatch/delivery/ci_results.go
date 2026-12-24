@@ -37,34 +37,19 @@ func specReportArtifact(id string, attempt int64) string {
 	return fmt.Sprintf("%s%s--%d", specReportPrefix, id, attempt)
 }
 
-// The outcomes of CIResults.Read beside specresults.ReadRecorded and specresults.ReadRefused are
-// CIRunReadBefore and CIRunPending, neither of which writes anything. CIRunReadBefore is a run and
-// attempt whose read is recorded already: ReadOf found the record before any read of GitHub, or
-// another reader recorded the run between that and this read's write. CIRunPending is a run whose
-// attempt has not completed, or one GitHub names no such attempt of yet: a later read reads it.
 const (
 	CIRunReadBefore = "read_before"
 	CIRunPending    = "pending"
 )
 
-// ErrAttemptNotLatest is CIResults.Read's answer for an attempt of a run that GitHub names a later
-// attempt of: GitHub's run, its status and its artifacts are those of the latest attempt, so the
-// read takes the latest attempt alone, and the caller reads that one. Nothing is written.
 var ErrAttemptNotLatest = errors.New("the attempt is not the run's latest")
 
-// CIRunRead is what one CIResults.Read did: its outcome (specresults.ReadRecorded,
-// specresults.ReadRefused, CIRunReadBefore or CIRunPending), a refusal's code and words, and how
-// many results a recorded read wrote.
 type CIRunRead struct {
 	Outcome     string
 	Code, Words string
 	Results     int
 }
 
-// CIResults reads CI-results runs with Dispatch's own GitHub App and records each one's results
-// once (Read). It holds the pool it records through, the App's client, the clock its page reads
-// wait on, and the reads of GitHub that do not change, held for the life of the process
-// (specresults.Reads). Its zero value is not usable: NewCIResults makes one.
 type CIResults struct {
 	pool   *store.Pool
 	github *githubapp.Client
@@ -72,8 +57,6 @@ type CIResults struct {
 	reads  specresults.Reads
 }
 
-// NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
-// github, and whose page reads wait between their tries on the real clock.
 func NewCIResults(pool *store.Pool, github *githubapp.Client) *CIResults {
 	return &CIResults{pool: pool, github: github, clock: clock.Real()}
 }
@@ -87,60 +70,6 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 	return &ciRunRefusal{code: code, words: fmt.Sprintf(format, args...)}
 }
 
-// Read reads attempt key.Attempt of run key.RunID of key.Repository, the default repository of
-// project, and records it once: every result of the run, or the first condition the run fails.
-//
-// It asks first whether a read of the run and attempt is recorded (specresults.ReadOf), and reads
-// nothing of GitHub where one is (CIRunReadBefore). Then it reads the run: an attempt later than
-// the run's latest, or the latest while it has not completed, is CIRunPending, and an attempt
-// before the latest is ErrAttemptNotLatest, each with nothing written. A completed run is held to
-// these conditions in this order, and the first it fails is its refusal (specresults.RefuseRead):
-//
-//  1. the repository GitHub names the run by is the one read, and it is project's default
-//     repository, and no other project's (specresults.DefaultRepositoryProjects):
-//     REPOSITORY_NOT_THE_PROJECTS. The record of a read is one for each run and attempt, whatever
-//     its project, so a run of a repository two projects default to is refused, its words naming
-//     each of them, rather than recorded for one of them; a person mends it by giving one of the
-//     projects another default;
-//  2. its path and event are one of the two pairs: CIResultsPushPath on a push, or CIResultsPath
-//     on a schedule at the branch main: RUN_NOT_THE_PAIRS;
-//  3. a push run's referenced workflows name a call of the run's repository's CIResultsPath at
-//     refs/heads/main, at a commit, where the jobs are read; a scheduled run's jobs are read at its
-//     own commit (calledMains): CALL_NOT_MAINS;
-//  4. a push run's CIResultsPushPath at the run's commit has the shape callerShape documents:
-//     CALLER_SHAPE_REFUSED;
-//  5. the graph logic takes the spec files at the run's commit (specresults.Reads.FilesAt):
-//     SPEC_FILES_REFUSED;
-//  6. for each job of the attempt that reports (reportingJob), in the order of the job ids: GitHub
-//     names the run's commit as the job's head_sha (CHECK_RUN_NOT_THE_RUNS); its artifact
-//     spec-report--<job id>--<attempt> is listed (ARTIFACT_MISSING), every artifact of that name is
-//     one of this run (ARTIFACT_NOT_THE_RUNS), and the newest is not expired and not gone
-//     (ARTIFACT_EXPIRED), its bytes are its digest (ARTIFACT_NOT_ITS_DIGEST), and it is a zip of
-//     the one file report.jsonl within SpecReportLimit that reads as a go test -json report
-//     (ARTIFACT_SHAPE_REFUSED); every test of the report is the test of a check of the files that
-//     names the job, or, where every check that names the job is a models check, a test of a model
-//     one of them names, whatever its property, or a test of a package of no model, which is the
-//     models command's copy of the go test of a model's Go comparison (modelsOfJob):
-//     CHECK_NOT_IN_FILES; and the workflow file the job ran, CIResultsPath at the commit of
-//     condition 3, shows the job's check run to be a run of the job each result's check names
-//     (specresults.Reads.JobOfCheckRun): CHECK_NOT_THIS_JOBS.
-//
-// A run that holds them all has every result of its report written in one transaction with the
-// record of the read (specresults.RecordRead): each outcome specreport.PlanReports gives a check
-// of a reporting job that specreport.Recorded takes, at the run's commit, with the job and the leg
-// JobOfCheckRun read, the run, the attempt and the job's check run, the observed text cut
-// (specresults.CutObserved), and Dispatch's read as its recorder. The run's predicate names its
-// event and its ref: push and refs/heads/<branch>, or schedule and refs/heads/main, as a results
-// token of a job of that run names them.
-//
-// Only a fact of the run is a refusal. Every other failure is an error, which writes no row and
-// leaves the run to the next read: an attempt that is not the run's latest; GitHub's answer to the
-// read of the run, of its jobs or of its artifacts that is not a 200, whatever its status (a rate
-// limit, a 5xx, a 403 or a 404 for the App's access, ErrRunNotFound and ErrRunRefused among them);
-// a failed read of the caller's file, of the spec files or of the workflow file the job ran (the
-// App's 403 or 404 for one included, which is the App's access and not the run); a download that
-// GitHub refuses with its 403 or that storage does not answer; a timeout; and Postgres not
-// answering.
 func (c *CIResults) Read(ctx context.Context, project string, key specresults.RunKey) (CIRunRead, error) {
 	owner, name, err := refs.SplitGitHubRepo(key.Repository)
 	if err != nil {

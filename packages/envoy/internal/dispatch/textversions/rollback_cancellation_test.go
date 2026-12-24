@@ -18,21 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestKeywordTransactionRollbackHonorsCallerCancellation ends the caller's context at the entry of
-// the rollback of each keyword transaction a serving process's shutdown, or a restore run, waits
-// on, before pgx sends it (storetest.StatementGate), with the transaction open and holding the
-// fill's cursor row: a batch of the fill (filler.batch) and of the spec vector pass
-// (filler.sweep), each on the raw lease pool a serving process writes it through and refused with
-// duty.ErrHoldLost, and a batch of the restore (filler.restoreTx, through RestoreSpecVectors), on
-// the shared pool, refused with *RestoreRefusedError. Each runs with the store's link frozen at
-// the rollback (storetest.LinkedStore), as a database that stops answering, and with it carrying
-// bytes, as a row of storetest.CancelAtRollback.
 func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 	t.Parallel()
 	holdLost := func(err error) bool { return errors.Is(err, duty.ErrHoldLost) }
-	// onLeases starts a transaction of the fill that call runs on fill and the caller's context.
-	// fill writes through the raw lease pool, as a serving process's fill does, under a holder
-	// duty_holds does not name, so its hold check refuses the transaction.
 	onLeases := func(call func(fill *filler, caller context.Context) error) func(t *testing.T, database, through *store.Store, caller context.Context) storetest.CancelledTransaction {
 		return func(t *testing.T, database, through *store.Store, caller context.Context) storetest.CancelledTransaction {
 			leases := storetest.RawLeases(t, through.Pool)
@@ -54,9 +42,6 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 			return err
 		})},
 		{name: "a batch of the restore", start: func(t *testing.T, database, through *store.Store, caller context.Context) storetest.CancelledTransaction {
-			// The restore locks the cursor row the test writes, so at its rollback its transaction
-			// holds a transaction id. It is refused before it writes anything, so no read of what it
-			// changed tells its rollback from none: the row's wait for its backend to end does.
 			if _, err := database.Pool.Exec(t.Context(), createCursorQuery, nil, RulesVersion); err != nil {
 				t.Fatalf("write the fill's cursor row: %v", err)
 			}
@@ -90,8 +75,6 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 	}
 }
 
-// cursorRowsOf says how many cursor rows of the fill a reader of database sees, "" for none: the
-// row a batch creates where none is (lockCursor).
 func cursorRowsOf(database *store.Store) func(*testing.T) string {
 	return func(t *testing.T) string {
 		t.Helper()

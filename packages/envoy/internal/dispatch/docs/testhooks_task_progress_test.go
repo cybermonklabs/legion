@@ -18,23 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A signal a round already served earns no second round. Each turn holds the loop under a pause
-// inside a pass, before the pass reads whether a signal came (holdIfPaused), and while it holds,
-// owes an issue and signals the loop's wake. The wake's goroutine records the signal (worked) and
-// forwards it to the merged wake, where it waits, since the held loop takes nothing. Once resumed,
-// the held pass reads the signal and runs the round, which counts the issue and clears worked; the
-// forwarded signal then earns one more pass, with worked clear and nothing due. That pass is the one
-// a notification forwarded after the round that served it earns, here certain to come after that
-// round: the test drains the loop's recorded waits before the resume, while the held loop records
-// none, then waits for the first attempt after the resume, which is that pass's, since the held
-// pass's round leaves nothing due, and for the rest after it, which the loop reports only once that
-// pass has returned and no wake waits (duty.WokenLoop.Waiting). At that rest the worker must have
-// ended one round for each turn. Where the wake's goroutine records the signal only after the held
-// pass read worked, the held pass runs no round and the forwarded signal's pass runs it; the count
-// at the rest is the same.
-//
-// Control: with every pass after the boot running a round (the skip rule removed), the forwarded
-// signal's pass ends a round more, and the test fails at its first turn, in every run.
 func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -77,8 +60,6 @@ func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *
 	return service, counter, fake
 }
 
-// A service built without Deps.TestHooks refuses each of the worker's hooks, ErrTestHooksOff, and
-// runs its rounds with no worker to record them.
 func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

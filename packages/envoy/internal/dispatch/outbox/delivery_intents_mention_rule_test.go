@@ -17,49 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent: a session whose mention's intent
-// ends failed still gets the comment, by the copy the comment's event owes it anyway, and a
-// session whose mention was sent gets the mention alone (dispatch://INFRA-7343, D4; plan v9, W1
-// and W4's mention rule for an event that has intents). s-d4 is owed a copy of the comment five
-// ways, a row each - the five D4 names: as the follower of the ask the comment answers (it opened
-// the ask, as dispatch-claimant-delivery.sh's mention-failed-follower case has it), as the
-// session that holds the issue (its mention-failed-claimant case), as the session the issue is
-// routed to, as a session the thread's document credits on an issue another session claims, and
-// as a session that wrote in the thread and left it. The comment mentions s-d4. Where the
-// stand-in refuses the mention as the listener refuses a mode the session does not advertise
-// (403), the copy reaches s-d4's subject once, after the intent settled failed - the intent's
-// state as the copy was published is written beside it (lanePublisher.note) - under the failed
-// mention's key, contracts.AgentSendDedupeKey(s-d4, the mention's idempotency key), so a host that
-// holds the mention drops it; and no comment_fallback_copies row is written for the comment, whose
-// copy waits on the intent's chain instead. Where the stand-in takes the mention, s-d4's subject
-// holds the mention once and no copy of the comment's event.
-//
-// The last two rows are the ones the rules that leave a session out decide: the credits filter
-// drops a session a document credits alone on an issue a session claims, and the thread's leave
-// drops a session that left it (addAuthorRoutes.considerCredit, threadLeave.keeps). Each keeps
-// such a session where a mention of the comment decides its copy, which for an event that has
-// delivery intents is what that event's session: intent targets say
-// (destinations.mentionDecidesCopy): the build reads no mention attempts for such an event, so a
-// rule that asked mentionDeliveries alone would drop the session before D4's rule is ever asked,
-// and the comment its mention failed to reach it with would reach it by no road at all.
-//
-// Each row reads what the event recorded beside what the session's subject holds: the copy the
-// mention's intent delivered is skipped, and a skipped copy is sent to nobody, so the event's
-// published_destinations must not name the session's own subject. That record is what says the
-// session was sent the comment - the session answers read lists the event for it
-// (sessionanswers.destinationPredicate), the delivery audit reports it addressed
-// (deliveryaudit/README.md) and the batch states a delivered_to tuple of it (deliveredGraph) - so
-// a skipped copy recorded there is the comment reaching that session twice, once by the mention
-// and once by the record, which is what the api package's
-// TestACommentDuringAListenerTakeOverReaches{TheClaimant,ThePrimaryDocumentAuthor}Once and
-// TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce read as well.
 func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	t.Parallel()
 	const session = "s-d4"
 	mentioned := model.Actor{Kind: "session", ID: session}
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	// Each seed prepares the issue for one way the comment is owed to s-d4 and answers the
-	// comment input beside its body and its mention of s-d4.
 	follower := func(t *testing.T, rig *relayRig) map[string]any {
 		return map[string]any{
 			"ask_id": seedAsk(t, rig.database, relayIssue, mentioned, "Which order does the publisher keep?"),
@@ -76,11 +38,6 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		}
 		return nil
 	}
-	// documentCredit: a person's comment anchored on a document s-d4 wrote, on an issue another
-	// session claims. s-d4 is credited with that document and named by nothing else of the
-	// comment, so the credits filter is what decides its copy (addAuthorRoutes.considerCredit,
-	// documentCreditsSQL). The document is uploaded through the API, so its live tree is one the
-	// anchor's quote resolves in.
 	documentCredit := func(t *testing.T, rig *relayRig) map[string]any {
 		claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: "s-d4-claimant"})
 		uploaded := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/artifacts",
@@ -96,8 +53,6 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		if err := json.Unmarshal(uploaded.Body.Bytes(), &answer); err != nil {
 			t.Fatalf("decode the upload's answer %s: %v", uploaded.Body.String(), err)
 		}
-		// The document is the mentioned session's work, as its own upload would leave it: the
-		// credit the filter drops on an issue another session claims.
 		credit, err := json.Marshal(mentioned)
 		if err != nil {
 			t.Fatalf("encode the document's creator: %v", err)
@@ -108,9 +63,6 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		}
 		return map[string]any{"anchor": map[string]any{"artifact": answer.Artifact.ID, "quote": "order"}}
 	}
-	// threadLeaver: a person's reply in a thread s-d4 wrote in and then left, which is what the
-	// thread's leave drops (loadThreadLeaves: a leave stands while the session wrote nothing in
-	// the thread after it, so the row is written after that comment).
 	threadLeaver := func(t *testing.T, rig *relayRig) map[string]any {
 		root := seedThreadComment(t, rig.database, relayIssue, "", alice, nil)
 		seedThreadComment(t, rig.database, relayIssue, "", mentioned, &root)
@@ -171,9 +123,6 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 
 			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer")
 			lane := listener.lanes.of(session)
-			// subject is where every copy of the comment bound for the session lands, the mention's
-			// own among them; recorded is what the event's own publish says it reached
-			// (events.published_destinations), which names no subject the batch sent nothing to.
 			subject := contracts.LegacyAgentSubject(session)
 			recorded, _ := publishedDestinations(t, rig.database, created)
 			if !row.refused {
@@ -221,22 +170,6 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	}
 }
 
-// A copy of a comment whose mention's intent is still pending waits for that mention's outcome,
-// and that wait is a hold and not a failure: the event settles blocked, as it does for a mention
-// the base is still sending (settleEvent, batchEvent.mentionPending), so no attempt is counted
-// toward the dead-letter threshold the scan logs at (retry.DeadLetterAttempts, backOffAttempt),
-// no publish failure is counted on the metric an operator alerts on, and no ERROR line is
-// written for a copy nothing of the bus ever refused (dispatch://INFRA-7343, D4).
-//
-// The wait is reached through a Retry: it opens attempt 2, so attempt 1's intent waits under D2's
-// newest rule and attempt 2's is the intent pass's, and the comment's event carries no intent
-// destination at all (eventDestinations takes a pending attempt-1 intent alone). Its claimant
-// copy - the session's own, which the mention is on its way to - is then decided on its chain
-// with the mention pending, which is decidePostIntentCopy's wait arm (errIntentCopyWaits). The
-// listener is down, so both attempts stay pending until the test lets the mention through, and
-// the event is blocked for as long as that lasts; once the mention is sent the copy behind it is
-// skipped and the event publishes, its whole wait having counted no attempt.
-//
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestACopyWaitingForItsMentionsIntentBlocksItsEventAndCountsNoFailure(t *testing.T) {
 	const session = "s-d4-wait"
@@ -292,8 +225,6 @@ func TestACopyWaitingForItsMentionsIntentBlocksItsEventAndCountsNoFailure(t *tes
 			lines, created, logged.String())
 	}
 
-	// The listener answers again: the mention is sent, the copy behind it is skipped, and the
-	// event publishes with no copy of it recorded for the session.
 	listener.answer(session, answersStored)
 	dueIntent(t, rig.database, intents[1].ID)
 	awaitFiring(t, timers, fmt.Sprintf("the comment's event %d published once its mention was sent", created), func() bool {

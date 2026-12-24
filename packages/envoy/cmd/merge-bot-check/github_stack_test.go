@@ -54,33 +54,6 @@ func checkStackReplay(t *testing.T, path string, flags []string, code int, names
 	}
 }
 
-// The fixtures are the probe's raw answers (stack-layers-merged-probe.md, stack-merge-async-probe.md
-// and stackprobe.9gtf7p/). The group is arms b and c: plain pull request #43 merged first on
-// 9e912699, then stack #46's layers #44 and #45, and main's tree equal to the staging tree of
-// staging-b2. The probe merged those layers one at a time after an unstack, so the group's one
-// merge-async call takes its shape from arm f1b. The negative cases are arm f1's stack #39
-// (no-merge-method), arm a's stack #46 (lower-layer-unchecked) and arm f1b's stack #42 (moved-head).
-// The probe measured no call without a merge method under squash-only and no moved head, so those
-// two refusals carry GitHub's messages for a merge commit refused and a moved head on PUT .../merge,
-// and the moved commit is named moved-head-of-41. The probe read pull requests under API version
-// 2026-03-10, which drops merge_commit_sha; the checker reads under 2022-11-28, so each merged pull
-// request's merge_commit_sha is the commit main's log shows for it. The rules add squash-only,
-// legion's required_linear_history, and ruleset 12331919's one approving review with a code owner's
-// review beside the probe's rules, which held none of them, and each record holds the read of
-// CODEOWNERS such rules need: none in any of GitHub's three places. rules-probe-spike keeps the
-// rules as the probe read them. The writes keep the run's reviews, posts and merge calls, and
-// leave out its tree, commit, ref, pull request and stack writes. failure_posts stay empty: the
-// probe posted no failure, and the check does not judge them. The probe's repository required no
-// approval, so the probe posted no review: each review here holds the fields the run keeps from
-// GitHub's answer to POST .../pulls/{n}/reviews, with a made-up id and time, legion-implementer[bot]
-// (App 5341240, approving through its GITHUB_LEGION_REVIEWER profile) as its login and the pull
-// request's tested head as its commit_id. Each pull request's author is sjawhar-agent[bot], as the
-// probe's own reads of them answer. moved-head's top layer has a second review at its moved head,
-// and its moved_head_read, a read of the pull request that found the moved head before the first
-// post, is made up the same way. Arm a's stack #46 is also the group's, so lower-layer-unchecked
-// keeps arm a's answers with its pull requests renumbered #47 and #48 in stack #49. The probe
-// measured no merge-async call with a moved head; moved-head's answer is the 202 GitHub gives every
-// accepted call, and its result carries GitHub's message for a moved head on PUT .../merge.
 func TestGithubStackFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -151,8 +124,6 @@ func stackSetAll(r map[string]any, fields map[string]any, path ...any) {
 
 const zeroTime = "0001-01-01T00:00:00Z"
 
-// Each case is pass.json with one change, so the rule it names is the only one that can decide it.
-// Its negative cases are 0 no-merge-method, 1 lower-layer-unchecked and 2 moved-head.
 func TestGithubStackFromChangedPass(t *testing.T) {
 	t.Parallel()
 	refused := map[string]any{"http_status": 429, "status": "", "uuid": "", "message": "API rate limit exceeded", "answered_merge_method": "", "result": ""}
@@ -546,8 +517,6 @@ func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	}
 }
 
-// --layers runs from 2 through 30: a stack has two layers or more, and the merge window walks at most
-// 30. A live run plants one fault at most, and a replay takes none, since its record names its own.
 func TestGithubStackRefusesBadFlags(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

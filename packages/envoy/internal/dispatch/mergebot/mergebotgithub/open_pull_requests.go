@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// openPullRequestsQuery lists a repository's open pull requests a page at a time, each by its
-// number and head commit, with the merge-bot check runs of the bot's App at that head: the last
-// commit of the pull request (PullRequest.commits), its check suites of the App
-// (CheckSuiteFilter.appId), each with its own App and commit, and each suite's runs of the check's
-// name (CheckRunFilter.checkName). The runs are all of them (CheckRunType ALL), so the newest by
-// id is the run MergeBotCheck reads at that head alone. The suites are filtered by their App
-// alone, as the window's approval check is (delivery's windowApprovalCheckSelection): a suite's
-// checkName filter is the suite's own name. GitHub's dry run (rateLimit(dryRun:true)) priced a
-// page of 100 of cybermonklabs/legion at 4 points on 2026-12-18, so the 800 open pull requests of
-// a large repository take 8 queries and about 32 points.
 const openPullRequestsQuery = `query MergeBotOpenPullRequests($owner:String!,$name:String!,$cursor:String,$app:Int!,$check:String!){
  repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:100,after:$cursor){
   nodes{number headRefOid commits(last:1){nodes{commit{oid checkSuites(first:2,filterBy:{appId:$app}){pageInfo{hasNextPage}
@@ -30,13 +20,8 @@ const openPullRequestsQuery = `query MergeBotOpenPullRequests($owner:String!,$na
  }}
 }`
 
-// openPullRequestPages bounds the list at 10,000 open pull requests.
 const openPullRequestPages = 100
 
-// OpenPullRequests lists every open pull request of repo, by its number and its head now, with the
-// merge-bot check of the App that posts the bot's check (checkApp) at that head as the list's page
-// holds it (mergeBotCheckOf). A list it cannot read whole is an error: the start sweep that asks
-// for it must reach every open head.
 func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.HeadCheck, error) {
 	app, err := r.checkApp()
 	if err != nil {
@@ -107,8 +92,6 @@ func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.He
 	return nil, fmt.Errorf("%s has more than %d open pull requests", repo, openPullRequestPages*100)
 }
 
-// mergeBotCheckAnswer is a pull request's answer to the commits part of openPullRequestsQuery,
-// each level nil where GitHub answered null.
 type mergeBotCheckAnswer struct {
 	Nodes []*struct {
 		Commit *struct {
@@ -140,14 +123,6 @@ type mergeBotCheckAnswer struct {
 	} `json:"nodes"`
 }
 
-// mergeBotCheckOf is the conclusion of the newest merge-bot run of App app at head as answer gives
-// it, "" where none counts, and whether answer is a read of it, by the rule of the window's
-// approval check (delivery's windowApprovalCheckOf). A filter is a request, not proof: a run counts
-// only where the answer itself names app as its suite's App, head as its suite's commit and
-// merge-bot as its own name, and of those the newest is the one with the greatest id, as
-// MergeBotCheck takes it. The conclusion is GitHub's word in lower case, as REST spells it. An
-// answer whose last commit is not head, one with a null where a counting suite or run should be or
-// a counting run with no id, and one with more suites or runs than a page holds is no read.
 func mergeBotCheckOf(answer *mergeBotCheckAnswer, head string, app int64) (string, bool) {
 	if answer == nil || len(answer.Nodes) == 0 {
 		return "", false

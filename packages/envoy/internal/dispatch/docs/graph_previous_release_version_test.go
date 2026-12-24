@@ -27,42 +27,6 @@ const (
 	nextBuildCommit       = "2222222222222222222222222222222222222222"
 )
 
-// A version the release before this one writes during a roll, after this build's drain has
-// cleared its document's mark, reaches the store, and the census reaches zero with no second
-// backfill.
-//
-// The backfill marks each document it backfills with this build's own mark (store_owed_at), and
-// this build's drain states every block of the document and clears the mark. A document that the
-// release before this one edits after that holds no mark: that release writes the version's rows
-// with no node, states nothing in the store and never sets the mark, so nothing would bring this
-// build's pass to the document, and the census would refuse its rows until someone ran the
-// backfill again, which nothing tells anyone to do. A document that release creates after the
-// drain is the same: no backfill reached it, and its rows name no node. So every tick of this
-// build, whether or not another build serves, marks owed every document that an artifact.version
-// or artifact.created event after this build's cursor names and that its store has not stated at
-// its version (readEventsAfterCursor), and the same tick's drain names every row's node. Once the
-// fleet serves this build alone, one more tick marks what the last one left, and the tick after
-// it reads no event at all, since none has been written since.
-//
-// The test seeds two documents as a build before the store wrote them, backfills, and drives this
-// build's reconciliation until no document holds the mark. It then records the fleet as two
-// builds: a live server_processes row of this build's commit and one of another, each through
-// the registry's own insert path (processes.Register). The stand-in for the release before
-// (indexAsThePreviousRelease) writes and indexes a new version of the first document, appending
-// its artifact.version event as that release does, creates a third document as that release's
-// upload does (createAsThePreviousRelease), appending its artifact.created event, and creates an
-// issue with its spec as that release's issue create does (createIssueAsThePreviousRelease),
-// appending its issue.created event, which names the issue and no document. This build's next
-// tick must mark the three documents from those events and drain them. The stand-in then
-// writes a version of the second document, and that release's process leaves the registry: the
-// next tick finds this build serving alone and must still mark the second document, once, and the
-// tick after it must read no event. An event written after that, which names no document, is read
-// by the next tick, which marks nothing: each tick reads exactly the events since the last one.
-//
-// Each tick under test runs once the event log's safe horizon has reached every event already
-// written (awaitedBlockIndexTick), so it reads every event the test wrote before it. A tick of a
-// server reads such an event a tick or two later, once the Horizon has proven an observation that
-// saw it.
 func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -176,35 +140,11 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	}
 }
 
-// A version the release before this one writes while no process of this build runs - after a
-// rollback that stops this build before it starts that release, and before the roll forward that
-// stops that release before it starts this build again - reaches the store, and the census
-// reaches zero with no second backfill.
-//
-// Neither end of such a deploy has two builds serving at once, so no tick of this build ever
-// finds another build serving: its last tick before the rollback found it alone, and so does the
-// first tick after it starts again. Were finding another build a reason to read the event log,
-// that first tick would read nothing and move the cursor to the horizon over the version the
-// previous release wrote, whose rows name no node, and nothing would reach them. Every tick reads
-// the events after its build's cursor instead (readEventsAfterCursor), so the first tick of the
-// new process reads from where its build's cursor stood through the newest event, and the process
-// here is a new Service of the same commit, as the same build returns.
 func TestAVersionThePreviousReleaseWritesWhileThisBuildIsStoppedReachesTheStore(t *testing.T) {
 	t.Parallel()
 	requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t, "")
 }
 
-// A version the release before this one writes while no process of a build of this code runs
-// reaches the store when the roll forward starts a later build of this code instead of the one
-// that stopped, and the census reaches zero with no second backfill.
-//
-// The later build holds no row of block_index_event_cursors yet. Were its row to start at the
-// tick's horizon, as a build's does where no build of its marking rule has left a row and no
-// backfill of its rule has recorded one, it would start above the version the previous release
-// wrote while it served alone. Both builds are of this code's marking rule, so its first tick with
-// a proven horizon starts the row at the newest cursor a build of that rule left, where the build
-// before it stopped reading (readEventsAfterCursor), and reads from there through the newest
-// event.
 func TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore(t *testing.T) {
 	t.Parallel()
 	requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t, nextBuildCommit)
@@ -292,19 +232,6 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	}
 }
 
-// A second build of this code's marking rule, with no event cursor of its own, starts reading the
-// event log at the cursor the first build left, and reads no event at or below it, however far
-// below it the backfill's horizon stands.
-//
-// The first build read every event below its cursor and marked, with the mark this build drains,
-// every document they name that their marking rule owes, and gave every comment they name its
-// node. A build of the same rule owes exactly that (R13), so a second build that started at the
-// backfill's horizon instead would read every one of those events again, on every deploy that
-// keeps the rule, as a consumer of a log takes up its group's committed offset and not the oldest
-// one it could start from. The test backfills, has the release before this one edit the
-// backfilled document and write a comment, which the first build's ticks read, mark, drain and
-// give its node, so its cursor stands above the horizon with those events between the two, and
-// then runs the first tick of a second build, which holds no row.
 func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *testing.T) {
 	t.Parallel()
 	database, first := blockIndexService(t)
@@ -346,20 +273,6 @@ func TestASecondBuildsFirstTickReadsNoEventBelowTheCursorAnotherBuildLeft(t *tes
 	requireCensusReadsZero(t, database, "after the second build's first tick, with no second backfill")
 }
 
-// A build of a newer marking rule, with no event cursor of its own, starts reading the event log
-// at the horizon the backfill of its own rule recorded, and not at the cursor a build of an older
-// rule left above it, and marks the version between the two that its rule owes and the older one
-// left unmarked.
-//
-// A build of the older rule marks a document only where its store_version is not its version
-// (markVersionedDocuments), and a build of a newer rule can owe a version a build of the older
-// rule indexed itself, which is what a later change raising the rule to 2 is for. So a build
-// that owes more than another must not inherit its cursor (R13), as a consumer takes a peer's
-// committed offset only where the two do the same work. This code holds one marking statement for
-// every rule, so the test stands for the debt the newer rule's own statement would read by setting
-// the version's store_version back to null once the older rule's ticks have passed it. The newer
-// rule's backfill is a row of graph_backfill_horizon written as graphcensus's
-// recordBackfillHorizon writes one, since this package cannot run a backfill of another rule.
 func TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon(t *testing.T) {
 	t.Parallel()
 	database, older := blockIndexService(t)
@@ -389,15 +302,6 @@ func TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon(t *testing.T) {
 	requireCensusReadsZero(t, database, "after the newer rule's first tick, with no second backfill")
 }
 
-// A build of a higher marking rule, with no event cursor of its own, starts at the horizon the
-// backfill of its own rule recorded, even where a backfill of a lower rule recorded a higher one
-// since, and marks the version between the two that the lower rule leaves unmarked.
-//
-// The lower rule's backfill marked what the lower rule owes; a version it read and did not mark,
-// because the lower rule indexed that version itself, is one the higher rule may still owe. Were
-// one horizon shared by every rule, or read whatever its rule, the higher rule's first tick would
-// start at the lower rule's horizon and pass over that version (R13). The higher rule's debt and
-// its backfill's horizon stand as in TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon.
 func TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill(t *testing.T) {
 	t.Parallel()
 	database, lower := blockIndexService(t)
@@ -432,13 +336,6 @@ func TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill(t *testing.T) 
 	}
 }
 
-// A build of a marking rule that finds no event cursor and no backfill horizon of its own rule
-// starts reading the event log at its first tick's safe horizon, and reads no event below it,
-// even where a backfill of a lower rule recorded a horizon below.
-//
-// The lower rule's backfill marked what the lower rule owes, so its horizon says nothing of what
-// this build owes: every event below this build's first horizon is left to the backfill of this
-// build's own rule, which reads every row whatever its age when it runs (R13).
 func TestABuildWithOnlyALowerRulesHorizonStartsAtItsSafeHorizon(t *testing.T) {
 	t.Parallel()
 	database, lower := blockIndexService(t)
@@ -567,22 +464,6 @@ func blockRowOf(t *testing.T, database *store.Store, document string) blockRowSt
 	return row
 }
 
-// A version the release before this one writes while it holds the shared block-index lease, which
-// only drops a block of a document this build's drain has stated, reaches the store, and the
-// census reaches zero with no second backfill.
-//
-// That release's index pass deletes the dropped block's row and its link's row, writes no row at
-// all and states nothing in the store: the block's node stays live and its link asserted with
-// nothing projecting either, and no row of the document names no node. So this build's tick marks
-// the document from the version's event by the two versions its row records - version, which that
-// release moved, against store_version, which only this build's index pass writes
-// (readEventsAfterCursor) - and by no row naming no node, of which there is none here. Its drain
-// then reads what the store still asserts of the document beside the rows (refs.IndexBlocks) and
-// states the dropped block gone and its link retracted.
-//
-// The release before takes every period of the lease while it serves, as in
-// TestAVersionThePreviousReleaseWritesWhileItHoldsTheLeaseReachesTheStore, so no tick of this build
-// runs between that release's version and its leaving.
 func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

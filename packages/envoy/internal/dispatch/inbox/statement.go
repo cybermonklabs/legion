@@ -20,19 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// statement is one statement of a read and its arguments.
 type statement struct {
-	text string
-	args []any
-	// counting is a statement that builds no entry (Request.CountsOnly); atCut one that reads at the
-	// cut its context carries, which reads no thread and no agent conversation.
+	text            string
+	args            []any
 	counting, atCut bool
 }
 
-// half names one of the read's two statements: the asks that wait, or the reader's threads and
-// agent conversations, each with its counts and every record its items draw. A list shares one
-// snapshot between the halves; a counts-only read gives each statement its own snapshot. A read
-// at a cut writes the ask half alone.
 type half int
 
 const (
@@ -40,24 +33,16 @@ const (
 	threadHalf
 )
 
-// argument is where one argument of a statement comes from: the request it is sent for, or a value
-// of this build.
 type argument func(Request) any
 
-// fixed is the argument value whatever the request.
 func fixed(value any) argument { return func(Request) any { return value } }
 
-// template is a statement's text, with where each of its arguments comes from. Every request of
-// one shape (shapeOf) is sent the same text, so a half's template is built once for each shape and
-// kept (statementOf): building one splices a few kilobytes of fragments for a statement that
-// counts and some hundred for a list, which is on the read's path before either half can start.
 type template struct {
 	text            string
 	args            []argument
 	counting, atCut bool
 }
 
-// bound is t's statement for r.
 func (t template) bound(r Request) statement {
 	args := make([]any, len(t.args))
 	for index, arg := range t.args {
@@ -66,17 +51,11 @@ func (t template) bound(r Request) statement {
 	return statement{text: t.text, args: args, counting: t.counting, atCut: t.atCut}
 }
 
-// shape is everything of a request that a half's text depends on (build): any two requests of one
-// shape differ in their arguments alone.
 type shape struct {
-	which half
-	// counting is Request.CountsOnly; unread is State StateUnread; trees is Trees.
+	which                   half
 	counting, unread, trees bool
-	// mine is a request whose ask entries wait on the reader (waitingOf), which reads no other
-	// person's ask.
-	mine bool
-	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
-	narrowed bool
+	mine                    bool
+	narrowed                bool
 }
 
 func shapeOf(r Request, which half) shape {
@@ -86,12 +65,8 @@ func shapeOf(r Request, which half) shape {
 	}
 }
 
-// templates are the templates statementOf built, by shape.
 var templates sync.Map
 
-// statementOf is the statement of r's half which: its shape's template (templates), built the
-// first time a request of that shape is read, bound to r. A read at a cut is built each time, since
-// its text names the cut (asof.AskEventsAtCut).
 func statementOf(ctx context.Context, r Request, which half) (statement, error) {
 	if len(r.Credential) == 0 {
 		return statement{}, fmt.Errorf("read the inbox: authenticated credential is required")
@@ -115,7 +90,6 @@ func statementOf(ctx context.Context, r Request, which half) (statement, error) 
 	return built.bound(r), nil
 }
 
-// waitingOf is whom r's ask entries wait on: the reader, the person r names, or nil for anyone.
 func waitingOf(r Request) any {
 	switch r.WaitingOn {
 	case "", WaitingOnMe:
@@ -127,7 +101,6 @@ func waitingOf(r Request) any {
 	}
 }
 
-// binder binds each new argument at the next placeholder.
 type binder struct {
 	args []argument
 }
@@ -137,13 +110,8 @@ func (b *binder) bind(value argument) string {
 	return "$" + strconv.Itoa(len(b.args))
 }
 
-// placeholder is a placeholder of a statement spliced into the read's own.
 var placeholder = regexp.MustCompile(`\$([0-9]+)`)
 
-// bindFragment is fragment, a statement or a part of one that another read writes over $1, $2...,
-// with each of its placeholders bound to the expression values names at that position: a
-// placeholder of this statement, or an expression over the page. Every fragment is a constant of
-// this build, so a placeholder past values is a fault of this file, which Read's tests reach.
 func bindFragment(fragment string, values ...string) string {
 	return placeholder.ReplaceAllStringFunc(fragment, func(found string) string {
 		position, _ := strconv.Atoi(found[1:])
@@ -154,11 +122,8 @@ func bindFragment(fragment string, values ...string) string {
 	})
 }
 
-// askType is the type an ask is, by the rule its thread row is typed with (inboxsql.AskThreadTypeOf).
 var askType = inboxsql.AskThreadTypeOf("a")
 
-// rankOf is the highest-ranked priority, live now, that the issue issue names advances, its own or
-// inherited (priority_members), as a lateral of three columns: its id, its title and its rank.
 func rankOf(issue string) string {
 	return `left join lateral (
 			select pn.id, pn.attributes->>'` + prioritystore.AttributeTitle + `' as title,
@@ -172,8 +137,6 @@ func rankOf(issue string) string {
 		) rank on true`
 }
 
-// lazy binds value at the next placeholder the first time its answer is called, so a statement
-// that names it nowhere binds no argument, which PostgreSQL could not type.
 func (b *binder) lazy(value argument) func() string {
 	var bound string
 	return func() string {
@@ -184,18 +147,6 @@ func (b *binder) lazy(value argument) func() string {
 	}
 }
 
-// build writes the template of the half of r's read that which names, for every request of r's
-// shape (shapeOf): each choice of text it makes reads a field of the shape, and each value of r it
-// sends is an argument taken from the request it is bound to.
-//
-// Every fragment is bound to the statement's own placeholders (bindFragment).
-//
-// The half's entries are read first, without what they draw: each open ask the Inbox lists that
-// the request keeps, or each of the reader's thread rows in the request's state and each of their
-// agent conversations in it, with the moment it is ordered by. What the entries draw is read for
-// them alone, each part by the statement the older read sends for it, over the ids of the half's
-// rows of its kind. A statement that counts reads no entry and no part. Both halves answer the
-// same columns, in the same order (columns, read.go), a column the other half reads as null.
 func build(ctx context.Context, r Request, which half) (template, error) {
 	var b binder
 	login := b.bind(func(r Request) any { return r.Reader })
@@ -209,8 +160,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		return template{}, fmt.Errorf("build the inbox's thread half at a cut, which reads no thread")
 	}
 
-	// r is read only through sh below, and every value of it the statement sends is an argument.
-	// The narrowing binds lazily: a statement that counts names none of it.
 	typesArg := b.lazy(func(r Request) any {
 		if len(r.Types) > 0 {
 			return r.Types
@@ -232,31 +181,11 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = `+login
 	}
-	// Read access once per statement, in the same snapshot as the rows it admits.
-	// At a cut the resolver still reads the present ACL tables, not the historical row shadows.
 	ctes := `
 	request_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
 	const viewer = `(select arg from request_visibility)`
 	var entries, needing, asksWaiting, threadsUnread string
 	if asks && st.counting && !atCut {
-		// The count reads open asks waiting on the reader, at a person's turn, whose snooze has
-		// expired or is absent.
-		//
-		// It reads them in two steps, the cheap tests first. `mine` keeps the asks whose own row
-		// is open (AskRowOpenOf, the asks_open index), whose issue, if any, is open (InboxIssueOpen), of a
-		// project the viewer sees or on a conversation file (InboxAskVisibleByLookup), whose person
-		// is the reader (AskedOfPersonLookup: the person through the issue, and the project only for an
-		// ask whose recipient and issue name nobody). Only
-		// then does `waiting_asks` test those rows' node state (AskOpenOf, unchanged), which costs
-		// a probe of graph_tuples per ask: run on every open ask, those probes were most of this
-		// statement's time at scale 1, for the one ask in seven that is the reader's. The CTE is
-		// materialized, PostgreSQL's way to fix that order. `mine` reads each ask's issue by its
-		// primary key; the newest reply is read for the reader's own asks alone.
-		//
-		// The issue's lateral carries LIMIT 1: issues.key is the primary key, so it changes no
-		// rows, and it keeps PostgreSQL from pulling the subquery up into a hash over every issue,
-		// which it chose for the 1,080 open asks (EXPLAIN, store key landi1152a-var3-20261219T151157Z;
-		// the probe's plan, landi1152a-var5-20261219T154122Z).
 		ctes += `,
 	mine as materialized (
 		select a.*
@@ -281,10 +210,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		asksWaiting, threadsUnread = `(select count(*) from waiting_asks)`, `0`
 	} else if asks {
 		listed := inboxsql.InboxListedAsks(`''`, viewer)
-		// open_asks is every open ask the Inbox lists, with whom it waits on, whose turn it is and
-		// the reader's snooze, read once for the entries and for the counts, which are the reader's
-		// whole Inbox whatever the request narrows. Where the entries are the reader's own asks too
-		// (waiting_on me), or there are no entries, no other person's ask is read.
 		mine := ``
 		if st.counting || sh.mine {
 			mine = `
@@ -374,8 +299,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	ctes += `,
 	needing as (` + needing + `
 	)`
-	// A statement that counts reads no entry: the total is the list's, and the CTEs the entries
-	// rest on, which no select of it names, are not run.
 	total := `(select count(*) from entries)::int`
 	if st.counting {
 		total = `0`
@@ -466,8 +389,6 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	return st, nil
 }
 
-// Each page set is cast, so `= any(...)` reads it as one array: a bare parenthesized subquery
-// there is the subquery form of ANY, which compares an id with the whole array.
 const (
 	pageAsks    = `(select ids from page_asks)::uuid[]`
 	pageThreads = `(select ids from page_threads)::uuid[]`
@@ -475,14 +396,11 @@ const (
 	pageRoots   = `(select ids from page_roots)::text[]`
 )
 
-// askPartColumns and threadPartColumns are how many columns each half's own parts take (columns,
-// read.go), which the other half answers as null.
 const (
 	askPartColumns    = 11
 	threadPartColumns = 5
 )
 
-// nulls is n columns that read no record.
 func nulls(n int) []string {
 	columns := make([]string, n)
 	for index := range columns {
@@ -491,8 +409,6 @@ func nulls(n int) []string {
 	return columns
 }
 
-// buildAskParts writes the ask half's parts: the CTEs over the page's asks and the askPartColumns
-// columns, in read.go's order.
 func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJoin string, atCut bool) ([]string, string, error) {
 	visibility := b.bind(func(r Request) any { return refs.VisibilityArg(r.Who) })
 	askBlocks, err := refs.ReplyBlocksStatement(refs.ItemAsk)
@@ -529,9 +445,6 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		replySides = bindFragment(inboxsql.CommentSideTables, pageReplies)
 	}
 	columns := []string{
-		// The asks as listInbox reads them, each with the priority its issue resolves to, climbed
-		// once for the page from the issues of its asks (refs.IssuePriorityTerms), its identity
-		// event and its priority rank.
 		`array(select row(listed.*) from (
 			with recursive subjects as (
 				select distinct i.key from asks a join issues i on i.key = a.issue_key
@@ -572,10 +485,6 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	), ctes, nil
 }
 
-// buildThreadParts writes the thread half's threadPartColumns columns, in read.go's order: the
-// page's thread rows as readMyReplies reads them, the answers of the asks whose newest write by
-// somebody else is that answer, each row's priority rank, and the agent rows with their sessions'
-// names, which an owner's narrowing leaves out.
 func buildThreadParts(sh shape, login string) []string {
 	answered := `array(select u.thread_id from user_threads u
 				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `)
@@ -606,8 +515,6 @@ func buildThreadParts(sh shape, login string) []string {
 	}
 }
 
-// rankColumns and rankJoin read an issue's priority rank (rankOf). At a cut they read none: the
-// membership keeps no history, so the answer leaves the rank out.
 func rankColumns(atCut bool) string {
 	if atCut {
 		return `null::text, null::text, null::text`
@@ -623,11 +530,6 @@ func rankJoin(atCut bool, issue string) string {
 			` + rankOf(issue)
 }
 
-// pageTexts is every text the page's asks may register with the request's reader, each in the
-// mode it registers it in (latest and body name the one-element mode arrays): an ask's own texts,
-// the excerpt of an ask's part a reply names and its rewordings in the latest mode, and a reply's
-// body and the excerpt of a comment's block it names in the body mode (texttrees.ModeOfKind). A text
-// it leaves out is read for display instead, so it errs on the side of naming more.
 func pageTexts(askIDs, latest, body string) string {
 	optionTexts := func(options string) string {
 		return `cross join lateral jsonb_array_elements(case when jsonb_typeof(` + options + `) = 'array' then ` + options + ` else '[]'::jsonb end) choice
@@ -654,7 +556,6 @@ func pageTexts(askIDs, latest, body string) string {
 			select b.excerpt, ` + body + ` from comment_named b`
 }
 
-// intervalOf is d as an interval PostgreSQL reads.
 func intervalOf(d time.Duration) string {
 	return strconv.FormatInt(d.Microseconds(), 10) + " microseconds"
 }

@@ -147,8 +147,6 @@ func TestAnalyzeSeparatesTheSafeCurrvalCall(t *testing.T) {
 	}
 }
 
-// TestAnalyzeReadsWhichSequenceACallDraws: a nextval or setval of one plain literal naming
-// another sequence draws no event id, and every other spelling of the sequence is unsafe.
 func TestAnalyzeReadsWhichSequenceACallDraws(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -195,9 +193,6 @@ func TestAnalyzeReadsWhichSequenceACallDraws(t *testing.T) {
 	}
 }
 
-// TestAnalyzeNamesTheStatementThatHoldsANestedFinding: a finding in a routine body is named by the
-// statement that defines the routine, with its offset, never by the body's own text or by the
-// guard's wrapping of an expression; a call in a statement's own text is placed at the call.
 func TestAnalyzeNamesTheStatementThatHoldsANestedFinding(t *testing.T) {
 	t.Parallel()
 	const sql = "select 1;\n\ncreate function f() returns bigint language plpgsql as $$ begin return nextval('events_id_seq'); end $$;\nselect\n  nextval('events_id_seq')"
@@ -231,8 +226,6 @@ func TestAnalyzeReadsDerivedForeignEventTable(t *testing.T) {
 	t.Fatalf("findings = %#v, want a derived event table", analysis.Findings)
 }
 
-// SQL-standard bodies have a parsed sql_body tree and no AS string. The routine wrapper must
-// not reject a harmless tree, and every nested call remains part of the ordinary SQL walk.
 func TestAnalyzeReadsSQLStandardRoutineBodies(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

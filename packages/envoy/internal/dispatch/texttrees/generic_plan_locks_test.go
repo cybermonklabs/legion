@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lockedPartitions is the partitions of text_trees tx's backend holds a lock on, by name, sorted.
 func lockedPartitions(t *testing.T, ctx context.Context, tx pgx.Tx) []string {
 	t.Helper()
 	rows, err := tx.Query(ctx, `select c.relname::text from pg_locks l join pg_class c on c.oid = l.relation
@@ -31,10 +30,6 @@ func lockedPartitions(t *testing.T, ctx context.Context, tx pgx.Tx) []string {
 	return slices.Compact(locked)
 }
 
-// readInTransaction runs ReadKeys' statement for one key at version on conn, a connection whose
-// statements are prepared once and cached (pgx's default) and planned generically
-// (plan_cache_mode = force_generic_plan), inside a transaction, and answers the partitions the
-// transaction holds a lock on once the statement has run.
 func readInTransaction(t *testing.T, ctx context.Context, conn *pgx.Conn, version int) []string {
 	t.Helper()
 	tx, err := conn.Begin(ctx)
@@ -54,10 +49,6 @@ func readInTransaction(t *testing.T, ctx context.Context, conn *pgx.Conn, versio
 	return lockedPartitions(t, ctx, tx)
 }
 
-// Once a detach's first step commits, a cached generic read binding the version as $1 locks only the
-// attached partitions, not the detaching one, so no read of this release waits on a partition
-// retention is dropping. Before the detach the same cached statement locks every partition: a generic
-// plan locks them all before it prunes.
 func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -77,14 +68,10 @@ func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *
 	}
 	defer func() { _ = reader.Close(context.Background()) }()
 
-	// The control: before the detach, the generic plan locks every partition, the detaching one
-	// among them.
 	if before := readInTransaction(t, ctx, reader, version); !slices.Contains(before, detaching) || !slices.Contains(before, fmt.Sprintf("text_trees_v%d", version)) {
 		t.Fatalf("control: before the detach the cached generic read locked %v, want every partition, %s among them", before, detaching)
 	}
 
-	// A transaction that holds a lock on text_trees, begun before the detach, which the detach's
-	// second step waits for after its first step commits.
 	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -102,9 +89,6 @@ func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *
 		t.Fatal(err)
 	}
 	defer func() { _ = detacher.Close(context.Background()) }()
-	// The detach runs on a goroutine of its own. Every way out of the test - a failure before the
-	// detach ends among them - cancels it and waits for that goroutine before the deferred Close
-	// above, since two goroutines on one pgx connection race.
 	detachCtx, cancelDetach := context.WithCancel(ctx)
 	detached, detachDone := make(chan error, 1), make(chan struct{})
 	go func() {

@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A delivery whose body names no repository takes its owner and repository from its copy subject,
-// notifications.github.<owner>.<repo>.ci.<event>.<action>, so a replay of it names the repository.
-// Mutant: the subject read as five tokens (the fallback never fires; fails).
 func TestADeliveryWhoseBodyNamesNoRepositoryTakesItFromItsSubject(t *testing.T) {
 	t.Parallel()
 	for subject, want := range map[string]string{

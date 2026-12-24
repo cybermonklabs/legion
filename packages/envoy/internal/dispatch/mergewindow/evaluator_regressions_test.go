@@ -44,9 +44,6 @@ func TestForeignAppRepairLogsTheForgottenRun(t *testing.T) {
 	t.Fatalf("no foreign-run repair log with repository, head, run and App id:\n%s", logged.String())
 }
 
-// A pass-state read failure keeps the snapshot's give-way deadline, so recovery before the
-// bound lets the next pass post the give-way there. Negative control: replacing that deadline
-// with the minute retry schedules the next pass 58 seconds after the bound.
 func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -80,9 +77,6 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
 }
 
-// A read of published runs under a queue cap keeps the snapshot's give-way deadline even
-// when PostgreSQL refuses it. Negative control: replacing that deadline with the minute retry
-// schedules the next pass 58 seconds after the bound, although the read has recovered.
 func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -116,11 +110,6 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
 }
 
-// A pass counts as deferred every post the installation's hourly cap leaves, beside a repository it
-// cannot plan: o/r's check-token mint fails, so o/r is held, and o/q's success and failure both
-// meet the spent hour, so o/q's pass line logs deferred=2.
-// Negative control: counting only the post the cap refused, and not the one left behind it, logs
-// deferred=1, and the test fails.
 func TestEvaluatorPostOrderCountsCappedPostsAsDeferred(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

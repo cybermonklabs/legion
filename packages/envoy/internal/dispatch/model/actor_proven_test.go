@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// A stored actor says whether the credential proved it, and the mark survives the trip through
-// the jsonb column every actor lives in. Only a proven actor writes the key: a claimed actor and
-// a row written before the mark read the same, as not proven, so a reader never has to tell an
-// old row from a claimed one. Recorded drops the request's credential and keeps the mark, which
-// is a fact of the record.
 func TestAnActorsProvenMarkRoundTripsAndIsWrittenOnlyWhenTrue(t *testing.T) {
 	owner := "alice@example.com"
 	for _, tc := range []struct {

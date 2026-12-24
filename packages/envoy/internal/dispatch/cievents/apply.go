@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Raw is one message of dispatch-ci as the stream holds it: its subject, its data (the envelope, as
-// the publisher encoded it), the stream's epoch at the fetch and the message's stream sequence, and
-// its publish time. CanHold and Hold are the intake's for a live message: a handler that holds it
-// calls its Message's AfterCommit, which registers the work through Hold with the message's id and
-// the handler's effect, so the work's NakWithDelay can drop that claim. A message with neither, one
-// the intake read from a parked row, cannot be held.
 type Raw struct {
 	Subject     string
 	Data        []byte
@@ -34,44 +28,28 @@ type Raw struct {
 	Hold        func(id, effect string, work func(HeldMessage))
 }
 
-// The reasons a message is parked in ci_event_parked (D6): undecodable, no handler in this build
-// for its kind (a repair's by its payload's kind), and poison (a handler's ErrPoison, or a write
-// Postgres refused with a data or integrity error, with the error text kept).
 const (
 	ParkedUndecodable = "undecodable"
 	ParkedNoHandler   = "no_handler"
 	ParkedPoison      = "poison"
 )
 
-// ParkedReasons are every reason a message is parked with: ci_event_parked's reason check holds
-// exactly these.
 var ParkedReasons = []string{ParkedUndecodable, ParkedNoHandler, ParkedPoison}
 
-// Outcome is what the intake does with a live message once its batch commits.
 type Outcome int
 
 const (
-	// Acknowledge: the message is applied, claimed before, or parked.
 	Acknowledge Outcome = iota
-	// Hold: a handler holds the message (Held); the work it registered with AfterCommit acknowledges
-	// it, and the intake neither acknowledges nor hands it back.
 	Hold
-	// HandBackLater: a handler answered RetryLater; the intake hands the message back with a delay,
-	// and nothing it would have written is kept.
 	HandBackLater
 )
 
-// The reasons a message is refused (D6): acknowledged, counted, never applied and never parked. A
-// message under none of dispatch-ci's filters (RefusedSubject); and a copy of a message whose
-// dedupe key is applied already (RefusedDuplicate), as a GitHub redelivery past the stream's
-// duplicate window, or a message delivered again after its acknowledgement was lost, leaves one.
 const (
 	RefusedSubject   = "subject"
 	RefusedDuplicate = "duplicate"
 	RefusedReceipt   = "receipt"
 )
 
-// Refusal is the error of a message that is refused, with the reason (Refused*).
 type Refusal struct {
 	Reason string
 	Err    error
@@ -172,14 +150,6 @@ type Result struct {
 	Applied []Applied
 }
 
-// Decode reads raw as the message its handlers apply (Message). A message under a subject outside
-// dispatch-ci's filters is refused (a *Refusal); applyOne also refuses one whose dedupe key is
-// applied already. The kind is the subject's token after ci (notifications.github.<owner>.<repo>.
-// ci.<event>.<action>), or a repair's payload kind. A replay message (contracts.RepairReplay) is
-// decoded as the delivery it stands for: its original delivery's id as its claim, its parked
-// message's pair and publish time, its original body as the envelope's payload, its GitHub copy
-// subject as the envelope's topic, and Replayed true. A message whose envelope or repair payload
-// does not decode, or that names no message id, is an error, which parks it as undecodable.
 func Decode(raw Raw) (Message, error) {
 	msg := Message{
 		Subject: raw.Subject, Kind: subjectKind(raw), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
@@ -277,15 +247,6 @@ func payloadKind(payload string) string {
 	return named.Kind
 }
 
-// ApplyBatch applies batch in stream order in tx, each message under its own savepoint (D6): its
-// claim of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An
-// undecodable message is parked undecodable; a kind with no handler parks its message no_handler
-// with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
-// integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
-// poison with the error text; RetryLater rolls back to the savepoint and hands the message back
-// later; Held keeps the message's writes and leaves its acknowledgement to the holder. A parked
-// repair answer that names its object records its read (RecordParkedRead). Any other error is the
-// whole batch's, which the caller hands back: its transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
 	for i, raw := range batch {
@@ -316,10 +277,6 @@ func decodeRaw(raw Raw) decoded {
 	return decoded{raw: raw, msg: msg, err: err}
 }
 
-// ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
-// parks it poison with the error text: it is a message the server has delivered so often that its
-// apply is taken to fail every time (D6, a message delivered 5 times). An error is returned only
-// where the park itself fails.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
@@ -449,9 +406,6 @@ func heldClaim(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) 
 	return pending, err
 }
 
-// ClaimEffect records in tx that the message id applied effect, and answers whether tx is to apply
-// it: false where it was applied before. It is delivery.claimEffect's statement, the key
-// (delivery_id, effect) of applied_deliveries.
 func ClaimEffect(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
 		on conflict (delivery_id, effect) do nothing`, id, effect)
@@ -500,11 +454,6 @@ func storable(s string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
 
-// RecordApplied moves durable's position (ci_event_positions, worker 0) to the newest message of a
-// batch committed in tx, at stream sequence seq published at published, by greatest, so a
-// redelivered older message never moves it back; and clears its open fetch's time. A batch of
-// another epoch than the stored one moves no sequence: the gap watch resets the position when the
-// stream is created again.
 func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,

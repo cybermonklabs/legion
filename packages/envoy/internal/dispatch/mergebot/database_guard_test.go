@@ -78,8 +78,6 @@ func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 	}
 }
 
-// runDatabaseTestProcess changes only the child's environment, never the parallel
-// parent tests' environment. Its output cannot expose the supplied database URL.
 func runDatabaseTestProcess(t *testing.T, name string, values map[string]string) (string, error) {
 	t.Helper()
 	executable, err := os.Executable()
@@ -89,7 +87,6 @@ func runDatabaseTestProcess(t *testing.T, name string, values map[string]string)
 	command := exec.CommandContext(t.Context(), executable, "-test.run=^"+name+"$", "-test.v", "-test.timeout=90s")
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
-		// The child runs the named witness even if it belongs to another shard.
 		switch key {
 		case "TEST_SHARD_INDEX", "TEST_TOTAL_SHARDS", "TEST_SHARD_STATUS_FILE":
 			continue

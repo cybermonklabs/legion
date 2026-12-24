@@ -10,22 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack: a batch gives an owner's lane
-// back as soon as the last chain of that owner has finished (settleOwner), and a chain held
-// behind a send that will be retried finishes at once, while the relays it launched ahead of that
-// send may still be running: their turn stops them before their listener sends, but they may
-// still be claiming, resolving, or taking back what they wrote. Were the lane given back then,
-// the scan's next batch could relay those same pending intents beside them, both relays carrying
-// the intent's own claim, and the stale relay's undo could clear the pin the new one wrote
-// (dispatch://INFRA-7343, R2, Decision 1). Three comments mentioning s-ahead, whose sends the
-// stand-in answers 503 (a transport failure the relay retries), are on the issue's chain to
-// s-ahead, and one batch (scanBatch) sends them on lanes whose wake the test counts. The first
-// comment's relay starts once the second's and the third's are launched ahead of it, and those
-// two are held until the first comment's try is recorded. The issue's lane is still the batch's
-// as each of them answers, and the batch wakes the scan for no owner, as an owner given back
-// while it was still sending would (lanes.releaseEarly). Once the batch returns, the lane is
-// free, the first comment's event is backed off once - the batch's end settled the owner - and
-// the two later intents are pending with no try counted.
 func TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack(t *testing.T) {
 	t.Parallel()
 	const session = "s-ahead"
@@ -39,9 +23,6 @@ func TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack(t *testing.T
 	}
 
 	deps := rig.deps(t)
-	// The lanes of a scan of one batch, whose wake is the scan's own: an owner given back while
-	// its batch is still sending gives it (lanes.releaseEarly), and one given back at the batch's
-	// end does not (lanes.release).
 	var wakes atomic.Int64
 	deps.lanes = newLanes(func() { wakes.Add(1) })
 	laneHeld := func() bool {
@@ -59,8 +40,6 @@ func TestAnOwnerWaitsForTheRelaysLaunchedAheadBeforeItsLaneGoesBack(t *testing.T
 		ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 	) (model.IntentOutcome, error) {
 		if intent.ID == intents[0].ID {
-			// The first comment's relay starts once the two behind it are launched ahead of it,
-			// so its answer finds them still running.
 			for range len(intents) - 1 {
 				select {
 				case <-launched:

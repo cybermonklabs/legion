@@ -13,23 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole: a mention of a role of
-// its own issue that no session holds is published on the role's topic and kept there for the
-// role's first live holder (keptForIssueRole, publishForRole in internal/dispatch/api), and the
-// listener hands the role's kept lane to that holder in the order the lane holds its copies. So
-// the relay keeps the order the outbox keeps for the role's route: the mention's intent waits
-// behind an earlier event of the issue that still owes the role's topic - the key the outbox
-// records a role route it has not reached under (owedKeys), and the key the intent pass gives an
-// intent of a role it can name no holder for (intentKey) - and is relayed once that event is
-// published. This is #6218's rule for the base's mention sender, held for the relay.
-//
-// The comment's own event is published, so its intent is the intent pass's to relay, and the
-// earlier event is recorded unpublished, owing the row's key as of the issue's last event (owed_seq
-// at last_seq, so the key alone decides), and backed off past the test, so no batch publishes it.
-// While it owes the role's topic, the pass relays nothing: the listener takes no publish and the
-// intent stays pending. Once the event is published, the next pass relays the mention, which the
-// listener keeps on the role's topic. The control is the same event owing another role's topic,
-// which holds nothing: the first pass relays the mention.
 func TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole(t *testing.T) {
 	t.Parallel()
 	role := legionclaim.RoleToken("t", relayIssue, "reviewer")

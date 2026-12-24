@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// pg_dump writes the quoted SQL function before the table its body reads, so loading the dump
-// requires check_function_bodies to be off.
 func comparisonSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_a.up.sql": "create table a_t (id integer primary key, v text);\ncreate index a_t_v on a_t (v);\ncreate index a_t_id_v on a_t (id, v);\n",
@@ -161,8 +159,6 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 	})
 
-	// stamp_t and fill_t each hold a row on a page with room and an index on no column their
-	// UPDATE sets, so the UPDATE is HOT where it runs before the index is built.
 	t.Run("a baseline that updates its tables before their indexes", func(t *testing.T) {
 		doctored := updatesBeforeThePostData(t, text)
 		bad := testDatabase(t, server)

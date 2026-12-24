@@ -13,16 +13,11 @@ const (
 	minute = time.Minute
 )
 
-// queueBackoff is the schedule of the durable retry queues (Delay): 1 s doubling to 5 min.
 var queueBackoff = Backoff{Base: time.Second, Cap: 5 * time.Minute}
 
-// drawBottom and drawTop stand in for rand.Int64N at the two ends of what it answers: 0, and one
-// less than the bound it is handed.
 func drawBottom(int64) int64 { return 0 }
 func drawTop(n int64) int64  { return n - 1 }
 
-// randomBottom and randomTop stand in for rand.Float64 at the two ends of what it answers: 0, and
-// the float64 just below 1.
 func randomBottom() float64 { return 0 }
 func randomTop() float64    { return math.Nextafter(1, 0) }
 
@@ -164,15 +159,11 @@ func TestEachJitterStaysWithinItsBounds(t *testing.T) {
 	}
 }
 
-// reading is how a schedule row reads its waits, as its caller does.
 type reading int
 
 const (
-	// byAttempt: the n'th wait is Ceiling(n).
 	byAttempt reading = iota
-	// byAttemptJittered: the n'th wait is Wait(n).
 	byAttemptJittered
-	// byPrevious: the first wait is Next(from), and each later one Next of the one before.
 	byPrevious
 )
 

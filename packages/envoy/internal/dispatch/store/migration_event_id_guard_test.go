@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// migrationEventIDOffences reads a whole migration with PostgreSQL's parser. Each offence names the
-// migration and the line of the call, or of the statement that holds it (a routine's body, an
-// EXECUTE the parser reads), with that statement's text. A sequence call that draws no event id
-// (eventidtest.Finding.Safe: store.LatestEventID's pg_catalog.currval read, a nextval or setval of
-// one plain literal naming another sequence) is no offence.
 func migrationEventIDOffences(path, sql string) []string {
 	analysis, err := eventidtest.Analyze(sql)
 	if err != nil {
@@ -44,15 +39,6 @@ func migrationEventIDOffences(path, sql string) []string {
 	return offences
 }
 
-// TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault refuses, in each embedded migration the
-// store runs, an up file, what events/horizon.go's coverage statement lists for it. pgmigrate keeps
-// a down file only as the text of a rollback an operator runs by hand and applies none, so a down
-// file is review's, as the statement says. A baseline is left out, as the statement says too: the
-// store runs it only where the version table records nothing, and the files it covers, which this
-// guard reads, built what it holds.
-// A migration can define a function, view or trigger that draws an id before an event writer holds
-// RowExclusiveLock on events, so each migration is parsed whole, with the routine bodies and
-// constant query strings eventidtest.Analyze reads.
 func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -88,7 +74,6 @@ func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 	t.Logf("read %d migration files", read)
 }
 
-// textReadingSettingNames lists eventidtest.TextReadingSettings as a sentence does: "a, b or c".
 func textReadingSettingNames() string {
 	names := eventidtest.TextReadingSettings
 	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]

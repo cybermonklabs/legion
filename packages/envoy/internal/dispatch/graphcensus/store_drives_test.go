@@ -26,44 +26,19 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// StoredKind is one kind of tuple a writer of the store appends: the kind of the node the tuple is
-// out of, and the tuple's own kind.
 type StoredKind struct{ From, Kind string }
 
-// StoreDrive is one run of writers of the store whose tuples TestTheSizingCountsEveryTupleTheWritersAppend
-// reads off graph_tuples (writeTheStore). It is exported, with its fields, for this package's
-// external test (imported_drives_test.go), which drives the sites of the API and the document
-// service.
 type StoreDrive struct {
-	// Name is the drive as a failure names it: the site it drives, and what it drives that site
-	// over where the test drives one site twice.
-	Name string
-	// Sites are the sites of the register of the store's writers
-	// (graphstoretest.StoreWriteCallSites) whose real code the drive runs: the site Name names, and
-	// every listed site that one runs in turn.
-	Sites []string
-	// Database is the database the drive writes, which its tuples are read off.
+	Name     string
+	Sites    []string
 	Database *store.Store
-	// Ready writes what the drive needs and waits for everything it wrote to land, before the
-	// highest tuple is read, so nothing it writes is read as the drive's. Nil readies nothing.
-	Ready func(*testing.T)
-	// Drive runs the writers, and answers once everything they write has committed.
-	Drive func(*testing.T)
-	// Counts is, for each kind of tuple the drive appends, the terms of the sizing that count it.
-	// Every kind the drive appends must be here, and every kind here must be one it appended.
-	Counts map[StoredKind][]string
+	Ready    func(*testing.T)
+	Drive    func(*testing.T)
+	Counts   map[StoredKind][]string
 }
 
-// ImportedDrives builds the drives this package's external test package runs on one rig: the
-// API's and the document service's. Its value is set by this package's external test package as
-// it starts (imported_drives_test.go), and writeTheStore runs the drives it builds beside its own;
-// while it is nil, every site only those drives run is listed and not driven, and the test fails
-// naming it.
 var ImportedDrives func(*testing.T) []StoreDrive
 
-// requireEveryListedSiteDriven fails on every site the register of the store's writers lists that
-// no drive runs, naming it, so a site added to the register is a site this test drives before it
-// passes; and on every site a drive says it runs that the register does not list.
 func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
 	t.Helper()
 	listed := graphstoretest.StoreWriteCallSites()
@@ -87,14 +62,6 @@ func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
 	}
 }
 
-// The drives of graphstore's own writers, each run on its own over an input of this test's: the
-// queued forms of the writers of the people and agents Dispatch records (QueueAuthored,
-// QueueReached, QueueSessionRecorded), and the cause of a node write held for it (Caused over
-// QueueNodes). Each runs as a batch of its own (store.RunWrite) in a transaction of its own, as a
-// writer with no write phase runs it. QueueReached and QueueSessionRecorded take their cause in
-// hand, as the settle hands them the receipt it appended before them (drivenReceipt); the write
-// QueueNodes held for its cause is caused at the sentinel (graphstore.Caused), as a write no event
-// recorded is.
 const (
 	authoredDrive        = "graphstore/people.go#QueueAuthored"
 	reachedDrive         = "graphstore/people.go#QueueReached"
@@ -102,15 +69,8 @@ const (
 	heldNodeDrive        = "graphstore/write.go#Caused, over a node QueueNodes held for its cause"
 )
 
-// drivenReceipt is the event the reached and the recorded drives state their session under, as
-// the receipt a settle appends before the session it records. No row reads it back: a drive is
-// read for the kinds of tuple it appends.
 const drivenReceipt = int64(9700001)
 
-// graphstoreDrives are the drives of graphstore's own writers run on their own, over a database
-// of their own: who wrote a comment a build before the store wrote, as "Dana", whose canonical
-// login is dana, so the write states the recorded_as alias beside the authored_by; a sent
-// attempt's session; a session a write records; and a person's node held for its cause.
 func graphstoreDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -216,10 +176,6 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// The drives of the lens catalogue's writer, of the backfill's passes over what a process of the
-// release before leaves of a run and of a prevented_by, and of the block-index tick's sweep of the
-// lenses such a process leaves stale when it removes a document, each a site no drive over the
-// seeded history or the API runs.
 const (
 	addLensKindDrive      = "graphstore/lens_catalogue.go#AddLensKind"
 	owedRunDrive          = "graphcensus/backfill.go#writeOwedRun"
@@ -229,19 +185,6 @@ const (
 	staleLensSweepDrive   = "graphcensus/orphans.go#StateStaleLensesGone"
 )
 
-// runAndCatalogueDrives are those drives, over a database of their own, one after another: a kind
-// added to the lens catalogue as `envoy-dispatch lens-kind-add` adds one, its lens_kind node and
-// the constraint node of its source, which the term lens_kind counts; then the backfill's passes
-// over the rows a process of the release before writes of a run during a roll (olderPodRun): the
-// node of a run it recorded with no node, written through graphstore.WriteRun with a frame value of
-// its one frame, which the terms interaction and frame count, and the node of its asker, the first
-// write of alice in this database, which the term person counts; the value of a frame it appended
-// to a run this build gave its node, which the term frame counts; and the gone state of a run whose
-// row it deleted, which the term interaction counts. Then the backfill's retraction of the
-// prevented_by at a check of a document that process retired and at a check its version dropped
-// (seedEndedPreventions), which the term risk counts. Last, the block-index tick's sweep of the
-// stale lenses (StateStaleLensesGone) over one lens on a document that process removed, stating
-// nothing (seedOrphan): the lens's gone state, which the term lens counts.
 func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -341,8 +284,6 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// commandBarRunDrives count creation and expiration separately. The sweep starts
-// with an existing node, so a missed expiration cannot look like a new write.
 func commandBarRunDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -402,19 +343,11 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// The drives of the boot step's ask passes (backfillAsks, backfillAskFollowers), each over the
-// rows a build before the store wrote.
 const (
 	askBatchDrive         = "graphcensus/backfill_asks.go#writeAskBatch"
 	askFollowerBatchDrive = "graphcensus/backfill_asks.go#writeAskFollowerBatch"
 )
 
-// askBackfillDrives are the drives of the boot step's two ask passes, over a database of their
-// own: an ask of ASKS-1 that a session asked and the person bob answered, written by a build
-// before the store, whose node the object pass writes first (backfillObjectNodes), as the boot
-// step's first phase runs it (BackfillAsks), and then a follow of it that build recorded. The asks
-// pass states who asked it, its answer and its answerer's node; the follower pass the follower's
-// node and its followed_by.
 func askBackfillDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -453,8 +386,6 @@ func askBackfillDrives(t *testing.T) []StoreDrive {
 				t.Fatalf("backfill the ask (%d rows): %v", done.Rows, err)
 			}
 		},
-		// Who asked the ask, which ask.opened states, the answer bob gave, and the nodes of the
-		// session that asked and of bob, each first recorded by this write.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindAsk, graphstore.TupleAuthoredBy}:         {"ask_opened"},
 			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer"},
@@ -490,41 +421,16 @@ func askBackfillDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// The seed's three sites, each a drive of its own over one run of the seed.
 const (
 	seedDocumentsDrive = "cmd/dispatch-seed/write_docs.go#writeDocument"
 	seedFollowersDrive = "cmd/dispatch-seed/write_items.go#writeFollowerNodes"
 	seedCommentsDrive  = "cmd/dispatch-seed/write_items.go#writeComments"
 )
 
-// seedScale is the scale the seed runs at, the one these drives were measured on: it writes four
-// issues, eight documents, sixteen asks with their followers and seventy-four comments, the asks
-// and the comments each in one batch (cmd/dispatch-seed's batchItems). At this scale every count
-// of its data set, the Legion history's among them, is at least one, and the command refuses a
-// scale below its minScale, 0.0001.
 const seedScale = "0.0002"
 
-// seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.
 var seedStatementSpace = regexp.MustCompile(`\s+`)
 
-// seedRunDrives are the seed's three sites, each a drive of its own over one run of the seed on
-// an empty database of its own. The seed is package main, which no package can import, so the
-// test builds its binary (cmdtest.BuildCommand) and runs it as `go run ./cmd/dispatch-seed` would,
-// at seedScale with --no-migrate, storetest's database being migrated already.
-//
-// One run writes all three, in this order and each in transactions of its own: its documents
-// (writeDocument), then its asks, with what each states and the session nodes of their followers
-// (writeAsks, writeFollowerNodes), then its comments (writeComments). Before the run starts the
-// test holds the asks and the comments tables in share mode, which no read and no row lock
-// conflicts with and every insert does, so the seed writes its documents and queues at its first
-// insert into asks: what it appended by then is writeDocument's. Let go, it writes its asks and
-// their followers' nodes and queues at its first insert into comments, whose batch's store write
-// comes before that insert and has not committed: what it appended by then is writeAsks' and
-// writeFollowerNodes'. Let go of that hold, it writes its comments, its messages and the rest of
-// its data set, whose deliveries answer and decline asks through asks.Settle, and exits: what it
-// appended since is writeComments', writeMessages' and Settle's. A scale too small to reach one of
-// the three would leave that drive appending none of what its Counts say it does, and the test
-// fails on it.
 func seedRunDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -544,8 +450,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		}
 		return tx
 	}
-	// queuedAt waits for the seed to queue behind holder, and fails if it exits first or waits at
-	// any statement but one that starts as statement does.
 	queuedAt := func(t *testing.T, holder pgx.Tx, table, statement string) {
 		t.Helper()
 		testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
@@ -587,9 +491,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				"--database-url", database.Pool.Config().ConnString(), "--scale", seedScale, "--no-migrate"))
 			queuedAt(t, asks, "asks", "insert into asks")
 		},
-		// The issues' nodes, which the seed writes before their documents, each document's node,
-		// and each document's latest version, indexed as its first: the blocks it states afresh and
-		// the references they hold. Every node of the seed is in its project.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
@@ -615,12 +516,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			}
 			queuedAt(t, comments, "comments", "insert into comments")
 		},
-		// The asks' nodes, which their batch writes before its rows, with what the server's create
-		// states of each - the documents it is anchored to, owned by and part of, and who asked it -
-		// and, for an ask the seed writes answered or resolved, its answer state, the answer or the
-		// resolution and the answerer, as asks.Settle states them; the node of the seed's one
-		// person, who asks and answers every seeded ask; and the session nodes of their followers,
-		// with each ask's followed_by to its follower.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindAsk, graphstore.AttributeVisibility}:     {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeState}:          {graphstore.KindAsk},
@@ -656,10 +551,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				t.Fatalf("the seed exited %d; it wrote:\n%s", code, process.Output.String())
 			}
 		},
-		// The comments, as the comment path states one, in their project, and the messages' nodes,
-		// which the seed writes after its comments; the person who wrote them is the seed's one
-		// person, whose node the asks already made. Then the deliveries' answers and declines of
-		// asks, which the one writer of an answer state states on each ask's node (asks.Settle).
 		Counts: map[StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
@@ -681,9 +572,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):
-// how many backends wait behind the hold, and the seed's output, the buffer itself, which only the
-// wait's give-up copies.
 type seedQueue struct {
 	waiters int
 	output  *cmdtest.LockedBuffer

@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt: a session takes an issue's
-// events in the issue's order, a mention among them, whatever the outbox's batches do side by side
-// (dispatch://INFRA-7343, R2, "in the order of the event's owner"; F-dispatch-server-386's proof;
-// plan v9, W1). s-order holds issue T-1, so a person's message on it goes to s-order's subject as
-// the claimant's copy. That copy is held back: its publish fails once, and its event is backed off
-// for the rest of the test. A comment of T-1 mentioning s-order is then written through the API,
-// which commits the mention's intent; the outbox, running its concurrentBatches batches side by
-// side as it does in production, reads the comment, publishes it to the issue's topic family and
-// rests with the mention unsent, since the mention's key is s-order's subject and the earlier
-// event still owes that key. Once the earlier copy is let through and its back-off runs out,
-// s-order's subject holds the earlier event before the mention.
 func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,8 +34,6 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 		return nil
 	})
 
-	// The earlier event's first batch, which fails its copy to s-order and backs it off, and then
-	// the outbox run resting on a timer clock nothing moves until the test does.
 	outbox := New(rig.deps(t))
 	check := recordAttemptMoment(t, rig.database)
 	holdRow(t, rig.database, outbox.instance)
@@ -90,13 +77,6 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 	}
 }
 
-// TestARoleMentionReachesTheHolderAtDeliveryNotTheHolderAtTheWrite: a role's mention goes to the
-// session that holds the role when the relay sends it, not the one that held it when the comment
-// was written (dispatch://INFRA-7343, R2, "a role intent reaches the holder at delivery"; plan v9,
-// W1, D1). The comment mentioning role:r-moves is written while s-holder-one holds the role, with
-// no relay running; the claim then moves to s-holder-two, and the relay runs: s-holder-two's
-// subject takes the mention, under the mention's key, s-holder-one's takes nothing, and the
-// attempt names s-holder-two.
 func TestARoleMentionReachesTheHolderAtDeliveryNotTheHolderAtTheWrite(t *testing.T) {
 	t.Parallel()
 	const role, first, second = "r-moves", "s-holder-one", "s-holder-two"

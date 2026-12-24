@@ -170,8 +170,6 @@ func newAnchorFixture(t *testing.T) anchorFixture {
 	return fixture
 }
 
-// Every anchor read returns exactly the rows main's own statement returns over the same rows,
-// the upper-case and uncastable anchors of newAnchorFixture among them.
 // If this test fails because it is brittle, delete it.
 func TestAnchorReadsReturnTheRowsMainsStatementsDo(t *testing.T) {
 	t.Parallel()

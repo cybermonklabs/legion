@@ -40,8 +40,6 @@ func sortedColumns(varying map[column][]key) []column {
 	return slices.SortedFunc(maps.Keys(varying), func(a, b column) int { return cmp.Compare(a.String(), b.String()) })
 }
 
-// key is a row's primary key: its columns' values as text, in the key's column order, as a JSON
-// array, so that it is comparable and prints as itself.
 type key string
 
 func keyOf(values ...string) key {
@@ -59,9 +57,7 @@ type tableInfo struct {
 	schema, name string
 	sql          string
 	columns      []columnInfo
-	// key holds the index in columns of each column of the primary key, in the key's order; it is
-	// empty where the table has none.
-	key []int
+	key          []int
 }
 
 type columnInfo struct {
@@ -153,8 +149,6 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 	return table, nil
 }
 
-// tableRows is a table read whole: its description and its rows, each cell as text, nil for a
-// null, in its key's order, or in the order of their text where it has no key.
 type tableRows struct {
 	info  tableInfo
 	rows  []row
@@ -166,11 +160,6 @@ type row struct {
 	cells []*string
 }
 
-// readTables reads every table a comparison reads of the database databaseURL names: each table of
-// every schema but information_schema and those named pg_*, the version table aside, whose columns
-// are each runner's own and whose rows the proof compares on their own. A partitioned table is
-// read through its root, which holds every partition's rows, so each row is read once and named
-// by the table a statement names.
 func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -267,7 +256,6 @@ func readRows(ctx context.Context, conn *pgx.Conn, info tableInfo) (*tableRows, 
 	return read, nil
 }
 
-// rowText is a row's cells as one text, which tells a null from every string.
 func rowText(cells []*string) string {
 	encoded, _ := json.Marshal(cells)
 	return string(encoded)
@@ -378,8 +366,6 @@ func skipVarying(varying map[column][]key) func(column, key) bool {
 	return func(c column, k key) bool { return slices.Contains(varying[c], k) }
 }
 
-// compareRows compares every cell of every table of the databases a and b name, but varying's
-// cells, which the kinds' assertions hold instead.
 func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[column][]key) []finding {
 	ta, err := readTables(ctx, a)
 	if err != nil {
@@ -407,11 +393,6 @@ func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[c
 	return findings
 }
 
-// checkCoverage holds baseline's manifest to the pinned input prefix: source, the set of the
-// commit it was cut from, with the applied texts its pinned driver reports, through
-// the manifest's highest version. Each ordinary file there is named once, with what the runner
-// records of it (pgmigrate.CoveredRecord), or with an older baseline's pinned record for a file
-// that one names, and nothing else is; and the baseline's version is above every version of source.
 func checkCoverage(source []pgmigrate.Migration, baseline pgmigrate.Migration) []finding {
 	covers := baseline.Baseline.Covers
 	if len(covers) == 0 {
@@ -531,8 +512,6 @@ func readVersionRows(ctx context.Context, databaseURL string, columns []string) 
 	return read, rows.Err()
 }
 
-// newColumns logs each column of the version table of the database databaseURL names, labelled
-// label, that olderColumns lacks: a later runner's, which its own tests hold, and no comparison's.
 func newColumns(ctx context.Context, log io.Writer, label, databaseURL string, olderColumns []string) error {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -551,9 +530,6 @@ func newColumns(ctx context.Context, log io.Writer, label, databaseURL string, o
 	return nil
 }
 
-// compareHistoryVersions holds B's version table to A1's: the baseline's own row is
-// pgmigrate.Record's row of the baseline file, each covered row is its pinned record, and every
-// other row equals A1's on each of A1's columns but applied_at.
 func compareHistoryVersions(ctx context.Context, log io.Writer, a1, b string, baseline pgmigrate.Migration) []finding {
 	aRows, err := readVersionRows(ctx, a1, nil)
 	if err != nil {
@@ -605,9 +581,6 @@ func compareHistoryVersions(ctx context.Context, log io.Writer, a1, b string, ba
 	return findings
 }
 
-// compareUpgradeVersions holds C's version table to C0's, the rows the release recorded: each C0
-// row stays on C0's columns, applied_at among them, but for the identity Reconcile fills into a
-// row that records no name; and C's new rows are exactly the versions of head C0 lacked.
 func compareUpgradeVersions(ctx context.Context, log io.Writer, c string, c0 versionRows, head []pgmigrate.Migration) []finding {
 	if err := newColumns(ctx, log, "C", c, c0.columns); err != nil {
 		return []finding{{"versions", fmt.Sprintf("read C's schema_migrations: %v", err)}}
@@ -661,15 +634,8 @@ func compareUpgradeVersions(ctx context.Context, log io.Writer, c string, c0 ver
 	return findings
 }
 
-// restrictKey is the key of each dump this command takes: PostgreSQL 18's pg_dump opens a plain
-// dump with `\restrict <key>` and draws a random key where none is given, which two dumps of one
-// database would then differ on.
 const restrictKey = "baseline"
 
-// dumpFlags are the flags of every pg_dump this command takes, so its bytes depend on no default of
-// pg_dump's: no owner, privileges, comments or statistics, which the cut refuses a set to need
-// (refuseWhatTheDumpDrops), rows as INSERTs with their columns, and no version table, which each
-// runner creates itself.
 var dumpFlags = []string{
 	"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts",
 	"--restrict-key=" + restrictKey, "--exclude-table=public.schema_migrations",
@@ -679,9 +645,6 @@ func pgDump(ctx context.Context, databaseURL string, args ...string) (string, er
 	return postgresClient(ctx, "pg_dump", strings.Join(args, " ")+" of the database", append(append(slices.Clone(dumpFlags), args...), "--dbname="+databaseURL)...)
 }
 
-// postgresClient runs program, one of PostgreSQL 18's client programs, with args, and answers its
-// standard output. Its error names the run by shown, never by args, which can hold a URL with its
-// password.
 func postgresClient(ctx context.Context, program, shown string, args ...string) (string, error) {
 	path, err := exec.LookPath(program)
 	if err != nil {
@@ -691,20 +654,11 @@ func postgresClient(ctx context.Context, program, shown string, args ...string) 
 	run := exec.CommandContext(ctx, path, args...)
 	run.Stdout, run.Stderr = &stdout, &stderr
 	if err := run.Run(); err != nil {
-		// The clients' messages name the server and the database, never the password.
 		return "", fmt.Errorf("%s %s: %w\n%s", program, shown, err, stderr.String())
 	}
 	return stdout.String(), nil
 }
 
-// roundTrip is the schema of the database databaseURL names, labelled label, after one dump and
-// load: pg_dump --schema-only with dumpFlags, its own session lines kept, check_function_bodies
-// off among them, loaded whole into a scratch database by psql in one transaction, whose
-// dbcompare.SchemaDump it answers. A load parses back some expressions pg_dump prints in another
-// form of the same meaning (a row-wise `is distinct from` as flat ORs), and a dump of a database
-// loaded from a dump equals that dump, so two databases compare equal after one trip each where
-// they hold the same schema. It logs every line of the database's own SchemaDump the trip
-// absorbed, and every line it added, the version table's among them.
 func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {
 	dump, err := pgDump(ctx, databaseURL, "--schema-only")
 	if err != nil {
@@ -769,9 +723,6 @@ func compareSchemas(ctx context.Context, log io.Writer, aLabel, a, bLabel, b str
 	return nil
 }
 
-// catalogFacts are what a schema dump does not show: the extensions' versions, the indexes that are
-// not valid or not ready, each sequence's state, and each table's indexes in the order of their
-// OIDs, the order the planner reads them in and breaks a tie of two plans' costs by.
 type catalogFacts struct {
 	extensions map[string]string
 	invalid    []string
@@ -779,12 +730,6 @@ type catalogFacts struct {
 	indexes    map[string][]string
 }
 
-// indexOrder is how compareCatalogs compares each table's indexes. Two databases a runner built
-// from empty build them in one order, so the history half compares that order (inOIDOrder). A
-// database a release migrated and this runner then moved forward builds a late lower-version
-// file's index after the indexes of higher files, and holds the right schema all the same, so the
-// upgrade half compares only which indexes each table has (asASet); the schema check compares
-// their definitions in both halves.
 type indexOrder bool
 
 const (
@@ -908,13 +853,6 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	return findings
 }
 
-// compareIndexUse finds each index of built, a database the baseline built, that has
-// pg_index.indcheckxmin while the same index of other, which the files migrated, has not: the
-// planner leaves such an index out of every plan while a transaction that holds a transaction ID
-// older than its pg_index row runs in any database of the server, so built would plan otherwise
-// than other on a busy server. An index gets it where its build meets a row a HOT update left
-// dead, in the build's own transaction or while a running transaction may still see it, as indexes
-// of a baseline whose UPDATE statements run before its indexes can.
 func compareIndexUse(ctx context.Context, builtLabel, built, otherLabel, other string) []finding {
 	builtHeld, err := indexesHoldingXmin(ctx, built)
 	if err != nil {
@@ -933,8 +871,6 @@ func compareIndexUse(ctx context.Context, builtLabel, built, otherLabel, other s
 	return findings
 }
 
-// indexesHoldingXmin is the name of each index of the database databaseURL names that has
-// pg_index.indcheckxmin, in name order.
 func indexesHoldingXmin(ctx context.Context, databaseURL string) ([]string, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {

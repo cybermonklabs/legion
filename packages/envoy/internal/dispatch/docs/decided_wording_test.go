@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A restoration holds no lock on the ask it restores, so a second pod on the release before
-// LEGION-651 can answer the ask again between the plan and the write phase. The plan read the
-// answer the decision was given on, and the parts queued behind the restore would write that
-// answer back over the new one and clear owed_at over it. The restore's update names the answer
-// the plan read, so it leaves the moved row alone and returns no id, and the restoration is
-// refused (errDecidedWordingsMoved).
 func TestARestorationRefusesAnAskAnsweredSinceItsPlan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -150,13 +144,6 @@ func TestRestoreDecidedWordingsCommitsEachAskOnItsOwn(t *testing.T) {
 	require(ctx, asks[1], "Ship on Monday?", true)
 }
 
-// On a closed issue, an earlier build's delete of a document rewrote each ask the close withdrew
-// to document_deleted, and the document's restore rewrote it back to withdrawn, each with an
-// ask.resolved marked quiet; no route of this build writes such a rewrite, but a database that
-// build served can hold one. That rewrite decides nothing, so the repair weighs no edit against
-// it: an ask the close withdrew, reworded after that by a task of an earlier release and then
-// rewritten by the delete, gets back the wording the close withdrew it on, and keeps the
-// resolution the delete wrote.
 func TestARestorationTakesNoQuietResolutionForADecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

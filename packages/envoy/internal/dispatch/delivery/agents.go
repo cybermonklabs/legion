@@ -8,33 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// resolveSessionTitlesQuery answers, for each id it is given, that session's stored title: one
-// read of session_titles_pkey (migration 20261117100008) for the whole list, and no row for a
-// session that has none. It reads no events. Each title used to be resolved out of events on
-// every page read: the read before cybermonklabs/legion#3517, a `distinct on` that sorted every
-// event of the listed sessions, cost 42 to 133 ms a paint of the Delivery page over three
-// projects and 812,386 events (dispatch://INFRA-2916, R13), and #3517's ordered read a session of
-// events_session_actor_created_at_idx, which has no measurement at that size, still read events
-// on each one. The table is written where the title is stamped instead (20261117100015's
-// trigger). The plan test of this package holds the read there (session_titles_plan_test.go).
 const ResolveSessionTitlesQuery = `select session_id, title from session_titles where session_id = any($1)`
 
-// ResolveSessionTitles answers the newest title each session stamped, which the Delivery page
-// shows a session by (LEGION-567): a subagent's own commit trailer carries no parent-session
-// reference, so a pull request's Parent agent is the first session its Omp-Session trailers name,
-// shown by that title, unless a session group holds it (ParentAgents, parent_agent.go; LEGION-682).
-//
-// Every write stamps a model.Actor (including its ActorOrigin.SessionTitle) as JSONB onto the row
-// it wrote and onto the matching events row, and the trigger on events (migration
-// 20261117100015) records the title of each such event in session_titles, in the event's own
-// transaction, with the release fill (store.FillSessionTitles) covering the events stored before
-// it; this reads that table by primary key. The name is the newest title the session stamped,
-// not the title on its newest event: a later write carrying none -- a delivery reply stamps no
-// origin at all (postDeliveryReply) -- does not take the name away (INFRA-1368). It is durable --
-// it survives the session ending, unlike Envoy's live, TTL-expiring session registry -- for any
-// session that ever claimed an issue, posted a message/comment/ask, or wrote a document under a
-// title. A session that never stamped one is simply absent from the returned map, and nothing
-// here backfills a name for it; SessionTitle falls back to its bare id.
 func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []string) (map[string]string, error) {
 	titles := make(map[string]string, len(sessionIDs))
 	if len(sessionIDs) == 0 {
@@ -48,8 +23,6 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 	return scanSessionTitles(rows, titles)
 }
 
-// QueueSessionTitles reads the same stored titles as ResolveSessionTitles in a caller's batch.
-// The returned map is populated when the batch runs and can be read after the batch closes.
 func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string {
 	if len(sessionIDs) == 0 {
 		return nil

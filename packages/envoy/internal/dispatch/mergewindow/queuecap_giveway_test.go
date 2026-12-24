@@ -8,20 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The window gives way past GitHubReadBound before any rule that holds a head is read, the queue
-// cap's among them: with the queue at its cap, a ready pull request that waited for a place gets
-// the give-way success in the read gap, and no head waits for the cap there, whether the queue's
-// own read is fresh or not. The queued pull requests stay queued. When the reads come back, every
-// head is judged again: the ready pull request waits for the cap while the queue is at it, takes
-// the one free place a larger cap leaves, and no queued entry leaves.
-// Negative control: judging the head after the reads come back as in the gap frees a new entry
-// while the queue is at its cap, and the test fails.
 func TestWindowGivesWayUnderAQueueCap(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	stale, fresh, read := now.Add(-16*time.Minute), now.Add(-time.Minute), now.Add(-time.Hour)
 	const why = "GitHub not read since 2026-11-29T11:44:00Z"
-	// #1, #2 and #3 are in the merge queue, and #10, ready, is the new entry.
 	build := func(readAt time.Time, limit int, queueUnread string) mergewindow.Snapshot {
 		s := snapshotOf(readAt, now, linked(1, "ACME-2", &read, queued), linked(2, "ACME-2", &read, queued),
 			linked(3, "ACME-2", &read, queued), linked(10, "ACME-1", &read))

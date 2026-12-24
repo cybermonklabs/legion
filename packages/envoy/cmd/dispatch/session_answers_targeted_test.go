@@ -1,10 +1,5 @@
 //go:build basebuild
 
-// This named-build comparison uses named_builds_test.go's inputs and pass rule. BASELINE_SHA
-// names main, whose executable is $TMPDIR/base-dispatch; HEAD_SHA names the clean checkout this
-// harness builds. EVIDENCE_DIR is required: cases.json records the fixed window and fixture IDs,
-// answers/*.http holds both builds' unmodified responses, and manifest.json identifies every
-// request, commit, executable digest, source archive digest and served /healthz revision.
 package main
 
 import (

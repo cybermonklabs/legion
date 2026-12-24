@@ -43,8 +43,6 @@ type bazelTestEvidence struct {
 	signal  int32
 }
 
-// FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
-// Without source inputs, the labels cannot name a member or clear the group.
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 	tests := map[configuredBazelTest]bazelTestEvidence{}
 	var failedBuilds map[string]FailedTarget
@@ -69,8 +67,6 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 		if event.Finished != nil {
 			buildFailure = event.Finished.ExitCode.Name == "BUILD_FAILURE"
 		}
-		// Bazel omits success when false. Require the actual completion payload,
-		// not an aspect, a failed action, or the ID of an unfinished target.
 		if id := event.ID.Completed; id != nil && id.Aspect == "" && event.Aborted == nil && event.Completed != nil && !event.Completed.Success {
 			label := strings.TrimPrefix(id.Label, "@@")
 			if runner.ValidBazelLabel(label) {
@@ -78,7 +74,6 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 					failedBuilds = map[string]FailedTarget{}
 				}
 				target := bazelFailedBuild(label, event.Completed.FailureDetail)
-				// A different configuration's known failure cannot erase infrastructure.
 				if prior, seen := failedBuilds[label]; !seen || prior.knownFailure() {
 					failedBuilds[label] = target
 				}
@@ -99,7 +94,6 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 			file.Targets = append(file.Targets, target)
 		}
 	}
-	// A compile error can determine the invocation's exit code even when a test also failed.
 	if run.Command == "test" && (run.ExitCode == 3 || failedToBuild) {
 		file.Targets = appendBazelFailedTests(file.Targets, tests)
 	}
@@ -118,7 +112,6 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTest]bazelTestEvidence) []FailedTarget {
 	byLabel := map[string]FailedTarget{}
 	for id, test := range tests {
-		// Neither an absent configuration nor an incomplete summary proves recovery.
 		if id.Configuration.ID != "" && test.summary == "PASSED" {
 			continue
 		}
@@ -131,7 +124,6 @@ func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTes
 			}
 			status = "FAILED"
 		}
-		// Only fold configurations after deciding whether each signal was cleared.
 		target := byLabel[id.Label]
 		if target.Status == "" || status < target.Status {
 			target.Label, target.Status = id.Label, status
@@ -147,7 +139,6 @@ func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTes
 
 func bazelFailedBuild(label string, detail json.RawMessage) FailedTarget {
 	target := FailedTarget{Label: label, Status: "FAILED_TO_BUILD"}
-	// The FailureDetail object has a message and exactly one category object.
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(detail, &fields) != nil {
 		return target
@@ -177,7 +168,6 @@ func bazelFailedBuild(label string, detail json.RawMessage) FailedTarget {
 		target.Exit = class.SpawnExitCode
 		target.Infrastructure = InfrastructureBuildFailureClass(target.Class)
 		if target.Class == ownBuildFailureClass && target.Exit <= 0 {
-			// NON_ZERO_EXIT without a nonzero status does not prove a failed action.
 			target.Class = ""
 		}
 	}

@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A version an older build writes with no count - by SQL here, as a build that records none writes
-// it - owes its issue at the version's commit: the row is in task_progress_owed once the insert
-// commits, while the worker is held at rest. Once resumed, the loop, woken by the trigger's
-// notification on TaskProgressOwedChannel, counts and stamps the version and deletes the row in the
-// transaction that writes the count. The loop runs as the server runs it
-// (RunTaskProgressReconciliation), on the wakes of a listener hub of the test's own.
 func TestAVersionAnOlderBuildWritesUncountedIsCountedOnItsNotify(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -53,11 +47,6 @@ func TestAVersionAnOlderBuildWritesUncountedIsCountedOnItsNotify(t *testing.T) {
 	requireTaskOwed(t, database, "once the version is counted,")
 }
 
-// A write of this build owes nothing: every writer of a version records its count and stamp in the
-// version's own transaction, so the version's trigger finds the count current at the commit. A
-// document write through the service, a settlement's version, and an issue created as the create
-// route makes one - the issue, its spec, the spec's version and the count in one transaction - each
-// leave task_progress_owed empty. The control, the same create with no count, owes its issue.
 func TestAVersionThisBuildCountsOwesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -144,9 +133,6 @@ func TestAVersionThisBuildCountsOwesNothing(t *testing.T) {
 	requireTaskOwed(t, database, "after an issue's creation with no count,", uncounted)
 }
 
-// A count a stamp of another rule vouches for is owed at the loop's boot: no trigger follows a
-// stamp, so nothing owes it before, and the boot round counts it again by this build's rule. The
-// control, an issue counted and stamped by this build, is not written.
 func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -172,19 +158,6 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 	requireTaskOwed(t, database, "after the boot round,")
 }
 
-// A count a stamp of another rule vouches for, written after the loop's boot, is owed once a
-// process leaves the registry, as a process of another build, which stamps by its own rule, leaves
-// it at the end of a roll, and not before. The loop runs as the server runs it
-// (RunTaskProgressReconciliation), on a fake clock (Deps.Clock). The test holds the listener hub's
-// first dial until the boot round has ended, so the signal the membership wake takes after the
-// hub's LISTEN comes after the boot and owes the stamps once more; once the loop has owed them
-// twice and come to rest, the test writes the stamp. With no change of membership the stamp stays
-// unowed: the loop rests with no timer armed for a later moment, and over an hour of its clock it
-// owes nothing. Only the deregistration then owes it. The delete of a registry row notifies
-// processes.MembershipChannel at its commit (migration 20261222175300).
-//
-// Control: owing the other rules' stamps at the boot alone fails at the deregistration; owing them
-// on a timer arms a wait for a later moment, and the test fails at the rest.
 func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -250,13 +223,6 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	requireTaskOwed(t, database, "once the stamp is counted again,")
 }
 
-// The stamps of another rule are owed in batches, each owed and committed in a transaction of its
-// own, until a batch finds fewer stamps than it may take: a boot whose stamps of another rule
-// outnumber a batch owes every one of them, no transaction owing more than a batch, and an issue
-// that is owed already gets no second row. Its round then counts each issue again by this build's
-// rule. The batch is three here (taskProgressTest.oweBatch), and seven issues hold a stamp of
-// another rule, one of them owed before the loop starts. The test reads how many rows
-// task_progress_owed holds as each owe transaction ends: nothing else writes it during the step.
 func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -317,14 +283,6 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 	requireTaskOwed(t, database, "after the boot round,")
 }
 
-// A notification sent while the listener hub has no connection reaches no one, and the hub's
-// signal of every wake after its next LISTEN runs the loop. The test takes both wakes' signals of
-// the hub's first LISTEN, then ends the hub's connection and holds its redial (Drop) before the
-// loop starts, so the signal after the redial's LISTEN is the first the loop can take. The loop runs
-// as the server runs it (RunTaskProgressReconciliation), on a clock the test never moves, so no
-// timer of its can run a round: it rests after its boot round; a version with no count, committed
-// then by SQL as a build that records none writes it, is owed and stays uncounted while the redial
-// is held; and once the hub redials, the loop counts it.
 func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -367,14 +325,6 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 	requireTaskOwed(t, database, "once the version is counted,")
 }
 
-// A restore takes the owed rows back with the counts, the stamps and the versions they describe,
-// so it leaves nothing settled owed and nothing owed settled. The backup is a consistent snapshot
-// in which one issue is owed and its count stale, beside one counted; the loop then counts the
-// stale one; the restore puts every table the drift reads back as the backup held it - the counts
-// of issues, issue_task_progress_rules and task_progress_owed rewritten, the owed rows with the
-// ids they held, and the artifacts and versions found as they were, since a count writes neither;
-// and once the loop boots again no issue is drift and nothing is owed. The loop runs on wakes of the
-// test's own that nothing signals, so its boot round alone counts what the restore owed.
 func TestARestoreThatRewindsTheOwedTableLeavesNoDrift(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -465,12 +415,6 @@ func TestARestoreThatRewindsTheOwedTableLeavesNoDrift(t *testing.T) {
 	requireTaskOwed(t, database, "after the restore and a boot,")
 }
 
-// A publish that fails keeps the owed rows of every issue it held, at either of two points: parked
-// in its publish between the owner locks and the write, and parked after its write of the counts,
-// the stamps and its delete of the owed rows, before its commit. At each the idle bound ends its
-// session, so it commits nothing. The rows stand while it is parked and after it failed, so no
-// statement outside the publish's own deleted them, and the attempt after the second failure
-// counts the issues and deletes the rows in the transaction that writes their counts.
 func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

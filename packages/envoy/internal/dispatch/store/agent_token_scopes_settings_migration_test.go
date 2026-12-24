@@ -10,9 +10,6 @@ import (
 
 const agentTokenScopesSettingsVersion = 20261222194902
 
-// The settings migration admits the new scope without granting it to any stored token, changing
-// the default, weakening approve's person requirement, widening the read-only table or dropping
-// issue-create, which the migration before it admitted.
 func TestTheSettingsMigrationKeepsStoredScopesAndAdmitsSettings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

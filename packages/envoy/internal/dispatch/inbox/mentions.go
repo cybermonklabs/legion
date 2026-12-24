@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-// MentionWrite is the write, and the thread it joins, as the participation triggers see them.
-// An ask's question has no last_reply_id; its answer uses the ask's ID.
 type MentionWrite struct {
 	ThreadID   string
 	Kind       string
@@ -25,9 +23,6 @@ type MentionWrite struct {
 	BodyPeople []string
 }
 
-// RecordMentions queues enrollment after the triggering write and before the event reads the
-// thread's participants. Conflict leaves existing marks and versions to the participation trigger.
-// Result receives the eligible people in request order and the first unknown explicit target, if any.
 func RecordMentions(b *store.WriteBatch, write MentionWrite, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {
 		return

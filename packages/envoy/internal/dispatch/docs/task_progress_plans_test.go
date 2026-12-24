@@ -226,22 +226,6 @@ func explainPage(t *testing.T, database *store.Store, mode string, statement loo
 	return plan
 }
 
-// No pass reads every issue, whether the loop rests or is woken.
-//
-// A thousand issues are counted and stamped before the loop starts. After its boot round, the
-// loop makes no statement and ends no round over an hour on its injected clock and more than
-// a minute on Go's synthetic clock. An accidental wall-clock ticker still fires inside the bubble.
-// The pool's tracer keeps each statement whose context carries the loop's mark.
-//
-// Then three of the issues are owed, by versions written with no count, and the loop is woken.
-// Each statement the woken pass sends runs first under `explain (analyze)` on its own connection,
-// in a savepoint rolled back before it runs (loopTracer), so each plan reads the state the
-// statement runs on, the owed rows its transaction has not yet deleted included. Every scan of
-// issues in those plans examines at most the three owed issues' rows. A wake with nothing owed
-// then sends one statement, which reads task_progress_owed alone.
-//
-// Control: a statement in the publish, before its write, that counts every issue while
-// task_progress_owed holds a row, fails this test on its scan of issues.
 func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -250,7 +234,6 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 
 	tracer := &loopTracer{control: map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
-	// Initialize the pool's connection and cancellation channel outside the bubble.
 	conn, err := traced.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("open the traced connection: %v", err)
@@ -292,7 +275,6 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		}
 
 		fake.Advance(time.Hour)
-		// This sleep advances only the bubble's clock. Wait for any work it woke to finish.
 		time.Sleep(time.Minute + 5*time.Second)
 		synctest.Wait()
 		if sent := tracer.statements()[boot:]; len(sent) != 0 {
@@ -350,12 +332,6 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	})
 }
 
-// A pass reads the owed rows a page at a time: with a backlog of many pages, each statement of the
-// pass examines at most one page of task_progress_owed's rows (taskProgressBatch), on its first
-// page and on each later one. Two hundred counted issues are owed three rows each, twelve pages of
-// rows, and analyzed. Each statement the pass sends runs first under `explain (analyze)` on its own
-// connection (loopTracer), against the state it runs on. The pass deletes every row, since every
-// issue is current.
 func TestAPassReadsTheOwedRowsAPageAtATime(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -395,16 +371,6 @@ func TestAPassReadsTheOwedRowsAPageAtATime(t *testing.T) {
 	}
 }
 
-// The step that owes the stamps of another rule reads them a page at a time through the index of
-// the stamps by rule and key (issue_task_progress_rules_rule, migration 20261222175305): each page
-// reads at most a batch of stamps, whether their issues are owed already or not, and never the
-// whole table, in each plan Postgres can run it with: the custom plan, made for the cursor and the
-// batch a call binds, and the generic plan, made for no value. Of two thousand counted issues, four
-// hundred are stamped by a rule below this build's and two hundred by one above it, and three
-// hundred and a hundred and fifty of those are owed already. The step runs with a batch of fifty,
-// its pool's tracer keeps each page it sends, and each page is then explained again with every
-// issue it could owe owed. The control explains each page with every index scan turned off, which
-// leaves it reading the whole table of stamps: the same check finds that read, so it can fail.
 func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -460,16 +426,6 @@ func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *test
 	}
 }
 
-// The tracer explains a loop statement inside the loop's own transaction, whose statement_timeout
-// is the loop's, taskProgressStatementTimeout. An explain that ran under that bound failed whenever
-// the server took longer than it for the explain alone, though the statement the loop sent after it
-// ran within it, so a test that read the plans failed on the tracer and not on the loop. Here the
-// loop's transaction is one with a 100 ms statement_timeout and the explained statement runs for
-// 300 ms: the explain answers its plan, and afterwards the transaction's statement_timeout is its
-// own 100 ms again, so the loop's next statement keeps the loop's bound.
-//
-// Control: with the explain left under the transaction's statement_timeout, it fails with SQLSTATE
-// 57014 and the test fails there.
 func TestTheTracersExplainIsNotBoundByTheLoopsStatementTimeout(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

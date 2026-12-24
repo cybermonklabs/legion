@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// A replay's copy token is a status's state, and every other event's action: the last token of the
-// subject the listener's copy of that delivery publishes on (contracts.GithubCICopySubject).
 func TestACopyTokenIsAStatussStateAndAnotherEventsAction(t *testing.T) {
 	t.Parallel()
 	for event, body := range map[string]string{
@@ -23,9 +21,6 @@ func TestACopyTokenIsAStatussStateAndAnotherEventsAction(t *testing.T) {
 	}
 }
 
-// A replay message is decoded as the delivery it stands for, on that delivery's copy subject: its
-// kind's event and the original body's action, or a status's state. Mutant: the CI lane's subject
-// kept (notifications.ci.<owner>.<repo>.<kind>; fails).
 func TestAReplayStandsForItsDeliveryOnTheDeliverysCopySubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ kind, body, want string }{
