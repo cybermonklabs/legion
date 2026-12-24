@@ -228,6 +228,7 @@ async function loadAllOlder(page: Page, maximum: number): Promise<void> {
       ({ maximum, stall }) => {
         const pressed = Promise.withResolvers<number>();
         let count = 0;
+        let awaitingBusy = false;
         let progressed = performance.now();
         const find = () =>
           Array.from(document.querySelectorAll("button")).find(
@@ -244,7 +245,11 @@ async function loadAllOlder(page: Page, maximum: number): Promise<void> {
             finish(() => pressed.resolve(count));
             return;
           }
-          if (button.disabled) return;
+          if (button.disabled) {
+            awaitingBusy = false;
+            return;
+          }
+          if (awaitingBusy) return;
           if (count >= maximum) {
             finish(() =>
               pressed.reject(
@@ -254,6 +259,7 @@ async function loadAllOlder(page: Page, maximum: number): Promise<void> {
             return;
           }
           count += 1;
+          awaitingBusy = true;
           progressed = performance.now();
           button.click();
         };
