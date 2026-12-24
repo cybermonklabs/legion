@@ -31,6 +31,7 @@ func TestPatchDoesNotChangeOtherBytes(t *testing.T) {
 		{"ordered-repeat", "x\na\nx\nb\n", "@@\n-a\n+A\n@@\n-x\n+X", "x\nA\nX\nb\n"},
 		{"overlapping-nonadjacent-hunks", "h\na\nb\nmid\na\nb\n", "@@\n h\n-a\n+A\n@@\n-mid\n+MID\n@@\n a\n-b\n+B", ""},
 		{"explicit-anchor-selects-later-hunk", "h\na\nb\nk\nb\n", "@@\n h\n-a\n+A\n@@ k\n-b\n+B", "h\nA\nb\nk\nB\n"},
+		{"anchor-places-body-that-repeats-an-earlier-hunk", "h\nb\nk\nb\n", "@@\n h\n-b\n+B\n@@ k\n-b\n+X", "h\nB\nk\nX\n"},
 		{"eof-selects-later-hunk", "h\na\nb\na\nb\n", "@@\n h\n-a\n+A\n@@\n a\n-b\n+B\n*** End of File", "h\nA\nb\na\nB\n"},
 		{"mixed-invalid-bytes", "\xff\r\nleft\nold\r\nlast\xff", "@@\n left\n-old\n+new", "\xff\r\nleft\nnew\r\nlast\xff"},
 		{"no-final-newline", "before\r\nold", "@@\n-old\n+new", "before\r\nnew"},

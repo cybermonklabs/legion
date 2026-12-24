@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,5 +93,15 @@ func TestHeldFileToolsKeepSessionReadAcrossProcesses(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(work, "f"))
 	if err != nil || string(got) != "ALPHA\r\nBETA\r\n" {
 		t.Fatalf("workspace file = %q, %v", got, err)
+	}
+	// Staging records are executor-wide, so another session can reclaim a killed
+	// writer's staging file after the writer's session has ended.
+	if info, err := os.Stat(filepath.Join(records, toolwrap.FileStages)); err != nil || !info.IsDir() {
+		t.Fatalf("executor-wide staging records %s: %v, %v", toolwrap.FileStages, info, err)
+	}
+	for _, s := range []uuid.UUID{a, b} {
+		if _, err := os.Lstat(filepath.Join(records, s.String(), toolwrap.FileStages)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("session %s has its own staging records: %v", s, err)
+		}
 	}
 }

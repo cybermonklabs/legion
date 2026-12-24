@@ -376,11 +376,15 @@ func (c *fileChange) publish() (bool, error) {
 }
 
 // createNew gives the staged file temp the name base in dir, and fails with
-// EEXIST if that name exists. renameat2(RENAME_NOREPLACE) does it in one call.
-// Where that call is missing (gVisor, NFS and some FUSE file systems answer
-// ENOSYS, EINVAL or EOPNOTSUPP), link also fails with EEXIST atomically. A link
-// leaves temp as a second name of the published file: linked says so, the
-// caller removes it, and a later sweep does if the process dies first.
+// EEXIST if that name exists. renameat2(RENAME_NOREPLACE) does it in one call
+// where the file system takes the flag. gVisor answers EINVAL on a volume its
+// gofer serves with shared file access, the default for volumes (measured in
+// this tree's pods and with runsc release-20260928.0), and takes the flag on
+// the sandbox's own root, tmpfs and overlay. NFS, and FUSE without rename2,
+// answer EINVAL; a kernel or seccomp policy without the call answers ENOSYS.
+// There, link also fails with EEXIST atomically. A link leaves temp as a second
+// name of the published file: linked says so, the caller removes it, and a later
+// sweep does if the process dies first.
 func createNew(temp string, dir int, base string) (linked bool, err error) {
 	err = unix.Renameat2(unix.AT_FDCWD, temp, dir, base, unix.RENAME_NOREPLACE)
 	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
@@ -390,7 +394,7 @@ func createNew(temp string, dir int, base string) (linked bool, err error) {
 		if errors.Is(linkErr, unix.EEXIST) {
 			return false, linkErr
 		}
-		return false, fmt.Errorf("cannot create it without the risk of replacing another file: neither renameat2(RENAME_NOREPLACE) (%v) nor link (%v) works here", err, linkErr)
+		return false, fmt.Errorf("cannot create it without the risk of replacing another file: neither renameat2(RENAME_NOREPLACE) (%v) nor link (%v) works here; create the file with a shell command instead", err, linkErr)
 	}
 	return true, nil
 }

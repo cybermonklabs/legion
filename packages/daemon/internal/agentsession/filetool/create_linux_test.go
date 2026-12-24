@@ -1,7 +1,10 @@
 package filetool
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -10,28 +13,45 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-// Some sandboxes and file systems (gVisor, NFS, some FUSE) lack
-// renameat2(RENAME_NOREPLACE). These tests take it away from a child process of
-// this test binary with a seccomp filter, as such a sandbox answers it, let the
-// child publish, and check the directory it leaves.
+// renameat2(RENAME_NOREPLACE) answers EINVAL on a gVisor volume its gofer serves
+// with shared file access, and on NFS and FUSE without rename2 (see createNew).
+// These tests take the call away from a child process of this test binary with
+// a seccomp filter, so the link path runs on any file system, let the child
+// publish, and check the directory it leaves.
 
 const faultChildEnv = "LEGION_FILETOOL_FAULT_CHILD"
 
 type syscallFault struct {
 	call   uintptr
 	action uint32
+	// byPath limits the fault to calls whose first argument is AT_FDCWD: the
+	// staging-name unlink in publish names a path, while os.Root removes a
+	// stage record under a directory descriptor.
+	byPath bool
 }
 
 var (
-	noRenameat2  = syscallFault{unix.SYS_RENAMEAT2, unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)}
-	noLink       = syscallFault{unix.SYS_LINKAT, unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)}
-	killAtUnlink = syscallFault{unix.SYS_UNLINKAT, unix.SECCOMP_RET_KILL_PROCESS}
+	noRenameat2 = syscallFault{call: unix.SYS_RENAMEAT2, action: unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)}
+	noLink      = syscallFault{call: unix.SYS_LINKAT, action: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)}
+	// SECCOMP_RET_TRAP, not SECCOMP_RET_KILL_PROCESS: gVisor before its
+	// 2026-10-02 fix (google/gvisor#14231) treats KILL_PROCESS as KILL_THREAD,
+	// and a Go process outlives the thread. TRAP sends SIGSYS instead, which the
+	// Go runtime treats as fatal: it prints "SIGSYS: bad system call" and exits
+	// with status 2 at once, running no deferred call.
+	dieAtUnlink = syscallFault{call: unix.SYS_UNLINKAT, action: unix.SECCOMP_RET_TRAP}
+	// The staging-name unlink fails; removing its stage record still works.
+	failPathUnlink = syscallFault{call: unix.SYS_UNLINKAT, action: unix.SECCOMP_RET_ERRNO | uint32(unix.EIO), byPath: true}
 )
+
+// faultChildDeadline bounds one fault child, which normally ends in well under
+// a second.
+const faultChildDeadline = 10 * time.Second
 
 // TestNewFileCreationCall logs the call that creates a new file here, so a run
 // in a sandbox shows whether it needs the link fallback.
@@ -135,8 +155,10 @@ func TestCreateRefusedWithoutRenameat2OrLink(t *testing.T) {
 			return unix.Linkat(unix.AT_FDCWD, old, unix.AT_FDCWD, new, 0)
 		})
 		err = rev.publishChanges([]fileChange{{target: targets[fresh], text: "fresh\n"}})
-		if err == nil || !strings.Contains(err.Error(), "neither renameat2(RENAME_NOREPLACE)") || !strings.Contains(err.Error(), "(no files changed)") {
-			t.Fatalf("publication: %v; want a refusal that names both calls", err)
+		for _, part := range []string{"renameat2(RENAME_NOREPLACE) (function not implemented)", "link (operation not permitted)", "create the file with a shell command instead", "(no files changed)"} {
+			if err == nil || !strings.Contains(err.Error(), part) {
+				t.Errorf("refusal %v lacks %q", err, part)
+			}
 		}
 		return
 	}
@@ -160,28 +182,70 @@ func TestKillBetweenLinkAndUnlinkLeavesNoStagingFile(t *testing.T) {
 		defer unlock()
 		rev := faultRevisions(t, base, "child", 2)
 		// The first unlinkat after the filter is the staging name's, after the link.
-		injectFaults(t, noRenameat2, killAtUnlink)
+		injectFaults(t, noRenameat2, dieAtUnlink)
 		err = rev.publishChanges([]fileChange{{target: targets[fresh], text: "fresh\n"}})
-		t.Fatalf("publication returned (%v) instead of being killed at its unlink", err)
+		t.Fatalf("publication returned (%v) instead of dying at its unlink", err)
+	}
+	// The session that created the file then changes it with each tool, or has
+	// a change refused. Each first takes the spare name the kill left, before it
+	// inspects the file, which would otherwise count as a hard link.
+	for _, follow := range []string{"write", "edit", "apply_patch", "refused edit"} {
+		base := faultBase(t)
+		out, err := runFaultChild(t, base)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !bytes.Contains(out, []byte("SIGSYS: bad system call")) {
+			t.Fatalf("child did not die of SIGSYS at its unlink: %v\n%s", err, out)
+		}
+		fresh := requireSpareName(t, base, "the kill did not land between link and unlink")
+		changeAfterFault(t, base, fresh, follow)
+	}
+}
+
+func TestUnlinkFailureAfterLinkKeepsTheSpareTracked(t *testing.T) {
+	if base := os.Getenv(faultChildEnv); base != "" {
+		fresh := filepath.Join(base, "work", "fresh")
+		targets, unlock, err := lockTargets(map[string]bool{fresh: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		rev := faultRevisions(t, base, "child", 2)
+		injectFaults(t, noRenameat2, failPathUnlink)
+		if err := rev.publishChanges([]fileChange{{target: targets[fresh], text: "fresh\n"}}); err != nil {
+			t.Fatalf("publication with a failing unlink: %v", err)
+		}
+		return
 	}
 	base := faultBase(t)
-	out, err := runFaultChild(t, base)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || !exit.Sys().(syscall.WaitStatus).Signaled() || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGSYS {
-		t.Fatalf("child was not killed at its unlink: %v\n%s", err, out)
+	if out, err := runFaultChild(t, base); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
 	}
+	// The spare name is left only if the unlink failed, so this also shows the
+	// filter was live.
+	fresh := requireSpareName(t, base, "a failed unlink did not leave the spare name")
+	changeAfterFault(t, base, fresh, "write")
+}
+
+// requireSpareName checks that a fault child left the new file with its
+// staging name as a second link, and returns the file's path.
+func requireSpareName(t *testing.T, base, why string) string {
+	t.Helper()
 	dir := filepath.Join(base, "work")
 	fresh := filepath.Join(dir, "fresh")
 	if got := readTestFile(t, fresh); got != "fresh\n" {
 		t.Fatalf("linked file = %q, want %q", got, "fresh\n")
 	}
-	spare := stagingNames(t, dir)
-	if len(spare) != 1 || !sameTestFile(t, filepath.Join(dir, spare[0]), fresh) {
-		t.Fatalf("the kill did not land between link and unlink: staging names %q", spare)
+	if spare := stagingNames(t, dir); len(spare) != 1 || !sameTestFile(t, filepath.Join(dir, spare[0]), fresh) {
+		t.Fatalf("%s: staging names %q", why, spare)
 	}
-	// The killed session reads the file it created, sees the result in a later
-	// reply and writes the file again. The write takes the spare name before it
-	// inspects the file, which would otherwise count as a hard link.
+	return fresh
+}
+
+// changeAfterFault has the session that created fresh read it, see the result
+// in a later reply and change it with follow. It checks the file, its single
+// link, and that neither the spare name nor its stage record is left.
+func changeAfterFault(t *testing.T, base, fresh, follow string) {
+	t.Helper()
 	reader := faultRevisions(t, base, "child", 3)
 	if err := reader.read(readArgs{Path: fresh}, io.Discard); err != nil {
 		t.Fatal(err)
@@ -189,12 +253,30 @@ func TestKillBetweenLinkAndUnlinkLeavesNoStagingFile(t *testing.T) {
 	if err := reader.root.WriteFile("receipts/"+digestName("test-call"), []byte("4"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	again := "again\n"
-	if err := faultRevisions(t, base, "child", 5).write(writeArgs{Path: fresh, Content: &again}); err != nil {
-		t.Fatalf("writing the created file again: %v", err)
+	rev := faultRevisions(t, base, "child", 5)
+	want, from, to, absent, x := "changed\n", "fresh", "changed", "absent", "x"
+	var err error
+	switch follow {
+	case "write":
+		err = rev.write(writeArgs{Path: fresh, Content: &want})
+	case "edit":
+		err = rev.edit(editArgs{Path: fresh, OldString: &from, NewString: &to}, io.Discard)
+	case "apply_patch":
+		err = rev.applyPatch(fmt.Sprintf("*** Begin Patch\n*** Update File: %s\n@@\n-fresh\n+changed\n*** End Patch", fresh), io.Discard)
+	case "refused edit":
+		// Refused after its sweep, so it publishes nothing.
+		want = "fresh\n"
+		if err := rev.edit(editArgs{Path: fresh, OldString: &absent, NewString: &x}, io.Discard); err == nil || !strings.Contains(err.Error(), "old_string is not in") {
+			t.Fatalf("refused edit after the fault: %v, want the refusal for absent text", err)
+		}
+	default:
+		t.Fatalf("no follow-up %q", follow)
 	}
-	if got := readTestFile(t, fresh); got != again {
-		t.Fatalf("rewritten file = %q, want %q", got, again)
+	if err != nil {
+		t.Fatalf("%s after the fault: %v", follow, err)
+	}
+	if got := readTestFile(t, fresh); got != want {
+		t.Fatalf("%s: file = %q, want %q", follow, got, want)
 	}
 	requireOneLink(t, fresh)
 	requireNoStaging(t, base)
@@ -214,12 +296,22 @@ func faultBase(t *testing.T) string {
 }
 
 // runFaultChild runs the calling test again in a child process that finds base
-// in its environment.
+// in its environment. A child still running at faultChildDeadline gets
+// SIGQUIT, so its goroutine dump reaches the output, then SIGKILL, and the
+// calling test fails at once.
 func runFaultChild(t *testing.T, base string) ([]byte, error) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
+	ctx, cancel := context.WithTimeout(t.Context(), faultChildDeadline)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1")
 	cmd.Env = append(cmd.Environ(), faultChildEnv+"="+base)
-	return cmd.CombinedOutput()
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGQUIT) }
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("fault child of %s did not finish within %v and was killed (%v); its output:\n%s", t.Name(), faultChildDeadline, err, out)
+	}
+	return out, err
 }
 
 // faultRevisions is a session's records under base, sharing base's stage records.
@@ -261,15 +353,29 @@ func injectFaults(t *testing.T, faults ...syscallFault) {
 		equal = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
 		ret   = unix.BPF_RET | unix.BPF_K
 	)
-	// struct seccomp_data starts with int nr, then u32 arch.
+	// struct seccomp_data: int nr at 0, u32 arch at 4, u64 instruction
+	// pointer at 8, then u64 args; the low word of args[0] is at 16.
 	prog := []unix.SockFilter{
 		{Code: load, K: 4},
 		{Code: equal, Jt: 1, K: arch},
 		{Code: ret, K: unix.SECCOMP_RET_ALLOW},
 		{Code: load, K: 0},
 	}
+	cwd := int32(unix.AT_FDCWD)
 	for _, f := range faults {
-		prog = append(prog, unix.SockFilter{Code: equal, Jf: 1, K: uint32(f.call)}, unix.SockFilter{Code: ret, K: f.action})
+		if !f.byPath {
+			prog = append(prog, unix.SockFilter{Code: equal, Jf: 1, K: uint32(f.call)}, unix.SockFilter{Code: ret, K: f.action})
+			continue
+		}
+		// Another call skips the block; this call with another first
+		// argument reloads nr for the blocks after it.
+		prog = append(prog,
+			unix.SockFilter{Code: equal, Jf: 4, K: uint32(f.call)},
+			unix.SockFilter{Code: load, K: 16},
+			unix.SockFilter{Code: equal, Jf: 1, K: uint32(cwd)},
+			unix.SockFilter{Code: ret, K: f.action},
+			unix.SockFilter{Code: load, K: 0},
+		)
 	}
 	prog = append(prog, unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ALLOW})
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
