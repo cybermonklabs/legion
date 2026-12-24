@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The Envoy image builds again. Its web stage now copies `packages/design/src/ui`, the design
+    package's UI components. Since #6539 the Dispatch web app's plan filter imports them as
+    `@legion/design/ui`, and the stage copied only the package's `theme.css`, so Vite could not
+    resolve that import, `bun run build:web` failed, and no image was built.
+time: 2026-12-24T05:02:22.568348769Z
+custom:
+    Issue: pr13209
