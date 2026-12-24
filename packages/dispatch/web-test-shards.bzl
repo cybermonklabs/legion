@@ -50,8 +50,11 @@ def web_test_shard(name, files, srcs, tags = [], size = "medium", bun_args = [])
         tags = tags,
     )
 
-def web_test_shards(name, files, srcs):
-    """Each file runs once; keep source-tree scans apart from their directory's other tests."""
+def web_test_shards(name, files, srcs, small = []):
+    """Each file runs once; keep source-tree scans apart from their directory's other tests.
+
+    Each directory in small runs as a small test; the others are medium.
+    """
     wide = sorted(WEB_WIDE_READS.keys())
     unknown = [file for file in wide if file not in files]
     if unknown:
@@ -61,6 +64,9 @@ def web_test_shards(name, files, srcs):
         if file not in WEB_WIDE_READS:
             directory = file.rpartition("/")[0]
             groups.setdefault(directory, []).append(file)
+    stray = [directory for directory in small if directory not in groups]
+    if stray:
+        fail("%s: small names directories with no test of the suite: %s" % (name, stray))
     labels = []
     for directory, tests in groups.items():
         suffix = directory.removeprefix("web/src/").replace("/", "_")
@@ -70,6 +76,7 @@ def web_test_shards(name, files, srcs):
             files = sorted(tests),
             srcs = srcs,
             tags = ["cpu:4", "resources:memory:2800"],
+            size = "small" if directory in small else "medium",
         )
         labels.append(":" + target)
     web_test_shard(

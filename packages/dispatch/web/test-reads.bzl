@@ -38,6 +38,7 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
+    "web/src/features/push/browser-push.ts": ["web/public/"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
     "web/src/fonts/inter/subset-script.ts": ["web/src/fonts/inter/subset.sh"],
     "web/src/fonts/inter/subset.test.ts": _STYLES,
@@ -58,7 +59,8 @@ WEB_READS = WEB_WIDE_READS | {
 # Broad tests supply the scan roots themselves. The design checks' shared path-taking utilities
 # get paths from their callers (the only Dispatch caller that walks the tree is the raw-colour
 # test). The test-fixture modules below read only the host or temporary paths made for the test,
-# and the typography test reads only the stylesheets of the installed tailwindcss package.
+# and the typography test reads only the stylesheets of the installed tailwindcss package. The
+# push module imports the device-label script that web/public/ serves at the site root.
 WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",
@@ -67,6 +69,7 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",
     "../test-fixtures/src/temporary-directories.ts",
+    "web/src/features/push/browser-push.ts",
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",
     "web/src/theme/typography.test.ts",
