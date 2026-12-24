@@ -452,11 +452,19 @@ func probedStores(t *testing.T, list storesites.List) []string {
 	t.Helper()
 	probed := map[string]bool{}
 	for _, name := range switched {
-		run := productionRun(processNamed(t, list, name), firstHub, untagged, true).settings
-		for _, site := range list.Sites {
-			if slices.ContainsFunc(reachesOf(site, name, run), func(r storesites.Reach) bool { return r.Use == storesites.UseProbe }) {
-				probed[site.Store] = true
-			}
+		for _, store := range probedBy(list, name, productionRun(processNamed(t, list, name), firstHub, untagged, true).settings) {
+			probed[store] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(probed))
+}
+
+// probedBy are the stores p probes under run, sorted.
+func probedBy(list storesites.List, p string, run storesites.Settings) []string {
+	probed := map[string]bool{}
+	for _, site := range list.Sites {
+		if slices.ContainsFunc(reachesOf(site, p, run), func(r storesites.Reach) bool { return r.Use == storesites.UseProbe }) {
+			probed[site.Store] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(probed))

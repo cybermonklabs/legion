@@ -41,8 +41,8 @@ func addedSettingsHideNoStore(t *testing.T, name string) {
 }
 
 // addedSettingsRecord runs one of the pair's storeaudit passes, without its added settings or with
-// them, on a cluster of the test's own: each records each request's site and is judged on its
-// writes and its records alone, so the two need no test in common.
+// them, on an account of its own: each records each request's site and is judged on its writes and
+// its records alone, so the two need no test in common.
 func addedSettingsRecord(t *testing.T, name string, withoutAdded bool) {
 	list := register(t)
 	addedRun(t, list, processNamed(t, list, name), storeaudit, withoutAdded)
@@ -60,10 +60,10 @@ func droppedSettings(p storesites.Process) []string {
 	return dropped
 }
 
-// addedPair runs the process twice in build b, at once, as two subtests each on a cluster of its
-// own (addedRun): one with its added settings, the other without them. A process that drops no
-// setting (droppedSettings) has no second run: its run without them is its first, as that run's
-// report line says, and without is nil. It answers the results once both have ended.
+// addedPair runs the process twice in build b, one run after the other, as two subtests each on an
+// account of its own (addedRun): one with its added settings, the other without them. A process
+// that drops no setting (droppedSettings) has no second run: its run without them is its first, as
+// that run's report line says, and without is nil. It answers the results once both have ended.
 func addedPair(t *testing.T, name string, b build) (with, without *result) {
 	t.Helper()
 	list := register(t)
@@ -73,14 +73,11 @@ func addedPair(t *testing.T, name string, b build) (with, without *result) {
 		pair = pair[:1]
 	}
 	results := make([]*result, len(pair))
-	t.Run("pair", func(t *testing.T) {
-		for i, withoutAdded := range pair {
-			t.Run(addedLabel(withoutAdded), func(t *testing.T) {
-				t.Parallel()
-				results[i] = addedRun(t, list, p, b, withoutAdded)
-			})
-		}
-	})
+	for i, withoutAdded := range pair {
+		t.Run(addedLabel(withoutAdded), func(t *testing.T) {
+			results[i] = addedRun(t, list, p, b, withoutAdded)
+		})
+	}
 	if slices.Contains(results, nil) {
 		t.FailNow()
 	}
@@ -97,14 +94,14 @@ func addedLabel(withoutAdded bool) string {
 	return "with its added settings"
 }
 
-// addedRun runs p once in build b on a cluster of its own, on an account the applied hub's makers
-// fill, under the release's grant alone: with its added settings, or under its production settings
-// with only the rig's connection settings added, held one production interval after its serving
-// point. It fails t on what fails every run and on a write, and answers the result.
+// addedRun runs p once in build b on an account of its own that the applied hub's makers fill, under
+// the release's grant alone: with its added settings, or under its production settings with only
+// the rig's connection settings added, held one production interval after its serving point. It
+// fails t on what fails every run and on a write, and answers the result.
 func addedRun(t *testing.T, list storesites.List, p storesites.Process, b build, withoutAdded bool) *result {
 	t.Helper()
 	dropped := droppedSettings(p)
-	c := startCluster(t, 1)
+	c := clusterOfShard(t)
 	acc := c.account(t)
 	fill := c.fillApplied(t, list, acc)
 	r := productionRun(p, appliedHub+" "+addedLabel(withoutAdded), b, true)

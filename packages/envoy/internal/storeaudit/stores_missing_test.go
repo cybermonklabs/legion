@@ -17,7 +17,7 @@ import (
 // missingAloneStores are the stores the process name needs under its production settings that have
 // a missing store's message (missingMessages), in the register's order: each the store of a run of
 // it missing alone.
-func missingAloneStores(t *testing.T, list storesites.List, name string) []string {
+func missingAloneStores(t testing.TB, list storesites.List, name string) []string {
 	t.Helper()
 	settings := productionRun(processNamed(t, list, name), appliedHub, untagged, true).settings
 	messages := missingMessages(t, list, name, settings)
@@ -31,13 +31,13 @@ func missingAloneStores(t *testing.T, list storesites.List, name string) []strin
 }
 
 // eachNeededStoreMissingAloneIsNamed runs, in build b, the process's run of store missing alone,
-// one of missingAloneStores: a run on an account of its own that the applied hub's makers filled
-// and from which the admin then deleted that one store, started and restarted. The process with
-// the variable writes no store; in the untagged pass it requests the store and writes a line in its
-// own output that names the store with the message of its maker's repair; in the storeaudit pass it
-// reaches a site of the store. Each start runs on for holdAfterNaming once that line is there. The
-// run drives only the events that reach the store where no open of it comes at the start, under the
-// release's grant alone.
+// one of missingAloneStores: a run on an account of its own that holds the stores the process needs
+// but that one, and each store it probes as production's hub holds it (fillNeeded), started and
+// restarted. The process with the variable writes no store; in the untagged pass it requests the
+// store and writes a line in its own output that names the store with the message of its maker's
+// repair; in the storeaudit pass it reaches a site of the store. Each start runs on for
+// holdAfterNaming once that line is there. The run drives only the events that reach the store
+// where no open of it comes at the start, under the release's grant alone.
 func eachNeededStoreMissingAloneIsNamed(t *testing.T, name, store string, b build) {
 	list := register(t)
 	if !slices.Contains(missingAloneStores(t, list, name), store) {
@@ -51,10 +51,10 @@ func eachNeededStoreMissingAloneIsNamed(t *testing.T, name, store string, b buil
 	}
 	events := eventsReaching(list, name, settings, store)
 	hold, why := holdAfterNaming(t, list, p, settings, store)
-	c := startCluster(t, 1)
+	c := clusterOfShard(t)
 	acc := c.account(t)
-	fill := append(c.fillApplied(t, list, acc), c.removeStore(t, acc, store))
-	r := productionRun(p, appliedHub+" less "+store, b, true)
+	fill := c.fillNeeded(t, list, acc, name, settings, store)
+	r := productionRun(p, neededHub+" less "+store, b, true)
 	r.serving = r.window(list)
 	r.grant = grantRelease + ", alone: a run of a store missing alone takes no reduced-grant run"
 	r.until, r.untilHold = named, hold
@@ -185,6 +185,43 @@ func eventsReaching(list storesites.List, p string, run storesites.Settings, sto
 		}
 	}
 	return events
+}
+
+// fillNeeded fills acc as the hub of p's run of missing alone, at three copies with the switch
+// unset: each store p needs under run but missing, and each store p probes under run that
+// production's hub holds (productionStores), each made by its maker, after which the admin deletes
+// missing where a maker made it beside another store. Each store p probes is then held as
+// production's hub holds it, but missing, which the hub lacks: fillNeeded fails t on one held
+// otherwise. It answers what each maker and the admin did, and each probed store's state.
+func (c *cluster) fillNeeded(t *testing.T, list storesites.List, acc *runAccount, p string, run storesites.Settings, missing string) []string {
+	t.Helper()
+	probed := probedBy(list, p, run)
+	var stores []string
+	for _, store := range neededStores(list, p, run) {
+		if store != missing {
+			stores = append(stores, store)
+		}
+	}
+	for _, store := range probed {
+		if store != missing && slices.Contains(productionStores, store) && !slices.Contains(stores, store) {
+			stores = append(stores, store)
+		}
+	}
+	did := c.makeStores(t, list, acc, stores, 3)
+	held := c.streamsOf(t, acc)
+	if _, made := held[missing]; made {
+		did = append(did, c.removeStore(t, acc, missing))
+		delete(held, missing)
+	}
+	for _, store := range probed {
+		_, has := held[store]
+		production := store != missing && slices.Contains(productionStores, store)
+		did = append(did, fmt.Sprintf("probed %s: held %t, as production %t", store, has, production))
+		if has != production {
+			t.Errorf("the hub of %s's run of %s missing alone, %s, holds %s %t, a store %s probes, which production's hub holds %t", p, missing, acc.name, store, has, p, production)
+		}
+	}
+	return did
 }
 
 // removeStore deletes store from acc as its admin and waits until the account's stream list no

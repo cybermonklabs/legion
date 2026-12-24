@@ -35,6 +35,9 @@ const (
 	emptyHub   = "empty"
 	appliedHub = "applied"
 	controlHub = "control"
+	// neededHub holds the stores a process needs and each it probes as production's hub holds it
+	// (fillNeeded).
+	neededHub = "needed"
 )
 
 // run is one run: a process of the register under settings, on a hub of its own account, in one
