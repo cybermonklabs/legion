@@ -84,7 +84,6 @@ func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
-	// The route's commit wakes the fan-out worker, which this rig does not run: its pass is run here.
 	if _, err := delivery.FanOutDeploys(context.Background(), rig.database.Pool, events.NewBroker()); err != nil {
 		t.Fatalf("fan the deploy out: %v", err)
 	}
@@ -128,7 +127,7 @@ func TestADeployWriteRefusesAProjectScopedTokenBeforeItsBody(t *testing.T) {
 func TestADeployRouteRefusesACommitGitHubSaysTheRepositoryDoesNotHold(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, map[string]bool{afterMergeC1: true}, "main",
-		func(string, string) (int, string) { return http.StatusOK, "ahead" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "ahead" })
 	handler, database, _ := newTestServer(t, options)
 	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", deployBody("worker", afterMergeC2), "alice")
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "DEPLOY_COMMIT_UNKNOWN") {

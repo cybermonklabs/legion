@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A boot must not substitute its own time for the migration's entry.
 func TestTheBootWritesNoEntryOfAClose(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -42,8 +41,6 @@ func TestTheBootWritesNoEntryOfAClose(t *testing.T) {
 	notClosedByItself(t, rig, waitRoot)
 }
 
-// storedEntry is key's stored entry and the generation it was stamped in, as the row's JSON holds
-// them.
 func storedEntry(t *testing.T, rig *waitRig, key string) (time.Time, uint64) {
 	t.Helper()
 	var stored struct {

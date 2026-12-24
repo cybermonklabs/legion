@@ -11,14 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// processRegistryLock is processes.registryLock, which this package cannot import, spelled again.
 const processRegistryLock int64 = 0x4450524F43524547
 
-// Registration.renew holds the registry advisory lock, reads its row's liveness, and then
-// updates heartbeat_at in the same transaction. Stage the migration between that SELECT and
-// UPDATE. SHARE ROW EXCLUSIVE permits the SELECT and never upgrades; the migration can commit
-// before the UPDATE. A control that drops a trigger instead upgrades to ACCESS EXCLUSIVE while
-// holding SHARE ROW EXCLUSIVE, closing a cycle with the UPDATE's ROW EXCLUSIVE request.
 func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
@@ -47,8 +41,6 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 	if _, err := heartbeat.Exec(ctx, `select pg_advisory_xact_lock($1)`, processRegistryLock); err != nil {
 		t.Fatalf("take the heartbeat's registry lock: %v", err)
 	}
-	// The SELECT and UPDATE below are Registration.renew's live-row path in processes.go;
-	// the test enlarges only their time bounds so the arranged migration wait can be observed.
 	var live bool
 	if err := heartbeat.QueryRow(ctx, `
 		select heartbeat_at > clock_timestamp() - make_interval(secs => $2)

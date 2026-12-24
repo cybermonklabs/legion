@@ -1,16 +1,9 @@
-/** The design audits' own controls (`e2e/design-audits.ts`): each audit reads small pages this
- *  module writes into the browser with `page.setContent`, so they need no answer at all - no
- *  recording, no server, no seed. A clean page passes every audit, and each seeded fault fails
- *  its own audit and no other. An audit whose clean reading has never been seen to fail proves
- *  nothing, and these are the failures it is seen to report. The rows in `status-marks.stub.e2e.ts`
- *  run these controls before applying the same audits to the app. */
 import { expect, type Page } from "@playwright/test";
 
 import { type DesignAudit, designFindings } from "./design-audits";
 
 const ROOT = "[data-audit-root]";
 
-/** The audits a page with a mouse reads: every one but `presses`, which needs a coarse pointer. */
 const MOUSE_AUDITS: readonly DesignAudit[] = [
   "controls",
   "spacing",
@@ -21,22 +14,14 @@ const MOUSE_AUDITS: readonly DesignAudit[] = [
   "dots",
 ];
 
-/** The parts of the page each row changes; the clean page takes every default. */
 interface Parts {
-  /** The style of the page's one button. */
   button?: string;
-  /** What stands after the line of controls. */
   extra?: string;
-  /** The gap of the line of controls. */
   gap?: number;
-  /** The icon's size, in px. */
   icon?: number;
-  /** The words after the icon. */
   words?: string;
 }
 
-/** A page of one root: a line of a button, an icon and words, in the design language's sizes,
- *  as wide as a 1,000 px column. */
 function pageOf({
   button = "height: 28px",
   extra = "",
@@ -44,8 +29,6 @@ function pageOf({
   icon = 16,
   words = '<span style="font-size: 12px">Saved · now</span>',
 }: Parts = {}): string {
-  // The viewport meta gives a phone's window its own width, not the 980 px a page without one
-  // lays out at, so the audits read the phone's width there.
   return `<!doctype html>
 <meta content="width=device-width, initial-scale=1" name="viewport" />
 <style>
@@ -62,7 +45,6 @@ function pageOf({
 </main>`;
 }
 
-/** Each audit's findings on `html`, by audit. */
 async function read(page: Page, html: string, audits: readonly DesignAudit[] = MOUSE_AUDITS) {
   await page.setContent(html);
   const found: Partial<Record<DesignAudit, string[]>> = {};
@@ -70,12 +52,10 @@ async function read(page: Page, html: string, audits: readonly DesignAudit[] = M
   return found;
 }
 
-/** The audits that found anything, so a row says which fired and which stayed quiet. */
 function fired(found: Partial<Record<DesignAudit, string[]>>): DesignAudit[] {
   return (Object.keys(found) as DesignAudit[]).filter((audit) => (found[audit] ?? []).length > 0);
 }
 
-/** An audit that reads nothing says so, and is no pass. */
 async function readsNothing(page: Page): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.setContent(pageOf());
@@ -87,8 +67,6 @@ async function readsNothing(page: Page): Promise<void> {
   expect
     .soft(await designFindings(page, ROOT, "presses"), "presses")
     .toEqual(["nothing read: the window has no coarse pointer, so no press square stands"]);
-  // A part that is drawn but holds nothing of an audit's kind - no control, no icon, no words -
-  // gives that audit nothing to read, and it says so; the audits of boxes read the box.
   const empty = pageOf().replace(
     /<main data-audit-root[\s\S]*<\/main>/u,
     '<main data-audit-root style="width: 16px; height: 16px"></main>'
@@ -104,8 +82,6 @@ async function readsNothing(page: Page): Promise<void> {
   });
 }
 
-// The four faults spec R4's audits are held to, and one for each of the script checks besides:
-// each page differs from the clean one in its fault alone.
 const FAULTS: readonly { audit: DesignAudit; name: string; parts: Parts; finds: string }[] = [
   {
     audit: "controls",
@@ -170,10 +146,6 @@ const FAULTS: readonly { audit: DesignAudit; name: string; parts: Parts; finds: 
   },
 ];
 
-// With a mouse at 1440 px: the clean page passes every audit, each fault fails its own audit and no
-// other, an audit that reads nothing says so, and an inline link's padding above and below is read
-// as its line reads it. Each reading is a soft assertion that names what it reads, so a failure at
-// one goes on to the rest.
 export async function auditControlsWithMouse(page: Page): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   expect
@@ -190,9 +162,6 @@ export async function auditControlsWithMouse(page: Page): Promise<void> {
   await inlinePadding(page);
 }
 
-// A link in running text pads itself clear of the line above (`.prose a`, `styles.css`): an
-// inline box's padding above and below takes no room in its line, so the spacing audit reads its
-// padding at its sides alone, and reads every side of a box that takes room.
 async function inlinePadding(page: Page): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   const prose = (inside: string) =>
@@ -210,16 +179,9 @@ async function inlinePadding(page: Page): Promise<void> {
   expect.soft((box.spacing ?? []).join("\n"), "its finding").toContain("paddingTop 1.6px");
 }
 
-/** The bar's search box as `styles.css` draws it: a wrapper `height` px tall (36 px, the finger's
- *  control height) paints the field, and the field inside is its 44 px press target
- *  (`.bar-control > input.bar-search-input`). */
 const BAR_SEARCH = (wrapper: string, height = 36) =>
   `<span class="${wrapper}" data-search-wrapper="" style="display: block; position: relative; height: ${height}px; width: 160px"><input aria-label="Search" style="position: absolute; inset-inline: -1px; top: 50%; translate: 0 -50%; width: calc(100% + 2px); height: 44px; border: 0; padding: 0 8px; font-size: 16px" type="search" /></span>`;
 
-// With a finger at 390 px: the bar's search field reads as the 36 px wrapper that paints it, and a
-// 40 px wrapper and the same field outside it each fail the controls audit alone; a 36 px design
-// control with its press square passes, and one without it fails the presses audit alone. The
-// first part's readings are soft assertions, so a failure there goes on to the second.
 export async function auditControlsWithFinger(page: Page): Promise<void> {
   const audits: readonly DesignAudit[] = ["presses", ...MOUSE_AUDITS];
   const narrow = (html: string) => html.replace("width: 1000px; padding: 16px", "padding: 16px");
@@ -231,7 +193,6 @@ export async function auditControlsWithFinger(page: Page): Promise<void> {
       }).replace("<button ", '<button class="ds-control" ')}`
     );
   expect.soft(fired(await read(page, bar("bar-control"), audits)), "the 36 px wrapper").toEqual([]);
-  // The wrapper is the control: its own height is read, so one that draws 40 px fails.
   const tall = await read(page, bar("bar-control", 40), audits);
   expect.soft(fired(tall), "the 40 px wrapper").toEqual(["controls"]);
   expect
@@ -245,24 +206,20 @@ export async function auditControlsWithFinger(page: Page): Promise<void> {
   await pressSquares(page);
 }
 
-/** The press square a design control draws with a coarse pointer, as `styles.css` draws it. */
 const PRESS_SQUARE_STYLE = `<style>
   .ds-control { position: relative; }
-  .ds-control::after {
+  .ds-control::before {
     content: ""; position: absolute; left: 50%; top: 50%;
     width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
   }
 </style>`;
 
-/** With a finger at 390 px, a 36 px design control with its press square passes, and one without
- *  it fails the presses audit alone. */
 async function pressSquares(page: Page): Promise<void> {
   const control = pageOf({ button: "height: 36px" }).replace(
     "<button ",
     '<button class="ds-control" '
   );
   const audits: readonly DesignAudit[] = ["presses", ...MOUSE_AUDITS];
-  // The clean page's 1,000 px column is wider than the phone: the column here is the window's.
   const narrow = (html: string) => html.replace("width: 1000px; padding: 16px", "padding: 16px");
   const clean = await read(page, narrow(`${PRESS_SQUARE_STYLE}${control}`), audits);
   expect(fired(clean)).toEqual([]);
@@ -275,9 +232,6 @@ async function pressSquares(page: Page): Promise<void> {
     audits
   );
   expect(fired(short)).toEqual(["controls"]);
-  // Every control takes the press square, not a design control alone: a plain 36 px button that
-  // draws none fails, and a field whose label carries the square passes, since a press on a label
-  // is its field's.
   const plain = await read(page, narrow(pageOf({ button: "height: 36px" })), audits);
   expect(fired(plain)).toEqual(["presses"]);
   expect((plain.presses ?? []).join("\n")).toContain("presses on its 44 px square miss it");
@@ -290,11 +244,8 @@ async function pressSquares(page: Page): Promise<void> {
     )
   );
   expect(await designFindings(page, ROOT, "presses")).toEqual([]);
-  // A press on a control's own drawn box is that control's: a sibling whose press square reaches
-  // 12 px past its own box, over the control, takes the presses there, though every press on the
-  // control's 44 px ring still lands on a control, and that fails the presses audit alone.
   const reaching = `<style>
-  .reach::after { left: -12px; right: 0; width: auto; transform: translateY(-50%); }
+  .reach::before { left: -12px; right: 0; width: auto; transform: translateY(-50%); }
 </style>`;
   const covered = await read(
     page,
@@ -310,8 +261,6 @@ async function pressSquares(page: Page): Promise<void> {
   expect((covered.presses ?? []).join("\n")).toMatch(
     /<button> "Save": \d+ presses on its own box land on <button> "Undo"'s press square/u
   );
-  // A part that draws no control has no press square to read, and the audit says so rather than
-  // passing on nothing.
   await page.setContent(narrow(pageOf().replace(/<button [^>]*>Save<\/button>/u, "")));
   expect(await designFindings(page, ROOT, "presses")).toEqual([
     `nothing read: no drawn control under ${ROOT}`,

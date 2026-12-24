@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The merge-read branch of a re-admitted root (the setup is readmittedTree and readmittedAdmission,
-// readmitted_members_test.go, with cleaned false and true): a
-// re-admitted root a person closes before its promotion, and then asks new work of, waits for the
-// read of its earlier merge, under the linger its close armed (workflow.RouteRequest, RequestWaits;
-// record.Issue.MergeReadWaits). Nothing of its tree opens before the read's answer places the root,
-// so each member its re-admission owed a return is held by that read, and its row of
-// admission.held names it: the word root_merge_read, held by the root. The control is the same
-// members once the read's answer has placed the root at admitted in the line, its design gate
-// still shut: they are held at that gate, and read design_gate. Both rows are walked: a
-// re-admission inside the root's earlier linger, and one after its tree's
-// cleanup. The members read are the three the record holds in the workflow mid-phase
-// (heldMembers); the one a person reopened stands at done, which no held row names either way.
 func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testing.T) {
 	t.Parallel()
 	heldMembers := []string{rmImplementing, rmMerging, rmAccepting}
@@ -49,7 +37,6 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 			}
 			held := heldRowsOf(t, pool, admission)
 			for _, key := range heldMembers {
-				// The word is written out as the wire carries it, so a renamed word fails here.
 				if got := held[key]; got.Reason != record.HeldReason("root_merge_read") || !slices.Equal(got.HeldBy, []string{rmRoot}) {
 					t.Errorf("while %s's merge read stands, the held row of %s = %+v, want root_merge_read held by %s; held = %+v",
 						rmRoot, key, got, rmRoot, held)

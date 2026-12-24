@@ -70,27 +70,6 @@ func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) 
 	return p, nil
 }
 
-// Refusals gives, sorted, every rule that refuses an import of imp, an import path, in file, a
-// repository-relative non-test Go file:
-//   - the order rule dispatch-module-order-<m> of the module m whose claim decides the file, where
-//     the imported package's module is outside m's closure, and for lib also an import of pgx or of
-//     net/http;
-//   - for a file of lib, dispatch-lib-envoy-packages, where the import is a package of this Go module
-//     that no module holds, that is not internal/contracts and that no note of dispatch-lib's
-//     depends_on claims;
-//   - in place of the order rule, in a package named contract directly under a directory that m
-//     claims, dispatch-contract-<m>, where the import is not of the standard library, the routing
-//     contract types, lib, the wire families of m and of its closure, or model, or is net/http or
-//     pgx;
-//   - in a use case's package, dispatch-usecase-<op>, where the import is pgx or another use case;
-//   - in a wire family or a module's own events file, dispatch-wire-families, where the import is
-//     not of the standard library or the wire kit, or is net/http;
-//   - dispatch-cipher-published-only, where the import is one of Cipher's packages;
-//   - dispatch-test-support-from-tests-only, where the import is a package of test support of this
-//     Go module and the file's package is not.
-//
-// A file that no module's claim decides is under no rule. It fails where two notes' claims decide
-// the file alike.
 func (p *policy) Refusals(file, imp string) ([]string, error) {
 	owner, err := p.fileModule(file)
 	if err != nil || owner == "" {
@@ -127,15 +106,6 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 	return refused, nil
 }
 
-// Rules gives, sorted, the names of the rules that the notes and the walk call for: an order rule
-// for each module that holds an importable package or claims an existing non-test Go file, where
-// the module is lib or a module outside its closure holds an importable package, with
-// dispatch-lib-envoy-packages beside lib's; a contract rule for each module with a package named
-// contract directly under a directory it claims; a use-case rule for each importable package below
-// a path of usecases; dispatch-wire-families where a module claims its family or its events file;
-// and, where a claim names Go code of packages/envoy, the Cipher rule and, where an importable
-// package of test support exists, the test-support rule. A rule that would deny nothing and allow
-// nothing is no rule: depguard refuses to load one.
 func (p *policy) Rules() []string {
 	held := map[string]bool{}
 	support := false

@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A role_message a pause held, whose post-resume publish failed, still owes the paused role its
-// message. The held row keeps the pod by the pause's rule (store's unusedPausePod), and the unowned
-// release reads the pause's hold before the rows that wait for a role (workflow.UnownedPodRelease),
-// so it keeps the pod under unowned_pause_held whatever idleWaitingRow counts, and marks no release
-// that would take the pod and make the retry look unowed. That such a row keeps the pod used though
-// no waiting rule counts it is store's TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt.
 func TestAPauseHeldRoleMessageKeepsItsPodAfterAPublishFails(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -41,8 +35,6 @@ func TestAPauseHeldRoleMessageKeepsItsPodAfterAPublishFails(t *testing.T) {
 	}
 }
 
-// A teardown can take the pod before its record succeeds. A wake taken in that
-// gap reads the pause's stop, but its task must name the release once it records.
 func TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

@@ -1,12 +1,3 @@
-// A role claim's grant: every grant writes an id of its own into the claim it makes
-// (RoleClaim.GrantID), drawn at random and from no clock, which the holder's renewals, the adoption
-// of a claim that names no process and the hand-back's mark carry over untouched. A hand-back
-// whose mark lost its write, and a release whose delete lost its write, read the claim again and
-// write again only while that id is the one they read, so a grant made since, in any millisecond,
-// keeps the role it was just given. A claim the release before grant ids stored carries none, and
-// it still renews, releases and is marked; a claim this release stored, which the release before
-// rewrites without the field, is still marked and freed by the release that read it.
-
 package store
 
 import (
@@ -21,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// earlierReleaseRoleClaim is the claim record as the release before grant ids reads and writes
-// it: RoleClaim's stored fields without GrantID. That release decodes a record with encoding/json
-// (DecodeRoleClaim), which skips a field it does not know, so it reads a record carrying a grant
-// id; its renewal and its mark write back the claim they decoded, so the grant id is gone from
-// any record it rewrites.
 type earlierReleaseRoleClaim struct {
 	HolderSessionID       string `json:"holder_session_id"`
 	ClaimedAt             int64  `json:"claimed_at"`
@@ -36,18 +22,11 @@ type earlierReleaseRoleClaim struct {
 	HandedBack            bool   `json:"handed_back,omitempty"`
 }
 
-// writeAsTheEarlierRelease writes role's claim the way the release before grant ids does, through
-// reg's role bucket and conditional on the revision it reads: change receives the record that
-// release decoded and leaves the record it writes back.
 func writeAsTheEarlierRelease(t *testing.T, reg *Registry, role string, change func(*earlierReleaseRoleClaim)) {
 	t.Helper()
 	writeRoleClaimAs(t, reg, role, "the earlier release", change)
 }
 
-// baseRoleClaim is the claim record as the previous build (e6bc1bf8) reads and writes it:
-// RoleClaim's stored fields with GrantID and without BoundEpoch (holder_epoch). That build
-// decodes a record with encoding/json (DecodeRoleClaim), keeping GrantID verbatim and dropping
-// holder_epoch on any record it rewrites.
 type baseRoleClaim struct {
 	HolderSessionID       string `json:"holder_session_id"`
 	ClaimedAt             int64  `json:"claimed_at"`
@@ -59,18 +38,11 @@ type baseRoleClaim struct {
 	HandedBack            bool   `json:"handed_back,omitempty"`
 }
 
-// writeAsTheBase writes role's claim the way the previous build (e6bc1bf8) does, through reg's
-// role bucket and conditional on the revision it reads: change receives the record that build
-// decoded (carrying grant_id and dropping holder_epoch) and leaves the record it writes back.
 func writeAsTheBase(t *testing.T, reg *Registry, role string, change func(*baseRoleClaim)) {
 	t.Helper()
 	writeRoleClaimAs(t, reg, role, "the previous build", change)
 }
 
-// writeRoleClaimAs writes role's claim the way writer, an earlier build that stores it as T,
-// does, through reg's role bucket and conditional on the revision it reads: change receives the
-// record writer decoded and leaves the record it writes back. writer names the build in each
-// failure.
 func writeRoleClaimAs[T any](t *testing.T, reg *Registry, role, writer string, change func(*T)) {
 	t.Helper()
 	kv := reg.roles().Legacy()
@@ -92,9 +64,6 @@ func writeRoleClaimAs[T any](t *testing.T, reg *Registry, role, writer string, c
 	}
 }
 
-// grantClock opens a registry over fresh buckets whose clock stands at noProcessClaimed until the
-// returned advance moves it on, with holder's interest record carrying role's lane topic, so every
-// registration of holder weighs role's claim and a release naming that topic hands it back.
 func grantClock(t *testing.T, holder, role string) (*Registry, func(time.Duration)) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -106,19 +75,12 @@ func grantClock(t *testing.T, holder, role string) (*Registry, func(time.Duratio
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
 }
 
-// Every grant writes a grant id of the form <epoch>-<random id>, and a second grant in the very
-// millisecond of the first, from the same process, keeps the epoch and writes a new random id.
-// The adoption of a claim that names no process keeps the random id and raises the epoch prefix
-// while leaving ClaimedAt alone; the holder's renewal, a renewal that states no process and the
-// hand-back's mark each keep the whole grant_id and ClaimedAt.
 func TestEveryGrantWritesAnIDOfItsOwnThatRenewalsTheAdoptionAndTheMarkKeep(t *testing.T) {
 	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_grant_identity"
 	)
-	// Microsecond advances stay inside noProcessClaimed's millisecond so every write below is
-	// stamped with the same ClaimedAt while raises move the epoch forward.
 	reg, advance := grantClock(t, holder, role)
 
 	claimRoleAs(t, reg, holder, "example-host", role, "")
@@ -191,13 +153,6 @@ func TestEveryGrantWritesAnIDOfItsOwnThatRenewalsTheAdoptionAndTheMarkKeep(t *te
 	}
 }
 
-// A claim the release before grant ids stored carries no grant id, and this release reads it as
-// that release did. Its own process renews it, and the renewal adds no grant id; its own
-// process's release frees it. A hand-back that states no process marks one that names no process,
-// also when the holder's renewal or the adoption by its session's first heartbeat lands under the
-// mark's first write, since neither adds a grant id. What tells the claim from a grant made since
-// is that grant's id where the grant is this release's, which no millisecond can hide, and the
-// moment it was claimed at where the earlier release made it, as that release did.
 func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 	t.Parallel()
 	const (
@@ -206,8 +161,6 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 		beat   = 20 * time.Second
 	)
 	lane := contracts.RoleTopicPrefix + role
-	// storeEarlierClaim stores the record the release before grant ids writes for holder's
-	// grant through the process instance names (none where empty), at noProcessClaimed.
 	storeEarlierClaim := func(t *testing.T, instance string) (*Registry, func(time.Duration), RoleClaim) {
 		t.Helper()
 		reg, advance := grantClock(t, holder, role)
@@ -343,12 +296,6 @@ func TestAClaimTheEarlierReleaseStoredRenewsReleasesAndIsMarked(t *testing.T) {
 	})
 }
 
-// A claim this release granted and the release before grant ids then renewed carries no grant
-// id any more: that release writes back the record it decoded, which has no such field. While the
-// two releases share the bucket, a hand-back whose mark lost its write to that renewal reads the
-// claim again and still marks it, since its moment and its process are the ones the hand-back
-// read. Control: a grant the earlier release made in a later millisecond is left standing and
-// unmarked.
 func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -410,13 +357,6 @@ func TestAHandBackMarksAClaimTheEarlierReleaseRenewed(t *testing.T) {
 	})
 }
 
-// The delete's side of the same race: a claim this release granted, which the release before
-// grant ids renews between a release's read of the claim and its conditional delete, dropping the
-// grant id. The delete loses its condition and reads the claim again, and the record it finds
-// carries no grant id, so its moment and its process are what say it is the claim the release
-// read (RoleClaim.sameGrant, asked of the record read again): the release sends its delete again
-// and frees the claim, under the holder's own release and the administrator's force alike.
-// Control: a grant the earlier release made in a later millisecond is left standing.
 func TestAReleaseFreesAClaimTheEarlierReleaseRenewedUnderItsDelete(t *testing.T) {
 	t.Parallel()
 	const (

@@ -2,14 +2,6 @@
 
 package main
 
-// The live proof of a deploy's generation surface: the real envoy-dispatch process, on
-// a Postgres database of its own and with a local NATS server, records the deploys of one program
-// by generation through POST /api/v2/deploys, proving each commit it has not stored at that
-// generation through a GitHub stand-in (DISPATCH_GITHUB_API_BASE) and answering a generation named
-// again at its own commit from the store, and the dispatch command
-// (packages/envoy-client/bin/dispatch.ts, run with bun) reads the program's current deploy after
-// each post.
-
 import (
 	"bytes"
 	"context"
@@ -31,17 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The two builds the posts deploy: generationBuild first, then generationRollback, an older build
-// the program rolls back to.
 const (
 	generationBuild    = "1111111111111111111111111111111111111111"
 	generationRollback = "2222222222222222222222222222222222222222"
 )
 
-// generationSession is the agent session the dispatch command runs as (DISPATCH_SESSION_ID).
 const generationSession = "0195d1a0-7389-7000-8000-00000000e2e0"
 
-// listedDeploy is one row of `dispatch deploys --json`.
 type listedDeploy struct {
 	ID                int64   `json:"id"`
 	Program           string  `json:"program"`
@@ -61,10 +49,6 @@ func (d listedDeploy) String() string {
 	return fmt.Sprintf("deploy %d of %s at %s, generation %s, fingerprint %s", d.ID, d.Program, d.Commit, generation, fingerprint)
 }
 
-// startGenerationGitHub stands in for GitHub: the App's installation on acme/widgets, its token,
-// and the two builds' commits, which the repository holds. Any other request answers 404. proofs
-// counts the reads of a build's commit, each of which a post makes to prove its commit, except a
-// repeat, which the store answers.
 func startGenerationGitHub(t *testing.T) (url string, proofs *atomic.Int64) {
 	t.Helper()
 	proofs = new(atomic.Int64)
@@ -86,12 +70,6 @@ func startGenerationGitHub(t *testing.T) (url string, proofs *atomic.Int64) {
 	}}), proofs
 }
 
-// TestDeploysByGeneration posts six deploys of program widgets to POST /api/v2/deploys and, after
-// each, reads the program's current deploy with `dispatch deploys --repo acme/widgets`: a first
-// deploy at generation 1 (201), a config-only roll of the same build at generation 2 (201, a new
-// deploy), generation 2 again (200, the same deploy, with no read of GitHub), a rollback to an
-// older build at generation 4 (201), generation 3, below the newest (409 DEPLOY_NOT_NEWEST, the
-// current deploy unchanged), and generation 4 again (200, the same deploy, with no read of GitHub).
 func TestDeploysByGeneration(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
@@ -188,11 +166,8 @@ func TestDeploysByGeneration(t *testing.T) {
 		fingerprint string
 		status      int
 		refusal     string
-		// same is the step whose current deploy this step's must be; "" is a deploy of its own.
-		same string
-		// repeat is a stored generation named again at its own commit, which the post answers
-		// from the store without asking GitHub for the commit.
-		repeat bool
+		same        string
+		repeat      bool
 	}
 	steps := []step{
 		{name: "a first deploy at generation 1", commit: generationBuild, generation: 1, fingerprint: "config-1", status: http.StatusCreated},

@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 # Decides whether .github/workflows/private-names.yaml's text step applies the deployment's list
-# alone (check-pr-text.sh's list-only mode) to an edit of a pull request's title or body, writes
-# `list_only=yes` or `list_only=no` to GITHUB_OUTPUT, and prints one line that says why.
 #
-# On such an edit pr-title.yaml's job applies the title rule and rules 1 to 3 of
 # check-private-names.sh, with the copies of pr-title.yaml, check-pr-text.sh,
-# check-private-names.sh and gh-read.sh in the pull request's merge commit. So the list alone is
-# enough only where the edit changes no base, those copies are main's and that job runs for the edit:
-#   * the edit changes the title or the body and not the base: an edit that also changes the base
 #     runs every rule, since it moves the base, and the comparison with main below establishes the
 #     companion's copies only when the base is main;
 #   * the pull request's base is main, the event's default branch (main where the event names
@@ -65,6 +59,9 @@ decide() {
 
 if jq -e '.changes.base' "$event" > /dev/null; then
   decide no "the edit of #$number changes its base"
+fi
+if ! jq -e '.changes.title or .changes.body' "$event" > /dev/null; then
+  decide no "the edit of #$number leaves its title and body unchanged and pr-title.yaml skips its job"
 fi
 
 default_branch=$(jq -r '.repository.default_branch // "main"' "$event")

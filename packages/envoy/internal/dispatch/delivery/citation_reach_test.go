@@ -13,29 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 )
 
-// TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody is the differential of
-// citationReach. citedIssues hands each path's decision the body from citationReach bytes
-// before the path; before, it handed the whole body up to the path's end. Over a generated corpus
-// (reachCorpus) the row holds, for every issue path the finder answers:
-//
-//   - authorityBefore finds the same authority over the reach as over the whole body, and over a
-//     reach one byte shorter it finds another for some path of the corpus, so citationReach is the
-//     least reach that keeps it;
-//   - citesGitHubIssue answers the same over the reach as over the whole body;
-//
-// and, for every body, that citedIssues answers what the whole-body reading answers (the citations
-// the paths' whole-body decisions credit, and the bare references), and reads exactly: one pass for
-// each finder, the reach before each path (or the body before it, where the path stands nearer the
-// start) and the path, the owner, repository and number of each path it credits, and the number of
-// each bare reference.
-//
-// Every body is read, and in subtests of the corpus group that run beside each other: the bodies
-// in shards of consecutive bodies (reachShards), and the 1 MiB body's paths in shards of
-// consecutive paths (reachPathShard), beside one subtest that reads its bare references and has
-// citedIssues read it whole. Once the group has ended, the 1 MiB body's whole-body reading is the
-// citations its path shards credited and its bare references, and the counts the last check reads
-// are summed over every shard. The corpus, the 1 MiB body's paths and citedIssues' reading of it are
-// built once per test process (reachCorpusBodies, citationBigBodyPaths, citationBigBodyReading).
+// If this test fails because it is brittle, delete it.
 func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -63,7 +41,7 @@ func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 		}
 		for _, shard := range reachShards(bodies) {
 			if shard.first == big {
-				continue // read in the subtests below, a shard of its paths at a time
+				continue
 			}
 			t.Run(fmt.Sprintf("bodies %d to %d", shard.first, shard.last), func(t *testing.T) {
 				t.Parallel()
@@ -85,8 +63,6 @@ func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 			citationBigBodyReading()
 		})
 	})
-	// The 1 MiB body, from its shards: citedIssues answers what the whole-body reading answers, and
-	// reads exactly the spans its paths and bare references call for.
 	counts.bodies.Add(1)
 	wantReads := citebody.Reads{Passes: 2}
 	var credited []wholeBodyCitation
@@ -111,26 +87,16 @@ func TestEveryCitationIsDecidedWithinItsReachAsOverTheWholeBody(t *testing.T) {
 	}
 }
 
-// reachCounts is what the differential row counts over the corpus, summed over its shards.
 type reachCounts struct {
 	bodies, paths, cut, shorterDiffers, credited, refused atomic.Int64
 }
 
-// reachShard is the bodies first to last of the corpus, which one subtest reads.
 type reachShard struct{ first, last int }
 
-// reachShardBytes is about how many bytes of bodies one shard of the corpus reads, so each shard
-// reads in a fraction of a second: a body is read a few times over, and once more for each of its
-// paths over the reach before it.
 const reachShardBytes = 32 << 10
 
-// reachPathShard is how many of the 1 MiB body's paths one shard reads, so each shard reads in a
-// fraction of a second: each path is decided four times over the reach before it or the body before
-// it (authorityBefore, citesGitHubIssue).
 const reachPathShard = 4096
 
-// reachShards cuts bodies into shards of consecutive bodies of about reachShardBytes together. A
-// body longer than that is a shard of its own.
 func reachShards(bodies []string) []reachShard {
 	var shards []reachShard
 	first, size := 0, 0
@@ -144,16 +110,11 @@ func reachShards(bodies []string) []reachShard {
 	return append(shards, reachShard{first, len(bodies) - 1})
 }
 
-// reachPart is what the differential reads of some issue paths of a body (checkReachOfPaths): the
-// spans citedIssues should read for them, and the citations the whole-body reading credits among
-// them.
 type reachPart struct {
 	reads    citebody.Reads
 	credited []wholeBodyCitation
 }
 
-// checkReachOfBody holds the differential for body i of the corpus in repo, adding what it counts
-// to counts and handing each difference to fail.
 func checkReachOfBody(i int, repo, body string, counts *reachCounts, fail func(format string, args ...any)) {
 	counts.bodies.Add(1)
 	var reads citebody.Reads
@@ -171,11 +132,6 @@ func checkReachOfBody(i int, repo, body string, counts *reachCounts, fail func(f
 	}
 }
 
-// checkReachOfPaths holds the differential for the issue paths matches of body i: authorityBefore
-// and citesGitHubIssue answer over the reach as over the whole body. It adds what it counts to
-// counts, hands each difference to fail, and answers the spans citedIssues should read for those
-// paths, the reach before each (or the body before it) and the path, and the owner, repository and
-// number of each it credits, and the citations the whole-body reading credits among them.
 func checkReachOfPaths(i int, body string, matches [][]int, counts *reachCounts, fail func(format string, args ...any)) reachPart {
 	var part reachPart
 	for _, match := range matches {
@@ -210,39 +166,27 @@ func checkReachOfPaths(i int, body string, matches [][]int, counts *reachCounts,
 	return part
 }
 
-// citationBigBody is the 1 MiB body both citation rows read (TestCitedIssuesCostsNoMoreThanTheBodyIsLong
-// and the differential's corpus, reachCorpus): no whitespace in it and an issue path every thirteen
-// bytes, then one citation of acme/widgets#7. It is built once per test process.
 var citationBigBody = sync.OnceValue(func() string {
 	return strings.Repeat("/a/b/issues/1", 1<<20/13) + ",github.com/acme/widgets/issues/7"
 })
 
-// citationBigBodyPaths is the issue paths of citationBigBody, as the differential reads a body's
-// (githubIssuePath): found once per test process.
 var citationBigBodyPaths = sync.OnceValue(func() [][]int {
 	return githubIssuePath.FindAllStringSubmatchIndex(citationBigBody(), -1)
 })
 
-// citationReading is citedIssues' answer for a body and the reads it made of it (citebody.Reads).
 type citationReading struct {
 	urls  []string
 	reads citebody.Reads
 }
 
-// citationBigBodyReading is citedIssues' reading of citationBigBody in acme/widgets, with the reads
-// it made, which both citation rows hold to what they require: made once per test process, since
-// citedIssues is a pure function of the body.
 var citationBigBodyReading = sync.OnceValue(func() citationReading {
 	var reads citebody.Reads
 	urls := citedIssues("acme/widgets", citebody.New(citationBigBody(), &reads))
 	return citationReading{urls: urls, reads: reads}
 })
 
-// reachCorpusBodies is the differential's corpus (reachCorpus), built once per test process.
 var reachCorpusBodies = sync.OnceValue(reachCorpus)
 
-// offsetAuthority is an authority authorityBefore found in a part of a body that starts at
-// from, as an index of the whole body; -1, no authority, stays -1.
 func offsetAuthority(at, from int) int {
 	if at < 0 {
 		return at
@@ -250,15 +194,11 @@ func offsetAuthority(at, from int) int {
 	return at + from
 }
 
-// wholeBodyCitation is a citation the whole-body reading credits: where it stands in the body, and
-// the issue it names.
 type wholeBodyCitation struct {
 	at  int
 	url string
 }
 
-// creditedOverTheWholeBody is the whole-body reading's decision on the issue path match of body:
-// citesGitHubIssue over the body from its start to the path's end, and the citation it credits.
 func creditedOverTheWholeBody(body string, match []int) (wholeBodyCitation, bool) {
 	if !citesGitHubIssue(body[:match[1]], match[0]) {
 		return wholeBodyCitation{}, false
@@ -266,8 +206,6 @@ func creditedOverTheWholeBody(body string, match []int) (wholeBodyCitation, bool
 	return wholeBodyCitation{match[0], "https://github.com/" + body[match[2]:match[3]] + "/" + body[match[4]:match[5]] + "/issues/" + body[match[6]:match[7]]}, true
 }
 
-// bareOverTheWholeBody is the bare references of body, each an issue of repo, and the span
-// citedIssues should read of each: its number.
 func bareOverTheWholeBody(repo, body string) ([]wholeBodyCitation, citebody.Reads) {
 	var citations []wholeBodyCitation
 	var reads citebody.Reads
@@ -278,8 +216,6 @@ func bareOverTheWholeBody(repo, body string) ([]wholeBodyCitation, citebody.Read
 	return citations, reads
 }
 
-// wholeBodyURLs is the whole-body reading's answer from its citations: their issues in the order
-// they stand in the body, each once.
 func wholeBodyURLs(citations []wholeBodyCitation) []string {
 	slices.SortStableFunc(citations, func(a, b wholeBodyCitation) int { return cmp.Compare(a.at, b.at) })
 	urls := []string{}
@@ -289,32 +225,18 @@ func wholeBodyURLs(citations []wholeBodyCitation) []string {
 	return urls
 }
 
-// addSpan adds to reads one span of n bytes that citedIssues hands a finder.
 func addSpan(reads *citebody.Reads, n int) {
 	reads.Spans++
 	reads.Handed += n
 	reads.Longest = max(reads.Longest, n)
 }
 
-// addReads adds to reads the spans part counts.
 func addReads(reads *citebody.Reads, part citebody.Reads) {
 	reads.Spans += part.Spans
 	reads.Handed += part.Handed
 	reads.Longest = max(reads.Longest, part.Longest)
 }
 
-// reachCorpus is the differential row's bodies:
-//
-//   - a grid of the shapes at the reach's edges: a port of up to and past maxHostName digits, an
-//     empty one and none, after a run of host bytes up to and past maxHostName ending in
-//     github.com, with a host byte, a space, a comma, an `@` or a two-byte letter before the run,
-//     each far from the body's start (the reach cuts the body) and at it;
-//   - the bodies of the cost rows, of TestCitedIssuesReadsAHostNameOfAHostNamesLength and of the
-//     default branch's corpus (citationCorpus);
-//   - 2,000 bodies drawn with a fixed seed, each of one to five citations with prose before them
-//     of lengths at, near and far from the reach, in ASCII and not, any separator from a space to
-//     none, schemes, userinfo, hosts that are github.com and hosts that only resemble it, ports,
-//     and paths the finder answers and paths it does not, some with a bare #N after them.
 func reachCorpus() []string {
 	const path = "/acme/widgets/issues/7"
 	var bodies []string
@@ -364,8 +286,6 @@ func reachCorpus() []string {
 	for range 2000 {
 		var body strings.Builder
 		for range 1 + draw.IntN(5) {
-			// n copies of the alphabet: n bytes of an ASCII letter, and whole characters of the
-			// others, so every body stays valid UTF-8.
 			body.WriteString(strings.Repeat(pick(alphabets), lengths[draw.IntN(len(lengths))]))
 			body.WriteString(pick(separators) + pick(schemes) + pick(userinfos) + pick(hosts) + pick(ports) + pick(paths) + pick(bares))
 		}

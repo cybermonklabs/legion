@@ -188,8 +188,8 @@ class ItemReads:
         self.seeded = seeded or {}
         self._known = {}
         self._rows = {}
-        # Items whose owner neither the read API nor the seeded file gave: the removal rule
-        # cannot decide them, so they stay in the score and the command names them.
+
+
         self.owner_unknown = set()
 
     def owner(self, key):
@@ -294,7 +294,7 @@ class ItemReads:
             self._cache(target, text)
         if kind == "doc":
             title, excerpt = text
-            # Saved answers contain no snippet text; the slot stays empty for those answers.
+
             return f"{title}\nSearch snippet: {snippet or ''}\nText around the matched block:\n{excerpt}"
         return text
 
@@ -358,7 +358,7 @@ def _block_excerpt(text, blocks, block_id):
     block = next((row for row in (blocks or ()) if row["id"] == block_id), None)
     if block is None:
         return text[:1500]
-    # Document block offsets count UTF-8 bytes; the excerpt limit counts characters.
+
     encoded = text.encode()
     start, end = block["from"], block["to"]
     if not 0 <= start <= end <= len(encoded):

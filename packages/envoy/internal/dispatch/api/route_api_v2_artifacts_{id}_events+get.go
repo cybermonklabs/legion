@@ -14,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Page a project document's event log. " + ownerLogText + " " + eventDocumentsText +
 			" 404 ARTIFACT_NOT_FOUND for a document that " +
 			"does not exist; a document of an issue is 400 ARTIFACT_LINKED, its events being its issue's log, and a file of " +
-			"an agent's conversation 400 ARTIFACT_AGENT_OWNED.",
+			"an agent's conversation 400 ARTIFACT_AGENT_OWNED." + limitedEventAudience,
 		Handler:  s.listArtifactEventsV2,
 		Resource: "events", Kind: kindLog, Position: seqPosition,
 		Query:    ownerEventsV2Query{},

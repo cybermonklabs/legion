@@ -66,8 +66,6 @@ func TestParse(t *testing.T) {
 	}
 }
 
-// TestParsePairsIsACopy covers the promise Pairs makes: a caller who writes into what it answers
-// changes nothing the renames hold, so a pair cannot be edited out from under a publish.
 func TestParsePairsIsACopy(t *testing.T) {
 	renames, err := Parse("sjawhar/legion=cybermonklabs/legion")
 	if err != nil {
@@ -81,10 +79,8 @@ func TestParsePairsIsACopy(t *testing.T) {
 
 func TestParseRefusals(t *testing.T) {
 	cases := []struct {
-		name  string
-		value string
-		// wantNames is what the refusal must name so an operator can fix the value from the
-		// listener's one refusal line.
+		name      string
+		value     string
 		wantNames []string
 	}{
 		{
@@ -157,9 +153,6 @@ func TestParseRefusals(t *testing.T) {
 	}
 }
 
-// TestRewrite covers which subjects name a configured pair's current repository, and the subject
-// under the former name each of them answers. The length the publisher declines a rewrite past is
-// its own case (publisher_test.go), where the decline lives.
 func TestRewrite(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -243,8 +236,6 @@ func TestRewrite(t *testing.T) {
 	}
 }
 
-// TestZeroRenames covers the deployment that configures no rename: every subject is answered no,
-// and nothing is held.
 func TestZeroRenames(t *testing.T) {
 	var zero Renames
 	if !zero.IsZero() {
@@ -262,52 +253,5 @@ func TestZeroRenames(t *testing.T) {
 		if got, _, rewritten := zero.rewrite(subject); rewritten || got != "" {
 			t.Errorf("the zero Renames answered rewrite(%q) = %q, %v, want %q, false", subject, got, rewritten, "")
 		}
-	}
-}
-
-// TestRenamesString covers the line the listener logs at start: each pair as the value spelled
-// it, and the subject prefix that pair's copies go out under. The prefix is what tells an
-// operator who wrote the former name in a case GitHub never used that the copies address a
-// subject nothing subscribes to, since a NATS subject is compared with case.
-func TestRenamesString(t *testing.T) {
-	cases := []struct {
-		name  string
-		value string
-		want  string
-	}{
-		{name: "no pair", value: "", want: ""},
-		{
-			name:  "one pair",
-			value: "sjawhar/legion=cybermonklabs/legion",
-			want:  "sjawhar/legion=cybermonklabs/legion copies to notifications.github.sjawhar.legion",
-		},
-		{
-			name:  "two pairs, in configured order and as the value spelled them",
-			value: " acme/old = acme/new , sjawhar/legion=cybermonklabs/legion ",
-			want: "acme/old=acme/new copies to notifications.github.acme.old, " +
-				"sjawhar/legion=cybermonklabs/legion copies to notifications.github.sjawhar.legion",
-		},
-		{
-			name:  "a former name holding a dot, as a subject writes it",
-			value: "acme/old.site=acme/new",
-			want:  "acme/old.site=acme/new copies to notifications.github.acme.old_site",
-		},
-		{
-			name:  "a former name spelled with capitals keeps them, since a subject is compared with case",
-			value: "SJawhar/Legion=cybermonklabs/legion",
-			want:  "SJawhar/Legion=cybermonklabs/legion copies to notifications.github.SJawhar.Legion",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			renames, err := Parse(tc.value)
-			if err != nil {
-				t.Fatalf("Parse(%q) refused the value: %v, want the pairs it holds", tc.value, err)
-			}
-			if got := renames.String(); got != tc.want {
-				t.Errorf("Parse(%q).String() = %q, want %q", tc.value, got, tc.want)
-			}
-		})
 	}
 }

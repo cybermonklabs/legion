@@ -18,17 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Security[untrusted-input]: the publish route refuses Dispatch's lane, GitHub's lane, the CI lane
-// and the github_rate lane by name. The Legion daemon trusts an event on Dispatch's lane as
-// Dispatch's, and it applies a merge and a deciding review from an event on GitHub's lane; a
-// reader of the CI lane takes each workflow_job there as GitHub's body; ClickHouse takes each
-// github_rate message as its program's GitHub API use. A grant refuses a direct publish on each of
-// the first three lanes to every user but the lane's own publisher (packages/envoy/natsgrant). No grant can refuse a caller of this
-// route on the listener beside envoy-dispatch, whose user holds Dispatch's lane, or on the webhook
-// listener, whose user holds GitHub's lane and the CI lane. So the route answers 400 with the
-// refusal that names the lane, which no other rule of the route gives, and publishes nothing, and a
-// subscriber on each lane sees nothing. A team topic and a role topic still publish on the same
-// route.
 func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -47,7 +36,6 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
-	// The lanes share one channel, so a message on any of them fails the row that reads it.
 	onLanes, onTeam := make(chan *natsgo.Msg, 16), make(chan *natsgo.Msg, 16)
 	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 	for _, lane := range lanes {
@@ -58,12 +46,6 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 	d := harness.publishDeps(t)
-	// noLaneMessage fails when what reached a lane. what is one or more publishes the route has
-	// answered, so the route has published all it publishes for them, on harness.client, the
-	// connection every lane subscription is on. A marker published on that connection to each lane
-	// reaches its subscription after anything published there before it, so the probe must be
-	// handed every marker, in any order, before any other message: the proof is a later action's
-	// effect rather than a window.
 	noLaneMessage := func(t *testing.T, what string) {
 		t.Helper()
 		markers := map[string]bool{}
@@ -83,10 +65,6 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		}
 	}
 
-	// Each lane row publishes under source agent, so its refusal is the lane's: a publish under
-	// the lane's own publisher's source is refused for that source first, on every topic
-	// (TestThePublishRouteRefusesAnotherSystemsSource). The rows are subtests on the parent's bus,
-	// so a row that fails leaves the next one to run.
 	for _, row := range []struct{ lane, topic string }{
 		{bus.DispatchTopicPrefix, bus.DispatchTopicPrefix + "issue.INFRA.INFRA-1.comment.created"},
 		{contracts.GithubTopicPrefix, contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review"},
@@ -136,7 +114,6 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		if frame := expectFrames(t, frames, 1)[0]; frame.EventID != answer.EventID || frame.Topic != roleTopic {
 			t.Fatalf("the holder received event %s on %s, want the answered event %s on %s", frame.EventID, frame.Topic, answer.EventID, roleTopic)
 		}
-		// The route has answered, so it has made every forward it makes.
 		noFurtherFrame(t, harness.client.Conn, holder, frames)
 		noLaneMessage(t, "the team or role publish")
 	})

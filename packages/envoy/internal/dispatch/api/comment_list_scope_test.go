@@ -20,15 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// listReadStatements records, with its arguments, every statement a counted read sends
-// (listReadOptions.counted) on the pool it traces, and nothing any other request or the server's
-// own work sends there.
 type listReadStatements struct {
 	mu   sync.Mutex
 	sent []listReadStatement
 }
 
-// listReadStatement is one statement listReadStatements recorded.
 type listReadStatement struct {
 	sql  string
 	args []any
@@ -45,7 +41,6 @@ func (r *listReadStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (r *listReadStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// take answers what r has recorded since the last take, and starts again.
 func (r *listReadStatements) take() []listReadStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -54,11 +49,6 @@ func (r *listReadStatements) take() []listReadStatement {
 	return sent
 }
 
-// readBuffers is how many buffers the reads among sent touch, each read run again under EXPLAIN
-// (ANALYZE, BUFFERS) on pool: the shared buffers its plan hit and read, in the plan's root, which
-// counts those of every node under it. A statement that reads nothing - a transaction's begin and
-// commit - counts none. It is the read's cost as the database counts it, whatever the load on the
-// machine; it fails unless sent holds a read at all.
 func readBuffers(t *testing.T, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, sent []listReadStatement) int64 {
@@ -92,8 +82,6 @@ func readBuffers(t *testing.T, pool interface {
 	return buffers
 }
 
-// longCommentList is an issue a test grows to a long comment list, on a server whose counted
-// reads its recorder records (listReadStatements).
 type longCommentList struct {
 	recorder *listReadStatements
 	handler  http.Handler
@@ -105,8 +93,6 @@ type longCommentList struct {
 	held     int
 }
 
-// newLongCommentList is a server with project key and its one issue, which holds a document,
-// notes, and no comment yet.
 func newLongCommentList(t *testing.T, key string) *longCommentList {
 	t.Helper()
 	list := &longCommentList{recorder: &listReadStatements{}}
@@ -119,9 +105,6 @@ func newLongCommentList(t *testing.T, key string) *longCommentList {
 	return list
 }
 
-// grow brings the issue to n comments: a third roots, a third replies to them, and a third
-// anchored to the issue's notes, each written straight into the table, which the marking triggers
-// mark as a route's write is marked.
 func (list *longCommentList) grow(t *testing.T, n int) {
 	t.Helper()
 	ctx := context.Background()
@@ -163,8 +146,6 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 	list := newLongCommentList(t, "COSTL")
 	pool, target := list.database.Pool, list.target
 	type cost struct{ conditional, update int64 }
-	// measure is what a 304 and an update after one posted comment read, on a list of n comments
-	// kept by the read before them.
 	measure := func(n int) cost {
 		t.Helper()
 		list.grow(t, n)
@@ -190,8 +171,6 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 		return measured
 	}
 	short, long := measure(60), measure(480)
-	// slack is the growth an index one page deeper costs the reads, well short of a buffer for each
-	// comment added.
 	const slack = 64
 	if long.conditional > short.conditional+slack {
 		t.Errorf("a 304 reads %d buffers of a list of %d comments and %d of one of about 60: the validator reads the comments", long.conditional, list.held, short.conditional)
@@ -214,9 +193,6 @@ func TestACommentListsValidatorAndKeptUpdateReadAsMuchOfALongList(t *testing.T) 
 func TestACommentListsWholeBuildReadsLittleMoreForEachComment(t *testing.T) {
 	t.Parallel()
 	list := newLongCommentList(t, "COSTB")
-	// build is what a whole build of the list reads once it holds n comments. It fails unless the
-	// build answers every comment, each anchored one naming the notes and each reply the document
-	// its root names, so a build that read no document is no build counted.
 	build := func(n int) int64 {
 		t.Helper()
 		list.grow(t, n)
@@ -255,10 +231,6 @@ func TestACommentListsWholeBuildReadsLittleMoreForEachComment(t *testing.T) {
 	short := build(60)
 	shortHeld := list.held
 	long := build(480)
-	// commentsPerBuffer is how many comments a build may add for each buffer more it reads: about a
-	// tenth of the comments one page of this seed holds, forty, so a build may read ten times what
-	// the pages of the comments, their indexes and their side tables cost, and nothing of its own
-	// for each comment.
 	const commentsPerBuffer = 4
 	added := list.held - shortHeld
 	if long-short > int64(added/commentsPerBuffer) {
@@ -268,9 +240,6 @@ func TestACommentListsWholeBuildReadsLittleMoreForEachComment(t *testing.T) {
 	t.Logf("buffers: whole build %d (%d comments) and %d (%d)", short, shortHeld, long, list.held)
 }
 
-// replyBlockDocumentOf is the question_document of the block the row of comment id answers in
-// answer, as JSON ("null" for none), "absent" where the block names none and "no block" where the
-// row holds no block.
 func replyBlockDocumentOf(t *testing.T, answer []byte, id, what string) string {
 	t.Helper()
 	var rows []struct {
@@ -321,7 +290,6 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	quoted := map[string]string{"alice": `"` + private.Artifact.ID + `"`, "bob": "null"}
 
-	// The list a starting server warms, kept as every reader's (warmCommentLists).
 	basis, err := served.readCommentListBasis(context.Background(), issueOwner(world.issue))
 	if err != nil {
 		t.Fatalf("read the list's basis: %v", err)

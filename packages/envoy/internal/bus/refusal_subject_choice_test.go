@@ -6,13 +6,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// consumerCreateSubject answers the subject nats.go@v1.55.0 sends a named consumer's create to
-// (jsm.go:505-534) for every server version nats.go tells apart (serverMinVersion,
-// nats.go:2788-2817): 2.9.0 and later, a prerelease of 2.9.0 among them, since nats.go reads only
-// the leading numbers; an older server; a version missing its patch, which nats.go reads as
-// -1.-1.-1; and the empty version a connection that is not connected reports. The rows on a 2.15
-// server are also sent to a real one (TestAConsumerCreateTakesOnlyTheRefusalOfTheSubjectItSends);
-// the rows of the other versions have no server here to send to, so they are read off jsm.go.
 func TestAConsumerCreateSubjectIsTheOneNatsGoPicks(t *testing.T) {
 	t.Parallel()
 	const stream, name, filter = "S", "c", "events.x"

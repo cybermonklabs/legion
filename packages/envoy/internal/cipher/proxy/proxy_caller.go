@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/proxy/proxy_caller.go
-// The caller a proxy credential's user names (proxyCaller), which each line of the calls it makes
-// names beside the grant's own record.
 package proxy
 
 import "github.com/sjawhar/envoy/cipheraddr"

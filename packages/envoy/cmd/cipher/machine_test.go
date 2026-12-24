@@ -9,8 +9,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// TestMachineAndGrantUsage: each command names its forms when given none or an unknown one, and a
-// revoke takes exactly one id; none of them reaches a helper.
 func TestMachineAndGrantUsage(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -35,9 +33,6 @@ func TestMachineAndGrantUsage(t *testing.T) {
 	}
 }
 
-// TestMachineAndGrantCommandsNeedTheHelper: a machine with no helper has no machine login to act
-// as, so the commands refuse before calling anything, naming the socket they looked for; and they
-// need the broker's address.
 func TestMachineAndGrantCommandsNeedTheHelper(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -57,11 +52,6 @@ func TestMachineAndGrantCommandsNeedTheHelper(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// TestMachineAndGrantCommandsOnAnOlderHelper: a helper from before sign-launcher answers it as an
-// unknown op, and the command says the helper must be restarted on this release. The command
-// reads the broker's settings to name the source of its refusal (c.source in grant.go), although
-// this refusal does not print the source. The test's resolver answers that broker.internal.example
-// has no address (runResolved), so the machine's resolver is not asked.
 func TestMachineAndGrantCommandsOnAnOlderHelper(t *testing.T) {
 	t.Parallel()
 	sock, reqs := fakeHelper(t, helper.Response{Code: helper.CodeBadRequest, Error: "unknown op sign-launcher"})
@@ -77,8 +67,6 @@ func TestMachineAndGrantCommandsOnAnOlderHelper(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// TestMachineAndGrantHelpListsEachForm: `machine -h` and `grant -h` print each form's own help,
-// in usage's order, exactly as that form's -h does.
 func TestMachineAndGrantHelpListsEachForm(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

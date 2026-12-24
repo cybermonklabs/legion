@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// hubAbortRows are TestTheHoldJournal's rows of hub-restore's hold abort: before and after a done
-// prove, after a stopped census, after the proven disk is lost, and after a crash before the
-// release. TestTheHoldJournal runs them in its own order of rows. Each row runs on a schema of its
-// own.
 func TestHoldJournalHubAbort(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -171,9 +167,6 @@ func TestHoldJournalHubAbort(t *testing.T) {
 	})
 }
 
-// wayOutRows are TestTheHoldJournal's rows of the way out of a command that fails, the buckets
-// backup, the records floor and the end of the hold, which it runs last. Each row runs on a schema
-// of its own.
 func TestHoldJournalStoppedCommandRecovery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

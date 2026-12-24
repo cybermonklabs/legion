@@ -36,8 +36,6 @@ import {
   type PriorityUrgentMark,
 } from "./priority";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -167,7 +165,6 @@ const detailKey = ["issue", issue.key] as const;
 const listKey = ["issues", "project", issue.project] as const;
 const inboxKey = ["inbox"] as const;
 
-/** The issue as the case seeds it in the cache, which no read replaces. */
 function useCachedIssue(): IssueDetails | undefined {
   return useQuery<IssueDetails>({
     queryKey: detailKey,
@@ -176,8 +173,6 @@ function useCachedIssue(): IssueDetails | undefined {
   }).data;
 }
 
-/** Renders the control the way every surface does: with the priority it reads from the cache,
- *  each commit of it recorded with that priority. */
 function CachedControl({ commits }: { commits: Commits<IssuePriority | null> }): ReactNode {
   const cached = useCachedIssue();
   if (cached === undefined) {
@@ -191,9 +186,6 @@ function CachedControl({ commits }: { commits: Commits<IssuePriority | null> }):
   );
 }
 
-/** The priority as the issue page draws it: the page reads the issue and makes the write in one
- *  component, and the header's editor draws the write (`IssuePage`, `IssueHeader`), each commit
- *  of it recorded with the priority the page read. */
 function PageControl({
   commits,
   variant,
@@ -243,15 +235,12 @@ function renderControl({
   return { commits, container: view.container, queryClient, unmount: view.unmount, user };
 }
 
-/** The control's label: what its trigger's name starts with, before the badge's words, and its
- *  listbox's name with ` options` after it. */
 const PRIORITY = "Priority of CORE-1";
 
 function trigger(): HTMLButtonElement {
   return screen.getByRole("button", { name: pickNamed(PRIORITY) }) as HTMLButtonElement;
 }
 
-/** The open priority list, or `null` while it is shut. */
 function openPriorityList(): HTMLElement | null {
   return screen.queryByRole("listbox", { name: `${PRIORITY} options` });
 }
@@ -309,8 +298,6 @@ test.each(["badge", "header"] as const)(
     try {
       const before = inherited.container.textContent;
       const source = screen.queryByRole("link", { name: "ACME-1" });
-      // The list marks Unset, the issue's own priority, and the badge says P0 alone, so the
-      // trigger's description says the priority the issue works at and where it comes from.
       expect(trigger(), `${variant} inherited priority description`).toHaveAccessibleDescription(
         "P0, from ACME-1"
       );
@@ -343,9 +330,6 @@ test("PriorityControl shows the issue's priority and offers Unset and P0-P3", as
   }
 });
 
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The priority is such a list. Opened, it holds a text box of its own, `P1` typed into
-// it leaves only P1, and a pick writes that priority and puts the focus back on the control.
 test("the priority list holds a text box that narrows its options to the typed P1, and a pick writes P1", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 1 });
   const { unmount, user } = renderControl({ priority: 3 });
@@ -384,8 +368,6 @@ test("PriorityControl saves the picked priority, shows it before the server answ
     );
     expect(trigger()).toHaveAccessibleName(`${PRIORITY} P2`);
     expect(screen.getByText("P2", { selector: "span" })).toBeTruthy();
-    // A disabled control drops focus and leaves the tab order for the length of the save, so
-    // the trigger takes a press while the request is in flight.
     expect(trigger().disabled).toBe(false);
     expect(trigger()).not.toHaveAttribute("aria-disabled");
     expect(trigger()).toHaveFocus();
@@ -409,11 +391,6 @@ test("PriorityControl saves the picked priority, shows it before the server answ
   }
 });
 
-// A pick shows from its press on, in every commit. The pick reaches the issue's cache in a
-// microtask of the press, and the control's host only when TanStack Query tells the cache's
-// observers, in a browser a timer later, which the row holds back. The list closes on the pick,
-// and its trigger draws the priority the control holds, so a commit before that timer that drew
-// the priority the pick replaces is a frame of it on screen (INFRA-3904).
 test("PriorityControl draws the pick in every commit from the pick on, while its host still passes the priority it replaces", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
@@ -428,7 +405,6 @@ test("PriorityControl draws the pick in every commit from the pick on, while its
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: 2 }, keyedAttempt)
     );
-    // The cache draws the pick, and its host has not been told.
     expect(queryClient.getQueryData<IssueDetails>(detailKey)?.priority).toBe(2);
     expect(new Set(fromPick().map(({ host }) => host))).toEqual(new Set([1]));
     notifications.tell();
@@ -448,10 +424,6 @@ test("PriorityControl draws the pick in every commit from the pick on, while its
   }
 });
 
-// On the issue page the page reads the issue and makes the write in one component, so each
-// render of it reads the cache as it is then, though TanStack Query has not told it of the cache
-// yet. A second pick made before that telling is drawn from its press, as the first was, and
-// never the first pick it replaces; each pick is drawn through both saves.
 test("the issue page's priority editor draws each of two picks made before its host is told, from each press on", async () => {
   const first = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -470,7 +442,6 @@ test("the issue page's priority editor draws each of two picks made before its h
     const p3 = within(await openList(user, PRIORITY)).getByRole("option", { name: "P3" });
     const fromSecond = commits.markAt(p3, "click");
     await user.click(p3);
-    // The second pick waits behind the first, and the cache draws it.
     await waitFor(() =>
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.priority).toBe(3)
     );
@@ -558,8 +529,6 @@ test("PriorityControl saves a pick made during the first save once that save set
     );
     await pick(user, PRIORITY, "P3");
     await pick(user, PRIORITY, "P2");
-    // One request at a time: the later picks wait for the first answer, but the badge already
-    // shows the newest one and never snaps back to the value still being saved.
     expect(trigger()).toHaveAccessibleName(`${PRIORITY} P2`);
     expect(screen.getByText("P2", { selector: "span" })).toBeTruthy();
     expect(patchIssue).toHaveBeenCalledTimes(1);
@@ -624,9 +593,6 @@ test("a queued pick that fails rolls back to the priority the server last confir
   }
 });
 
-// A board card is a drag activator: a press that reached it would lift the card. A press on the
-// badge opens the list instead, and neither that press nor one in the list it opens (portalled,
-// but a React child of the control) reaches the card.
 test("PriorityControl keeps mouse, pointer and touch presses on its trigger and in its list out of a draggable parent, and a press opens the list", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 2 });
   const queryClient = new QueryClient({
@@ -647,7 +613,6 @@ test("PriorityControl keeps mouse, pointer and touch presses on its trigger and 
     </QueryClientProvider>
   );
   try {
-    // Bare mouse, pointer and touch presses: user-event sends a whole press sequence and cannot
     // deliver one of these events on its own.
     fireEvent.mouseDown(trigger());
     fireEvent.pointerDown(trigger());
@@ -668,10 +633,6 @@ test("PriorityControl keeps mouse, pointer and touch presses on its trigger and 
   }
 });
 
-// While its host's `disabled` holds - a done card, a closed issue - the trigger is
-// `aria-disabled`, never `disabled`: a focused control that disables itself drops the focus onto
-// the page's body. It keeps the reader's focus, and no press, key or pick of it writes; a list
-// that stood open as the hold began writes nothing either.
 test("the host's disabled holds the priority's trigger by aria-disabled: it keeps the focus, opens no list and writes nothing", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 2 });
   const queryClient = new QueryClient({
@@ -715,8 +676,6 @@ test("the host's disabled holds the priority's trigger by aria-disabled: it keep
   }
 });
 
-// A pick the reader stopped may have been saved: the control says so, and that its Retry asks
-// again under the save's key (`retryLast`), rather than a failure it cannot know of.
 test("a priority the reader stopped says Retry asks again under its key, not that it failed", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
@@ -727,7 +686,6 @@ test("a priority the reader stopped says Retry asks again under its key, not tha
     jest.useFakeTimers();
     await userOnFakeClock().click(within(list).getByRole("option", { name: "P0" }));
     await stopTheLateWrite(queryClient);
-    // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the priority of CORE-1", "saved", {
         method: "PATCH",
@@ -742,7 +700,6 @@ test("a priority the reader stopped says Retry asks again under its key, not tha
   }
 });
 
-/** The design variant as a card's head draws it, for `priority`, with the head's options. */
 function renderDesign(
   priority: IssuePriority | null,
   options: { chevron?: boolean; compact?: boolean; urgentMark?: PriorityUrgentMark } = {}
@@ -750,7 +707,6 @@ function renderDesign(
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  // The issue's own priority alone, none inherited, so the control draws `priority` as it is.
   const seed = { ...details, priority, priority_from: null, resolved_priority: priority };
   queryClient.setQueryData(detailKey, seed);
   return render(
@@ -767,8 +723,6 @@ function renderDesign(
   );
 }
 
-// The design variant is a ghost control of the one control height: P1 to P3 as the bars, P0 as
-// the owning page's mark, then the level, and the chevron that says it opens a list.
 test("the design variant draws a ghost control: the bars and the level, or P0's square, and the chevron", () => {
   for (const [priority, mark] of [
     [1, "bars"],
@@ -796,7 +750,6 @@ test("P0 draws the bars where its page names them, and no chevron where the cont
   try {
     const control = trigger();
     expect(control.querySelectorAll("rect").length).toBe(3);
-    // The bars and nothing after the level.
     expect(control.querySelectorAll("svg").length).toBe(1);
   } finally {
     view.unmount();
@@ -818,9 +771,7 @@ test("no priority reads No priority in the muted grey, hidden with the chevron b
   }
 });
 
-// How urgent a priority is reads by its word, never by a colour: every level is grey.
 test("every priority level's tag and badge are drawn in the one grey", () => {
-  // The colour classes each kind draws, by kind, over the four levels: one set each.
   const drawn = { badge: new Set<string>(), tag: new Set<string>() };
   const colours = (element: Element | null) =>
     Array.from(element?.classList ?? [])
@@ -837,7 +788,6 @@ test("every priority level's tag and badge are drawn in the one grey", () => {
     const badge = render(<PriorityBadge priority={priority} />);
     try {
       drawn.tag.add(colours(tag.container.querySelector('[data-list-part="priority"]')));
-      // The badge draws its level in a chip inside its part's box.
       drawn.badge.add(colours(badge.container.querySelector('[data-list-part="priority"] > span')));
     } finally {
       tag.unmount();
@@ -863,9 +813,6 @@ test("the priority tag and reference badge use the same level-chip classes", () 
   }
 });
 
-// With every level grey, an unset priority drawn as a grey tag that says "Priority" read as a
-// value beside P1 (the fresh readings of #10136's shots). It says "No priority" in the muted
-// grey, on no fill, so only a level wears the tag.
 test("an unset priority's badge says No priority in the muted grey on no fill, unlike a level's tag", () => {
   const none = renderControl({ seed: { ...details, priority: null, resolved_priority: null } });
   try {

@@ -71,7 +71,6 @@ func CommentScopesForRows(rows, askIDs, param string) string {
 
 func commentScopes(rows, askIDs, param string) string {
 	visible := scopeVisibleAt(param)
-	// reservedOnly is test where the store holds a reserved node of a scoped kind, else true.
 	reservedOnly := func(test string) string {
 		return `case when (select held from scope_reserved) then ` + test + ` else true end`
 	}

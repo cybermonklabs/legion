@@ -17,8 +17,6 @@ const (
 	otherAccount  = "system:serviceaccount:legion:other"
 )
 
-// podToken mints a projected service-account token for account, bound to podUID, signed by the
-// local OIDC issuer the test server's pod verifier trusts.
 func (ts *testServer) podToken(t *testing.T, account, podUID string) string {
 	t.Helper()
 	claims := ts.podIssuer.Claims(account, podAudience)
@@ -26,18 +24,11 @@ func (ts *testServer) podToken(t *testing.T, account, podUID string) string {
 	return ts.podIssuer.Mint(t, ts.podKey, claims)
 }
 
-// mintServiceLauncherCredential logs daemonAccount in as legion-daemon with its token
-// (POST /v1/launcher-credentials/token), as the Legion daemon logs in, and returns the launcher
-// credential's id and the key it is bound to: no operator, enrolling pods only, and no person
-// approved it.
 func (ts *testServer) mintServiceLauncherCredential(t *testing.T) (credentialID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	return ts.mintServiceLauncherCredentialAs(t, daemonAccount)
 }
 
-// mintServiceLauncherCredentialAs is mintServiceLauncherCredential for account, which the test
-// server's BROKER_SERVICE_LOGINS names. Each account holds one credential, so a second daemon's
-// login is another account's.
 func (ts *testServer) mintServiceLauncherCredentialAs(t *testing.T, account string) (credentialID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	key = newSigningKey(t)
@@ -53,7 +44,6 @@ type wireEnrolled struct {
 	Slot         *string `json:"slot"`
 }
 
-// podSession is one slot of a pod, enrolled through POST /v1/enrollments with its own key.
 type podSession struct {
 	slot, enrollmentID string
 	key                *ecdsa.PrivateKey
@@ -68,7 +58,6 @@ func thumbprintOf(t *testing.T, key *ecdsa.PrivateKey) string {
 	return tp
 }
 
-// request signs an agent_secret request object for names and posts it as this session.
 func (s podSession) request(t *testing.T, ts *testServer, names ...string) wireCreateRequestResponse {
 	t.Helper()
 	status, body := ts.session(t, s.key, s.enrollmentID, http.MethodPost, "/v1/requests",
@@ -79,14 +68,7 @@ func (s podSession) request(t *testing.T, ts *testServer, names ...string) wireC
 	return decode[wireCreateRequestResponse](t, body)
 }
 
-// TestRolesAndGenerationsOfOnePodEnrollRequestAndReleaseIndependently drives slot enrollment over
-// real HTTP with a launcher proof by the daemon's service credential and real projected pod
-// tokens: two roles of one pod UID and a second generation of one role are three enrollments;
-// a same-slot retry is idempotent and a different key in that slot, a token for another pod, a
-// malformed slot and a slot off a pod are refused; a session cannot enroll itself; each slot's
-// record and grant name its slot; one slot's grant never releases to another; the policy names no
-// service account, so a pod of any account is decided alike; and revoking one role leaves the
-// other's grant live.
+// If this test fails because it is brittle, delete it.
 func TestRolesAndGenerationsOfOnePodEnrollRequestAndReleaseIndependently(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -221,9 +203,6 @@ func TestRolesAndGenerationsOfOnePodEnrollRequestAndReleaseIndependently(t *test
 		}
 	}
 
-	// The policy follows owner and tier alone and names no pod or service account: every slot of a
-	// worker pod gets the shared agent-tier WORKER_TOKEN at once, and so does a pod of another
-	// account, whose request for DEEL_API_KEY waits for its owner as a worker's does.
 	for _, s := range []podSession{implementer, reviewer, sessions["implementer-g2"]} {
 		if created := s.request(t, ts, "WORKER_TOKEN"); created.State != "granted" {
 			t.Fatalf("WORKER_TOKEN as worker %s = %+v, want granted", s.slot, created)
@@ -255,9 +234,7 @@ func TestRolesAndGenerationsOfOnePodEnrollRequestAndReleaseIndependently(t *test
 	}
 }
 
-// An enrollment presenting the pod's own token after it expired is refused 403 POD_TOKEN_EXPIRED,
-// naming the token's expiry, so the launcher can tell a stale token, which the pod's current one
-// replaces, from POD_IDENTITY_MISMATCH, a token that is not this pod's.
+// If this test fails because it is brittle, delete it.
 func TestAnExpiredPodTokenIsRefusedAsExpiredNamingItsExpiry(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

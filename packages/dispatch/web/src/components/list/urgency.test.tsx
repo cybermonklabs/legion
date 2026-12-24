@@ -10,15 +10,12 @@ import { URGENCY_LABELS, urgencyAccent } from "./urgency-words";
 
 const URGENCIES: readonly AskUrgency[] = ["blocking", "high", "med", "low"];
 
-/** The colour classes of a drawn word, among the ones an urgency may take. */
 function tones(element: Element | null): string[] {
   return [dsRedText, textPrimaryOnSurface, textMutedOnSurfaceMuted, pageInkText, pageMutedText]
     .flatMap((tone) => tone.split(" "))
     .filter((tone) => element?.classList.contains(tone));
 }
 
-// A row's urgency is one word with no chip: grey but for Blocking's red and High's ink, so no
-// second filled badge stands in the row (the design's Part 5, rule 7).
 test("a row draws each urgency as its word, grey but for Blocking red, with no fill", () => {
   const expected: Record<AskUrgency, string> = {
     blocking: dsRedText,
@@ -43,8 +40,6 @@ test("a row draws each urgency as its word, grey but for Blocking red, with no f
   }
 });
 
-// On a card's head the word is named as the urgency it says, so a screen reader that meets it
-// among the head's controls hears what it is.
 test("a card's head names each urgency's word as the urgency, Blocking red and High in the ink", () => {
   const expected: Record<AskUrgency, string> = {
     blocking: dsRedText,
@@ -69,14 +64,10 @@ test("a card's head names each urgency's word as the urgency, Blocking red and H
   }
 });
 
-/** The text colour tokens of `classes`, its sizes aside. */
 function textColours(classes: Iterable<string>): string[] {
   return [...classes].filter((name) => /^text-(?!\[|xs$|sm$)/u.test(name));
 }
 
-// An ask card's edge and a record's urgency notch are grey but for Blocking's red, on the main
-// canvas and inside `NoTooltips` alike (the design's Part 5, rule 7): High is no longer the
-// waiting orange, nor Medium the questions' blue.
 test("a card's edge and a record's notch draw urgency grey but for Blocking red, on both surfaces", () => {
   expect(
     URGENCIES.map((urgency) => [

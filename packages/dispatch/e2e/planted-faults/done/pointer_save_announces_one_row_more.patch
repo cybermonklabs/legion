@@ -29,8 +29,6 @@ reads only the drawn window, which this keeps.
        true,
        (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
      );
-+    // Planted fault (INFRA-8839 B5): after a press with the pointer, each row drawn from then on
-+    // announces one row more than the list holds.
 +    if ((window.event as MouseEvent | undefined)?.detail) {
 +      (window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave = true;
 +    }

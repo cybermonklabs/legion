@@ -281,9 +281,6 @@ func TestReadingReportAttachesTheReportThenPostsACommentThatFits(t *testing.T) {
 	}
 }
 
-// The command posts the comment Dispatch takes and refuses, before it writes or uploads anything,
-// the one Dispatch refuses, with Dispatch's own refusal: each case is decided by dispatchbody.Check
-// over the comment the command builds, and refused says which way Dispatch decides it.
 func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	paragraphs := make([]string, 0, 2*dispatchbody.ItemBlocks)
@@ -336,8 +333,6 @@ func TestReadingReportDecidesEachCommentAsDispatchDoes(t *testing.T) {
 	}
 }
 
-// A heading with a paragraph right under it is two blocks to Dispatch, so a comment that holds
-// them is taken however long the paragraph is up to the bound, though no blank line parts them.
 func TestAcceptCommentTakesWhatDispatchTakes(t *testing.T) {
 	t.Parallel()
 	body := "The whole report.\n\n# Heading\n" + strings.Repeat("a", 32000) + "\n"
@@ -346,9 +341,6 @@ func TestAcceptCommentTakesWhatDispatchTakes(t *testing.T) {
 	}
 }
 
-// The report's own lines decide a run, whatever Dispatch reads in them: a list whose first item is
-// empty (`-`) is no item line, so the 150 lines under it are a run of 150, cut to 100, and the 100
-// lines under it a run of 100, left whole.
 func TestReadingReportCutsTheLinesUnderAnEmptyFirstItem(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	for _, children := range []int{150, 100} {
@@ -372,8 +364,6 @@ func TestReadingReportCutsTheLinesUnderAnEmptyFirstItem(t *testing.T) {
 	}
 }
 
-// A list whose items stand two columns in is a list run, and every item line of it counts, nested
-// ones too.
 func TestReadingReportCutsAnIndentedList(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	report := []string{"## Runs", "", "  - parent"}
@@ -390,9 +380,6 @@ func TestReadingReportCutsAnIndentedList(t *testing.T) {
 	}
 }
 
-// A table that stands inside a list item is indented, so its lines are no table run and no list
-// run: the one item and the table under it stay whole, and no note counts the table's rows as the
-// list's.
 func TestReadingReportLeavesATableInAListWhole(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	report := []string{"# Report", "", "- parent", "", "  | a | b |", "  | --- | --- |"}
@@ -417,9 +404,6 @@ func TestReadingReportLeavesATableInAListWhole(t *testing.T) {
 	}
 }
 
-// A run is the report's lines as its file holds them: an entry that holds a line feed is two item
-// lines, `- - x` is one, a line indented by a tab ends a run, and a pipe run of two lines has no
-// row lines to cut.
 func TestBuildCommentCountsTheReportsOwnLines(t *testing.T) {
 	t.Parallel()
 	report := []string{"## Runs", "", "- - x"}
@@ -451,8 +435,6 @@ func TestReadingReportLinksTheSlugDispatchNames(t *testing.T) {
 	}
 }
 
-// A run again after one that attached the report and wrote it but posted no comment links the file
-// the issue holds, under the slug Dispatch gave it, and uploads nothing.
 func TestReadingReportLinksTheReportTheIssueHolds(t *testing.T) {
 	// Not parallel: t.Setenv puts the dispatch stand-in first on PATH.
 	slug := "ci-reading-4242-txt-2"

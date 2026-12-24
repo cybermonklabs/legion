@@ -15,20 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// newsSettleMatch is the text of the outbox insert of record's EnqueueID, which Enqueue calls. The
-// settlement of a tree's news (settleNews) is the one transaction of its reconcile that sends it,
-// by the enqueue of a news-only start.
 const newsSettleMatch = "coalesce($7::timestamptz, now())"
 
-// The two lines of a settlement of a tree's news (settleNews).
 const (
 	newsStartQueuedLine = "outbox design_changes queued a news-only start"
 	newsSettledLine     = "outbox design_changes settled the news its tree is owed"
 )
 
-// newsSettleRig is the reconcile of TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing's
-// tree, its outbox run through a faulted pool: the settlement raises what the root's holder and
-// architect took and queues one news-only start, to the child's holder owed the opening.
 type newsSettleRig struct {
 	news  *newsReconcileRig
 	fault *testdb.CommitFault
@@ -59,8 +52,6 @@ func (r *newsSettleRig) work() map[string]int {
 	return map[string]int{"start lines": count(r.logs, newsStartQueuedLine), "settlement lines": count(r.logs, newsSettledLine)}
 }
 
-// newsSettleOwner is the settlement of a tree's news, whose lines saying what it queued and raised
-// are hooks of its commit (settleNews).
 func newsSettleOwner(t *testing.T) *ownerRig {
 	r := newNewsSettleRig(t)
 	return &ownerRig{
@@ -71,9 +62,6 @@ func newsSettleOwner(t *testing.T) *ownerRig {
 	}
 }
 
-// A settlement whose outcome the store cannot say logs nothing yet. Once the store says it
-// committed, its two lines follow, once; the next reconcile finds the start queued and the rows
-// raised, and logs neither.
 func newsSettleUnknown(t *testing.T) {
 	r := newNewsSettleRig(t)
 	fired := r.fault.Cut(newsSettleMatch, testdb.CutAfterCommitRefusing)

@@ -68,7 +68,6 @@ func classifySearch(out checker.Output, tlc bool, samples ...json.Number) search
 	return result
 }
 
-// QuintSearch returns an empty verdict if a completed sample cannot decide the check.
 func QuintSearch(out checker.Output, prop manifest.Property, module string, tlc, deferAbsence bool, samples ...json.Number) Verdict {
 	return classifySearch(out, tlc, samples...).property(prop, module, deferAbsence)
 }
@@ -135,7 +134,6 @@ func namesProperty(pattern *regexp.Regexp, text, name string) bool {
 	return false
 }
 
-// QuintHolds omits properties that need a separate check after a grouped violation.
 func QuintHolds(out checker.Output, props []manifest.Property, tlc bool, samples ...json.Number) map[string]Verdict {
 	r := classifySearch(out, tlc, samples...)
 	if tlc && len(props) > 1 && r.invariant == "q_inv" {
@@ -158,7 +156,6 @@ func QuintHolds(out checker.Output, props []manifest.Property, tlc bool, samples
 	return results
 }
 
-// QuintWitnesses omits unstaged witnesses that a completed simulation did not reach.
 func QuintWitnesses(out checker.Output, props []manifest.Property, samples ...json.Number) map[string]Verdict {
 	r := classifySearch(out, false, samples...)
 	text, problem := r.text, r.problem
@@ -188,8 +185,6 @@ func QuintWitnesses(out checker.Output, props []manifest.Property, samples ...js
 	return results
 }
 
-// FamilyHolds classifies one combined TLC run without attributing an anonymous
-// violation to a specific property or rerunning the family.
 func FamilyHolds(out checker.Output, props []manifest.Property) (v Verdict) {
 	r := classifySearch(out, true)
 	defer func() { v.Exploration = r.exploration }()

@@ -20,10 +20,6 @@ func envelope(token string) string {
 	return `{"token":"` + token + `","expires_at":"2026-12-23T02:22:00Z","permissions":{"contents":"read","pull_requests":"read"},"repository_selection":"selected"}` + "\n"
 }
 
-// TestReadTokenFileReadsTheMintersObjectOrABareToken reads the minter's JSON object and a bare
-// token, and refuses an object with no token, an empty one, broken JSON, an empty file, a token
-// holding white space and a file that does not exist, each with an error that names the file and
-// shows nothing it holds.
 func TestReadTokenFileReadsTheMintersObjectOrABareToken(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -70,8 +66,6 @@ func TestReadTokenFileReadsTheMintersObjectOrABareToken(t *testing.T) {
 	}
 }
 
-// TestGitHubTokenSettingTakesTheFileOverTheVariable: GITHUB_TOKEN_FILE's token, and the file to
-// read again, where it is set; GITHUB_TOKEN's value and no file where it is not.
 func TestGitHubTokenSettingTakesTheFileOverTheVariable(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(file, []byte(envelope("file-token")), 0o600); err != nil {
@@ -88,12 +82,6 @@ func TestGitHubTokenSettingTakesTheFileOverTheVariable(t *testing.T) {
 	}
 }
 
-// TestGitHubClientReadsTheTokenFileAtEachRequest: a client on a token file sends, with each
-// request and each attempt of one, the token the file holds as it is sent. The server rewrites the
-// file while it answers a first read with a redirect, and the redirected attempt carries the new
-// token, as a read sent again after a rate limit's wait does; the next read carries the newest.
-// A file whose JSON object has no token fails the read with an error naming the file, and sends
-// nothing. Control: a client on a fixed token sends it whatever the file holds.
 func TestGitHubClientReadsTheTokenFileAtEachRequest(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "token")
@@ -143,12 +131,6 @@ func TestGitHubClientReadsTheTokenFileAtEachRequest(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalReadsTheTokenFileBeforeEachRepository runs the job over two repositories with
-// a token file that a git wrapper rewrites while the first is cloned, from the minter's object to
-// a bare token. The first repository's clone carries the old token, the second's the new one, and
-// so does each of its GitHub reads, which the fake GitHub holds to the new token. Control: with no
-// token file the job keeps the token it started with, GITHUB_TOKEN's, for both, though the file
-// changes.
 func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
 	t.Parallel()
 	const first = "example-org/an-earlier-repo"

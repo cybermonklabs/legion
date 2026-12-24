@@ -232,7 +232,6 @@ type CompactSample = Omit<CompactRowProps, "layout" | "selection" | "time"> & {
 
 type SampleId = (typeof COMPACT_ROWS)[number]["id"];
 
-/** The sample list uses its own list items, focus order, marking state and navigation. */
 function CompactHost() {
   const [marked, setMarked] = useState<ReadonlySet<SampleId>>(() => new Set());
   const [focused, setFocused] = useState<SampleId | null>(null);

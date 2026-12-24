@@ -1,18 +1,3 @@
-/** `bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...`: whether the shard legs ran
- *  each row of their selection exactly once, read from the two lists each leg writes into its
- *  report's `rows/` directory (`<leg>.selection.jsonl` and `<leg>.ran.jsonl`, e2e/shard-reporter.ts).
- *
- * Who runs it: .github/scripts/dispatch-browser-reading-rows.sh, in the merge job's step "Reading
- * one, the rows" of .github/workflows/dispatch-browser.yaml, with that job's selected rows
- * directory and every group the run's shard legs owed (`full-shard-11` and on, read from each leg's manifest). The
- * check itself is `legRowFaults` (e2e/leg-rows.ts), which says why the merge job's row count
- * cannot see a row no leg ran.
- *
- * It prints one `::error::` line per fault, each naming the rows and the legs, and exits 1; a leg
- * named here whose two lists are not both in the directory is a fault too, since a leg that wrote
- * nothing has shown nothing. With no fault it prints one `::notice::` line with the count and
- * exits 0. Each line also goes to $GITHUB_STEP_SUMMARY where the runner sets it.
- */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -47,8 +32,6 @@ if (import.meta.main) {
     }
     legs.push({ leg, ran: lines(ran), selection: lines(selection) });
   }
-  // A leg whose lists are absent leaves the others unjudgeable as a whole: its rows would read as
-  // run on no leg. So the cross-check runs only over a complete set.
   if (faults.length === 0) faults.push(...legRowFaults(legs, shownRow));
   const summary = process.env.GITHUB_STEP_SUMMARY;
   const say = (line: string) => {

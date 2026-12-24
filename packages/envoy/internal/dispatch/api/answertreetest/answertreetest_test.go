@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// synthetic is a document of one read whose answer reaches every kind of schema the walk follows:
-// a $ref, a property, an array's items, a map's values, an allOf whose arms are one object, an
-// anyOf of an object and null, a oneOf of two shapes at the same place, and a comment whose
-// replies are comments, so a walk that entered a schema already on its path would not end. Beside
-// them stand a node that names a document and holds no tree, and an excerpt it holds. The read
-// also refuses an id written short with a 409 whose anyOf is an ambiguous id's candidates, each
-// naming its document, or an error; answers a 304 with no body; and declares a default error.
 const synthetic = `{
   "openapi": "3.1.0",
   "paths": {
@@ -100,11 +93,8 @@ const synthetic = `{
   }
 }`
 
-// syntheticRoute is the synthetic read as the coverage step names it; an answer of it is named by
-// the route and its status.
 const syntheticRoute = "GET /api/v1/threads/{id}"
 
-// syntheticDocument is the synthetic document, read.
 func syntheticDocument(t *testing.T) *Document {
 	t.Helper()
 	document, err := Read([]byte(synthetic))
@@ -114,14 +104,11 @@ func syntheticDocument(t *testing.T) *Document {
 	return document
 }
 
-// readSynthetic is the objects the synthetic read's 200 answer holds.
 func readSynthetic(t *testing.T) []Object {
 	t.Helper()
 	return syntheticAnswers(t)[syntheticRoute+" 200"]
 }
 
-// syntheticAnswers is every answer of the synthetic read that has a body, each named by the route
-// and its status, as the coverage step names them.
 func syntheticAnswers(t *testing.T) map[string][]Object {
 	t.Helper()
 	answers, err := syntheticDocument(t).Answers("GET", "/api/v1/threads/{id}")
@@ -219,10 +206,6 @@ func TestAnswersWalksEachDeclaredAnswerThatHasABody(t *testing.T) {
 	}
 }
 
-// syntheticClasses puts every object of the synthetic read's answers that holds a tree in one
-// class: the comments and asks of the 200 and the candidates of the 409 name their documents and
-// have cases in those answers, the parts of an ask are held by it, the excerpt is held by the node,
-// and the note is a text of no record.
 func syntheticClasses() Classes {
 	cases := map[Case]bool{}
 	for _, path := range []string{"comment", "comment.ask", "replies[]", "replies[].ask", "page[]", "page.asks[]", "node"} {

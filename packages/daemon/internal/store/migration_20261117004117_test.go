@@ -8,11 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// step_starts holds one row for each run of a place of a task where a step runs, which the
-// record's id is built from (workflow's StepID): a step at its place from 1, a retro or a merge at
-// 0, which no plan names, a count that starts at 0 and only rises, and the claim that runs it. The
-// table refuses any other row itself, as the outbox refuses a kind it does not name, so no caller
-// can write a place no step has, or a run of no claim; the places today's phases run at are taken.
 func TestStepStartsRefusesAPlaceNoStepHas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

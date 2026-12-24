@@ -67,7 +67,7 @@ func TestCreateAndRetagWriteTheJudgeTags(t *testing.T) {
 				args   []string
 				flag   string
 				reason string
-				quoted string // a value the refusal must not print
+				quoted string
 			}{
 				{[]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "human", "--judge", "1800"}, "--judge", policy.ReasonJudgeOutOfRange, "1800"},
 				{[]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "human", "--judge", "0"}, "--judge", policy.ReasonJudgeOutOfRange, ""},

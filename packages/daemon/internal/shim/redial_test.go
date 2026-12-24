@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// noListener is the error a dial of path meets while nothing listens there, as the shim's own dial
-// meets it.
 func noListener(t *testing.T, path string) string {
 	t.Helper()
 	conn, err := net.Dial("unix", path)
@@ -20,11 +18,8 @@ func noListener(t *testing.T, path string) string {
 	return err.Error()
 }
 
-// Each acknowledgement starts the failure count again: after the startup failure and the
-// connection the daemon acknowledges, the stream that drops and the hello the daemon then refuses
-// are followed by the first pause, 200 ms, not the next one the count before the acknowledgement
-// had reached. The shim keeps serving each acknowledged connection after it.
 func TestAStreamAckedAfterFailuresStartsThePausesAgain(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	clock := newClock()
 	run(t, config(t, path, newOMP(t)), clock)

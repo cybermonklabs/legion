@@ -473,7 +473,6 @@ func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
 				args = []string{"api", "user"}
 			}
 			if row.callerToken {
-				// This exact guard read accepts the caller's token; regular gh calls refuse it.
 				env["GH_TOKEN"], env["GH_HOST"] = token, "github.com"
 				env[leakguard.VisibilityReadVar] = "acme/widgets"
 				args = leakguard.VisibilityReadWithHeadersArgs("acme/widgets")
@@ -584,7 +583,6 @@ func TestLegionGhQuotaReportsAFullPipe(t *testing.T) {
 	if filled == 0 || filled == 4<<20 {
 		t.Fatalf("fixture did not fill the pipe after accepting a write: %d bytes", filled)
 	}
-	// A failed full-size write alone does not prove a small receipt cannot fit.
 	fd, err := sink.SyscallConn()
 	if err != nil {
 		t.Fatal(err)

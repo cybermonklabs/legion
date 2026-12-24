@@ -26,11 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// While another build serves, settlement repairs an ask block's server-owned attributes - the
-// answer written into the block for the release before's pages (rollWindowAskAttributes) - into
-// the document as it stands when the repair is written, not into the tree settlement read before
-// its database work: a paragraph a browser edits in between keeps the edit, and the stored
-// document and the version the settlement writes hold both (LEGION-479).
 func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -58,9 +53,6 @@ func TestSettlementRepairKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	requireLatestVersionMarkdown(t, service, artifactID, want)
 }
 
-// The same race on the block-id stamp: a settlement that stamped ids and then sees a peer's edit
-// before it versions writes the version of the document as it stands, the edit included, rather
-// than of the tree its stamp read (LEGION-479).
 func TestSettlementStampVersionKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -87,11 +79,6 @@ func TestSettlementStampVersionKeepsAnEditMadeAfterItsRead(t *testing.T) {
 	requireLatestVersionMarkdown(t, service, artifactID, want)
 }
 
-// A settlement whose room is replaced while it does its database work - the room's last browser
-// left, and its repair's write loaded the room again from the store - writes nothing into the
-// replacement: its version is read from the document it held, which would never get the repair.
-// The settlement the replacement's load arms versions the document with the repair (LEGION-479).
-// The repair is the answer settlement writes into the block while another build serves.
 func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -127,11 +114,6 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 	requireLatestVersionMarkdown(t, service, artifactID, want)
 }
 
-// A settlement that repairs a block - the answer it writes into the block while another build
-// serves - versions the document as it stands after its repairs, so the version holds an edit a
-// browser made during the settlement's database work. It credits that edit's author too: the
-// edit's own settlement finds the document already versioned and writes no version that could
-// credit them (LEGION-479).
 func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -165,10 +147,6 @@ func TestSettlementRepairCreditsTheAuthorOfAnEditItsVersionHolds(t *testing.T) {
 	}
 }
 
-// An edit a browser makes after a repairing settlement has read the tree its version is rendered
-// from - while that version renders - is not in the version, so the version does not credit its
-// author. The version the edit's own settlement writes holds it and credits them (LEGION-479).
-// The repair is the answer settlement writes into the block while another build serves.
 func TestSettlementRepairCreditsNoAuthorOfAnEditMadeWhileItsVersionRenders(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -225,15 +203,6 @@ func latestVersionAuthors(t *testing.T, service *Service, artifactID string) []m
 	return authors
 }
 
-// A repairing settlement's version holds a browser's edit the room took during the settlement's
-// database work, and the settlement stores that edit's update itself, in the room's commit order:
-// before the repair the room committed after it (storeRepair), and before the version
-// (Ledger.flushThrough). The edit's own append waits on the document's lock the settlement holds,
-// so the update is unstored when the repair is appended. The version never stands ahead of the
-// store - the stored updates through its doc_update_version fold to its text, whatever becomes of
-// the edit's own append - and the edit's own settlement finds the document already versioned
-// (LEGION-479). The repair is the answer settlement writes into the block while another build
-// serves.
 func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -280,11 +249,6 @@ func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, wa
 	}
 }
 
-// A browser that deletes the ask block settlement is repairing, between the reconciliation and its
-// write, keeps the deletion: the repair finds no block to write into, so the settlement wrote nothing
-// into the room and leaves the moved document, versions included, to the settlement the deletion
-// scheduled. The repair's transaction, which changed nothing, still reports an update; its slot is
-// finished with that update and the room's persistence worker consumes it (LEGION-479).
 func TestSettlementRepairOfAnAskAPeerDeletedWritesNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -327,11 +291,6 @@ func latestVersionNumber(t *testing.T, service *Service, artifactID string) int 
 	return latest
 }
 
-// A settlement takes a suppression slot before it stamps block ids, and the stamp it then writes
-// can find the ids already repaired - here by another writer between settlement's read and its
-// write. That slot is released every time: one nothing finishes or discards holds the room's
-// persistence worker at the next update it is handed, and every later update of the room with it
-// (LEGION-479).
 // If this test fails because it is brittle, delete it.
 func TestSettlementReleasesTheSlotOfAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	t.Parallel()
@@ -364,12 +323,6 @@ func TestSettlementReleasesTheSlotOfAStampTheDocumentNoLongerNeeds(t *testing.T)
 	waitForPersistedProofText(t, service.store, artifactID, want)
 }
 
-// The block-id backfill decides from a read of a document that it needs stamping, then stamps the
-// document as it stands, which another writer can have stamped in between. That stamp's transaction
-// writes nothing and still reports an update; the backfill holds it from the room's persistence as
-// it holds every stamp it writes, so the room stores no row for it, least of all one recording a
-// content change, for which the next settlement would version a document nobody edited
-// (LEGION-479).
 func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -421,10 +374,6 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	}
 }
 
-// A settlement that both stamps block ids and repairs an ask block - the answer it writes into the
-// block while another build serves - writes two updates into the room, and the room's persistence
-// worker is handed each on its own. Both are held from it and released once each reaches it
-// (LEGION-479).
 // If this test fails because it is brittle, delete it.
 func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	t.Parallel()
@@ -452,12 +401,6 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	}
 }
 
-// A room that fails while a settlement's repair commits into it - an append of the room fails, or
-// another write gives up - recovers, and its readers' wait for that recovery ends: the failed
-// room's eviction, which compacts the document's old rows under the document's advisory lock the
-// settlement holds, waits for the repair's commit to reach the room's persistence rather than
-// retiring the room's worker under it (roomServer).
-//
 //nolint:paralleltest // closeWaitsForRepair reads every goroutine's stack in the process, where a close of another test's service would count as its own.
 func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -483,18 +426,6 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
 }
 
-// A room the service closes while a settlement's repair commits into it keeps a second writer's
-// commit made into the same document meanwhile - a committed write's publish, or a service edit,
-// whose Server.Apply found the room before it left - and the settlement, the second writer and the
-// close all return, whichever of the service's closes it is: each waits for the repair's commit to
-// reach the room's persistence (roomServer). The second writer's update reaches that persistence
-// ahead of the repair's, and is stored whether the settlement finishes its repair (Evict's
-// close, after which the settlement is superseded) or discards it (an issue's close). The issue's
-// close is the room's part of it alone (setRoomIssueOpen), with the issue's row left open: the
-// settlement holds that row (lockArtifactOwner), so a close of the issue itself commits only after
-// the settlement has. Shutdown's settlement is refused its broadcast once the room is shutting
-// down and fails the room, whose unstored updates its browsers send again when they reconnect.
-//
 //nolint:paralleltest // closeWaitsForRepair and the consumeSuppressedPersistence probe read every goroutine's stack in the process, where another test's goroutines would count as its own.
 func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.T) {
 	for _, closer := range []struct {

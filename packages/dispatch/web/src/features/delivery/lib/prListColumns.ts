@@ -10,10 +10,6 @@ import {
 } from "./facets";
 import { parentAgentLabel } from "./parentAgent";
 
-/** The facets that are columns of this table, so in the List view each is filtered on its own
- *  header rather than from the page's panel. The page maps them to and from the
- *  column filters and keeps writing its own parameters: the table filters nothing itself,
- *  because it draws the answer Dispatch already filtered. */
 export const COLUMN_FACETS = [
   "issue",
   "parentAgent",
@@ -24,22 +20,15 @@ export const COLUMN_FACETS = [
 
 export type ColumnFacet = (typeof COLUMN_FACETS)[number];
 
-/** Whether a facet, a column or an open filter is one of the column facets. */
 export function isColumnFacet(key: string | undefined): key is ColumnFacet {
   return COLUMN_FACETS.some((one) => one === key);
 }
 
-/** The values a column facet offers whatever the window holds, in its own order: every verdict
- *  a pull request can have. The other three list what the window counts, busiest first. */
 export const FIXED_FACET_VALUES: Partial<Record<ColumnFacet, readonly string[]>> = {
   deployed: ["deployed", "waiting", "not_tracked"] satisfies DeployedFacet[],
   rework: ["value", "rework"] satisfies ReworkFacet[],
 };
 
-/** What a column facet's value reads as - the issue's title, a session group's name, a
- *  placeholder in words - on its header's filter and wherever else the page names it. Every
- *  table is read by its own keys alone (`ownEntry`), since the value can be any word the address
- *  names. */
 export function columnFacetValue(
   key: ColumnFacet,
   value: string,
@@ -81,12 +70,6 @@ export type ColumnId =
   | "leadTime"
   | "rework";
 
-/** Column order and widths shared by the List view and the page's sort and facet controls.
- *  Each width fits its longest usual content at `text-xs`: "deployed Sep 26, 10:48 PM",
- *  "ACME-1028 · No priority", a parent agent's title, or a sortable header's label and arrow.
- *  Title fills the space the other columns leave (`fillColumn`), with a 128 px minimum.
- *  The columns take 1152 px in a narrow box and fill the width of a wider box.
- *  Every column but the colour dot sorts. */
 export const COLUMNS: {
   id: ColumnId;
   label: string;
@@ -107,13 +90,10 @@ export const COLUMNS: {
   { id: "rework", label: "Rework", size: 72, min: 72 },
 ];
 
-/** The columns the list can be sorted by, which `?sort=` may name: an id that is none of them
- *  is no sort the table can draw. */
 export const SORTABLE_COLUMNS: readonly string[] = COLUMNS.filter(
   (column) => column.sortable !== false
 ).map((column) => column.id);
 
-/** A column facet's header, which names the facet wherever else the page draws it. */
 export function columnHeader(key: ColumnFacet): string {
   return COLUMNS.find((column) => column.id === key)?.label ?? key;
 }

@@ -1,20 +1,3 @@
-// A forward world on a run's scratch Dispatch, and what its run left there: the three modes of
-// seed.ts that forward-only and forward-owner runs take.
-// case-world.ts stages the case files this module reads.
-//
-//   seed.ts forward <file> <world dir> [scratch database] (forwardIssues)
-//     The world's project and repository, its tree, its approved spec and Verification document,
-//     and the approved spec of each ancestor the label rig gates (gatedAncestors).
-//     Each issue starts in its captured status: only a retro-closed issue is forced to
-//     in_progress, and a child-status world's child to backlog (case-world.ts). The issue the
-//     pane works, its parent and its root carry the legion label. Writes the fixture
-//     (ForwardFixture) to <file>. The label's TestRigDaemonLive records passes at the built head.
-//   seed.ts results-hold <file> <head>             (resultsHold)
-//     Prints each captured pass that does not stand in the run's Dispatch. Checks that did not
-//     pass in the captured case are not a rig error.
-//   seed.ts capture-forward <file> <run dir>       (captureForward)
-//     Every version of the issue's spec with its markdown, and every approval request of it, as
-//     forward-captured.json in <run dir> (ForwardCaptured).
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
@@ -49,8 +32,6 @@ type SeedWrite =
   | { kind: "issue"; item: CapturedIssue; parent?: string; spec?: string }
   | { kind: "document"; document: SeedDocument };
 
-/** Keep specs inline and file the whole tree before posting its other documents if possible.
- * A spec that points at another document of its own issue must be written after filing. */
 function orderedSeedWrites(captured: CapturedDispatch): SeedWrite[] {
   const documents = capturedSeedDocuments(captured);
   const issues = new Set(captured.issues.map(({ key }) => key));
@@ -100,8 +81,6 @@ function orderedSeedWrites(captured: CapturedDispatch): SeedWrite[] {
 
   const ordered: SeedWrite[] = [];
   while (pending.size > 0) {
-    // Issue writes come first in pending. Only post a document before all issues have been
-    // filed if an inline spec (or the spec of its parent) is waiting on another document.
     const count = pending.size;
     for (const [key, { write, after }] of pending) {
       if (after.some((dependency) => pending.has(dependency))) continue;
@@ -119,11 +98,6 @@ function orderedSeedWrites(captured: CapturedDispatch): SeedWrite[] {
   return ordered;
 }
 
-/** The issues above the world's issue whose specs the label rig records approved
- * (TestRigDaemonLive's ancestors, rig_daemon_live_test.go, and their design gates, seedAt in
- * rig_daemon_test.go): its parent and, when the world names a root, each captured parent up to
- * that root. The daemon starts the issue's first role only once Dispatch shows each one approved,
- * an ancestor whose captured issue holds no spec too. */
 function gatedAncestors(world: ForwardWorld, captured: CapturedDispatch): Set<string> {
   const parents = new Map(captured.issues.map((item) => [item.key, item.parent]));
   const ancestors = new Set<string>();
@@ -140,7 +114,6 @@ function gatedAncestors(world: ForwardWorld, captured: CapturedDispatch): Set<st
   return ancestors;
 }
 
-/** `forward <file> <world dir> [scratch database]`: the world's project, tree and documents. */
 export async function forwardIssues(
   file: string,
   worldDir: string,
@@ -167,8 +140,6 @@ export async function forwardIssues(
     if (number !== next) {
       if (database === undefined)
         throw new Error(`seeding ${issue} needs the run's scratch Dispatch database`);
-      // Dispatch starts a project at 1, and increments after each create. Override only the
-      // run's own database when seeding a zero root or deliberately skipping an issue number.
       const update = Bun.spawnSync(
         [
           "psql",
@@ -270,7 +241,6 @@ export async function forwardIssues(
   console.log(`seeded ${world.scenario}/${world.world}: ${world.issue} (${world.case.id})`);
 }
 
-/** Whether all of the case's captured passes stand in the run's own Dispatch. */
 export async function resultsHold(file: string, head: string): Promise<boolean> {
   const { issue, passes } = ForwardFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   if (passes.length === 0) return true;
@@ -286,7 +256,6 @@ export async function resultsHold(file: string, head: string): Promise<boolean> 
   return !held;
 }
 
-/** `capture-forward <file> <run dir>`: forward-captured.json, the issue's spec after the run. */
 export async function captureForward(file: string, runDir: string): Promise<void> {
   const fixture = ForwardFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const reader = { as: "agent" } as const;

@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
-// TestTheBoardsTwoReadsJoinedKeepEachIssuesRowWrittenLast: Join answers every row of the board's
-// two reads, one row for each issue, and where an issue stands in both, because it closed or
-// opened again between the open read (ReadOpen) and the read of the closed rows (ReadShownClosed),
-// the row with the newer updated_at, the one written last, whichever read found it. Each row of
-// the table is one issue: one in the open read alone, one in the closed read alone, one that
-// closed between the reads, one that opened again between them, and one both reads found at one
-// write, which keeps the open read's row.
 func TestTheBoardsTwoReadsJoinedKeepEachIssuesRowWrittenLast(t *testing.T) {
 	t.Parallel()
 	written := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)

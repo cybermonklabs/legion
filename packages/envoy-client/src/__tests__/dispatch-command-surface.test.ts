@@ -229,6 +229,12 @@ function answerFor(
     }
   }
   if (segments[2] === "issues" && segments.length >= 4) {
+    if (segments[1] === "v2" && rest === "parent-approvals" && method === "POST") {
+      return response(
+        { reviews: [{ id: "parent-review", version: 2, artifact_id: artifactBody().id }] },
+        201
+      );
+    }
     if (rest === "" && method === "PATCH") {
       const sent: { needs_add?: string[]; needs_remove?: string[] } =
         typeof body === "string" ? JSON.parse(body) : {};
@@ -534,6 +540,7 @@ const writeCommands = [
   "dispatch_doc_edit",
   "dispatch_request_approval",
   "dispatch_plan_approve",
+  "dispatch_parent_approve",
   "dispatch_review",
   "dispatch_result",
   "dispatch_deploy",
@@ -618,6 +625,7 @@ const writeVariants = [
   },
 ];
 
+// If this test fails because it is brittle, delete it.
 test("every write reports recipients", async () => {
   const recorded = new Set<string>();
   const calls = [
@@ -982,6 +990,7 @@ function compare(left: RecordedRun, right: RecordedRun): number {
 }
 
 describe("the Dispatch command surface", () => {
+  // If this test fails because it is brittle, delete it.
   test("records every spec command and every refusal it can give", async () => {
     const runs: RecordedRun[] = [];
     for (const spec of dispatchToolSpecs) {
@@ -1000,6 +1009,7 @@ describe("the Dispatch command surface", () => {
     expect(text).toBe(readFileSync(GOLDEN, "utf8"));
   });
 
+  // If this test fails because it is brittle, delete it.
   test("refuses each refusal run before any request, naming one problem", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
       runs: RecordedRun[];

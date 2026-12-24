@@ -17,7 +17,6 @@ import {
 
 export const ROW_MAX_DEPTH = 6;
 
-/** One 28 px indent per level; deeper outlines keep the same last indent. */
 export function rowIndentPx(depth: number): number {
   return 28 * (Number.isNaN(depth) ? 0 : Math.min(Math.max(0, Math.floor(depth)), ROW_MAX_DEPTH));
 }
@@ -98,7 +97,6 @@ export interface GeneralRowProps extends RowFrameProps {
   readonly treeItem?: RowTreeItem;
 }
 
-/** The host owns the current value, ranges, and marking mode. */
 export interface RowSelection {
   readonly label: string;
   readonly checked: boolean;
@@ -107,7 +105,6 @@ export interface RowSelection {
   readonly onCheckedChange: NonNullable<CheckboxProps["onCheckedChange"]>;
 }
 
-/** An issue key never shortens. A document can instead have a longer name and an accessible label. */
 export type RowReference =
   | {
       readonly kind?: "issue";
@@ -125,7 +122,6 @@ export type RowReference =
 export interface RowApproval {
   readonly words: string;
   readonly tone: "attention" | "muted" | "success";
-  /** An approved version can carry a separate, muted qualification. */
   readonly qualification?: string;
 }
 
@@ -141,9 +137,7 @@ export interface CompactRowProps extends RowFrameProps {
   readonly approval?: RowApproval;
   readonly time: TimeValue;
   readonly selection: RowSelection;
-  /** The full preview, including any rich text supplied as ordinary children. */
   readonly previewText: string;
-  /** A reply includes the writer before its preview in the split arrangement. */
   readonly prefixWriter?: boolean;
 }
 
@@ -186,7 +180,6 @@ const APPROVAL_TONE: Readonly<Record<RowApproval["tone"], string>> = {
   success: "text-success",
 };
 const CLIP = "@container/row-clip min-w-0 flex-1";
-// The query reads the actual room left after the fixed facts, not the width of the list.
 const CLIP_WORDS = "block truncate lg:@max-[40px]/row-clip:invisible";
 const REVEAL_CHECK =
   "lg:group-hover/compact:opacity-100 lg:group-focus-within/compact:opacity-100 lg:group-data-[reveal-selection]/compact:opacity-100 lg:any-pointer-coarse:opacity-100";
@@ -354,7 +347,6 @@ function CompactContent({
   );
 }
 
-/** Draws the typed places inside the host's list or outline. No navigation or writes live here. */
 export function Row(props: RowProps) {
   if (props.layout === "compact") return <CompactContent {...props} />;
   const {
@@ -419,7 +411,7 @@ export function Row(props: RowProps) {
               mark !== undefined && <Mark mark={mark} />
             ) : (
               <>
-                {/* On a phone the target reaches left of the mark column, not into the words. */}
+                {}
                 <button
                   aria-expanded={fold.expanded}
                   aria-label={fold.label}
@@ -475,8 +467,7 @@ export function Row(props: RowProps) {
               </div>
             )}
           </div>
-          {/* The issue outline's margin is right of the words, or under them on a phone. The
-              action line belongs to the words column, independently of the margin's status. */}
+          {}
           <div className="col-start-3 row-start-1 min-w-0 wrap-anywhere max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:items-baseline max-[761px]:gap-x-1.5">
             <div
               className="flex min-h-4 min-w-0 flex-wrap items-baseline gap-x-1.5 min-[761px]:justify-end"

@@ -13,22 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// leak is a word every refused value below carries where it can, beside the key material: no
-// refusal may quote it.
 const leak = "s3cr3t"
 
-// refusedValue is one value a type's minter refuses, and what the refusal must say, where its words
-// are pinned: the github-app-kms rows pin none, and are held to the refusal's class and to quoting
-// no byte of the value.
 type refusedValue struct {
 	secretType, name, value, says string
 }
 
-// refusedValues are, for each type, the values its minter refuses: for github-app a value that is
-// not a JSON object, no app_id, an app_id that is not digits, no private_key, a key that does not
-// parse and one that cannot sign; for github-app-kms one that is not a JSON object, one holding a
-// private key, a field of another name or case, a key twice, no app_id, an app_id that is not
-// digits, no kms_key_version and one that is no key version's name.
 func refusedValues(t *testing.T) []refusedValue {
 	t.Helper()
 	key, err := testAppKey()
@@ -72,12 +62,8 @@ func refusedValues(t *testing.T) []refusedValue {
 	}
 }
 
-// mint is one minter's Mint.
 type mint func(context.Context, secrets.MintRequest) (secrets.Minted, error)
 
-// minterOf is the minter of type as the broker holds it, set up so that the stored value is the
-// first thing it reads: the Azure login minter is configured for the secret the request names, at
-// human tier, since that gate comes before the value.
 func minterOf(t *testing.T, secretType string) (mint, secrets.MintRequest) {
 	t.Helper()
 	switch secretType {
@@ -96,10 +82,6 @@ func minterOf(t *testing.T, secretType string) (mint, secrets.MintRequest) {
 	return nil, secrets.MintRequest{}
 }
 
-// TestParseValueRefusesWhatEachMinterRefusesInItsWords: ParseValue refuses each value its type's
-// minter refuses, wrapping ErrMintStoredValue, naming what is wrong and quoting no byte of the
-// value; the minter, driven with the same value, answers the same words, because the decoder is
-// the only reader of a stored value.
 func TestParseValueRefusesWhatEachMinterRefusesInItsWords(t *testing.T) {
 	for _, row := range refusedValues(t) {
 		t.Run(row.secretType+"/"+row.name, func(t *testing.T) {
@@ -123,8 +105,6 @@ func TestParseValueRefusesWhatEachMinterRefusesInItsWords(t *testing.T) {
 	}
 }
 
-// TestParseValueDecodesEachTypesFields: a value each type's minter mints from decodes into that
-// type's fields, and only them.
 func TestParseValueDecodesEachTypesFields(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -157,8 +137,6 @@ func TestParseValueDecodesEachTypesFields(t *testing.T) {
 	}
 }
 
-// TestParseValueRefusesATypeNoMinterReads: the decoder knows the four types and no other, so a
-// type tag naming any other, or none, is refused as a value no minter mints from.
 func TestParseValueRefusesATypeNoMinterReads(t *testing.T) {
 	for _, secretType := range []string{"", "other", "GitHub-App"} {
 		if _, err := secrets.ParseValue(secretType, azureLoginValue); !errors.Is(err, secrets.ErrMintStoredValue) || !strings.Contains(err.Error(), "is no type a minter reads") {

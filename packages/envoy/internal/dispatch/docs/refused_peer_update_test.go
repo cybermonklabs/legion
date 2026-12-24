@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A peer's update the room refuses leaves the room's document as every other peer of the room holds
-// it. The room refuses an update whose delete set would park more delete ranges than its pending
-// queue takes; a refusal that comes after the update has already deleted text the room holds leaves
-// the room with a deletion it told the sender failed and sent no other peer, so the document the room
-// stores and settles is no longer the one every open editor shows. Here one peer's update deletes
-// text the room holds and names one delete range more than the room's pending queue takes, for a
-// client the room has never seen; an ordinary keystroke the same connection sends next, which needs
-// nothing of the refused update, then reaches the other peer, and the room and that peer must read
-// the same document.
 func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

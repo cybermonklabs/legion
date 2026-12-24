@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// residualRows are TestTheHoldJournal's rows of the cases infra/README.md says still store a
-// released row while a hold is live, each a database writer's: the fork put back whole (Claude's
-// round-11 FORK-WHOLE, TN deep's R11-1, the Legion reviewer's N-G), and an abort's pending intent
-// beside a put-back released entry (Claude's ABORT-INTENT). Each pins today's behaviour, the row
-// stored and both replicas reading released, known; journalBindingRows' B5-JOURNAL is their
-// control, the journal put back without the log entries it names, which is refused 409.
 func TestHoldJournalResidualRestores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

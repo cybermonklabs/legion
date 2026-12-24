@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute: B's discovery document fails
-// at boot, and every later read of it is held by B (oidctest's HoldDiscovery) until the test lets
-// it fail. While a read of B is held, a token of B is answered 503 ISSUER_UNAVAILABLE with
-// Retry-After, never a 4xx, on every route that checks a ServiceAccount token: enrollment,
-// renewal, the token login, the pod-session registration and a service-login route, the
-// registrar's own token at that registration; an API account route, GET /v1/pending; and the token
-// exchange, whose answer is 503 temporarily_unavailable carrying the code ISSUER_UNAVAILABLE. The
-// routes whose keys deadline ends before a read of B does, GET /v1/pending and the token
-// exchange, answer while the read is still held; the others answer once the test ends the held
-// read with a failure. The control is a token of A, which passes each route first and passes GET
-// /v1/pending while the read of B is held.
 func TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute(t *testing.T) {
 	t.Parallel()
 	const (

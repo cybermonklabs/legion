@@ -22,13 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// pullRequestMovesOwedMigration is the migration that makes pull_request_moves_owed, the trigger
-// that owes a row's move and the owes of the rows stored before it
-// (TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt replays it).
 const pullRequestMovesOwedMigration = 20261222142001
 
-// recordedClient is fake's App client with each request it sends recorded as "METHOD path", and
-// the call that answers the requests recorded so far.
 func recordedClient(t *testing.T, fake *fakeGitHub) (*githubapp.Client, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
@@ -48,8 +43,6 @@ func recordedClient(t *testing.T, fake *fakeGitHub) (*githubapp.Client, func() [
 	}
 }
 
-// rowVersions is each pull_request_heads row's key with its xmin, which every write of the row
-// changes.
 func rowVersions(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select repo || '#' || number, xmin::text from pull_request_heads`)
@@ -67,8 +60,6 @@ func rowVersions(t *testing.T, ctx context.Context, pool *store.Pool) map[string
 	return versions
 }
 
-// owedMoves is each row pull_request_moves_owed holds, as "owner/repo#number", in key order. A read
-// that fails fails the test and answers nil, so the test's later checks still run.
 func owedMoves(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select repo || '#' || number from pull_request_moves_owed order by repo, number`)
@@ -84,13 +75,10 @@ func owedMoves(t *testing.T, ctx context.Context, pool *store.Pool) []string {
 	return owed
 }
 
-// forkURL is the url of the fork's own pull request number.
 func forkURL(number int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, number)
 }
 
-// transferredPull is pull request number as GitHub answers it once its repository moved to repo:
-// its head and its base both name repo.
 func transferredPull(number int, repo string) map[string]any {
 	pull := parentPullJSON(number, "the work", "legion/work", fmt.Sprintf("%040x", number), "open")
 	pull["html_url"] = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
@@ -99,18 +87,6 @@ func transferredPull(number int, repo string) map[string]any {
 	return pull
 }
 
-// A pass over rows that no write changed since the last pass asks GitHub nothing and writes no
-// row, whatever process runs it: the move checks a row once, when a write owes it, not at every
-// pass. The first process's pass moves #41, finds the App installed on #42's repository (a rename)
-// and refuses #43 (a transfer); #44 names the fork's own pull request. Between the passes a write
-// stamps #42 read and sets its url to the url it holds, as an upsert of the row writes every
-// column: it changes neither its key nor its url. A second process, which holds nothing the first
-// learned, then runs the step.
-//
-// Mutants: an installed repository's row stays owed (#42's installation looked up again); a refused
-// row stays owed (#43 read again); a write that changes no key and no url owes the move (#42's
-// installation looked up again); the move's transaction settles no owe (#41 owed after the first
-// pass).
 func TestAPassOverRowsNoWriteChangedAsksGitHubNothingAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -168,15 +144,6 @@ func TestAPassOverRowsNoWriteChangedAsksGitHubNothingAndWritesNothing(t *testing
 	}
 }
 
-// A row the release before writes under the fork is checked once, at the first pass after the
-// write that owes it: #45, inserted naming the parent's pull request, and #46, inserted as the
-// fork's own and then given the parent's url, move; #47, naming a transferred pull request, is read
-// once and refused; #48, inserted naming the parent's pull request and given the fork's own url
-// before the pass, is read never and owed no more. A second process's pass then asks GitHub
-// nothing.
-//
-// Mutants: an insert owes no move (#45 stays under the fork); a write of the url owes none (#46
-// stays); the pass leaves owed a row that is no longer a candidate (#48 still owed).
 func TestARowTheReleaseBeforeWritesUnderTheForkIsCheckedOnceAfterItsWrite(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -244,13 +211,6 @@ func TestARowTheReleaseBeforeWritesUnderTheForkIsCheckedOnceAfterItsWrite(t *tes
 	}
 }
 
-// The migration owes the move of each row stored before it that the move would check: a row with
-// no read_via whose url is a pull request of another repository with the row's own number. It
-// owes none of a row whose url is the fork's own, empty, or of the row's own repository in other
-// letters, nor of a parent's row read through the fork. The migration's text is the one rule the
-// trigger and the backfill apply, refs.PullRequestURLPattern.
-//
-// Mutant: the migration owes no row stored before it.
 func TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -289,12 +249,6 @@ func TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt(t *testing.T) {
 	}
 }
 
-// A write that owes a row's move while the move reads that row's pull request stands: the move
-// settles only the owe it read, so the next pass checks the row as it now stands. #59 names a
-// transferred pull request, and during its read the release before gives it the parent's url.
-//
-// Mutant: the move settles a row's owe whatever was owed since it read it (#59 stays under the
-// fork after the second pass).
 func TestAWriteThatOwesTheMoveDuringItsReadStands(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -336,10 +290,6 @@ func TestAWriteThatOwesTheMoveDuringItsReadStands(t *testing.T) {
 	}
 }
 
-// A row whose move's read fails stays owed, and the next pass checks it again and moves it: a
-// failed read is no answer.
-//
-// Mutant: a failed read settles the row's owe (#60 stays under the fork after the second pass).
 func TestARowWhoseMoveReadFailsIsCheckedAgainAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

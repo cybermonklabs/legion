@@ -11,20 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// readGitOriginCA is the CA bundle `git_ca_file` names, its bytes verbatim, read once at boot
-// (launchSecrets): every launch carries these bytes, and a pod's workspace-init and repository
-// cache read them from their provision Secret. Its bound is the transport's own: under `runtime:
-// kubernetes` the bundle rides every launch's start frame as the launch secret
-// workspace.GitOriginCASecret, and a launcher reads no frame longer than shimwire.MaxFrameBytes,
-// so a longer bundle could reach no role. Below that bound the bundle shares the frame with the
-// role's system prompt and the launch's other files, which the sandbox runtime measures whole at
-// each launch (internal/runtime/sandbox's checkStartFrame). It is refused naming the key and the
-// path where it cannot be read, holds more than shimwire.MaxFrameBytes bytes, or holds anything
-// but PEM CERTIFICATE blocks that x509 parses, at least one of them, between which only whitespace
-// or text outside the blocks stands, as git's TLS libraries read a bundle. Every `-----BEGIN` of
-// the file must open a block that decodes, read up to the next one: pem.Decode passes over a block
-// that does not decode to the next one that does, and git's TLS library refuses such a bundle
-// whole, wherever the block stands.
 func readGitOriginCA(path string) (string, error) {
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("git_ca_file %s "+format, append([]any{path}, args...)...)
@@ -71,5 +57,4 @@ func readGitOriginCA(path string) (string, error) {
 	return string(data), nil
 }
 
-// pemBegin opens every PEM block, and is what readGitOriginCA reads a bundle's blocks by.
 var pemBegin = []byte("-----BEGIN")

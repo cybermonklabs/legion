@@ -19,8 +19,6 @@ func (row Row) currentMerge() *record.BlockerMerge {
 	return nil
 }
 
-// UnfinishedStarted is the remaining blockers of a started issue. An acceptance belongs to the
-// generation the store read; a past merge window counts only from the time Dispatch linked it.
 func UnfinishedStarted(rows map[string]Row, key string) []string {
 	row := rows[key]
 	unfinished := []string{}

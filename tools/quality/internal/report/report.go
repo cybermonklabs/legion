@@ -1,5 +1,3 @@
-// Package report writes the quality report: report.json, which `quality runs` reads back, and the
-// Markdown summary of ci.yaml's pr-title job and the quality-report check.
 package report
 
 import (
@@ -19,21 +17,14 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// Schema names the layout of report.json. The JSON keys are the Go field names of Report and of
-// the types it holds, so renaming one of those fields is a new schema.
 const Schema = "legion-quality-report/v1"
 
-// SummaryLimit is the most bytes the summary takes: GitHub keeps 1 MiB of one step's job
-// summary, and this leaves a margin below it.
 const SummaryLimit = 1_000_000
 
-// CheckSummaryLimit is the most bytes the check run's summary takes. GitHub refuses a check run's
-// summary longer than 65,535 characters, and no character is shorter than one byte.
 const CheckSummaryLimit = 65_000
 
 const censusNames = 20
 
-// Report is one run of the report over a pull request.
 type Report struct {
 	Schema         string
 	Base, Head     string
@@ -47,8 +38,6 @@ type Report struct {
 	Rows           []run.Row
 }
 
-// WriteJSON writes r to path as indented JSON, through a temporary file in the same directory,
-// so a reader never finds half a report. An empty Schema is written as Schema; another is refused.
 func WriteJSON(path string, r Report) (err error) {
 	if r.Schema == "" {
 		r.Schema = Schema
@@ -85,8 +74,6 @@ func WriteJSON(path string, r Report) (err error) {
 	return os.Rename(tmp.Name(), path)
 }
 
-// ParseJSON reads the bytes of a report.json that WriteJSON wrote, and refuses one of another
-// schema.
 func ParseJSON(data []byte) (Report, error) {
 	var r Report
 	if err := json.Unmarshal(data, &r); err != nil {
@@ -98,24 +85,16 @@ func ParseJSON(data []byte) (Report, error) {
 	return r, nil
 }
 
-// Failed reports whether the report failed, which its exit status says: a FAILED row or a census
-// that fails (census.Census.Failed). A new finding never fails it.
 func Failed(r Report) bool {
 	return r.Census.Failed() || hasStatus(r, run.StatusFailed)
 }
 
-// The conclusions of the quality-report check run.
 const (
 	ConclusionSuccess = "success"
 	ConclusionNeutral = "neutral"
 	ConclusionFailure = "failure"
 )
 
-// Conclusion is the quality-report check's conclusion. It is failure when the report failed
-// (Failed): a FAILED row, whose tool could not read its input, ran past its deadline, was not at
-// its pin or could not run, or a census that fails. It is neutral when a row is PARTIAL and none
-// is FAILED: a tool ran and read some of the change but not all of it, so the report is neither
-// clean nor failed. Otherwise it is success; a new finding never changes it.
 func Conclusion(r Report) string {
 	switch {
 	case Failed(r):
@@ -130,8 +109,6 @@ func hasStatus(r Report, status string) bool {
 	return slices.ContainsFunc(r.Rows, func(row run.Row) bool { return row.Status == status })
 }
 
-// Unread lists each class of a changed path that no tool reads, as "class: reason". Each side's
-// paths are classed in one batch: a change against the empty tree adds every tracked path.
 func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 	paths := map[string][]string{}
 	for _, ch := range changes {
@@ -174,18 +151,10 @@ type line struct {
 
 const closeDetails = "</details>"
 
-// Markdown is the summary: what the report read, a row for each tool in the order of
-// census.ToolNames, the changed classes no tool reads, and each tool's new and fixed findings.
-// No line sums two tools. Past limit bytes, it stops at a whole line, closes an open <details>,
-// and after a blank line, so no table or list takes it in, says that it stops there and how many
-// rows of the tool table and findings it left out.
 func Markdown(r Report, limit int) string {
 	return measure(summaryLines(r)).render(limit)
 }
 
-// Summaries is Markdown at SummaryLimit, for the job summary, and at CheckSummaryLimit, for the
-// check run, from one build of the summary's lines; a summary that fits CheckSummaryLimit is the
-// one string twice.
 func Summaries(r Report) (step, check string) {
 	m := measure(summaryLines(r))
 	step = m.render(SummaryLimit)

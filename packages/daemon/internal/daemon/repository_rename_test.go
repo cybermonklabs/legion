@@ -19,26 +19,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// renamedWidgets is the pair a deployment configures on the day its key is deployed, before the
-// transfer: acme/widgets, which GitHub still holds and the records name, and
-// cybermonklabs/widgets, the name the repository moves to, which GitHub does not have yet.
 var renamedWidgets = ghrepo.MustRename("acme/widgets", "cybermonklabs/widgets")
 
-// A rename configured before the transfer changes nothing the daemon records on: the refresher
-// reads both names' installations (readPairs), GitHub answers that neither App is installed on
-// cybermonklabs/widgets, which it does not have yet, and the rename rule serves a record on
-// acme/widgets under its own name. What it does change is what GitHub intake hears: the consumer's
-// filter subjects carry both names, so an event arrives whichever name GitHub sends it under on
-// the day the repository moves, and an issue Dispatch resolves to the name it moved to is recorded
-// on the one the daemon read, under that one name. With no pair configured none of it happens:
-// nothing is heard under the second name until an issue is recorded on it.
 func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		renames ghrepo.Renames
-		// heard is what GitHub intake hears, which is also the GitHub consumer's filter subjects.
-		heard []string
+		heard   []string
 	}{
 		{name: "the pair configured", renames: ghrepo.MustRenames(renamedWidgets), heard: []string{"acme/widgets", "cybermonklabs/widgets", "zeta/tools"}},
 		{name: "no pair configured", renames: ghrepo.Renames{}, heard: []string{"acme/widgets", "zeta/tools"}},
@@ -90,21 +78,12 @@ func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t
 	}
 }
 
-// What GitHub intake hears is spelled as GitHub spells it, whatever case the pair is configured
-// in: NATS matches a subject case-sensitively and Envoy publishes under GitHub's own spelling, so
-// a pair spelled CyberMonkLabs/legion against GitHub's cybermonklabs/legion would subscribe to
-// subjects nothing publishes. A partner is therefore heard only where nothing else names it: a
-// record keeps the spelling GitHub gave it (record.Issue.GitHubRepo), and the pair's own spelling
-// is used for the side no record names, which is how a pair configured before the transfer is
-// heard.
 func TestHeardRepositoriesKeepGitHubsSpellingOverThePairs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The pair is written in the deployment's own case, which is neither name as GitHub spells it.
 	pair := ghrepo.MustRenames(ghrepo.MustRename("SJAWHAR/Legion", "CyberMonkLabs/legion"))
 	for _, tc := range []struct {
-		name string
-		// recorded is GitHub's spelling each record of the project keeps.
+		name     string
 		recorded []string
 		heard    []string
 	}{
@@ -134,46 +113,16 @@ func TestHeardRepositoriesKeepGitHubsSpellingOverThePairs(t *testing.T) {
 	}
 }
 
-// The twelve cases of the rename rule (repositories.serving): the six states GitHub's answers of
-// both role Apps' installations can leave over one configured pair, read from the entries the
-// preparations keep, each in the two owner-set states, with what the rule answers for a record
-// naming the repository the pair moved from and for one naming the repository it moved to. State
-// B is one more repository of the owner the pair moved the repository away from, both Apps
-// installed on it, which is the one thing production changed on 2026-11-06: it must change no
-// answer here.
-//
-// Four rules that are not this one pass most of this table, and each case below that one of them
-// fails is named where it sits:
-//
-//   - The owner rule this replaced — resolve while the project holds the pair's to owner and not
-//     its from owner — answers I1, I2 and I0 wrong in state B alone, where it leaves a record on
-//     sjawhar/legion unresolved. That is the production failure: one more repository of sjawhar
-//     made sjawhar an owner of the project, the pair switched off, and 47 trees could not push for
-//     42 minutes.
-//   - "Resolve whenever the pair's to is served" fails I4's first row, where the two names are two
-//     repositories and each must keep its own.
-//   - A symmetric rule, which answers from either side as ghrepo.Renames.Partner does, fails I3's
-//     second row, where it would address the repository the transfer has not yet moved the name
-//     away from.
-//   - An unanswered read counted as not served fails I0's first row, where the pair is served as
-//     configured until GitHub answers (INFRA-4401 D2).
 func TestTheRenameRuleResolvesARecordedRepositoryOverTheSixInstallationStates(t *testing.T) {
 	t.Parallel()
 	const recordedOld, recordedNew = renameFrom, renameTo
 	pair := transferredLegion
 	for _, tc := range []struct {
-		name string
-		// answers is GitHub's answer of both Apps' installations on each name it answered for:
-		// installed or not. A name it holds no answer for was never read, or its reads failed.
-		answers map[string]bool
-		// old and new are what the rule answers for a record naming sjawhar/legion and for one
-		// naming cybermonklabs/legion.
+		name     string
+		answers  map[string]bool
 		old, new string
 	}{
 		{
-			// The boot before the refresher's first job, or one whose reads of both names failed:
-			// the rule serves the pair as the operator configured it. Counting the unanswered
-			// reads as not served fails the first answer here, which is the outage of 2026-11-06.
 			name: "I0: GitHub has answered no read of either name",
 			old:  recordedNew, new: recordedNew,
 		},
@@ -183,23 +132,16 @@ func TestTheRenameRuleResolvesARecordedRepositoryOverTheSixInstallationStates(t 
 			old:     recordedNew, new: recordedNew,
 		},
 		{
-			// The state right after the transfer: no installation of the owner the repository
-			// left covers it.
 			name:    "I2: both Apps installed on the new name and neither on the old one",
 			answers: map[string]bool{recordedNew: true, recordedOld: false},
 			old:     recordedNew, new: recordedNew,
 		},
 		{
-			// The pair configured before the transfer: GitHub still holds sjawhar/legion, so a
-			// record of it is addressed there. A symmetric rule fails the second answer.
 			name:    "I3: both Apps installed on the old name and neither on the new one",
 			answers: map[string]bool{recordedOld: true, recordedNew: false},
 			old:     recordedOld, new: recordedNew,
 		},
 		{
-			// Somebody made a repository at the old location, which deletes GitHub's redirect: the
-			// two names are two repositories, and each record keeps its own. A rule that resolved
-			// whenever the pair's to is served fails the first answer here.
 			name:    "I4: both Apps installed on both names",
 			answers: map[string]bool{recordedOld: true, recordedNew: true},
 			old:     recordedOld, new: recordedNew,
@@ -237,12 +179,6 @@ func TestTheRenameRuleResolvesARecordedRepositoryOverTheSixInstallationStates(t 
 	}
 }
 
-// mintingTokens is servedOwnerTokens keeping the owner of every token it is asked for: it refuses
-// each owner but the one whose installation covers the repository, as a transfer leaves GitHub: an
-// App is installed on an owner, so the installation holding a moved repository is the owner it
-// moved to, and a mint for the owner it left reaches nothing, however the address redirects. A
-// source that answered whatever owner it was asked for would hide which owner a read of GitHub's
-// spelling or a role's token is minted for.
 type mintingTokens struct {
 	servedOwnerTokens
 
@@ -257,7 +193,6 @@ func (t *mintingTokens) Token(ctx context.Context, role appauth.AppRole, owner s
 	return t.servedOwnerTokens.Token(ctx, role, owner)
 }
 
-// owners is every owner a token was minted for, lowercased, sorted and once each.
 func (t *mintingTokens) owners() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -266,10 +201,6 @@ func (t *mintingTokens) owners() []string {
 	return slices.Compact(owners)
 }
 
-// transferredRuntime is a workflow runtime over a fresh database whose project records a live
-// issue on sjawhar/legion, the `from` of transferredLegion, read by installs and minted by tokens
-// only for cybermonklabs, with GitHub after the transfer: the old address answered with a redirect
-// to cybermonklabs/legion, at main.
 func transferredRuntime(t *testing.T, installs *installations, tokens *mintingTokens) *workflowRuntime {
 	t.Helper()
 	github := newNamedGitHub(t, map[string]string{renameFrom: "301 " + renameTo, renameTo: renameTo + "@main"})
@@ -280,14 +211,6 @@ func transferredRuntime(t *testing.T, installs *installations, tokens *mintingTo
 	return w
 }
 
-// A live record on the old name of a configured pair, with both role Apps installed on the pair's
-// `to` and on no repository of the old owner — the state a transfer leaves — is worked as the new
-// owner's: the refresher's first job reads both names (readPairs) and prepares the record's
-// repository under the name the rename rule serves it as (prepareLive), so the mint of a role's
-// token, the read of its default branch and the gh bundle's owner alias (bundleDirs'
-// renames.OwnerAliases) are each the new owner's. Control (dispatch://INFRA-4401 check a-go, item
-// 6): with served meaning a repository that a record names, sjawhar/legion is served under its own
-// name and each of the three goes to sjawhar, whose installation covers nothing.
 func TestARecordOnAPairsOldNameGetsTheNewOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -312,13 +235,6 @@ func TestARecordOnAPairsOldNameGetsTheNewOwner(t *testing.T) {
 	}
 }
 
-// An issue Dispatch resolves to a configured pair's old name, with nothing read for either name
-// yet, is recorded on the pair's new name (INFRA-4401 D1): GitHub answers that neither role App is
-// installed on the old name, which a transfer leaves, so the preparation prepares the pair's other
-// name too and both Apps answer installed there (prepareRead). The record takes GitHub's name and
-// default branch of the new name, and the read is kept under both names, so the issue's apply
-// finds it under the name it resolves to. Control: with the read of the pair's other name removed,
-// the issue is refused for the Apps the old name lacks.
 func TestAnIssueResolvingToAPairsOldNameIsRecordedOnItsNewName(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -341,12 +257,6 @@ func TestAnIssueResolvingToAPairsOldNameIsRecordedOnItsNewName(t *testing.T) {
 	}
 }
 
-// A boot whose installation read of a configured pair's `to` does not answer still serves the
-// pair as configured (INFRA-4401 D2): until GitHub has answered both role Apps' reads of the `to`,
-// a record on the `from` is served under the `to`, so the mint of its role's token is the new
-// owner's, never the old owner's, whose installation no longer covers the repository (the outage
-// of 2026-11-06, api/handoff_rename_test.go). Control: with an unanswered read counted as not
-// served, the record is served under its own name and the mint goes to sjawhar, which refuses it.
 func TestAnUnansweredReadOfAPairsNewNameStillServesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

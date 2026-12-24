@@ -1,8 +1,5 @@
 //go:build e2e
 
-// The parts of the transport recorder (broker_boot_recovery_diagnostics_test.go) that only the
-// broker boot recovery driver calls: its call traces, its dial cancellation and its final account.
-
 package daemon
 
 import (
@@ -17,13 +14,8 @@ import (
 	"syscall"
 )
 
-// Only the proxy's own Rewrite installs this holder; no incoming header supplies its value.
 type bootDiagnosticRequestIDKey struct{}
 
-// waitConnections runs after caller roots stop and cancelOrphanDials closes dial admission and
-// cancels abandoned transport work. Counts own each admitted callback through its final capture
-// and each connection through Close. Only closed admission makes zero counts prove quiescence;
-// closing the origin guard alone cannot stop a direct sidecar dial.
 func (d *bootDiagnostics) waitConnections(ctx context.Context) bool {
 	for {
 		d.mu.Lock()
@@ -55,9 +47,6 @@ func (d *bootDiagnostics) registerTransport(transport *http.Transport) {
 	}
 }
 
-// cancelOrphanDials closes callback admission under the counting mutex before ending transport
-// dials whose request has already stopped waiting. Transport retains the dial's context after
-// RoundTrip returns, including while TLS is still in progress.
 func (d *bootDiagnostics) cancelOrphanDials() {
 	d.mu.Lock()
 	d.canceling = true
@@ -74,17 +63,12 @@ func (d *bootDiagnostics) bypassed() {
 	d.mu.Unlock()
 }
 
-// drainFailed counts a cleanup join that did not finish, or a component that closed with an
-// error. It never touches the sink, and the account stays incomplete.
 func (d *bootDiagnostics) drainFailed() {
 	d.mu.Lock()
 	d.integrity.DrainErrors++
 	d.mu.Unlock()
 }
 
-// finalAccount is the account taken after the sink is closed, so it holds a close failure, any
-// capture lost after finish and the dials and connections still active now. The account finish
-// returns is taken before that close and is not the final one.
 func (d *bootDiagnostics) finalAccount(closeError error) bootDiagnosticIntegrity {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -97,7 +81,6 @@ func (d *bootDiagnostics) finalAccount(closeError error) bootDiagnosticIntegrity
 	return account
 }
 
-// Hooks can outlive RoundTrip. They keep only atomic state, never a request or its payload.
 type bootCallTrace struct {
 	connected, handshaken, written, firstByte atomic.Bool
 	localTCPPort                              atomic.Int64
@@ -144,7 +127,6 @@ func (c *bootCallTrace) stage() string {
 
 func (c *bootCallTrace) usedLocalTCPPort() int { return int(c.localTCPPort.Load()) }
 
-// bootDiagnosticContext is the state of a request's own context once its call failed.
 func bootDiagnosticContext(ctx context.Context) string {
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):

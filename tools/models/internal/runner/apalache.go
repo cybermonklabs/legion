@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 )
 
-// Server is the run's Apalache server as the runner sees it.
 type Server interface {
 	Pid() int
 	Port() int
@@ -25,9 +24,6 @@ type Server interface {
 	Stop() *time.Duration
 }
 
-// StartServer starts command, an Apalache server whose command asks for port (the run asks for 0,
-// the kernel's choice), and returns it once its own process owns LISTEN sockets on exactly one
-// port and accepts a connection there, within ctx.
 type StartServer func(ctx context.Context, command checker.Command, port int) (Server, error)
 
 func startApalache(ctx context.Context, command checker.Command, port int) (Server, error) {
@@ -143,8 +139,6 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	if err != nil {
 		return err
 	}
-	// The server's JVM holds TLC's statistics collector, which would ask DNS whether the site opted
-	// in (statisticsOptInDomain): the launcher passes JVM_ARGS to java.
 	env := maps.Clone(q.env)
 	env["JVM_ARGS"] = strings.TrimSpace(env["JVM_ARGS"] + " " + statisticsOptInDomain)
 	launcher := filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "bin", "apalache-mc")

@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// evictedRetiredClaim puts sup on a claims store over pool, writes token's claim of LEGION-208 as
-// retired at generation 1, has sup build its machine from the row as a lookup does, and requires
-// that sup then holds no machine of it: a retired claim whose machine the supervisor evicted.
 func evictedRetiredClaim(t *testing.T, sup *supervisor, pool *store.Pool, token claim.Token, role claim.Role) {
 	t.Helper()
 	st := openClaimsStore(t, pool)
@@ -30,15 +27,8 @@ func evictedRetiredClaim(t *testing.T, sup *supervisor, pool *store.Pool, token 
 	requireRetiredMachines(t, sup, false)
 }
 
-// capPromptUndeliveredLine is the log line a cap prompt's row ends with when no session of its role
-// will be handed the prompt (capPrompt).
 const capPromptUndeliveredLine = "outbox cap prompt finished undelivered: no live session holds the role"
 
-// The review round cap's prompt to a role whose claim was retired ends at once, inside the hour,
-// before anything publishes, with its log line naming the retirement: no session of a retired claim
-// holds the role again. It ends so whether the daemon still holds the claim's machine or evicted it
-// and reads the stored claim. The listener keeps nothing for the role, so a prompt that were
-// published would leave its row waiting.
 func TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	for _, evicted := range []bool{false, true} {

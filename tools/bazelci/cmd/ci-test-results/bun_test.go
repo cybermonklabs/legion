@@ -399,8 +399,6 @@ func TestBunManifestValidates(t *testing.T) {
 	}
 }
 
-// A current leg's report binds its result in a run's bep.json, never in the Go ledger's copy of it,
-// and a bazel-bep source declares the build events of at least one run.
 func TestBunManifestValidatesACurrentLeg(t *testing.T) {
 	t.Parallel()
 	_, targets := bunRunMembers(currentLeg, "ordinary")
@@ -438,10 +436,6 @@ func TestBunManifestValidatesACurrentLeg(t *testing.T) {
 	}
 }
 
-// Each refusal is an UNSUPPORTED row and leaves the leg's artifact out of the store: a bep.json that
-// is no complete invocation or holds an id the reader refuses, a file the reader reads that the
-// manifest does not bind, a result that is not an executed bun_test result of its own report, and
-// a bun_test label the build events name in a configuration that holds no result of it.
 func TestBunStoreRefusesALegItCannotBind(t *testing.T) {
 	t.Parallel()
 	slow := executed("//packages/contracts:bun_test_slow", contractsConfig, "testlogs/packages/contracts/bun_test_slow/test.xml")
@@ -583,9 +577,6 @@ func TestBunStoreRefusesALegItCannotBind(t *testing.T) {
 	}
 }
 
-// A store writes each file through bunPlace, so an artifact name that climbs out of the store,
-// which validate refuses first, writes nothing outside it; bunPlace refuses any path that is not
-// local to its root and makes no directory for it.
 func TestBunStoreWritesNothingOutsideItsStore(t *testing.T) {
 	t.Parallel()
 	f := newBunFixture(t)
@@ -611,10 +602,6 @@ func TestBunStoreWritesNothingOutsideItsStore(t *testing.T) {
 	}
 }
 
-// A leg of executed results is accepted with no targets.txt, which the reader then does not read,
-// with a test.xml whose digest and length Bazel supplies and the archive's copy matches, and from a
-// bun_test with services, whose public test is a service_test or, with a deadline, a
-// timed_service_test.
 func TestBunStoreAcceptsALegOfExecutedResults(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -649,9 +636,6 @@ func TestBunStoreAcceptsALegOfExecutedResults(t *testing.T) {
 	}
 }
 
-// A current leg is read run by run: the store holds each run's bep.json, its Go ledger's
-// targets.txt and its report's test.xml, at their paths in the artifact, and nothing else of it;
-// each run's result is an input of its own, whose REPORT line names the run's build events.
 func TestBunStoreAcceptsACurrentLeg(t *testing.T) {
 	t.Parallel()
 	for _, runs := range [][]string{{"ordinary"}, {"ordinary", "fresh"}} {
@@ -688,10 +672,6 @@ func TestBunStoreAcceptsACurrentLeg(t *testing.T) {
 	}
 }
 
-// A current leg is refused whole for a run the reader reads that the manifest cannot bind: a run
-// directory with no bep.json, or whose bep.json the source does not declare, a Go ledger's
-// targets.txt the manifest does not bind, and a result of one run that no report of that run binds
-// at that run's path.
 func TestBunStoreRefusesACurrentLegItCannotBind(t *testing.T) {
 	t.Parallel()
 	_, targets := bunRunMembers(currentLeg, "ordinary")
@@ -738,7 +718,6 @@ func TestBunStoreRefusesACurrentLegItCannotBind(t *testing.T) {
 	}
 }
 
-// A wrapper artifact is read whole, so one entry the manifest does not bind refuses it.
 func TestBunStoreRefusesAWrapperArtifactBoundInPart(t *testing.T) {
 	t.Parallel()
 	f := newBunFixture(t)
@@ -766,8 +745,6 @@ func python(t *testing.T) {
 	}
 }
 
-// The store holds only the bound artifacts of its side and only the members the reader reads; the
-// pinned reader accepts its jobs.json and reads both kinds of artifact from it.
 func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) {
 	t.Parallel()
 	python(t)
@@ -830,8 +807,6 @@ func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) 
 	}
 }
 
-// The pinned reader reads a store of a current leg's runs, and names each row by the artifact, the
-// run's directory and the target.
 func TestBunStoreOfACurrentLegIsReadByThePinnedReader(t *testing.T) {
 	t.Parallel()
 	python(t)
@@ -870,8 +845,6 @@ func TestBunStoreOfACurrentLegIsReadByThePinnedReader(t *testing.T) {
 	}
 }
 
-// A store that holds no artifact of a job or a leg is unknown, never a pass: the pinned reader
-// prints a line naming the artifacts it looked for and exits 1, also with no file required.
 func TestThePinnedReaderReadsAStoreOfNoArtifactAsUnknown(t *testing.T) {
 	t.Parallel()
 	python(t)
@@ -1042,22 +1015,6 @@ type legTarget struct {
 	bound      bool
 }
 
-// runKeptBun reads a current leg on each side through the embedded reader and the BUILD files of
-// the side's commit. With the leg's job listed as `<job> (<leg>)` and running when the leg's Bazel
-// command started, each test that passed at the base and passes at the head is kept, with no
-// UNSUPPORTED row and exit 0. A head leg with ordinary/ and fresh/ is read run by run, so a test
-// that fails in fresh/ alone is lost, and a manifest that binds only its ordinary/ run refuses the
-// leg by name, so that failure never reads as kept. A job whose times do not hold the Bazel start
-// leaves each leg the reader's unknown line, which fails the result. Executed results of the
-// harnesses that .github/scripts' family files declare need no report and are left out; one of a
-// bun_test-named target that no file declares with another rule refuses its leg. A leg whose
-// artifact name climbs out of the store is refused by validate, and writes nothing outside the
-// store. A bun_test label the head names in a configuration that holds no result of it refuses
-// its leg. A target is a harness only on positive evidence: a list comprehension's lane is read
-// whatever a loaded file names, so its head failure is lost; a service bun_test, untagged, is read
-// beside a harness of its name pattern, which is left out; a tagged target is read whatever
-// declares it. A wrapper artifact of which the reader prints no line fails the comparison of the
-// reader's reports with the profile's inputs.
 func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 	t.Parallel()
 	python(t)
@@ -1267,11 +1224,6 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 	}
 }
 
-// A bun_test-named target is a harness, whose result needs no report, only on positive evidence:
-// its configured tags lack bun-runner, its package's BUILD file or a .bzl file it loads gives its
-// name as a literal to another function's call and to no bun_test call, and no bun_test call there
-// gives a name that is no literal. Each target here has a result with no report, so a target read
-// as a Bun test refuses its leg, and a harness refuses nothing.
 func TestBunStoreTakesATargetForAHarnessOnlyOnPositiveEvidence(t *testing.T) {
 	t.Parallel()
 	runner := []string{bunRunnerTag}
@@ -1326,10 +1278,6 @@ func TestBunStoreTakesATargetForAHarnessOnlyOnPositiveEvidence(t *testing.T) {
 	}
 }
 
-// Each side's reader requires the files of require_files its commit holds, the base each move's
-// from file and the head each move's to file, so a renamed file listed by its base path passes by
-// its moves. invocation.json records each side's reader command with its own list. A require_files
-// entry the base does not hold is refused, a move's to file too.
 func TestKeptBunRequiresOnEachSideTheFilesItsCommitHolds(t *testing.T) {
 	t.Parallel()
 	python(t)
@@ -1440,8 +1388,6 @@ func rowLine(file, name, status string) string {
 	return event(map[string]any{"job_id": 601, "job": contractsJob, "attempt": 1, "report": contractsLeg + " " + contractsLabel, "file": file, "name": name, "status": status, "seconds": 0.001, "line": 1})
 }
 
-// An unknown line is an UNSUPPORTED row, which fails the invocation's result; an exit 1 with no
-// unknown line, a traceback or a line that is no row leaves the read incomplete.
 func TestBunReadMakesAnUnknownLineUnsupportedAndAnUnexplainedExitIncomplete(t *testing.T) {
 	t.Parallel()
 	pass := rowLine("packages/contracts/src/a.test.ts", "top", "pass")
@@ -1495,9 +1441,6 @@ func bunRows(lines ...string) []bunRow {
 	return out
 }
 
-// A base pass of a required file that fails or is absent at the head, or that one head report
-// passes and another fails, is LOST; a test of another file, or that did not pass at the base, is
-// not compared.
 func TestKeptBunLosesABasePassThatDoesNotPassAtTheHead(t *testing.T) {
 	t.Parallel()
 	a := "packages/contracts/src/a.test.ts"
@@ -1520,7 +1463,6 @@ func TestKeptBunLosesABasePassThatDoesNotPassAtTheHead(t *testing.T) {
 	}
 }
 
-// A test the manifest moves is kept by its pass at the head under its new file and name.
 func TestKeptBunKeepsAMovedTest(t *testing.T) {
 	t.Parallel()
 	a, b := "packages/contracts/src/a.test.ts", "packages/contracts/src/b.test.ts"
@@ -1543,8 +1485,6 @@ func TestKeptBunKeepsAMovedTest(t *testing.T) {
 	}
 }
 
-// A test is keyed by its file and its name, not by the two joined: a head row of file `<a>: y`
-// and name `z` is not the base test of file `<a>` and name `y: z`.
 func TestKeptBunKeysATestByItsFileAndName(t *testing.T) {
 	t.Parallel()
 	a := "packages/contracts/src/a.test.ts"
@@ -1555,11 +1495,6 @@ func TestKeptBunKeysATestByItsFileAndName(t *testing.T) {
 	}
 }
 
-// The reports the reader printed on a side are compared with the inputs the profile accepted
-// there: an accepted result under the reader's report of it, an accepted wrapper artifact under
-// its job. Each printed report of no accepted input, and each accepted input of which no line is
-// printed, is refused, but for a result whose test.xml declares no test, of which the reader
-// prints nothing.
 func TestBunSeamRefusesEachDifferenceBetweenTheReaderAndTheProfile(t *testing.T) {
 	t.Parallel()
 	result := bep.ResultID{Label: contractsLabel, Configuration: contractsConfig, Run: 1, Shard: 1, Attempt: 1}
@@ -1620,9 +1555,6 @@ func TestBunSeamRefusesEachDifferenceBetweenTheReaderAndTheProfile(t *testing.T)
 	}
 }
 
-// observeJob keeps a job's steps for the Bun profile alone, whose reader finds a wrapper artifact
-// by its job's step, so no other profile's record, runs-recorded-v1's runs.json among them, holds
-// steps.
 func TestObserveJobKeepsStepsForTheBunProfileAlone(t *testing.T) {
 	t.Parallel()
 	j := &gh.Job{ID: 501, RunID: 2, RunAttempt: 1, HeadSHA: bunHeadSHA, Name: sharedJob, Status: "completed", Conclusion: "success",
@@ -1653,9 +1585,6 @@ func treeScripts(t *testing.T) string {
 	return filepath.Dir(filepath.Join(srcdir, runfile))
 }
 
-// The embedded Bun reader and record module are, byte for byte, the .github/scripts files of the
-// same tree, and each pin holds its script's hash: a change to either script that is not copied
-// here fails, so the profile never runs a reader its own tree does not hold.
 func TestBunReaderCopiesAreTheTreesScripts(t *testing.T) {
 	t.Parallel()
 	for i, embedded := range [][]byte{bunReports, bunRecord} {

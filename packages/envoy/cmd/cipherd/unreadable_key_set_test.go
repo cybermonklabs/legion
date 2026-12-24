@@ -18,20 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter is the outage of a token issuer's key
-// set on the REAL compiled broker, on a real Postgres, over a local OpenID issuer standing in for
-// the cluster's whose discovery document reads and whose key set answers 503 from the start. The
-// boot reads discovery alone (issuerKeys), so the broker starts, and its first check of a cluster
-// token is its first read of the set. Three requests a deployment makes are each answered 503
-// with Retry-After 5, the spacing of a key set's failed reads, and with the very answer of its
-// shape that every client's test replays (unreadablekeysettest): a listed caller's introspection
-// of a live token and the daemon's token login, two JSON routes, and a pod's token exchange, the
-// token endpoint. None of them is a refusal of a token that may be sound. Once the set answers
-// again and the 5 s those answers named have passed, the same three requests are answered as they
-// are today: the token's introspection, a DPoP-bound access token, and a launcher credential.
-//
-// The key set reads the wall clock and no setting moves its spacing, so the wait is a real 5 s.
-// It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 // If this test fails because it is brittle, delete it.
 func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	t.Parallel()
@@ -67,13 +53,8 @@ func TestTheBinaryAnswersAnUnreadableKeySet503WithItsRetryAfter(t *testing.T) {
 	rows := []struct {
 		name   string
 		client *http.Client
-		// call is the request, built again for each send: the token login's request object is
-		// signed when it is sent.
-		call func(t *testing.T) brokerCall
-		// outage is the broker's answer of the route's shape while the key set cannot be read,
-		// as every client's test replays it.
+		call   func(t *testing.T) brokerCall
 		outage unreadablekeysettest.Answer
-		// served fails t unless status and body are what the route answers today.
 		served func(t *testing.T, status int, body []byte)
 	}{
 		{

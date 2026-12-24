@@ -30,7 +30,6 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 	if err := readJSONFile(filepath.Join(fixture, "meta.json"), &m); err != nil {
 		t.Fatal(err)
 	}
-	// step writes a step directory of the fixture's meta.json (or another) and the given log.
 	step := func(t *testing.T, metaJSON, log []byte) string {
 		t.Helper()
 		dir := t.TempDir()
@@ -86,8 +85,6 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 	})
 
 	t.Run("window boundaries quoted user agents and every status", func(t *testing.T) {
-		// Synthetic lines, one set per row: 21 starts inside the window (a 304 and a 499 among
-		// them), one that ends after the window, one before it and one at its exclusive end.
 		var log strings.Builder
 		line := func(route, agent string, ended time.Time, ms, status int) {
 			fmt.Fprintf(&log, "time=%s level=INFO msg=%q method=GET route=%s path=/synthetic user_agent=%q status=%d elapsed_ms=%d bytes=0\n",
@@ -120,7 +117,6 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, row := range got.Routes {
-			// 22 starts sorted: 1..21, 1001. floor(0.95 × 21) = 19, so p95 is 20.
 			want := routeCostRoute{Route: row.Route, Count: 22, NotModified: 1, OtherNon2xx: 2, P95MS: 20, EndedAfterWindow: 1,
 				OutsideWindow: 2, Statuses: map[string]int{"200": 19, "304": 1, "499": 2}}
 			if strings.HasPrefix(row.Route, conditionalMethod) {
@@ -137,8 +133,6 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Slow failed reads that start inside the window: in the references-to row they would
-		// change its count and its p95.
 		from := fmt.Sprintf("time=%s level=INFO msg=%q method=GET route=/api/v1/references path=/api/v1/references user_agent=%q status=503 elapsed_ms=3600000 bytes=0\n",
 			m.WindowStart.Add(time.Hour).Format(time.RFC3339Nano), accesslog.Message, routeCostReferencesFrom)
 		got, err := routeCost(step(t, meta, appended(strings.Repeat(from, 32))))

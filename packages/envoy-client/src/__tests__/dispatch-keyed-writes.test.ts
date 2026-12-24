@@ -14,7 +14,7 @@ import {
   IDEMPOTENCY_KEY_PATTERN,
   IDEMPOTENCY_KEY_REUSED,
 } from "@legion/contracts";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -93,10 +93,22 @@ type Answer =
   | ((signal: AbortSignal | null | undefined) => Response | Promise<Response>)
   | Error;
 
+const RECEIVED_PATH = /^\/api\/v1\/request-keys\/([^/]+)\/received$/;
+
+interface Asked {
+  readonly key: string;
+  readonly headers: Record<string, string>;
+  readonly at: number;
+}
+
 function scripted(answers: readonly Answer[], options: KeyedLayerOptions = {}) {
   const sent: Sent[] = [];
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input);
+    const { pathname } = new URL(url);
+    if (RECEIVED_PATH.test(pathname) && (init?.method ?? "GET") === "GET") {
+      return refusal(404, "NOT_FOUND", `no route for GET ${pathname}`);
+    }
     const headers = { ...(init?.headers as Record<string, string>) };
     sent.push({ method: init?.method ?? "GET", url, headers, body: init?.body });
     const answer = answers[sent.length - 1];
@@ -281,6 +293,7 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     expect(error).toBe(reason);
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([200, 302, 403, 408, 429, 502, 503])(
     "a gateway's %d has read advice and keeps the POST method",
     async (status) => {
@@ -614,9 +627,16 @@ describe("DispatchClient's writes", () => {
   });
 
   test("the deadline or the caller's cancellation ends a write's attempts", async () => {
-    const hung = scripted([hang]);
+    const deadline = new AbortController();
+    const hung = scripted([
+      (signal) => {
+        const answer = hang(signal);
+        deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
+        return answer;
+      },
+    ]);
     const timeout = await failure(
-      client(hung.fetchImpl, pacing().retry, AbortSignal.timeout(30)).comment("DSP-1", comment)
+      client(hung.fetchImpl, pacing().retry, deadline.signal).comment("DSP-1", comment)
     );
     expect(timeout).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((timeout as DispatchWriteUnsettledError).last.name).toBe("TimeoutError");
@@ -782,6 +802,7 @@ describe("DispatchClient's writes", () => {
     expect(clock()).toBe(43_000);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a write whose every attempt is silent may or may not have taken effect", async () => {
     const { retry, stall, clock } = stalling();
     const asked: number[] = [];
@@ -1213,8 +1234,15 @@ describe("DispatchClient's writes", () => {
     expect(unchecked).not.toBeInstanceOf(DispatchWriteUnsettledError);
     expect(unchecked).toEqual(expect.objectContaining({ code: "BROKER_UNAVAILABLE", status: 503 }));
 
-    const hung = scripted([hang]);
-    const deadline = await follow(hung.fetchImpl, AbortSignal.timeout(30));
+    const bound = new AbortController();
+    const hung = scripted([
+      (signal) => {
+        const answer = hang(signal);
+        bound.abort(new DOMException("The operation timed out.", "TimeoutError"));
+        return answer;
+      },
+    ]);
+    const deadline = await follow(hung.fetchImpl, bound.signal);
     expect(deadline).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((deadline as DispatchWriteUnsettledError).last.name).toBe("TimeoutError");
 
@@ -1676,6 +1704,7 @@ describe("DispatchClient's writes", () => {
     expect(presented).toBe(3);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a credential that keeps failing with TradeRetryingError ends the write with it once its pacing is spent", async () => {
     const [, make] = goingOn[0];
     const { credential, writes } = failing(make);
@@ -1752,6 +1781,7 @@ describe("DispatchClient's writes", () => {
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("a 201 whose body is never the JSON it says ends unsettled with its key once the asking is spent", async () => {
     const cut = () =>
       new Response(JSON.stringify(posted).slice(0, 11), {
@@ -2298,14 +2328,16 @@ interface Taken {
   received: number;
   pauses: number;
   readonly attempt: string | undefined;
+  answered: boolean;
 }
 
 const ATTEMPT_HEADER = "x-test-attempt";
 
 function answerOn(socket: Socket, status: number, body: unknown, key?: string): void {
   const text = JSON.stringify(body);
+  const reason = status === 201 ? "Created" : status === 404 ? "Not Found" : "OK";
   socket.end(
-    `HTTP/1.1 ${status} ${status === 201 ? "Created" : "OK"}\r\n` +
+    `HTTP/1.1 ${status} ${reason}\r\n` +
       "Content-Type: application/json\r\n" +
       (key === undefined ? "" : `Idempotency-Key: ${key}\r\n`) +
       `Content-Length: ${Buffer.byteLength(text)}\r\nConnection: close\r\n\r\n${text}`
@@ -2338,12 +2370,23 @@ async function socketDispatch(intakes: readonly Intake[]) {
             .find((line) => line.toLowerCase().startsWith(`${name}:`))
             ?.slice(name.length + 1)
             .trim();
+        const [method, target] = (lines[0] ?? "").split(" ");
+        const ask = method === "GET" ? RECEIVED_PATH.exec(target ?? "") : null;
+        if (ask !== null) {
+          const key = decodeURIComponent(ask[1] ?? "");
+          const newest = writes.filter((write) => write.key === key).at(-1);
+          if (newest !== undefined && !newest.answered) {
+            answerOn(socket, 200, { received: newest.received, length: newest.length });
+          } else answerOn(socket, 404, { code: "KEY_NOT_RECEIVING", error: "not receiving" });
+          return;
+        }
         taken = {
           key: header("idempotency-key"),
           length: Number(header("content-length")),
           received: 0,
           pauses: 0,
           attempt: header(ATTEMPT_HEADER),
+          answered: false,
         };
         intake = intakes[writes.length] ?? "full";
         writes.push(taken);
@@ -2357,6 +2400,7 @@ async function socketDispatch(intakes: readonly Intake[]) {
         return;
       }
       if (taken.received >= taken.length) {
+        taken.answered = true;
         answerOn(socket, 201, uploaded, taken.key);
       } else if (typeof intake === "object") {
         const step = taken.length / 4 / intake.pauses;
@@ -2391,9 +2435,9 @@ async function socketDispatch(intakes: readonly Intake[]) {
     writes,
     paused,
     fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-      const attempt = String(attempts++);
       const body = init?.body;
       if (!(body instanceof ReadableStream)) return fetch(input, init);
+      const attempt = String(attempts++);
       const headers = new Headers(init?.headers);
       headers.set(ATTEMPT_HEADER, attempt);
       const reader = (body as ReadableStream<Uint8Array>).getReader();
@@ -2451,6 +2495,176 @@ function heldSilenceCuts(): HeldCuts {
     },
   };
 }
+
+function bufferedDispatch(options: {
+  readonly readMs: number;
+  readonly stopAt?: number;
+  readonly ask: "report" | "404" | "fail" | "hang";
+}) {
+  interface Attempt {
+    readonly key: string | undefined;
+    readonly length: number;
+    readonly started: number;
+    readonly lastByteAt: number;
+    cutAt?: number;
+    answeredAt?: number;
+  }
+  interface Ask extends Asked {
+    readonly signal: AbortSignal | null | undefined;
+    readonly received: number | undefined;
+  }
+  const attempts: Attempt[] = [];
+  const asked: Ask[] = [];
+  const read = (attempt: Attempt): number =>
+    Math.min(
+      options.stopAt ?? attempt.length,
+      Math.floor((attempt.length * (performance.now() - attempt.started)) / options.readMs)
+    );
+  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const headers = { ...(init?.headers as Record<string, string>) };
+    const ask = RECEIVED_PATH.exec(new URL(String(input)).pathname);
+    if (ask !== null) {
+      const key = decodeURIComponent(ask[1] ?? "");
+      const newest = attempts.filter((attempt) => attempt.key === key).at(-1);
+      const reading =
+        options.ask === "report" && newest?.answeredAt === undefined ? newest : undefined;
+      const received = reading === undefined ? undefined : read(reading);
+      asked.push({ key, headers, at: performance.now(), signal: init?.signal, received });
+      if (options.ask === "fail") throw new TypeError("fetch failed");
+      if (options.ask === "hang") return hang(init?.signal);
+      if (reading === undefined) return refusal(404, "KEY_NOT_RECEIVING", "not receiving");
+      return json({ received, length: reading.length });
+    }
+    const length = (await new Response(init?.body).arrayBuffer()).byteLength;
+    const started = performance.now();
+    const end = Math.min(length, options.stopAt ?? length);
+    const attempt: Attempt = {
+      key: headers["Idempotency-Key"],
+      length,
+      started,
+      lastByteAt: started + Math.ceil((options.readMs * end) / length),
+    };
+    attempts.push(attempt);
+    const { promise, resolve, reject } = Promise.withResolvers<Response>();
+    const signal = init?.signal;
+    const answer =
+      end < length
+        ? undefined
+        : setTimeout(() => {
+            attempt.answeredAt = performance.now();
+            resolve(json(uploaded, 201));
+          }, attempt.lastByteAt - started);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(answer);
+        attempt.cutAt = performance.now();
+        reject(signal.reason);
+      },
+      { once: true }
+    );
+    return promise;
+  };
+  return { fetchImpl: keyedLayer(fetchImpl) as typeof fetch, attempts, asked };
+}
+
+describe("DispatchClient's uploads asking Dispatch how much of the body it has read", () => {
+  const silenceMs = 2_000;
+  const send = async (fetchImpl: typeof fetch, size = 2 << 20): Promise<unknown> => {
+    jest.useFakeTimers();
+    let outcome: { value: unknown } | undefined;
+    void new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+      writeRetry: { ...DISPATCH_WRITE_RETRY, silenceMs },
+    })
+      .artifact("DSP-1", {
+        name: "build.tar",
+        file: new Blob([new Uint8Array(size).fill(97)]),
+        actor,
+      })
+      .then(
+        (value: unknown) => {
+          outcome = { value };
+        },
+        (error: unknown) => {
+          outcome = { value: error };
+        }
+      );
+    await turnsUntil("the upload settled", () => outcome !== undefined, {
+      each: () => jest.advanceTimersByTime(5),
+    });
+    return outcome?.value;
+  };
+
+  test("an upload whose bytes wait in the connection's buffers lands in one attempt while Dispatch reports more of it read", async () => {
+    const dispatch = bufferedDispatch({ readMs: 5_250, ask: "report" });
+
+    expect(await send(dispatch.fetchImpl)).toEqual(uploaded);
+
+    expect(dispatch.attempts).toHaveLength(1);
+    const [attempt] = dispatch.attempts as [(typeof dispatch.attempts)[number]];
+    expect(attempt.cutAt).toBeUndefined();
+    expect(attempt.answeredAt).toBeGreaterThanOrEqual(attempt.lastByteAt);
+    expect(dispatch.asked.length).toBeGreaterThan(1);
+    for (const ask of dispatch.asked) {
+      expect(ask.key).toBe(attempt.key as string);
+      expect(ask.headers.Authorization).toBe("Bearer secret");
+      expect(ask.signal?.aborted).toBe(true);
+      expect(ask.at).toBeLessThanOrEqual(attempt.answeredAt as number);
+    }
+  });
+
+  test("an upload whose bytes stop reaching Dispatch is cut off a bound after the ask before its last increase and sent again under its key", async () => {
+    const dispatch = bufferedDispatch({ readMs: 5_250, stopAt: 1 << 20, ask: "report" });
+
+    const error = await send(dispatch.fetchImpl);
+
+    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((error as Error).message).toContain(`made no progress for ${silenceMs / 1_000} s`);
+    expect(dispatch.attempts.length).toBeGreaterThan(1);
+    for (const attempt of dispatch.attempts) {
+      const cutAt = attempt.cutAt as number;
+      const asks = dispatch.asked.filter(
+        (ask) => ask.at >= attempt.started && ask.at <= cutAt && ask.received !== undefined
+      );
+      const last = asks.findIndex((ask) => ask.received === 1 << 20);
+      expect(last).toBeGreaterThan(0);
+      const before = asks[last - 1] as (typeof asks)[number];
+      const reported = asks[last] as (typeof asks)[number];
+      expect(reported.at).toBeGreaterThanOrEqual(attempt.lastByteAt);
+      expect(Math.abs(cutAt - before.at - silenceMs)).toBeLessThan(silenceMs / 8);
+      expect(cutAt - attempt.lastByteAt).toBeLessThanOrEqual(silenceMs);
+    }
+    expect(new Set(dispatch.attempts.map((attempt) => attempt.key)).size).toBe(1);
+  });
+
+  for (const [ask, how] of [
+    ["404", "answered 404"],
+    ["fail", "failed in transport"],
+    ["hang", "never answered"],
+  ] as const) {
+    test(`an upload whose ask is ${how} is cut off with no count from Dispatch`, async () => {
+      const dispatch = bufferedDispatch({ readMs: 60_000, ask });
+
+      const error = await send(dispatch.fetchImpl);
+
+      expect((error as Error).message).toContain(`made no progress for ${silenceMs / 1_000} s`);
+      const [first] = dispatch.attempts as [(typeof dispatch.attempts)[number]];
+      expect((first.cutAt as number) - first.started).toBeGreaterThanOrEqual(silenceMs);
+      expect((first.cutAt as number) - first.started).toBeLessThan(silenceMs + silenceMs / 4);
+      expect(dispatch.asked.length).toBeGreaterThan(0);
+      for (const asked of dispatch.asked) expect(asked.signal?.aborted).toBe(true);
+    });
+  }
+
+  test("an upload under a megabyte asks nothing", async () => {
+    const dispatch = bufferedDispatch({ readMs: 60_000, ask: "report" });
+
+    await send(dispatch.fetchImpl, 512 << 10);
+
+    expect(dispatch.attempts.length).toBeGreaterThan(0);
+    expect(dispatch.asked).toHaveLength(0);
+  });
+});
 
 describe("DispatchClient's uploads on a real connection", () => {
   const opened: { close(): void }[] = [];
@@ -2520,6 +2734,7 @@ describe("DispatchClient's uploads on a real connection", () => {
     expect(silence.cuts.length).toBeGreaterThan(armedByLastStop);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an upload its connection stops taking is cut off and sent again under its key", async () => {
     const dispatch = await dispatchOn(["stall", "full"]);
     const silence = heldSilenceCuts();

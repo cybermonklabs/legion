@@ -12,12 +12,10 @@ import (
 
 var searchStages = []string{"simulate", "exhaustive"}
 
-// SeedPattern is the syntax accepted for nonnegative integer seed strings.
 const SeedPattern = `[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+`
 
 func IsSeed(s string) bool { return seedPattern.matches(s) }
 
-// ParseSeed converts a seed matching SeedPattern to a Go test's uint64 seed.
 func ParseSeed(seed string) (uint64, error) {
 	base := 10
 	if len(seed) > 2 && seed[0] == '0' && strings.ContainsRune("xXbBoO", rune(seed[1])) {
@@ -29,10 +27,9 @@ func ParseSeed(seed string) (uint64, error) {
 var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault", "transpile"}
 var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
 
-// DefaultTLCTimeout applies when neither an override nor a timeout is set.
 const DefaultTLCTimeout = "1800s"
 
-const deepMinutes = 350
+const deepTimeoutSeconds = 21000
 
 type modelFacts struct {
 	dir, kind      string
@@ -123,7 +120,6 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 	return runs
 }
 
-// SameQuintEntry compares the cleaned main paths and the Quint module names.
 func SameQuintEntry(main, module, otherMain, otherModule string) bool {
 	return filepath.Clean(main) == filepath.Clean(otherMain) && module == otherModule
 }
@@ -138,26 +134,6 @@ func tlcBudget(config, depth object, props []property, faults []fault, stages []
 		total.Add(total, big.NewInt(int64(duration(timeout))))
 	}
 	return total
-}
-
-// ExhaustiveBudget returns the selected model's TLC-only budget, without simulation.
-// The model must have been loaded and validated by Load.
-func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
-	for _, value := range m.models {
-		model := value.(object)
-		if model.text("id") != id {
-			continue
-		}
-		props := array(model, "properties", func(p object) property {
-			return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths")}
-		})
-		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
-		faults := array(model, "faults", func(f object) fault {
-			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout")}
-		})
-		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
-	}
-	return new(big.Int)
 }
 
 func (v validator) budget(depth object, facts *modelFacts) error {
@@ -175,7 +151,7 @@ func (v validator) budget(depth object, facts *modelFacts) error {
 }
 
 func (v validator) withinBudget(field string, total *big.Int) error {
-	if total.Cmp(big.NewInt(int64(deepMinutes*time.Minute))) <= 0 {
+	if total.Cmp(big.NewInt(int64(deepTimeoutSeconds*time.Second))) <= 0 {
 		return nil
 	}
 	whole, ns := new(big.Int), new(big.Int)
@@ -184,7 +160,7 @@ func (v validator) withinBudget(field string, total *big.Int) error {
 	if ns.Sign() != 0 {
 		seconds += strings.TrimRight(fmt.Sprintf(".%09d", ns.Int64()), "0")
 	}
-	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the %d-minute job limit (%ds)", seconds, deepMinutes, deepMinutes*60))
+	return v.error(field, fmt.Sprintf("check bounds total %ss, exceeding the deep budget (%ds)", seconds, deepTimeoutSeconds))
 }
 
 func (v validator) depths(value any, facts modelFacts) error {

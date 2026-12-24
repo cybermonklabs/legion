@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// tablesSchema is the schema the broker's tables are in: the current schema of st's connections,
-// under which the runner created them.
 func tablesSchema(t *testing.T, st *store.Store) string {
 	t.Helper()
 	var schema string
@@ -19,17 +17,6 @@ func tablesSchema(t *testing.T, st *store.Store) string {
 	return schema
 }
 
-// TestASessionOperatorDoesNotLowerTheAppliedGeneration: guard_person_replacement_generations
-// refuses new.session_generation < old.session_generation, the rule that keeps the greatest
-// replacement the broker applied at an address from moving back — which, as 0047's own comment
-// says, "lets a late revoke apply again", ending what the account that holds the address now made.
-// `<` is an operator the caller's search_path chooses, so a session that makes a schema of its own
-// holding a `<` on bigint that answers false, and lists it before pg_catalog, would have the guard
-// admit the lowering. The function is pinned (0047), so pg_catalog's operator takes the comparison
-// and the lowering is refused with SQLSTATE 23514.
-//
-// Control, in the test: with the function's setting reset, the session's operator answers and the
-// same lowering passes.
 func TestASessionOperatorDoesNotLowerTheAppliedGeneration(t *testing.T) {
 	ctx := context.Background()
 	st := storetest.Open(t)

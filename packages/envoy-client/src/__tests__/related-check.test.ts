@@ -38,6 +38,7 @@ const region: AdviceDeclinedAsk = {
 };
 
 describe("what a write about to ask is told of the issue's declined asks", () => {
+  // If this test fails because it is brittle, delete it.
   test("a declined ask of the issue is printed as declined and never as answered", () => {
     const lines = declinedAskLines(advice([transport, region]), ISSUE_KEY, CONFIG_URL);
 
@@ -81,6 +82,7 @@ describe("what a write about to ask is told of the issue's declined asks", () =>
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("dispatch answers prints a decline with the person's note apart from Dispatch's words", () => {
     const declined: SessionAnswer = {
       kind: "declined",
@@ -118,6 +120,7 @@ describe("what a write about to ask is told of the issue's declined asks", () =>
 });
 
 describe("the related-item check's hits", () => {
+  // If this test fails because it is brittle, delete it.
   test("a hit of a comment or a message prints its owner and its link, and never its snippet", () => {
     const hit = (kind: string, key: string, id: string): WriteSuggestion => ({
       kind,

@@ -25,34 +25,6 @@ type blockLinkRow struct {
 	blockID, kind, toKind, toID string
 }
 
-// A block and a link the release before this one dropped are gone from the store once the
-// backfill has run, and the census reaches zero.
-//
-// That release indexes a version of a document this build's store has stated as it always has:
-// it deletes the document_blocks row of each block the version drops and the block_refs row of
-// each link a block stops holding, writes the version it indexed, and knows no store, so it states
-// no node gone and retracts no tuple. The dropped block's node stays live with nothing projecting
-// it, and the dropped link stays asserted out of a live block with no row naming it: two census
-// differences that no later write of the rows reaches, since the rows are gone and the document's
-// version already stands where that release left it.
-//
-// This test stands in for that release with its writes alone (indexAsThePreviousRelease): the
-// edit reaches the store through the room, the version and its event are written, and its index
-// pass's writes follow - every changed block's row rewritten to the new text, the dropped block's
-// row deleted, the dropped link's row deleted and the link the version adds inserted naming no
-// node, the texts and the indexed version recorded, and the document's version set - with no write
-// of the store. The backfill then runs, and must mark the document, whose rows that release
-// indexed at a version the store never stated, and this build's reconciliation runs after it, as
-// it does on every tick of every pod of it. The dropped block's node must then be gone, stated by
-// a state tuple as a block a version drops is, the dropped link must be retracted, and the census
-// must read no difference of any kind.
-//
-// The version drops a second block, the outer callout's own paragraph, which a later release
-// marked proposed by then (as that release's build marks a requirement, written here by
-// SQL). The index pass keeps a block's stored state unless the pass itself makes the block gone
-// (R8), so a block that release dropped is gone whatever state the store held it in: a pass that
-// read the store's blocks in state live alone would leave this one proposed for ever, with no row
-// projecting it.
 func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

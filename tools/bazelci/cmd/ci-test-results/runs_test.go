@@ -239,8 +239,6 @@ func TestCheckInputsLetsOnlyTheirExceptionsDiffer(t *testing.T) {
 	}
 }
 
-// The head and base runs that supply one suite's reports each requested that suite as their one
-// job, so no exception may name job, and a job difference fails the head row.
 func TestAJobDifferenceFailsTheHeadRow(t *testing.T) {
 	t.Parallel()
 	m := validRunsManifest()

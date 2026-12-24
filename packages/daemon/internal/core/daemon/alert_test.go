@@ -8,11 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/daemon"
 )
 
-// stepFn is a step of the table: StepTable, or a planted fault of it.
 type stepFn func(daemon.Limits, daemon.Table, daemon.TableEvent) (daemon.Table, []daemon.TableEffect)
 
-// alertBreaks checks that each entry open at its alert point is alerted exactly
-// once, to no recipient, at or after the point, and never tells the controller.
 func alertBreaks(step stepFn, l daemon.Limits, start daemon.Table, evs []daemon.TableEvent) []string {
 	var breaks []string
 	alerts := map[daemon.ID]int{}
@@ -55,8 +52,6 @@ func alertBreaks(step stepFn, l daemon.Limits, start daemon.Table, evs []daemon.
 	return breaks
 }
 
-// No fixed sequence's step tells the controller, and each entry open at its alert point is alerted
-// exactly once, to no recipient, at or after that point.
 // If this test fails because it is brittle, delete it.
 func TestNoStepTellsTheControllerAndEachOpenObligationIsAlertedOnce(t *testing.T) {
 	t.Parallel()

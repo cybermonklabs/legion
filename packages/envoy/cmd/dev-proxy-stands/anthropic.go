@@ -1,18 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/anthropic.go
-//
-// The stand-ins an anthropic-federation secret is minted at, which the anthropic kind's check
-// (scripts/airlock-check.sh k47) reads back: IAM Service Account Credentials' generateIdToken,
-// where the broker reads the Google identity token of the account BROKER_SERVICE_ACCOUNT_SECRETS
-// binds to the secret (BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL); Anthropic's token exchange,
-// POST /v1/oauth/token, where it trades that token for an sk-ant-oat01- token
-// (BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL); and the metadata server's access-token path, which
-// the broker spends at generateIdToken as a pod spends its own. The Admin API the minted token is
-// spent at is the anthropic stand, a recording service like S whose certificate names
-// api.anthropic.com, so it is no code of this file's.
-//
-// The broker's minter reaches the two plain stands with a client that trusts the host's own roots
-// alone (secrets.AnthropicFederation, ciphertoken.GoogleAccount), which is why both are served
-// over http, as the GitHub and Google minter stands are.
 package main
 
 import (
@@ -79,7 +64,6 @@ type iamStand struct {
 	minted []identityToken
 }
 
-// Answer is generateIdToken's answer, and false for every other request.
 func (s *iamStand) Answer(w http.ResponseWriter, _ *http.Request, seen proxyrulestest.Request) bool {
 	rest, ok := strings.CutPrefix(seen.Path, iamAccountPrefix)
 	if !ok {
@@ -114,7 +98,6 @@ func (s *iamStand) Answer(w http.ResponseWriter, _ *http.Request, seen proxyrule
 	return true
 }
 
-// Minted is every identity token this stand answered, in order, as a copy.
 func (s *iamStand) Minted() []identityToken {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,7 +149,6 @@ type anthropicExchangeBody struct {
 	WorkspaceID      string `json:"workspace_id"`
 }
 
-// Answer is the exchange's answer, and false for every other request.
 func (a *anthropicExchangeStand) Answer(w http.ResponseWriter, _ *http.Request, seen proxyrulestest.Request) bool {
 	if seen.Path != anthropicExchange {
 		return false
@@ -200,14 +182,12 @@ func (a *anthropicExchangeStand) Answer(w http.ResponseWriter, _ *http.Request, 
 	return true
 }
 
-// Answers sets the expires_in every later exchange answers.
 func (a *anthropicExchangeStand) Answers(expiresIn int64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.expiresIn = expiresIn
 }
 
-// Minted is every token this stand answered, in order, as a copy.
 func (a *anthropicExchangeStand) Minted() []anthropicToken {
 	a.mu.Lock()
 	defer a.mu.Unlock()

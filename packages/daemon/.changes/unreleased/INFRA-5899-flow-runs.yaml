@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  `legion state --json` lists durable run identities, starts, ends, and workflow-recorded deliveries. It shows each repository's runs in flight, deliveries in the last 24 hours, and why a reading is unknown. This change does not hold new starts.
+time: 2026-12-23T07:41:00Z
+custom:
+    Issue: INFRA-5899

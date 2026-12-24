@@ -6,11 +6,6 @@ import (
 	"time"
 )
 
-// A stored version with a matching renderer stamp serves its bytes without rendering its tree. A
-// rendering stamped 4 can hold a paragraph of x, a hard break and inline HTML <div> with the HTML
-// at its line's start, where this build writes it four columns in (pmdoc.RendererVersion). The test
-// seeds such a row, and the reads with and without blocks must answer one text for one document
-// token.
 func TestATextReadOfAVersionAnEarlierRendererWroteUnderTheSameStampAnswersOneText(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

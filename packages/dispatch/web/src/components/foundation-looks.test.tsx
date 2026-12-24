@@ -8,9 +8,6 @@ import { Chip } from "./Chip";
 import { PanelTrigger } from "./PanelTrigger";
 import { approvalPillClassName } from "./Pill";
 
-/** The looks the design language's controls land with ahead of the pages that draw them
- *  (INFRA-6758 plan, t-foundation): each is drawn here as its first host will draw it. */
-
 const tokens = (element: Element | null | undefined) => (element?.className ?? "").split(/\s+/u);
 
 test("the page's ghost switch draws no border, the muted words at rest and the mark ground when on", () => {
@@ -63,8 +60,6 @@ function FieldsHost({ fields }: { fields: boolean }) {
   );
 }
 
-// A field list's panel is the list's own width with no 20 rem cap, and its trigger keeps the
-// pressed look, the muted fill, while the panel stands open (the panels design, 4.1).
 test("a field list's trigger is pressed while its panel, 294 px wide, stands open", async () => {
   const user = userEvent.setup();
   const view = render(<FieldsHost fields />);

@@ -1,24 +1,14 @@
-// The Dispatch screenshots `shots.ts` takes against the docs harness, from the seeded example
-// workspace. The set writes `docs/site/public/media/dispatch/<id>.png`, which a page embeds as
-// `![<alt>](/legion/media/dispatch/<id>.png)`. A section's own set lives in
-// `<section>/shots.config.ts` (the Legion section's: `legion/shots.config.ts`).
 import type { Locator, Page } from "@playwright/test";
 
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
 import type { Shot, ShotSet } from "./shot-runner";
 
-/** The widths the pages that fill the room beside navigation are shot at besides the desktop's
- *  1440 px: a 1024 px window, and a phone. */
 const NARROWER = [
   { suffix: "1024", size: { height: 900, width: 1024 }, viewport: "desktop" },
   { suffix: "phone", viewport: "phone" },
 ] as const;
 
-/** The machine login `agent-secrets machine login` opened, waiting on alice
- *  (`packages/dispatch/e2e/machine-login.e2e.ts`'s `pendingLogin`). */
 async function seedPendingMachineLogin(): Promise<void> {
-  // Imported late, as `harness.ts` imports every e2e module: it reads the harness's ports when
-  // first evaluated, which hold only once the harness has started.
   const { seedMachineLogins } = await import("@legion/dispatch-e2e/fake-broker-helpers");
   await seedMachineLogins([
     {
@@ -72,7 +62,6 @@ async function deliverySetupReady(page: Page): Promise<void> {
 const DELIVERY_ROUTE =
   "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z";
 
-/** Each page that fills the room beside navigation, at 1024 px and on a phone. */
 const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) =>
   [
     { alt: "Settings", id: "settings", ready: settingsReady, route: "/settings" },
@@ -93,8 +82,6 @@ const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) 
   }))
 );
 
-/** Delivery's setup form, at each width, once delivery's settings are gone: it draws only before
- *  they are written. These run last, since every Delivery shot reads the settings. */
 const deliverySetupShots: readonly Shot<DispatchWorkspace>[] = [
   { suffix: "1440", viewport: "desktop" } as const,
   ...NARROWER,
@@ -104,7 +91,6 @@ const deliverySetupShots: readonly Shot<DispatchWorkspace>[] = [
   ...(index === 0
     ? {
         prepare: async () => {
-          // Imported late, as `harness.ts` imports every e2e module: it reads DATABASE_URL.
           const { sql } = await import("@legion/dispatch-e2e/psql");
           await sql("delete from delivery_settings");
         },
@@ -126,8 +112,6 @@ async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
 }
 
-/** The Inbox drawer, open over the project's issues: the Inbox that keeps each question's card in
- *  its own row at every width, under the same priority bands. */
 async function inboxDrawerReady(page: Page): Promise<Locator> {
   await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
   await page.locator("body").focus();
@@ -138,12 +122,10 @@ async function inboxDrawerReady(page: Page): Promise<Locator> {
   return drawer;
 }
 
-/** The row of the spec's ask block, which the Inbox shots are of. */
 function signInRow(page: Page | Locator): Locator {
   return page.locator("[data-inbox-row]").filter({ hasText: "Which sign-in path?" });
 }
 
-/** The spec is live in the editor with its ask block hosted and the margin filled. */
 async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
   const editor = page.getByRole("textbox", { name: "Document editor" });
   await expect(editor).toContainText("Local testing workflow");
@@ -158,24 +140,16 @@ async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
 
 const spec = (seeded: DispatchWorkspace) => `/issues/${seeded.issues.workflow}/spec`;
 
-/** The three widths a surface of INFRA-6758's foundation (#10136) is shot at: the desktop's
- *  1440 px, a 1024 px window and a phone. An empty suffix is the desktop's own shot. */
 const FOUNDATION_WIDTHS = [{ suffix: "", viewport: "desktop" }, ...NARROWER] as const;
 
-/** The reference comment's words: three issues of the seed, each named by its reference. */
 const referenceComment = (seeded: DispatchWorkspace) =>
   `Waiting on dispatch://${seeded.issues.child}, dispatch://${seeded.issues.folds} and dispatch://${seeded.issues.rotate}.`;
 
-/** A comment on the workflow issue that names three issues by reference, so its conversation draws
- *  each reference's rings icon. Written once, before the first of the reference shots. */
 async function seedReferenceComment(seeded: DispatchWorkspace): Promise<void> {
   const { createComment } = await dispatchApi();
   await createComment(seeded.issues.workflow, { body: referenceComment(seeded) });
 }
 
-/** A Blocking question on the child issue, answered, so the child's conversation draws the
- *  answered record with its urgency notch, which only a High or Blocking record draws. Written
- *  once, before the first of the notch shots, on an issue no other shot reads. */
 async function seedBlockingRecord(seeded: DispatchWorkspace): Promise<void> {
   const { answerAsk, createAsk } = await dispatchApi();
   const ask = await createAsk(seeded.issues.child, {
@@ -186,7 +160,6 @@ async function seedBlockingRecord(seeded: DispatchWorkspace): Promise<void> {
   await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
 }
 
-/** The Issues list's Status column filter, which opens the compact popover. */
 function statusFilter(page: Page): Locator {
   return page.getByRole("button", { name: /^Filter Status(?:: \d+ picked)?$/ });
 }
@@ -195,11 +168,6 @@ async function issuesTableReady(page: Page): Promise<void> {
   await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
 }
 
-/** The foundation's surfaces at each of the three widths: the Issues list (its status pills,
- *  status bar and control bar), its Status filter open as the compact popover, today's issue page
- *  with Details open (the status pill and the priority "+"), a comment's references, and, in a
- *  1024 px window and on a phone, the Board's column headings and rails and the Inbox's rows
- *  (priority and urgency), which the set's own `board` and `inbox` shots read at 1440 px. */
 const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.flatMap((at) => {
   const desktop = at.suffix === "";
   const where = desktop
@@ -254,7 +222,6 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
     },
     {
       alt: `An answered Blocking question ${where}: the record's urgency notch says "Blocking" in sentence case.`,
-      // The child issue has nothing to review, and its margin says so.
       allowEmpty: ["Margin review empty state"],
       id: id("urgency-notch"),
       ...(desktop ? { prepare: seedBlockingRecord } : {}),
@@ -273,8 +240,6 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
       },
       route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
       steps: async (page, seeded) => {
-        // Imported late, as the set's other e2e modules are: `harness.ts` loads this file before
-        // the harness it starts has set what those modules read when first evaluated.
         const { withIssuePage } = await import("@legion/dispatch-e2e/issue-page-option");
         await withIssuePage(page.context(), "alice");
         await page.reload();
@@ -333,8 +298,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       theme: "light",
       ready: inboxPaneReady,
       steps: async (page) => {
-        // The age is the one part of a short row that is neither the owner link nor a control,
-        // so the click reaches the row itself (`e2e/inbox-pane.ts`'s `selectRow`).
         await signInRow(page).locator("time").first().click();
         await expect(signInRow(page)).toHaveAttribute("data-inbox-selected", "true");
         const pane = page.getByTestId("inbox-pane");
@@ -349,8 +312,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       alt: "An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.",
       route: "/projects/CORE/issues",
       viewport: "desktop",
-      // The drawer keeps each question's card in its own row at every width; the Inbox page draws
-      // a question's card in its reading column or view instead. This shot is of the drawer's.
       size: { height: 900, width: 1024 },
       theme: "light",
       ready: async (page) => {
@@ -410,11 +371,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       theme: "light",
       ready: async (page) => {
         const agents = page.getByRole("region", { name: "Agents" });
-        // Every group is open when the page loads, so the whole seed is listed: the three
-        // sessions with Dispatch activity under `Active`, the one it has never heard from under
-        // `Idle`, and the one unseen for twenty minutes under `Quiet`
-        // (packages/dispatch/web/src/features/agents/agent-groups.ts). The list is windowed and a
-        // closed group's rows leave the page, so what is counted here is the rows drawn.
         await expect
           .poll(async () =>
             (await agents.locator("article:not([hidden]) h2").allTextContents()).sort()

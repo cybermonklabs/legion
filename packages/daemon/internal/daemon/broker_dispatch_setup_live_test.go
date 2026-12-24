@@ -9,17 +9,6 @@ import (
 	"testing"
 )
 
-// brokerDispatchSetup is what a live proof varies when it starts the real Dispatch beside a
-// broker: the checkout Dispatch runs in (root), the Dispatch executable (binary, empty for this
-// process's own build), the broker Dispatch reads each broker token back at (brokerURL) and the
-// file of the account token it presents there, where Dispatch's output goes as well (log), and
-// settings of the caller's own, set last (extra). With ownOrigin false, DISPATCH_SERVER_URL is
-// rigServerURL, an origin nothing dials, and the clients call the recording proxy; with it true,
-// DISPATCH_SERVER_URL is the scratch server's own address, so a client may call the server
-// directly with proofs naming that address.
-//
-// It holds only names of its own, so broker-boot-recovery.sh copies it into a base tree beside
-// that tree's own dispatch_broker_live_test.go.
 type brokerDispatchSetup struct {
 	root, binary, brokerURL, accountTokenFile string
 	ownOrigin                                 bool
@@ -27,12 +16,6 @@ type brokerDispatchSetup struct {
 	extra                                     []string
 }
 
-// startBrokerDispatch starts the real Dispatch on a database of its own behind the recording
-// proxy, reading broker tokens back at setup.brokerURL, and answers it, the proxy, the proxy's
-// address that DISPATCH_PROOF_ORIGINS names and a second address of the proxy that no origin
-// names. The Envoy listener and GitHub are stand-ins (rigListener, rigGitHub): the listener names
-// one role's holder, P's daemon's session for rigDaemonRole, and no other session, and GitHub
-// reports no App installation; neither takes part in a broker token's check.
 func startBrokerDispatch(t *testing.T, setup brokerDispatchSetup) (*scratchDispatch, *recordingProxy, string, string) {
 	t.Helper()
 	proxy := newRecordingProxy()
@@ -50,8 +33,6 @@ func startBrokerDispatch(t *testing.T, setup brokerDispatchSetup) (*scratchDispa
 	}
 	env = append(env,
 		"DISPATCH_AGENT_SECRETS_URL="+setup.brokerURL,
-		// The file holds the token of the account the broker's BROKER_API_ACCOUNTS lists as the
-		// caller "dispatch": the account Dispatch presents to the broker.
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+setup.accountTokenFile,
 		"DISPATCH_PROOF_ORIGINS="+at.URL,
 		"ENVOY_URL="+listener.URL,

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// Each live issue has one live claim and no retired claim. The retired arm must
-// not fetch those live claims again while testing the issues of the open tree.
 func TestShownReadersDoNotRereadLiveClaimsAsRetired(t *testing.T) {
 	t.Parallel()
 	f := newPlanFixture(t, pgplan.HistoryFixture, `

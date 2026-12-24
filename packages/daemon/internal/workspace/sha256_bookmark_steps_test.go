@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// issuePodPushedThenLost is pushedThenLost on an issue pod's clone of an origin in format: it
-// provisions legion/WIDGETS-42 from the origin as an issue pod does, commits pushed.txt in the
-// workspace, pushes the bookmark from the shared clone, and loses the workspace. Each later
-// provision of the request opens the source anew, as the next pod on the kept volume does, so its
-// fill fetches GitHub's delta into the kept clone.
 func issuePodPushedThenLost(t *testing.T, format string) lostWorkspace {
 	t.Helper()
 	origin := newFormatOrigin(t, format)
@@ -43,12 +38,6 @@ func issuePodPushedThenLost(t *testing.T, format string) lostWorkspace {
 	return lostWorkspace{run: run, req: req, first: first, clone: first.Clone, pushed: pushed}
 }
 
-// An issue pod's merged branch, moved in its shared clone of either format after its last push
-// onto commits nobody described, and whose branch GitHub then deleted, is set aside as on the
-// host's path (TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed): the next
-// pod's provision reads the move by its commit ids, in the clone's format, starts the workspace at
-// main and logs those ids once, oldest first, and provisioning again changes nothing. A described
-// commit in the move keeps the conflict's refusal.
 func TestAnIssuePodStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribedInEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -91,7 +80,6 @@ func TestAnIssuePodStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribedInEi
 						if err == nil || !strings.HasPrefix(err.Error(), "Bookmark "+l.first.Bookmark+" is conflicted (adds "+added+"; removes "+l.pushed+"), one side a deletion") {
 							t.Fatalf("provision of a move holding a described commit: %v, want the conflict's refusal", err)
 						}
-						// The fill's delta tracks the default branch again; the issue's row stays untracked.
 						nothingProvisioned(t, l.run, before, l.first, "the refused provision", "jj", "bookmark", "track", originRow(l.first.Bookmark))
 						if len(logged) != 0 {
 							t.Errorf("logged %q", logged)
@@ -124,7 +112,6 @@ func TestAnIssuePodStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribedInEi
 						t.Fatalf("second provision = %+v, %v; want %+v", again, err, working)
 					}
 					for _, call := range l.run.Calls()[before:] {
-						// The fill's delta tracks the default branch again; nothing else touches a bookmark.
 						touched := commandWith(call.Argv, "jj", "bookmark") && !commandWith(call.Argv, "jj", "bookmark", "track", originRow("main"))
 						if touched || commandWith(call.Argv, "jj", "workspace", "add") {
 							t.Errorf("the second provision ran %q", call.Argv)
@@ -139,12 +126,6 @@ func TestAnIssuePodStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribedInEi
 	}
 }
 
-// After a squash merge, the working copy of an issue pod's workspace on a clone of either format,
-// provisioned at the issue's pushed commit O, starts at origin's moved branch M as on the host's
-// path (TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch): StartAtBranch takes the merged head
-// O and the working copy's commit as commit ids in the clone's format, fetches the branch, which
-// moves the tracked local bookmark to M, and starts a new working copy on M. The old working copy
-// holds nothing, so jj abandons it, and the answer names it.
 func TestStartAtBranchMovesAnIssuePodsWorkingCopyToTheMovedBranchInEitherFormat(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/WIDGETS-42"
@@ -178,17 +159,21 @@ func TestStartAtBranchMovesAnIssuePodsWorkingCopyToTheMovedBranchInEitherFormat(
 			merged := origin.commit("feature.txt", "the change\n")
 			setup.Run(origin.work, "git", "push", "--quiet", "--force", "origin", "main:refs/heads/"+branch)
 
-			// The clone's origin is GitHub, which the role's own fetch reaches; here it reaches the
-			// origin standing in for GitHub, as fromOrigin's fixtures do.
 			env := slices.Concat(setupEnvironment(), []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url." + origin.remote + ".insteadOf", "GIT_CONFIG_VALUE_0=" + GitHubURL(req.Repo)})
-			started, err := StartAtBranch(func(args ...string) (string, error) {
+			prepare := WorkingCopyStart{Branch: branch, Base: "main", MergedHead: mergedHead}
+			exec := func(args ...string) (string, error) {
 				return RunCommand(t.Context(), procgroup.NoReaper, time.Minute, time.Now(), env, working.Dir, nil, args)
-			}, run.tools["jj"], working.Dir, branch, "main", mergedHead)
-			if err != nil {
-				t.Fatalf("StartAtBranch: %v", err)
 			}
-			if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
-				t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+			create := func(_, ref, _ string) (bool, error) {
+				t.Fatalf("Prepare tried to create existing ref %s", ref)
+				return false, nil
+			}
+			started, err := prepare.Prepare(exec, create, run.tools["git"], run.tools["jj"], working.Dir)
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			if want := (StartedAt{Moved: true, From: old, At: merged, Base: "main"}); started != want {
+				t.Fatalf("Prepare = %+v, want %+v", started, want)
 			}
 			if got := commitOf(t, working.Dir, "parents(@)"); got != merged {
 				t.Fatalf("the working copy's parents are %q, want main's head %s", got, merged)

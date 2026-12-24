@@ -23,13 +23,8 @@ var _ = declareRoute(routeDecl{
 		"JSON body.",
 		maxJSONRequestBytes>>20, contracts.IssueTitleMax, routeDescriptionNumbers.Sprintf("%d", contracts.IssueTitleMax),
 	),
-	Handler:   (*server).postRelated,
-	Successor: successorIs(http.MethodPost, "/projects/{key}/related-searches"),
-	// The POST form of the related-item check writes nothing. Its scope class is the project its
-	// path names, which is the project it searches and the one a scoped credential may run it
-	// over. Its answer also carries the answered questions of other projects (other_projects).
-	// That leg holds them to the projects the caller may read (relatedOtherProjectsSQL), a read
-	// rule, which no write check of this table decides.
+	Handler:        (*server).postRelated,
+	Successor:      successorIs(http.MethodPost, "/projects/{key}/related-searches"),
 	WriteClass:     scopeProject,
 	DelegationRead: true,
 	Shape: routeShape{

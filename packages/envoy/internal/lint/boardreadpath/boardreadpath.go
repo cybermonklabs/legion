@@ -1,32 +1,3 @@
-// Package boardreadpath holds the rule that nothing on the Legion board's read path computes a
-// fact: the board's GET reads the facts the consumer stored as rows (legionfacts.ReadOpen and
-// ReadShownClosed, internal/dispatch/legionfacts/store.go) and closes each open part of a row at
-// the read's own clock (legionfacts.Row.At and metrics.IssueFacts.Grown, CloseFiles), and that
-// close is the one computation the read makes.
-//
-// The read path is every non-test file of packages internal/dispatch/api and
-// internal/dispatch/legion, taken whole so a file either gains is read once it exists, and the
-// files ReadPathFiles names in legionfacts and legion/metrics. Over it the rule holds three things,
-// each read line by line as the file is written:
-//
-//   - no line calls into the computation of the facts: an exported function of a package named
-//     metrics, legionfacts' Compute or ComputeProject, or a bare Compute or ComputeProject
-//     (computesAFact);
-//   - no line both turns the clock into a length (elapsedTime) and names a stored fact
-//     (storedValue) outside CloseFiles, at least one line of CloseFiles makes a length, and
-//     legionfacts/store.go closes the rows it reads at the read's clock (`.At(at)`);
-//   - no field of api's type server, what the process keeps between requests, holds the facts or
-//     the population they are computed from (cachedFacts, read off each field's type as go/types
-//     writes it, each package by its name); each field that server's value holds through embedded
-//     structs, at any depth, promoted or not, counts as server's own (the process still keeps those
-//     fields), named by the first path from server the walk finds.
-//
-// Each rule is judged in the pass of the package whose files it reads. The close's two files are
-// in two packages: legion/metrics gives the pass of legionfacts, which imports it, the count of
-// grow.go's lines that make a length as a fact, and that pass reports an absence of any at
-// close.go's package clause; a store.go that closes no row is reported at its own package clause,
-// and a package api with no fields of server at its type, or at its first file's package clause
-// where the type is gone.
 package boardreadpath
 
 import (
@@ -45,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each line of the Legion board's read path that computes a fact or adds elapsed
-// time to a stored value outside the close, a close that makes no length or closes no row, and a
-// field of api's server that holds the facts between requests.
 var Analyzer = &analysis.Analyzer{
 	Name:      "boardreadpath",
 	Doc:       "reports a line of the Legion board's read path (the non-test files of internal/dispatch/api and internal/dispatch/legion, and boardreadpath.ReadPathFiles) that calls a fact computation or adds elapsed time to a stored fact outside boardreadpath.CloseFiles, a close that makes no length of time, a legionfacts/store.go that closes no row at the read's clock, and a field of api's server whose type holds the facts",
@@ -65,10 +33,6 @@ const (
 	serverType         = "server"
 )
 
-// ReadPathFiles are the files of the board's read path in packages legionfacts and legion/metrics,
-// each from the module: the board's two reads of the stored rows (store.go), the decode of a read
-// row's hours and growth (stored_numbers.go), and the close (CloseFiles). The non-test files of
-// packages api and legion are read whole.
 var ReadPathFiles = []string{
 	"internal/dispatch/legionfacts/store.go",
 	"internal/dispatch/legionfacts/stored_numbers.go",
@@ -76,9 +40,6 @@ var ReadPathFiles = []string{
 	"internal/dispatch/legion/metrics/grow.go",
 }
 
-// CloseFiles are the close of a stored row at the read's own clock (legionfacts.Row.At and
-// metrics.IssueFacts.Grown), the one place on the read path a length of time may meet a stored
-// fact.
 var CloseFiles = []string{
 	"internal/dispatch/legionfacts/close.go",
 	"internal/dispatch/legion/metrics/grow.go",

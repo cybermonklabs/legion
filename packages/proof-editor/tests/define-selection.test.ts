@@ -10,7 +10,6 @@ function select(view: EditorView, from: number, to: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
 }
 
-/** The selection bar's buttons, by their labels. */
 function barLabels(view: EditorView): string[] {
   const bar = view.dom.ownerDocument.querySelector(".dispatch-action-bar");
   return Array.from(bar?.querySelectorAll("button") ?? [], (button) =>
@@ -28,14 +27,12 @@ test("defineSelection calls onDefine for a selection that holds text, on every a
       expect(handle.defineSelection()).toBe(true);
       expect(defined).toBe(1);
 
-      // A read-only document still defines its words, and Define writes no mark.
       handle.setAccess("read");
       select(view, 1, 4);
       expect(handle.defineSelection()).toBe(true);
       expect(defined).toBe(2);
       expect(actions).toEqual([]);
 
-      // An empty selection defines nothing.
       select(view, 5, 5);
       expect(handle.defineSelection()).toBe(false);
       expect(defined).toBe(2);

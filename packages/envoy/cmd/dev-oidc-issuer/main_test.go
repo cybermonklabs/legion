@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	cipheridentity "github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -49,13 +49,6 @@ func endedContext() context.Context {
 	return ctx
 }
 
-// TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses runs the issuer with a
-// lifetime of seconds: the file it writes before it reports its URL holds a token the broker's own
-// verifier accepts for the account and audience asked for, bound to a pod and living exactly the
-// lifetime, and four fifths of the way through that life the file holds a new token for the same
-// pod, as a kubelet rewrites a projected token. The issuer and the verifier read one clock, the
-// row's fake, which starts at testStart: a verifier on the wall clock would refuse each token as
-// expired, so the row passes only with issuance and expiry on the one fake.
 func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *testing.T) {
 	const lifetime = 6 * time.Second
 	fake := clocktest.New(testStart)
@@ -136,8 +129,6 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	}
 }
 
-// TestRunRefusesATokenItCannotMint pins the usage refusals: a --token that names no file, and one
-// whose subject is not a ServiceAccount, each exit 2 naming what is wrong, before any issuer runs.
 func TestRunRefusesATokenItCannotMint(t *testing.T) {
 	for _, tc := range []struct{ value, says string }{
 		{"legion-broker-dev=" + testAccount, "want <audience>=<service account>=<file>"},
@@ -287,9 +278,6 @@ func idTokenClaims(t *testing.T, raw string) map[string]any {
 	return claims
 }
 
-// TestTheSignInControlRefusesACallerOffLoopback sends /_dev/sign-in-as a request from an address
-// that is not loopback: it is refused 403 and queues nobody, so the issuer, which has no default
-// person, still refuses the next authorization.
 func TestTheSignInControlRefusesACallerOffLoopback(t *testing.T) {
 	issuer := oidctest.NewOn(t, clocktest.New(testStart))
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), testClientID, testClientSecret, testCallback)
@@ -311,11 +299,6 @@ func TestTheSignInControlRefusesACallerOffLoopback(t *testing.T) {
 	}
 }
 
-// TestTheCodeFlowRedirectsOnlyToTheRegisteredCallback gives --code-flow a loopback callback with
-// no port, as each local stack registers its broker's or Dispatch's before that server binds a
-// port the OS chooses: an authorization naming that callback at the port its server bound is
-// redirected there, and one naming any other address is refused 400 and sends the browser
-// nowhere.
 func TestTheCodeFlowRedirectsOnlyToTheRegisteredCallback(t *testing.T) {
 	issuerURL := startRun(t, clocktest.New(testStart), "--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback, "--sign-in-as", "alice@d.example")
 	authorizeEndpoint, _ := discoveryEndpoints(t, issuerURL)
@@ -334,12 +317,6 @@ func TestTheCodeFlowRedirectsOnlyToTheRegisteredCallback(t *testing.T) {
 	}
 }
 
-// TestOneIssuerServesTwoClients gives --code-flow twice, Dispatch's client and the secrets
-// broker's, as Dispatch's browser suite runs both against one issuer: the one issuer process
-// serves both, each completes an authorization-code exchange with its own secret, and the ID
-// token each is issued names its own client as the audience and the default person. A code
-// issued to one client is not the other's to exchange, and neither authenticates with the
-// other's secret.
 func TestOneIssuerServesTwoClients(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
@@ -390,12 +367,6 @@ func TestOneIssuerServesTwoClients(t *testing.T) {
 	}
 }
 
-// TestRunRefusesACodeFlowItCannotServe pins the usage refusals of --code-flow, --device-flow and
-// --sign-in-as, each exit 2 naming what is wrong before any issuer runs: a --code-flow with no
-// secret file or no callback, a callback that is not an absolute http or https URL or that
-// carries a fragment (RFC 6749 section 3.1.2), a secret file that cannot be read or holds only
-// whitespace, one client id named twice by either flag or once by each, --sign-in-as with no flow
-// to sign in at, and a --sign-in-as that is not an email address.
 func TestRunRefusesACodeFlowItCannotServe(t *testing.T) {
 	secret := secretFile(t, testClientSecret)
 	client := testClientID + "=" + secret + "=" + testCallback
@@ -484,15 +455,6 @@ func approveDeviceCode(t *testing.T, issuerURL, userCode string) (int, string) {
 	return response.StatusCode, string(answer)
 }
 
-// TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved drives the command through --device-flow, the
-// whole RFC 8628 exchange over HTTP against the running process: discovery names the device
-// authorization endpoint and the grant; a device authorization answers the two codes and where
-// to type one in; the poll before anyone approves is authorization_pending; the approval at
-// /_dev/approve-device-code signs in --sign-in-as's person, whom the next poll's ID token names
-// for this client; and a person queued at /_dev/sign-in-as is the next approval's. A device code
-// the issuer never issued, one redeemed already and a user code nothing waits on are each
-// refused, and a grant polled once its advertised life has passed on the issuer's clock, the
-// row's fake, is expired_token.
 func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
@@ -586,10 +548,6 @@ func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 	}
 }
 
-// TestTheDeviceGrantIsAbsentWithoutTheFlag runs the command with --code-flow alone: its client
-// signs a browser in, and the device authorization endpoint refuses that client invalid_client,
-// as Google refuses a client not registered for limited-input devices. The approval control is
-// not mounted at all.
 func TestTheDeviceGrantIsAbsentWithoutTheFlag(t *testing.T) {
 	issuerURL := startRun(t, clocktest.New(testStart), "--code-flow", testClientID+"="+secretFile(t, testClientSecret)+"="+testCallback, "--sign-in-as", "alice@d.example")
 	if status, body := deviceAuthorize(t, issuerURL+"/device_authorization", testClientID); status != http.StatusUnauthorized || !strings.Contains(string(body), "invalid_client") {
@@ -600,9 +558,6 @@ func TestTheDeviceGrantIsAbsentWithoutTheFlag(t *testing.T) {
 	}
 }
 
-// TestTheDeviceApprovalControlRefusesACallerOffLoopback sends /_dev/approve-device-code a request
-// from an address that is not loopback: it is refused 403, as the sign-in control is, and
-// approves nothing.
 func TestTheDeviceApprovalControlRefusesACallerOffLoopback(t *testing.T) {
 	issuer := oidctest.NewOn(t, clocktest.New(testStart))
 	issuer.EnableDeviceFlow(issuer.PublishKey(t, "signing-key"), deviceClientID, deviceClientSecret)
@@ -667,16 +622,6 @@ func askActions(t *testing.T, requestURL, audience, bearer string) (int, string,
 	return response.StatusCode, response.Header.Get("Content-Type"), body
 }
 
-// TestTheActionsTokenRequestAnswersInGitHubsShapes runs the issuer with --actions-token, as
-// dev-broker.sh does, and asks the request URL it logs before its own URL the way a job's client
-// asks GitHub's (packages/envoy/internal/cipherclient/testdata/github-actions-token.json). With
-// the request token the file holds, the answer is 200 application/json whose one key is value: a
-// token the issuer's own keys verify for the audience asked for, carrying the claims the broker's
-// exchange reads of a workflow run, a new jti at each request, iat and nbf the issuer's present
-// and an exp ten minutes on, each read exactly on the row's fake, which the verifier reads too.
-// With no audience the token is for https://github.com/<owner>, as GitHub's is. With another
-// bearer, or none, the answer is GitHub's 401 shape, with this issuer as its source, and holds no
-// token.
 // If this test fails because it is brittle, delete it.
 func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 	ctx := testwait.Context(t)
@@ -770,9 +715,6 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 	}
 }
 
-// TestTheActionsTokenRequestRefusesACallerOffLoopback sends the token request, with the run's
-// request token, from an address that is not loopback: it is refused 403 and holds no token, as
-// the control routes refuse such a caller, while the same request from loopback is answered one.
 func TestTheActionsTokenRequestRefusesACallerOffLoopback(t *testing.T) {
 	fake := clocktest.New(testStart)
 	issuer := oidctest.NewOn(t, fake)
@@ -800,11 +742,6 @@ func TestTheActionsTokenRequestRefusesACallerOffLoopback(t *testing.T) {
 	}
 }
 
-// TestRunRefusesAnActionsTokenItCannotServe pins the usage refusals of --actions-token, each exit
-// 2 naming what is wrong before any issuer runs: a value with a part missing or empty, a
-// repository that is not <owner>/<name>, a workflow path that is not a file under
-// .github/workflows/, where GitHub runs every workflow from, and a ref that is not
-// refs/<kind>/<name>. Each would mint a token no exchange entry can name.
 func TestRunRefusesAnActionsTokenItCannotServe(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "actions-request-token")
 	for _, tc := range []struct{ value, says string }{

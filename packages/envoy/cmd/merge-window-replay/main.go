@@ -1,15 +1,3 @@
-// Command merge-window-replay replays recorded merge-window conflict questions
-// against local conflict workers.
-//
-// Subcommands:
-//
-//	sample  Compare the changed and unchanged conflict workers on a seeded sample
-//	        of questions from the last base in a question set.
-//	bound   Measure warm and cold wall-clock throughput for a given per-worker
-//	        CPU and replica count over a question set, fetching from a local
-//	        clone (--git) or a real origin (--origin), with one maintenance pass
-//	        of each worker placed inside the warm target base (--maintain-at).
-//	commits Write the sorted, unique commit SHAs named by a question set, one per line.
 package main
 
 import (

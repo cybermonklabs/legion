@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// 0058 adds each issue's catch-up cursor. An issue recorded before it has none (null), so its
-// first boot catch-up after the deploy replays nothing; one recorded after it starts at 0, which
-// the catch-up reads from the root's last handout. A cursor is never negative.
 func TestTheCatchUpCursorIsNullForIssuesRecordedBeforeIt(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

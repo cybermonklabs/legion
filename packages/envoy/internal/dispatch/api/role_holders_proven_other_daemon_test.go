@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// TestAnotherProjectsDaemonPublishesRoleHoldersOfAProvenSessionsProject: with a project's
-// proven-sessions setting on, a role-holder publication passes on a credential that proves the
-// session legion-daemon:<P> of a Legion daemon, which includes the daemon of another project P whose
-// broker token names P (R8, isIssueDaemon), and not only on a credential that proves the session of
-// the issue's own project's daemon. So the 403 ROLE_HOLDER_NOT_PROVEN refusal is for a credential
-// that proves no daemon's session, and its text may not say that the credential must prove the
-// own project's daemon's session alone.
 func TestAnotherProjectsDaemonPublishesRoleHoldersOfAProvenSessionsProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})

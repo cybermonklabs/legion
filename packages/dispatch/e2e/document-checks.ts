@@ -1,9 +1,3 @@
-/** What `e2e/update-refused.multiprocess.e2e.ts`, `e2e/ordinary-edits-checked.multiprocess.e2e.ts`
- *  and `e2e/offline-edits.e2e.ts` share: pages pinned to one Dispatch process with their document
- *  sockets routed (`documentTransport`) and their mounted editors exposed, Yjs edits built in Node
- *  the way a page makes them, the reading of the server's answers to a page's frames and of the
- *  stored text, and the record of a row: the serving commits, the frames and the log lines of the
- *  page-update check. */
 import {
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -25,19 +19,11 @@ import { processRequest } from "./process-hooks";
 import { expect } from "./test";
 import { signIn } from "./users";
 
-/** The one Warn line Dispatch writes when it refuses a page's update for what it inserts
- *  (`docs/page_update_check.go`, `refusePageUpdate`), with `room`, `connection`, `actor`, `client`,
- *  `block`, `type`, `inserted` and `error`. */
 export const REFUSAL_MESSAGE =
   "dispatch: refuse a page's document update that inserts what the Proof schema never admits";
 
-/** How far a row runs a page's clock on (`page.clock.runFor`) before it reads that the page sent
- *  nothing of what it dropped: every page timer due by then fires, with no wait for it. */
 export const QUIET_MS = 30_000;
 
-/** A browser context signed in as alice whose every request, its document sockets included,
- *  reaches Dispatch `target`: the pin is set before the sign-in, so the sign-in is that process's
- *  too. */
 export async function contextOn(
   browser: Browser,
   target: DispatchProcess
@@ -48,14 +34,10 @@ export async function contextOn(
   return context;
 }
 
-/** Sends every later request of `context`, a reconnect's socket among them, to `target`. */
 export async function pinContext(context: BrowserContext, target: DispatchProcess): Promise<void> {
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: target }]);
 }
 
-/** A page of `context` whose document sockets `documentTransport` routes (held unconnected with
- *  `holding`) and whose mounted editors this suite reads, both installed before its first
- *  navigation. */
 export async function routedPage(
   context: BrowserContext,
   { holding = false }: { holding?: boolean } = {}
@@ -66,8 +48,6 @@ export async function routedPage(
   return { page, transport };
 }
 
-/** A Yjs document of client `clientId` holding the state `state`: a page's document as it loaded
- *  that state. */
 export function clientDoc(clientId: number, state: Uint8Array): Y.Doc {
   const doc = new Y.Doc();
   doc.clientID = clientId;
@@ -75,8 +55,6 @@ export function clientDoc(clientId: number, state: Uint8Array): Y.Doc {
   return doc;
 }
 
-/** The update `change` makes to `doc` as one local transaction, as the page's provider sends it,
- *  with the clocks of `doc`'s client it takes. */
 export function changeOf(
   doc: Y.Doc,
   change: () => void
@@ -93,7 +71,6 @@ export function changeOf(
   return { range: { client: doc.clientID, from, to: Y.getState(doc.store, doc.clientID) }, update };
 }
 
-/** Every element of the editor's tree of `doc` named `name`, in document order. */
 export function elementsNamed(doc: Y.Doc, name: string): Y.XmlElement[] {
   const found: Y.XmlElement[] = [];
   const walk = (node: Y.XmlFragment | Y.XmlElement) => {
@@ -107,7 +84,6 @@ export function elementsNamed(doc: Y.Doc, name: string): Y.XmlElement[] {
   return found;
 }
 
-/** The text of the paragraph of `doc` that reads `text`. */
 export function paragraphText(doc: Y.Doc, text: string): Y.XmlText {
   for (const paragraph of elementsNamed(doc, "paragraph")) {
     const child = paragraph.get(0);
@@ -116,9 +92,6 @@ export function paragraphText(doc: Y.Doc, text: string): Y.XmlText {
   throw new Error(`no paragraph reads ${JSON.stringify(text)}`);
 }
 
-/** Whether a struct of `update`, or a deletion it makes, builds on an item of `range`: an origin,
- *  a right origin or a parent inside it, or a deleted clock inside it, as the page's refusal
- *  closure reads a dependency (`pending-sync.ts`, `planRefusal`). */
 export function buildsOn(update: Uint8Array, range: ClientClockRange): boolean {
   const inside = (id: Y.ID | null) =>
     id !== null && id.client === range.client && range.from <= id.clock && id.clock < range.to;
@@ -137,7 +110,6 @@ export function buildsOn(update: Uint8Array, range: ClientClockRange): boolean {
   );
 }
 
-/** Whether applying `updates` in order to a document of `state` leaves anything parked. */
 export function parksOn(state: Uint8Array, updates: readonly Uint8Array[]): boolean {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, state);
@@ -145,11 +117,6 @@ export function parksOn(state: Uint8Array, updates: readonly Uint8Array[]): bool
   return doc.store.pendingStructs !== null || doc.store.pendingDs !== null;
 }
 
-/** Each SyncStep2 and Update the page forwarded on socket `socket`, in order, with the status the
- *  server answered it with, or undefined for one it never answered: the pairing the page's own
- *  pending sync makes (`frameReceived`). A frame `holdClientFrames` kept is no frame of the socket's
- *  until it is sent, so a row that holds frames on a socket reads the pairing once it released
- *  them. */
 export function socketAnswers(
   transport: DocumentTransport,
   socket: number,
@@ -171,8 +138,6 @@ export function socketAnswers(
   return sent.map((frame, index) => ({ frame, status: statuses[index] }));
 }
 
-/** The status the server answered `frame` with on socket `socket` (`socketAnswers`), or undefined
- *  while it has not answered it, or with no frame. */
 export function answerStatus(
   transport: DocumentTransport,
   socket: number,
@@ -184,7 +149,6 @@ export function answerStatus(
   return answered?.status;
 }
 
-/** Every Stateless payload the server sent on `socket`. */
 export function statelessOn(transport: DocumentTransport, socket: number): string[] {
   return transport
     .serverFrames()
@@ -192,7 +156,6 @@ export function statelessOn(transport: DocumentTransport, socket: number): strin
     .map((frame) => frame.stateless ?? "");
 }
 
-/** The server's closes of the page's sockets for a refused update (4413 `DOC_UPDATE_REFUSED`). */
 export function refusalCloses(transport: DocumentTransport) {
   return transport
     .closes()
@@ -204,9 +167,6 @@ export function refusalCloses(transport: DocumentTransport) {
     );
 }
 
-/** The first socket after `after` (all of them, without it) that the server admitted and synced:
- *  it sent the page its Authenticated answer and its SyncStep2, which is what the page's
- *  admission waits for (`transport.ts`, `notifyAdmitted`). */
 export async function admittedSocket(transport: DocumentTransport, after = -1): Promise<number> {
   let admitted: number | undefined;
   await expect
@@ -227,13 +187,10 @@ export async function admittedSocket(transport: DocumentTransport, after = -1): 
   return admitted;
 }
 
-/** The newest socket the page wrote on: the greatest socket number of the frames it wrote. */
 export function lastSocket(transport: DocumentTransport): number {
   return Math.max(...transport.clientFrames().map((frame) => frame.socket));
 }
 
-/** The greatest index of a frame either side sent on socket `socket` or an earlier one: a row
- *  reads what was sent after them. */
 export function lastFrameIndexThrough(transport: DocumentTransport, socket: number): number {
   return Math.max(
     ...[...transport.clientFrames(), ...transport.serverFrames()]
@@ -242,16 +199,12 @@ export function lastFrameIndexThrough(transport: DocumentTransport, socket: numb
   );
 }
 
-/** The lines of Dispatch `target`'s log that refuse a page's update in document `room`. */
 export function refusalLogLines(target: DispatchProcess, room: string): string[] {
   return processLogLines(target).filter(
     (line) => line.includes(`msg="${REFUSAL_MESSAGE}"`) && line.includes(`room=${room}`)
   );
 }
 
-/** The commit each process serves, from its own `/healthz`, or `"unstamped"` on a build made
- *  without `-X main.buildCommit` (such as CI's `dispatch-e2e`). Set `DISPATCH_E2E_REQUIRE_COMMIT=1`
- *  to require a 40-character commit on both processes. */
 export async function servingCommits(): Promise<Record<DispatchProcess, string>> {
   const required = process.env.DISPATCH_E2E_REQUIRE_COMMIT === "1";
   const commit = async (target: DispatchProcess) => {
@@ -268,13 +221,10 @@ export async function servingCommits(): Promise<Record<DispatchProcess, string>>
   return { a, b };
 }
 
-/** The markdown the server stores for the document `artifactId`, through either process. */
 export async function storedMarkdown(artifactId: string): Promise<string> {
   return (await getArtifactText(artifactId)).markdown;
 }
 
-/** Attaches every frame `transport` saw, one JSON object a line, with its bytes in hex: the
- *  row's record of what the page sent and the server answered. */
 export async function attachFrames(
   testInfo: TestInfo,
   name: string,
@@ -308,9 +258,6 @@ export async function attachFrames(
   });
 }
 
-/** The text of each paragraph the page's mounted editor holds, in document order, with runs of
- *  whitespace joined: what the page shows of the document, to compare with a reading of the
- *  server's. */
 export function editorParagraphs(page: Page): Promise<string[]> {
   return documentEditor(page).evaluate((dom) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -323,19 +270,11 @@ export function editorParagraphs(page: Page): Promise<string[]> {
   });
 }
 
-/** What one Dispatch process's room of a document answers a socket that asks it for everything
- *  (`roomOverSocket`): the state its answer carries, or the close it answered with instead. */
 export interface RoomAnswer {
   readonly state: Uint8Array | null;
   readonly close: { readonly code: number; readonly reason: string } | null;
 }
 
-/** Asks Dispatch `target`'s room of `artifactId` for its whole state over a document socket of
- *  its own, as any build's server answers one: a page of a context pinned to `target` opens
- *  `/ws/doc/{id}`, sends the token (`schemaVersion`) and a SyncStep1 with an empty state vector,
- *  and keeps the server's answer up to its SyncStep2, or the close it got instead. It writes
- *  nothing. A row that compares two builds reads each through it, since a build that predates
- *  the yjs-state test hook serves this all the same. */
 export async function roomOverSocket(
   browser: Browser,
   target: DispatchProcess,
@@ -366,8 +305,6 @@ export async function roomOverSocket(
           build(out);
           return Uint8Array.from(out);
         };
-        // Hocuspocus: Auth (2), its Token (0) and the token; Sync (0), SyncStep1 (0) and an empty
-        // state vector (one varuint, 0).
         const token = frame((out) => {
           varUint(out, 2);
           varUint(out, 0);
@@ -392,7 +329,6 @@ export async function roomOverSocket(
           socket.send(token);
           socket.send(step1);
         };
-        /** Reads one varuint of `data` at `at`, and where the next field starts. */
         const readUint = (data: Uint8Array, at: number): [number, number] => {
           let value = 0;
           let scale = 1;
@@ -414,23 +350,16 @@ export async function roomOverSocket(
           let binary = "";
           for (const byte of data) binary += String.fromCharCode(byte);
           received.push(btoa(binary));
-          // The document name, then the message type and, for Sync (0), its kind: SyncStep2 (1)
-          // carries the room's state.
           const [nameLength, nameEnd] = readUint(data, 0);
           const [type, typeEnd] = readUint(data, nameEnd + nameLength);
           if (type === 0 && readUint(data, typeEnd)[0] === 1) finish(null);
         };
         socket.onclose = (event) => finish({ code: event.code, reason: event.reason });
-        // A room answers within a second; ten leave a loaded machine room to load one.
         setTimeout(() => finish(null), 10_000);
         return done.promise;
       },
       { artifactId, schemaVersion }
     );
-    // ygo answers a SyncStep1 with the room's state cut into Update frames, each of which
-    // integrates on its own, and one SyncStep2 last that carries only what none of them could
-    // (sjawhar/ygo `sync.EncodeSyncStep2Split`, `crdt.SplitUpdateV1`), so the state is the whole
-    // run merged: the SyncStep2 alone holds no struct of a document every Update delivered.
     const frames = answer.received.map((text, index) =>
       documentFrame(Buffer.from(text, "base64"), "server", index, 0)
     );

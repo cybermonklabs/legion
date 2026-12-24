@@ -18,25 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// oldSubcase is one OLD turn that the swap from OLD to the selected server keeps. OLD, a release
-// that still holds one claim's phase task while another claim of the issue is in a turn in the
-// working copy they share, never has the early retro and the merger mid-turn together: each runs on
-// an issue and store of its own.
 type oldSubcase string
 
 const (
-	// oldEarlyRetro holds the implementer's early retro across the swap. OLD keeps the merger's
-	// merging task back behind that turn, so the merger takes it after the selected server's
-	// supervision has relaunched it.
 	oldEarlyRetro       oldSubcase = "old-early-retro"
 	oldRetroBeforeMerge oldSubcase = "old-retro-before-merge"
-	// oldHeldMerger lets OLD take the early retro's report, then holds the merger's merging turn
-	// across the swap and drives its first owed completion in verifying.
-	oldHeldMerger oldSubcase = "old-held-merger"
+	oldHeldMerger       oldSubcase = "old-held-merger"
 )
 
-// oldTurnHoldLog is the line an OLD release logs when it holds a claim's phase task while another
-// claim of the issue is in a turn.
 const oldTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
 
 type twoTreeOldTurn struct {
@@ -59,9 +48,6 @@ func (r *lateCompletionLive) armOldRetro() *paneCall {
 		r.oldSubcase == oldEarlyRetro || r.oldSubcase == oldRetroBeforeMerge || r.twoTreeInputs.ViaSupport)
 }
 
-// swapOverOldRetro holds the early retro under OLD, sees OLD hold the merger's merging task behind
-// that turn, swaps to the selected server, and has the retained OLD retro report under its
-// mid-turn exemption.
 func (r *lateCompletionLive) swapOverOldRetro(retro *paneCall) *twoTreeOldTurn {
 	r.heldTurn(claim.RoleImplementer, phase.Retro, retro)
 	merger, implementer := r.token(claim.RoleMerger), r.token(claim.RoleImplementer)
@@ -90,10 +76,6 @@ func (r *lateCompletionLive) swapOverOldRetro(retro *paneCall) *twoTreeOldTurn {
 	return before
 }
 
-// oldRetroReported has OLD take the early retro's report before the merger's merging task reaches
-// the merger's pane; mark is the moment before the retro's task could start. The implementer's
-// pane is already running when the issue enters merging and the merger's is launched then, so OLD
-// delivers the retro's task first and holds the merger's behind that short turn.
 func (r *lateCompletionLive) oldRetroReported(retro *paneCall, mark time.Time) {
 	var pane twoTreePane
 	var turn map[string]any
@@ -137,10 +119,6 @@ func (r *lateCompletionLive) reportedRetro() *record.RunRetro {
 	return recorded
 }
 
-// upgradeOldPanes swaps OLD's daemon for the selected server and helpers with both OLD panes still
-// running. midTurn's pane is in its held turn: it must keep its session, processes and plugin files
-// and its working OLD claim under the server's mid-turn exemption. The other pane is idle, so the
-// server's own supervision may relaunch it at once; finishOldPaneUpgrade reads that relaunch.
 func (r *lateCompletionLive) upgradeOldPanes(midTurn claim.Role, call *paneCall) *twoTreeOldTurn {
 	h := r.twoTree
 	if r.twoTreeInputs.ViaSupport {

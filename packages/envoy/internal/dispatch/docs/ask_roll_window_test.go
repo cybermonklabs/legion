@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The fleet guard reads another build by the schema version each live process registered, never
-// by the commits among themselves: a process below the version at which answers left the markdown
-// (the `decision` type's since) is one whose pages read an ask's state and answer from its block.
-// So a fleet of base processes alone, as the registry stands before this process registers or
-// after its heartbeat lapses, reads two builds; a fleet of two commits that both read this build's
-// version, as a later release deployed over this one serves, reads one; and a process that
-// registers no schema number, a build older than the fleet columns, reads two builds wherever it
-// stands. A registry holding no process, or this build alone, reads one. And the bound is fixed,
-// not this build's own version: a later build at the next schema version, which still holds this
-// guard, reads a process of this release beside it as one build, and a base process as two.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest, in its subtests of a build at the next schema version).
 func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t *testing.T) {
 	database := storetest.Open(t)
@@ -92,17 +81,6 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 	}
 }
 
-// While another build serves, settlement weighs against what one upload may hold only the answer
-// words its own repairs write into their blocks (repairAskInStep, withholdAnswersWithoutRoom), as
-// the release before weighed only a repair that wrote an answer. The document, as settlement reads
-// it, is some hundreds of bytes short of the cap. Its block late already holds its answer's 2,000
-// characters of words, as the roll window wrote them, and is flagged invalid in the live tree,
-// which its repair clears; its block early, before it, shows none of its ask's state, and its
-// repair writes the 1,000 characters of words that ask was answered in since. The document has no
-// room for early's words, which are withheld: its block says who answered and when. Late keeps the
-// words it held, in the tree settlement versions and in the repairs it makes on the live document,
-// which stays within the cap. Weighed beside early's, late's words gave the room to early's, and
-// the document lost words it already held.
 // If this test fails because it is brittle, delete it.
 func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	t.Parallel()
@@ -179,18 +157,6 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	}
 }
 
-// The window before the decisions step's catch-up, on a fleet of one build. A process of the
-// release before answered the ask ship, which writes its row alone and settles its block with the
-// answer's state, answerer, time, options and words, and then left the fleet; the decisions step
-// has not yet stated the answer on the ask's node. The ask is one that release made, whose row
-// names no node and whose answer no tuple states; one this build opened, whose node holds no
-// answer state; one the step's backfill stated open on its node at this build's boot; or one this
-// build answered, whose answer that release then changed - the ask stays answered, with another
-// answerer and time in its row, and its node holds the answer it changed. A change of the
-// document's prose settles into a version whose opener of ship keeps the state, the answerer and
-// the time of the row, which that release's CLI and pages read off the version (R5), and neither
-// the options nor the words; and the write states nothing on the node, which only the catch-up
-// brings up to the row (R3).
 func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow(t *testing.T) {
 	t.Parallel()
 	words := "Ship it on Monday."

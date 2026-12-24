@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// signOffWakeVersion is the migration that adds the owed sign-off and the merger's mark of it.
 const signOffWakeVersion = 20261206053940
 
-// migrateSignOffWake holds the legacy-schema rollback proof to the migration set that release
-// carried, as migrateStepRuns does for its own release.
 func migrateSignOffWake(t *testing.T, st *Store) (int, error) {
 	t.Helper()
 	all, err := migrations.All()
@@ -30,7 +27,6 @@ func migrateSignOffWake(t *testing.T, st *Store) (int, error) {
 	return st.migrate(t.Context(), all[:through])
 }
 
-// signOffSeed writes, in SQL, the records an issue's run left before the migration.
 type signOffSeed struct {
 	t  *testing.T
 	st *Store
@@ -43,15 +39,12 @@ func (s signOffSeed) exec(sql string, args ...any) {
 	}
 }
 
-// issue records key standing in at, at generation, held from heldFrom for reason where it is held.
 func (s signOffSeed) issue(key, at string, generation int, heldFrom, reason any) {
 	s.t.Helper()
 	s.exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, held_from, hold_reason)
 		values ($1, $1, 'LEGION', 'root', $2, $3, 'in_progress', 'A', 1, $4, $5)`, key, at, generation, heldFrom, reason)
 }
 
-// plan gives key at generation the plan of one task, a, that merges and walks roles, standing in
-// state (held for holdReason) at the place of kind and position.
 func (s signOffSeed) plan(key string, generation int, state, holdReason, kind string, position int, roles ...string) {
 	s.t.Helper()
 	s.exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
@@ -64,9 +57,6 @@ func (s signOffSeed) plan(key string, generation int, state, holdReason, kind st
 	}
 }
 
-// start is the row of key's starts of task at kind and place: the latest start's run and moment,
-// and the role and generation its record names. As main's startNamedStep and keepStart write it,
-// an acceptance runs under its architect's claim, and the other starts under their role's claim.
 func (s signOffSeed) start(key, task, kind string, place int, run, role string, generation int, at any) {
 	s.t.Helper()
 	worker := claim.Role(role)
@@ -83,8 +73,6 @@ func (s signOffSeed) start(key, task, kind string, place int, run, role string, 
 		key, task, kind, place, run, at, role, generation, string(agent))
 }
 
-// entry is role's phases row of key at task and place, whose entry a move from from raised, back
-// or forward, and whose task was given at given, the generation the raise stamps.
 func (s signOffSeed) entry(key, role, task string, place int, from string, movedBack bool, given int) {
 	s.t.Helper()
 	s.exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry, entry_from,
@@ -92,20 +80,16 @@ func (s signOffSeed) entry(key, role, task string, place int, from string, moved
 		values ($1, $2, '', '', 0, '', $3, $4, 3, $5, $6, 3, $7)`, key, role, task, place, from, movedBack, given)
 }
 
-// signOffsOwed is each owed sign-off, "<issue> <generation>", in issue order.
 func signOffsOwed(t *testing.T, st *Store) []string {
 	t.Helper()
 	return signOffRows(t, st, false)
 }
 
-// signOffsUnproved is each sign-off the backfill could prove neither owed nor used,
-// "<issue> <generation>", in issue order.
 func signOffsUnproved(t *testing.T, st *Store) []string {
 	t.Helper()
 	return signOffRows(t, st, true)
 }
 
-// signOffRows reads the same obligations before or after the step-run migration moves them.
 func signOffRows(t *testing.T, st *Store, unproved bool) []string {
 	t.Helper()
 	var separate bool
@@ -124,11 +108,6 @@ func signOffRows(t *testing.T, st *Store, unproved bool) []string {
 		` where `+generation+` is not null and `+condition+` order by issue`)
 }
 
-// After a rollback to a release before step_starts, whose roll forward runs again before this
-// migration, an issue that release moved from the acceptance into a merge held for children is
-// unproved, since that release may have started a merger the store never counted; one it moved
-// into the retro is still owed, since a merger's start and the move back to the retro would have
-// raised the pass that roll forward reads.
 func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -138,7 +117,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	earlier := accepted.Add(-time.Hour)
 	before := []string{"implementer", "acceptance", "reviewer"}
 
-	// Plans whose acceptance is step 2 of 3, or 3 of 3.
 	s.issue("LEGION-301", "reviewing", 1, nil, nil)
 	s.plan("LEGION-301", 1, "running", "", "step", 3, before...)
 	s.start("LEGION-301", "a", "step", 2, "ended", "acceptance", 1, accepted)
@@ -193,7 +171,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	s.start("LEGION-318", "a", "step", 2, "ended", "acceptance", 1, accepted)
 	s.start("LEGION-318", "a", "merge", 0, "uncounted", "merger", 0, earlier)
 
-	// Runs with no plan rows walk today's line, whose acceptance is step 5 of the task default.
 	s.issue("LEGION-310", "retro", 1, nil, nil)
 	s.start("LEGION-310", "default", "step", 5, "ended", "acceptance", 1, accepted)
 
@@ -243,7 +220,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	s.issue("LEGION-323", "retro", 1, nil, nil)
 	s.start("LEGION-323", "default", "step", 5, "uncounted", "acceptance", 1, accepted)
 
-	// An acceptance row naming another role or none proves no sign-off.
 	s.issue("LEGION-324", "retro", 1, nil, nil)
 	s.start("LEGION-324", "default", "step", 5, "ended", "reviewer", 1, accepted)
 
@@ -283,9 +259,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 			s.issue(key, "accepting", 1, nil, nil)
 			s.start(key, "default", "step", 5, "open", "acceptance", 1, accepted)
 		}
-		// The rollback keeps its witnesses and re-arms the roll forward of the release that records
-		// each step. The earlier release signs both off: LEGION-331 goes on into merging, may start a
-		// merger it counts nowhere, and is held there for children; LEGION-332 stands in its retro.
 		wayBack, err := migrations.WayBack(20261117064152)
 		if err != nil {
 			t.Fatal(err)
@@ -293,8 +266,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 		execAll(t, st, wayBack,
 			`update issues set phase = 'held', held_from = 'merging', hold_reason = 'children' where key = 'LEGION-331'`,
 			`update issues set phase = 'retro' where key = 'LEGION-332'`)
-		// The roll forward also applies each migration stamped above this one, which the store
-		// migrated only below it never held.
 		all, err := migrations.All()
 		if err != nil {
 			t.Fatal(err)
@@ -321,17 +292,6 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 	})
 }
 
-// The migration marks no claim it finds. Its way back, which an operator runs before a release
-// from before it starts, takes the key afterSignOff off every supervise row and leaves every other
-// key, so that release, which decodes a payload strictly, decodes the merger's start the workflow
-// marked; it clears every claim's mark, every owed sign-off and every one the backfill could not
-// prove, which that release would leave standing for the roll forward to read as still waiting;
-// and it deletes the migration's version row, so the roll forward runs the file again. A
-// supervise row with no such key stays as it is.
-// Under the earlier release LEGION-402 is signed off, which it records as it always did, and
-// LEGION-401, owed its sign-off at the upgrade, enters merging and is sent back to its retro. The
-// roll forward then owes LEGION-402's sign-off and not LEGION-401's, and keeps the claim's other
-// columns and the outbox rows as the earlier release left them.
 func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -415,8 +375,6 @@ func TestSignOffWakeUpgradeAndWayBack(t *testing.T) {
 		t.Fatal("the way back left the migration's version row, so the roll forward would run no backfill")
 	}
 
-	// The earlier release: its sign-off of LEGION-402 ends the acceptance's run and starts the
-	// retro from accepting; LEGION-401's retro moves it into merging, whose merger sends it back.
 	execAll(t, st,
 		`update step_starts set run = 'ended' where issue = 'LEGION-402'`,
 		`update issues set phase = 'retro' where key = 'LEGION-402'`,

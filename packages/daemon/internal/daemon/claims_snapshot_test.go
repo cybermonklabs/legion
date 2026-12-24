@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// EveryClaimOfProject reads the fixture's full stored history for assertions.
 func (s *supervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
 	return testpg.ClaimSnapshot(ctx, s.store, s.project)
 }

@@ -30,31 +30,8 @@ type undeliveredEvent struct {
 	documentPrimary bool
 }
 
-// undeliveredNoteWindow is the hour one message about the events recorded undelivered to one role
-// on one issue covers: the first such event opens it, every one recorded before it ends joins it,
-// and the message is posted once it has ended (postUndeliveredNotes). A role nobody holds misses
-// each event routed to it, so this is what keeps the issue to one message an hour for that role
-// rather than one per event; the role.undelivered record of each is in the history at once.
 const undeliveredNoteWindow = time.Hour
 
-// noteUndelivered notes, in tx, the event record names as undelivered to its role, for the
-// message postUndeliveredNotes posts about it: on the event's own issue, or on the issue of its
-// document, which is the issue whose route the role is or on whose ask an answer named the role
-// (addAnswerParties). It joins the window of that issue and role opened less than
-// undeliveredNoteWindow before whose message is not posted yet, and opens one at now when none
-// was. The note names the post an issue's comment or message event carries
-// (dispatch://<issue>/<kind>/<id>), or else the document a document event is about, by the
-// address the dashboard copies for it (refs.ArtifactRef: dispatch://<issue>/spec for an issue's
-// primary document), and names nothing for any other event, which the message names by its id and
-// type alone. A repeat of the note for one event and role is no new note.
-//
-// A message about undelivered copies is posted on an issue alone (api.Background.PostSystemMessage
-// posts it on its issue), so an event of a project document, a document of no issue, has no place
-// for one: such an event reaches a role only as an answer to an ask on that document whose text
-// names the role (addAnswerParties), and the role.undelivered record appendUndelivered appended in
-// the document's history is all its notice. So this notes nothing for it, logs one Info line and
-// returns no error. An event of no issue and no document is noted nowhere, with an Error line
-// (appendUndelivered says why no write makes one).
 func noteUndelivered(ctx context.Context, tx pgx.Tx, record model.RoleUndeliveredEventPayload, about undeliveredEvent) error {
 	var issueKey string
 	switch {
@@ -115,12 +92,11 @@ type undeliveredWindow struct {
 }
 
 type undeliveredNote struct {
-	eventID   int64
-	eventType string
-	keeps     int
-	reason    string
-	itemRef   string
-	// documentID is the id of the document a document event is about, "" for any other event.
+	eventID    int64
+	eventType  string
+	keeps      int
+	reason     string
+	itemRef    string
 	documentID string
 }
 
@@ -148,12 +124,6 @@ const undeliveredWindowsQuery = `
 
 var undeliveredMessageNamespace = uuid.MustParse("6d3f4b2e-9a0c-5e1f-8b7a-2c4d6e8f0a1b")
 
-// messageID is the id of w's message: derived from its issue, its role, the moment it opened and
-// the events it names, so every post of the same notes, by any process and after any restart,
-// names the one message and the issue message writer stores it once
-// (api.Background.PostSystemMessage). A note that joined after the window's message was posted
-// changes the set its next read finds unposted, so it is posted in a message of its own that names
-// it, rather than marked posted under one that does not.
 func (w undeliveredWindow) messageID() string {
 	key := []byte(w.issueKey + "\x00" + w.role + "\x00" + strconv.FormatInt(w.openedAt.UnixMicro(), 10))
 	for _, note := range w.notes {
@@ -162,25 +132,6 @@ func (w undeliveredWindow) messageID() string {
 	return uuid.NewSHA1(undeliveredMessageNamespace, key).String()
 }
 
-// postUndeliveredNotes posts one message for each window of events recorded undelivered to a role
-// that has ended (undeliveredNoteWindow), on the window's issue, naming every event of the window
-// (undeliveredMessage), and marks the window's notes posted with the message's id. The message is
-// written by the outbox's own system actor through the issue message route's own writer
-// (Deps.PostIssueMessage), so it wakes no route and reaches no role, which is the very thing that
-// did not take the events: a person reads it on the issue. It runs with the expiry pass
-// (passKeptExpiries), under the publisher hold, and reports full when it read a whole batch of
-// windows and failed when its read failed.
-//
-// A window's state is all in outbox_role_undelivered_notes, so a window a process opened is posted
-// by whichever process holds the hold once it has ended, a process that restarted meanwhile
-// included. Each window's message has an id of its own (undeliveredWindow.messageID), which the
-// writer stores once, so a post made again - by a process that died between the post and its mark,
-// or that lost the hold in between - finds the message the first post wrote, and the window is
-// marked posted with it. A post that failed counts an attempt on each of the window's notes and
-// waits retry.Delay of that count before the window is read again. The windows are read, and each
-// mark written, only while the hold is this process's; the mark of a post that succeeded is written
-// under recordTimeout even once ctx has ended. A Deps with no poster posts nothing and leaves every
-// window unposted.
 func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, failed bool) {
 	deps, instance := o.deps, o.instance
 	if deps.PostIssueMessage == nil || ctx.Err() != nil || o.pastDeadline(hold) {
@@ -212,8 +163,6 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 			}
 			continue
 		}
-		// A post that succeeded is marked even when the pass's context has ended, so the next pass
-		// does not post it again.
 		mark, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 		err = markUndeliveredWindowPosted(mark, deps, instance, window, messageID)
 		cancel()
@@ -280,33 +229,12 @@ func (w undeliveredWindow) eventIDs() []int64 {
 	return ids
 }
 
-// A window's events are named in lists of at most undeliveredMessageListItems events and
-// undeliveredMessageListUnits UTF-16 units. The issue message writer refuses a body with a block
-// over contracts.DispatchBlockUnits (32,000 units; itemblocks.Check), and a Markdown list is one
-// block however many items it holds, so the events of a long window go in several lists, each led
-// by a paragraph that ends the list before it. An item names one reference, and a document's can
-// run to a few thousand units (its slug is as long as its name), so a list is bounded by its
-// length as well as by its count.
-//
-// A reference over undeliveredReferenceUnits is not written whole: a document kept from before the
-// creation bound on names (api/artifacts.go keeps its longer key) can have a slug of any length,
-// and one such item alone would pass the block bound and keep its message from ever being posted.
-// The item names that document by its id instead, which GET /api/v1/artifacts/{id} reads, and
-// says how long the reference is. The cap is above every reference a document made today has, so
-// those are still linked, and an item stays far under the list budget, which stays far under the
-// block bound.
 const (
 	undeliveredMessageListItems = 50
 	undeliveredMessageListUnits = contracts.DispatchBlockUnits / 2
 	undeliveredReferenceUnits   = 4096
 )
 
-// undeliveredMessage is the body of window's message: the role, how many events of this issue it
-// did not take in the window, each event by its id and type with the post or document it is about,
-// how many times it was kept and why it ended, and what a person does about it. A window whose
-// events do not fit one list names them in several (undeliveredMessageListItems,
-// undeliveredMessageListUnits), each led by a line "Events <first> to <last> of <count>:", so every
-// event is named in the one message and no block of it is over the writer's bound.
 func undeliveredMessage(window undeliveredWindow) string {
 	var lists [][]string
 	units := 0

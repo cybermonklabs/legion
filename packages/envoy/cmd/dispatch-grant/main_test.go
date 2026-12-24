@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The document is natsgrant.Dispatch(machineID) at this commit: exactly the keys publish and
-// subscribe, each with exactly the keys allow and deny, and each list holding the grant's own
-// list's entries, sorted. The test decodes the document into maps rather than through grantDocument,
-// so a renamed, missing or extra key fails here.
 // If this test fails because it is brittle, delete it.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
@@ -47,8 +43,6 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	}
 }
 
-// run writes the same bytes to a path it is given as to stdout without one, and refuses two
-// arguments as a usage error.
 // If this test fails because it is brittle, delete it.
 func TestRunWritesThePathOrStdout(t *testing.T) {
 	t.Parallel()

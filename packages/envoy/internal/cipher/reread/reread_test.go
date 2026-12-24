@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// listener opens a store on a database of its own and runs a reread listener against it under
-// sender, returning that store and the channel its reread function reports each name on. The
-// database is deliberately unmigrated: the fan-out reads no table.
-//
-// It takes storetest.DatabaseURL, an empty database of its own, not storetest.URL's migrated copy
-// of the template. A database of its own also keeps each test from hearing the others' sends:
-// Channel is one constant, and a Postgres channel is database-wide.
 func listener(t *testing.T, sender string) (*store.Store, <-chan string) {
 	t.Helper()
 	st, err := store.Open(context.Background(), storetest.DatabaseURL(t))
@@ -48,15 +41,11 @@ func listener(t *testing.T, sender string) (*store.Store, <-chan string) {
 	return st, refreshed
 }
 
-// next answers the name the listener next rereads.
 func next(t *testing.T, refreshed <-chan string) string {
 	t.Helper()
 	return testwait.Receive(t, "the next secret to be reread", refreshed)
 }
 
-// TestARereadAnotherPodSentIsRunHere is the fan-out's whole point: a notification one pod's
-// notifier sends reaches the listener another pod runs against the same database, which rereads
-// the secret it names.
 func TestARereadAnotherPodSentIsRunHere(t *testing.T) {
 	st, refreshed := listener(t, "pod-a")
 	notify := Notifier(st.Pool, "pod-b")
@@ -68,10 +57,6 @@ func TestARereadAnotherPodSentIsRunHere(t *testing.T) {
 	}
 }
 
-// TestAPodDropsTheNotificationItSentItself pins the sender filter. Postgres delivers a
-// notification to every session listening on the channel, including one the sending process
-// holds, so a pod hears its own reread come back; running it again would be a second read of the
-// secret store for nothing.
 func TestAPodDropsTheNotificationItSentItself(t *testing.T) {
 	st, refreshed := listener(t, "pod-a")
 	own, other := Notifier(st.Pool, "pod-a"), Notifier(st.Pool, "pod-b")
@@ -86,9 +71,6 @@ func TestAPodDropsTheNotificationItSentItself(t *testing.T) {
 	}
 }
 
-// TestAnUnreadablePayloadIsDroppedAndTheListenerGoesOn pins that a payload this build cannot read
-// - anything another writer of the database sends on the channel - costs the listener nothing but
-// the one line it logs.
 func TestAnUnreadablePayloadIsDroppedAndTheListenerGoesOn(t *testing.T) {
 	st, refreshed := listener(t, "pod-a")
 	ctx := context.Background()

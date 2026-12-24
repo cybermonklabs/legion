@@ -1,0 +1,78 @@
+# ciphertoken
+
+This package decides a caller that presents an access token the secrets broker issued (`brokertoken.go`'s package comment says how).
+Its directory also holds `revocation.qnt`, the revocation model that `tests/models/manifest.json` registers as `revocation`.
+
+## The revocation model
+
+`revocation.qnt` states the revocation bound: a holder of a broker answer admits a revoked token at most 10 seconds after the revocation commits.
+It is a bounded Quint simulation, not an exhaustive proof.
+
+### What it models
+
+- Three holders of answers about one access token: two `ciphertoken.Verifier` holders, Dispatch's and the Envoy listener's, and a batch renewer of `POST /v1/oauth/introspect/batch`.
+  The airlock's next request for one grant is the fourth holder.
+- One step is one second of the commit clock, the broker's and the primary database's time.
+- Each holder has a monotonic clock of its own.
+  It never runs back, and at every second it reads within 1 second of the commit clock (`SKEW`), so an interval it measures may be up to 2 seconds off.
+- A holder sends an introspection, and the broker writes the answer from the primary as it stands at that second: live, holding `MAX_VALID` = 8 seconds, until the revocation commits, and not live after it.
+  The answer is on its way for 1 to 4 seconds (`MAX_FLIGHT`), under the 5-second window ciphertoken gives one introspection.
+- A verifier makes one request a second.
+  A request that finds no kept answer before its deadline sends an introspection and waits on it.
+  The arriving answer decides the waiting request and is kept until its deadline, the send plus its validity on the verifier's clock.
+  Later requests are admitted from the cache until that deadline.
+- The batch renewer renews every 4 seconds of its clock, and at once when it keeps no live answer.
+  It admits a request in each second it keeps an answer before its deadline.
+  An arriving live answer replaces the kept one, and an arriving refusal drops it.
+- The revocation of the token and of the grant commits in a second in which a holder sent an introspection, after that send.
+  The broker's answer to that send is live and still on its way when the revocation commits, and the holder keeps it when it arrives.
+  A commit in any other second gives every holder the same answers as a commit at the last send before it, and the bound counted from that earlier second is the stricter.
+- The airlock reads the grant's state on the primary for its request in each second.
+- A reconciler evicts each holder's kept answer while it runs, once the revocation has committed.
+  It never touches an answer on its way.
+  It may stop in any second, and then it stays stopped.
+- `bounded`, the invariant: no holder admits the revoked token more than `BOUND` = 10 seconds after the commit, and the airlock admits no request of the revoked grant after it.
+  It reads no state of the reconciler.
+  Its airlock half holds by construction: the airlock reads the grant as it stood when the second began, the commit revokes the grant in the second it lands, and that second is not after the commit, so no state the simulation reaches can break it.
+  The conjunct stays so that `bounded` states the whole bound, and `TestARevocationStopsEveryHolderWithinTenSeconds` in `cmd/cipherd`, a live test, is the evidence that the airlock refuses a revoked grant.
+- The module `revocation` counts each answer's validity from the holder's send, as the holders do.
+  The module `countFromAnswer` is the mutant that counts it from the answer's arrival.
+
+### How it is checked
+
+`revocation_model_test.go` runs both modules through `modelreplay.Quint` (`packages/envoy/modelreplay`).
+Each run exports as many traces as it samples, and each trace runs all 40 steps, so the exported traces are every execution the run sampled.
+
+- `TestTheRevocationModelHoldsItsBound` runs `revocation` at seed `0x7125`, 24 samples, 24 traces and 40 steps.
+  It checks `bounded` in Go on every state of every trace.
+  It replays each second of the two verifier holders against an actual `ciphertoken.Verifier`, whose elapsed clock is the holder's clock (`SetElapsed`).
+  The verifier must decide each request as the model does, and send an introspection exactly where the model sends one.
+  No production holder has a reconciler, so the replay stands in for a sweep by building the verifier again.
+  The traces must keep an answer that was on its way across the commit and admit a request on it after the commit.
+  They must also commit a revocation after the reconciler stopped.
+- `TestAModelCountingFromTheAnswerBreaksTheBound` runs `countFromAnswer` at seed `0x7125`, 48 samples, 48 traces and 40 steps.
+  It fails unless a trace holds a witness: a verifier that admits the revoked token more than 10 seconds after the commit.
+  It replays the witness's trace for that verifier against an actual `ciphertoken.Verifier`.
+  The actual verifier must stop where the mutant keeps an answer past its send plus its validity, and refuse the request the mutant admitted late.
+- The manifest's `ci` and `deep` depths simulate `bounded` in `revocation`.
+
+Install the pinned Quint as [Tools](../../../../tests/models/README.md#tools) says, then run from the repository root:
+
+```sh
+go -C packages/envoy test -count=1 -run '^(TestTheRevocationModelHoldsItsBound|TestAModelCountingFromTheAnswerBreaksTheBound)$' ./internal/ciphertoken
+```
+
+### What it leaves out
+
+- It checks only the states of the traces it samples, at fixed seeds and bounds.
+  No TLC run checks it, so it is not exhaustive verification.
+- One token and one grant.
+  It has no cache capacity, no single flight between holders, no rate limit, no broker that fails or refuses an introspection, and no answer that names no validity.
+  A live answer always holds 8 seconds, as for a token far from its expiry.
+- Whole seconds: one request a second, and answers that take whole seconds on their way.
+- The broker reads the primary at the moment of the send.
+  A later read only shortens what a live answer covers, because its deadline stays the send plus its validity.
+- An open airlock call, which ends within 15 seconds, the NATS auth service and the hub are not modelled.
+  The reconciler stands for a sweep that no holder needs, and the model says nothing about a NATS kick, which is not built.
+- The batch renewer and the airlock's request are held to the bound and not replayed.
+  `TestARevocationStopsEveryHolderWithinTenSeconds` in `cmd/cipherd` drives both, with a verifier, on the compiled broker.

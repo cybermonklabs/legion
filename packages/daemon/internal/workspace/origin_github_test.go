@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// fetchesAtLocalRemote is a recordingRunner whose every fetch and ls-remote reaches each of urls at
-// the runner's local bare remote, by a url.<remote>.insteadOf pair in the command's own environment
-// (reachLocalRemote), as fromOrigin reaches origin from a fixture. The clone's configuration, and
-// the remotes gh reads of it, stay as provisioning wrote them, and no fetch reaches a network.
 type fetchesAtLocalRemote struct {
 	*recordingRunner
 	urls []string
@@ -23,10 +19,6 @@ func (r fetchesAtLocalRemote) Run(ctx context.Context, command Command) (Result,
 	return r.recordingRunner.Run(ctx, reachLocalRemote(command, r.remote, r.urls))
 }
 
-// reachLocalRemote is command with, where it is a fetch or a read of a remote's refs (ls-remote),
-// as recordingRunner rewrites GitHub's for both, a url.<remote>.insteadOf pair for each of urls
-// added after every pair its environment already counts, so it reaches each of urls at the local
-// bare remote.
 func reachLocalRemote(command Command, remote string, urls []string) Command {
 	if !slices.Contains(command.Argv, "fetch") && !slices.Contains(command.Argv, "ls-remote") {
 		return command
@@ -46,8 +38,6 @@ func reachLocalRemote(command Command, remote string, urls []string) Command {
 	return command
 }
 
-// remoteFetchURLs are the URLs of the fetch lines `git remote -v` prints in dir, the read gh makes
-// of a working directory's remotes (cli/cli git/client.go, Remotes).
 func remoteFetchURLs(t *testing.T, dir string) []string {
 	t.Helper()
 	output, code := gitConfigRead(t, dir, "remote", "-v")
@@ -63,13 +53,6 @@ func remoteFetchURLs(t *testing.T, dir string) []string {
 	return urls
 }
 
-// requireGitHubRepository fails t unless gh, run in dir, finds repository as a command's own. gh
-// takes that repository from the remotes on github.com alone (cli/cli context/remote.go,
-// TranslateRemotes, filtered by the known hosts), as a clone's GitHub remote under a git base says
-// (gitHubRemote), and where none is there it refuses every command that names no
-// repository: "none of the git remotes configured for this repository point to a known GitHub
-// host". So a fetch URL `git remote -v` prints in dir is GitHub's URL of repository, and no fetch
-// URL on github.com names another repository.
 func requireGitHubRepository(t *testing.T, when, dir string, repository ghrepo.Repository) {
 	t.Helper()
 	want := GitHubURL(repository)
@@ -88,8 +71,6 @@ func requireGitHubRepository(t *testing.T, when, dir string, repository ghrepo.R
 	}
 }
 
-// remoteSettings is every remote, url and http setting of the clone's own configuration, as git
-// prints them in dir: what the origin's setting may write, and what gh reads remotes from.
 func remoteSettings(t *testing.T, dir string) string {
 	t.Helper()
 	output, code := gitConfigRead(t, dir, "config", "--local", "--get-regexp", `^(remote|url|http)\.`)
@@ -99,21 +80,11 @@ func remoteSettings(t *testing.T, dir string) string {
 	return output
 }
 
-// An issue's workspace of a clone set for the deployment's git origin still names its repository
-// on GitHub, where gh finds it: provisioning moves origin to the git origin, and gh, which reads
-// only remotes on github.com, must still find the issue's repository in the workspace, for every
-// command that names none. The clone takes the origin at its next provision, and a person's own
-// remotes, one of them a GitHub remote of the repository, stay as the person set them. Removing the
-// setting takes back what it wrote and nothing else: the clone's remote, url and http settings are
-// again what they were before the origin was set, a person's remotes among them, and gh finds the
-// repository as before.
 func TestAWorkspaceUnderAGitOriginStillNamesItsGitHubRepository(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// own are the remotes a person added to the clone before the origin was set, each a name
-		// and its URL.
-		own [][2]string
+		own  [][2]string
 	}{
 		{name: "a clone whose one remote is origin"},
 		{name: "a clone holding a person's own remotes", own: [][2]string{
@@ -130,9 +101,6 @@ func TestAWorkspaceUnderAGitOriginStillNamesItsGitHubRepository(t *testing.T) {
 			if err != nil {
 				t.Fatalf("provision from GitHub: %v", err)
 			}
-			// The runner cloned the local remote standing in for GitHub by its path
-			// (recordingRunner), which the clone's origin then names: origin is given GitHub's URL,
-			// as a clone of GitHub holds it.
 			runSetup(t, working.Clone, "git", "config", "remote.origin.url", GitHubURL(request.Repo))
 			for _, remote := range tc.own {
 				runSetup(t, working.Clone, "git", "remote", "add", remote[0], remote[1])

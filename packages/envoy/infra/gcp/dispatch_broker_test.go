@@ -14,10 +14,7 @@ const (
 	dispatchBrokerConfigMap = "example-airlock-ca-cert"
 )
 
-// The three broker inputs render the merge bot's broker settings on the app's envoy-dispatch
-// container: the two URLs verbatim, and the named ConfigMap's key ca.crt alone mounted read-only
-// at /etc/dispatch/broker-ca, whose ca.crt the third setting names. Unset, none of the three
-// settings, no volume and no mount render.
+// If this test fails because it is brittle, delete it.
 func TestDispatchBrokerInputsRenderTheMergeBotsBroker(t *testing.T) {
 	t.Parallel()
 	for _, set := range []bool{false, true} {
@@ -51,8 +48,6 @@ func TestDispatchBrokerInputsRenderTheMergeBotsBroker(t *testing.T) {
 	}
 }
 
-// The three inputs are set together or not at all: each one or two alone is refused, naming each
-// one unset, before anything registers.
 func TestDispatchBrokerInputsAreSetTogether(t *testing.T) {
 	t.Parallel()
 	all := map[string]string{"brokerUrl": dispatchBrokerURL, "brokerProxyUrl": dispatchBrokerProxyURL, "brokerCaConfigMap": dispatchBrokerConfigMap}
@@ -78,7 +73,6 @@ func TestDispatchBrokerInputsAreSetTogether(t *testing.T) {
 	}
 }
 
-// A broker URL the app refuses at boot is refused here, naming the input and never the value.
 func TestDispatchBrokerInputsRefuseWhatTheAppRefuses(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -105,7 +99,6 @@ func TestDispatchBrokerInputsRefuseWhatTheAppRefuses(t *testing.T) {
 	}
 }
 
-// containerMountNamed is container's volume mount named name, nil for none.
 func containerMountNamed(t *testing.T, container map[string]any, name string) map[string]any {
 	t.Helper()
 	mounts, _ := container["volumeMounts"].([]any)

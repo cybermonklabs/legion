@@ -17,16 +17,6 @@ import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
 
-/**
- * The reading pane over a comment on document text whose anchor it cannot place
- * (the in-document pane, R3): it draws the thread with its quote, and reads no
- * document. Only an orphaned anchor's text is gone, so only it also gets the
- * document page's sentence that the text changed; an anchor across top-level
- * blocks names no block of its own, and its text still exists.
- */
-
-// The thread's subject draws through the shared renderer, whose Markdown engine loads lazily,
-// and the rows run in random order, so the file loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -39,7 +29,6 @@ let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document is read"));
-  // The thread's own body reads its issue and the root comment.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);
@@ -52,10 +41,8 @@ afterEach(() => {
   getComment.mockRestore();
 });
 
-/** The document page's words for text that changed, as the pane draws them. */
 const CHANGED_TEXT = "Text changed. The selected range no longer exists in this document.";
 
-/** A comment on issue CORE-1's spec whose anchor names no block of it, orphaned or not. */
 function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
   return {
     anchor: {
@@ -105,14 +92,10 @@ function renderThread(children: ReactNode) {
   return { fake, view };
 }
 
-/** Draws the pane over `thread`, hands `check` the document body's fall-back once it has drawn
- *  the quote, as a card draws it, and holds that nothing read the document or opened it. */
 async function drawFallback(
   thread: MyReplyThreadRow,
   check: (body: HTMLElement) => void
 ): Promise<void> {
-  // On the fake clock from before the first render, so the settle the pane would wait out
-  // before a document read is a timer this row moves the clock past.
   jest.useFakeTimers();
   const { fake, view } = renderThread(<ThreadPane thread={thread} />);
   try {
@@ -123,7 +106,6 @@ async function drawFallback(
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
     expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
     check(body);
-    // Nothing read the document, and nothing opened it.
     expect(getArtifact).not.toHaveBeenCalled();
     expect(fake.connections).toHaveLength(0);
   } finally {
@@ -139,13 +121,11 @@ test("an orphaned anchor draws the quote and the changed-text sentence", async (
 });
 
 test("an anchor across top-level blocks draws the quote and no changed-text sentence", async () => {
-  // Not orphaned: the selection still exists, though no one block holds it.
   await drawFallback(threadNamingNoBlock(false), (body) => {
     expect(body).not.toHaveTextContent(CHANGED_TEXT);
   });
 });
 
-/** CORE-1's summary read, which a reference to it reads. */
 const core1: IssueReferenceSummary = {
   documents: [],
   key: "CORE-1",
@@ -154,9 +134,6 @@ const core1: IssueReferenceSummary = {
   title: "Cut the release",
 };
 
-/** A comment thread whose subject is `\ufeffCORE-1 ships Friday.`, as the replies read answers
- *  it under `Dispatch-Trees: 1`: a line at its root's first byte drops the byte order mark, and
- *  a line after a blank line keeps it as text and says so. */
 function subjectThread(piece: boolean): MyReplyThreadRow {
   return {
     issue: { key: "CORE-7", title: "Release notes" },

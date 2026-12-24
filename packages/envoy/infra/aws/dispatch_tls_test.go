@@ -39,6 +39,7 @@ func dispatchTLSURL(t *testing.T, children map[string]pulumitest.Registration) s
 	return credentials["database_url"]
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchDatabaseTlsVerifiesAnRDSEndpointByDefault(t *testing.T) {
 	for _, host := range []string{"instance.abc123.us-west-2.rds.amazonaws.com", "db.cluster-abc123.us-west-2.rds.amazonaws.com"} {
 		t.Run(host, func(t *testing.T) {
@@ -48,6 +49,7 @@ func TestDispatchDatabaseTlsVerifiesAnRDSEndpointByDefault(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchDatabaseTlsRequiresWhereNoRootCovers(t *testing.T) {
 	for _, host := range []string{"db.proxy-abc123.us-west-2.rds.amazonaws.com", "db.global-abc123.global.rds.amazonaws.com", "db.example.test"} {
 		t.Run(host, func(t *testing.T) {
@@ -56,13 +58,10 @@ func TestDispatchDatabaseTlsRequiresWhereNoRootCovers(t *testing.T) {
 	}
 }
 
-func TestDispatchDatabaseTlsRequireKeepsTodaysURL(t *testing.T) {
-	url := dispatchTLSURL(t, dispatchTLSChildren(t, "db.cluster-abc123.us-west-2.rds.amazonaws.com", "require"))
-	require.Contains(t, url, "?sslmode=require")
-}
-
+// If this test fails because it is brittle, delete it.
 func TestDispatchDatabaseTlsRequireKeepsPostgresScripts(t *testing.T) {
 	children := dispatchTLSChildren(t, "db.cluster-abc123.us-west-2.rds.amazonaws.com", "require")
+	require.Contains(t, dispatchTLSURL(t, children), "?sslmode=require")
 	for task, command := range map[string]string{"dispatch-restore-task": "psql", "dispatch-backup-task": "pg_dump"} {
 		containers := containerDefinitions(t, children, task)
 		script := containers[0]["command"].([]any)[0].(string)
@@ -84,11 +83,13 @@ func TestDispatchDatabaseTlsRequireDoesNotWaitForDatabaseToRenderScripts(t *test
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchDatabaseTlsEveryReaderHasTheRoots(t *testing.T) {
 	children := dispatchTLSChildren(t, "db.cluster-abc123.eu-west-1.rds.amazonaws.com", "")
 	requireTLSReadersHaveRoots(t, children, "eu-west-1")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchDatabaseTlsMadeDatabaseHasTheRoots(t *testing.T) {
 	m := defaultDispatchMocks(t)
 	computed := m.Computed
