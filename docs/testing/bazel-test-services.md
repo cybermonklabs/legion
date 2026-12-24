@@ -56,4 +56,5 @@ Without either opt-in, `tests3` keeps its container route.
 `clickhouse_before_starting_state` does the same with the migrations older than one version.
 Each sets `TELEMETRY_CLICKHOUSE_STATE`, so the first `telemetrytest.Start` in the test binary keeps that store instead of clearing it, and its `Migrate` applies nothing that the state holds.
 The server starts once around the whole binary, so a later `Start` in it, such as a repeat under `-test.count`, clears and makes the store as on an empty server.
+The built state turns off `fsync_after_insert` and `fsync_part_directory`, which the migrations set on each of the store's tables so that production acknowledges only rows a crash keeps: no test of the state crashes its server, and on a build node whose disk other pods keep busy each of those syncs waits behind their writes.
 `clickhouse` starts an empty server, on which each test applies the migrations itself.
