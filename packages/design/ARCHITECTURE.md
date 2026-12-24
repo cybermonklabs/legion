@@ -14,24 +14,23 @@ This package has no `AGENTS.md`.
 - The forms: how one value of an issue is shown, such as its kind, a person, its priority and urgency, its status, a time, and a link to an issue or a pull request.
 
 - The compositions: the card header, the row and the empty state, built from the controls and the forms.
-  Only the consumer page renders the forms and the compositions today.
+  No app but the consumer page renders the forms and the compositions today.
 
 - The checks: functions that read source files and built CSS and return what breaks a rule, such as a palette colour where a theme role belongs, text on a background below its contrast, a class or colour token that a build lacks, and the design rules.
   They are exported so that a user's tests run them over the user's own code.
 
 - The consumer page: a Vite page that renders each control and composition in both schemes, for the browser tests of this package.
 
-Its `package.json`'s `exports` lists the modules a user may import.
-
 ## Invariants
 
-- A colour names a role of the theme rather than a palette colour or a literal value, so a scheme changes in its roles.
-  Dispatch's test of its web sources runs this package's raw-colour check over every file outside its `theme/` directory, where Dispatch keeps roles of its own.
+- The Biome design plugins in `.github/biome/design/` refuse a native `<button>`, `<dialog>`, `<input>`, `<select>` or `<textarea>` outside the exceptions they name, and point to this package's controls; they also refuse a spacing, corner, layer, type size or colour outside the design's own scale and roles.
+  CI runs them only over the files a change adds or edits in Dispatch's web sources and the proof editor's sources, with test files and fixtures left out, so a file that no change has touched since can still break them.
+
+- A colour is meant to name a role of the theme rather than a palette colour or a literal value, so that a scheme changes in its roles.
+  Besides the Biome plugins, two tests run this package's raw-colour check: Dispatch's over the `.ts` and `.tsx` files of its web sources, with test files and its `theme/` directory, where Dispatch keeps roles of its own, left out; and this package's over the consumer page's sources.
+  No check reads this package's `src/` for a raw colour.
 
 - A popup takes its stacking layer from `src/ui/layers.ts`: a popup opened inside a modal goes above the modal, and any other popup below it.
-
-- The sources of Dispatch's web app and of the proof editor render no native `<button>`, `<dialog>`, `<input>`, `<select>` or `<textarea>`, outside the exceptions the plugin names; Dispatch's web app uses this package's controls instead.
-  The Biome design plugins in `.github/biome/design/`, which CI runs over the files a change touches, refuse the native element.
 
 - A check of built CSS fails, rather than passes, when it cannot read what it checks.
   The design rules refuse a stylesheet that gives the classes no utility, and the checks of a build are proven against builds of the consumer page with a changed text role and a changed font, so a check that cannot see such a change fails its own test.
