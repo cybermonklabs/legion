@@ -217,7 +217,7 @@ func (st *stepping) testingWaits(t Task, row Row, entry Run, cause string, move 
 		if move.WaitsFor == WaitsForFence {
 			move.WaitsFor = WaitsForFenceUnmet
 		} else {
-			move.Bound = true
+			return
 		}
 		st.tellTestingBoundOnce(t, row, entry, move)
 		return
