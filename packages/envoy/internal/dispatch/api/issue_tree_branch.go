@@ -128,7 +128,9 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	asked, err := parseIssueTreeQuery(r.URL.Query(), who, treeProjectScope(r))
+	decoded, _ := decodedV2(r)
+	given := url.Values(decoded.values)
+	asked, err := parseIssueTreeQuery(given, who, treeProjectScope(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -158,7 +160,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	before := r.URL.Query().Get("comments_before")
+	before := given.Get("comments_before")
 	if c := asked.cursor; c != nil {
 		if c.Issue != key || c.Branch != position.ID {
 			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "cursor does not match this branch"))
