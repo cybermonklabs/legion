@@ -20,12 +20,6 @@
   the history cells, the never-answering cells and the cold-read cells of `results-many-heads.sh` alone ([its own document](./results-many-heads-history.md))
 
 ```sh
-# On a GitHub-hosted runner, the way it runs (scripts/e2e/docs/github-hosted-runner.md):
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=results-many-heads.sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=results-many-heads-history.sh
-gh run list --repo cybermonklabs/legion --workflow e2e.yaml --branch <branch> --event workflow_dispatch --limit 1 --json databaseId,headSha,status,conclusion,url
-gh run download <databaseId> --repo cybermonklabs/legion --dir "$(mktemp -d "$TMPDIR/results-many-heads.XXXXXX")"
-
 # On any Linux host with the tools below, after `bun install --frozen-lockfile` at the checkout's root:
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_PRIOR=<commit>] \
@@ -43,12 +37,14 @@ DATABASE_URL="$LEGION_TEST_PG_DSN" RESULTS_MANY_HEADS_CELLS=c9l-expired-read-hea
   bash scripts/e2e/results-many-heads.sh     # → "FAIL c9l-expired-read-head: its statements cost … under 3 ms …", exit 1
 ```
 
-The run's `headSha` is the head a result is recorded at.
-It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`, reaches the checkout's origin for the baseline, the prior commit and the commit before, each where the run needs it and the cache holds no binary of it, and the npm registry for the released clients a chosen cell reads, and starts no container.
-A whole run builds the head's server and builds three more or takes them from the cache, seeds three times (the third seed the head's cold read of the large issue) and makes about a hundred and fifty cold reads, so it runs on a hosted runner; its row of `.github/e2e-scripts.json` gives it 75 minutes, and `results-many-heads-history.sh`'s row 75.
-An issue pod runs one cell at a time through `RESULTS_MANY_HEADS_CELLS`, as iteration and never as the check: the builds there are the program the check drives and may pass three minutes; the cache keeps the baseline's, the prior build's and the build before's binaries, and the packed client while the checkout's commit, its changes outside `packages/envoy` and `scripts/e2e` and bun's version stay the same, so a later run rebuilds the head's server and listener, natsd and fixturebuckets, and repacks the client after a new commit; and a cell whose own run passes three minutes goes to the hosted row instead.
-`timings.txt` in the evidence directory records the builds, the clients, each seed and each cell apart, which the rows' timeouts are set from.
-Both rows are `dispatch_only`, so the nightly run of `main` runs neither: only a dispatch at a branch does, on that branch's head.
+Record the checkout's commit with the result.
+The proof needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`.
+It reaches the checkout's origin for the baseline, the prior commit and the commit before, each where the run needs it and the cache holds no binary of it, and the npm registry for the released clients a chosen cell reads, and starts no container.
+A whole run builds the head's server and builds three more or takes them from the cache, seeds three times (the third seed the head's cold read of the large issue) and makes about a hundred and fifty cold reads, so run it whole on a Linux host, not in an issue pod.
+An issue pod runs one cell at a time through `RESULTS_MANY_HEADS_CELLS`, as iteration and never as the check: the builds there are the program the check drives and may pass three minutes; the cache keeps the baseline's, the prior build's and the build before's binaries, and the packed client while the checkout's commit, its changes outside `packages/envoy` and `scripts/e2e` and bun's version stay the same, so a later run rebuilds the head's server and listener, natsd and fixturebuckets, and repacks the client after a new commit; and a cell whose own run passes three minutes runs on a Linux host instead.
+`timings.txt` in the evidence directory records the builds, the clients, each seed and each cell apart.
+The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
+The wall times are the runner's, and the evidence records its CPU count.
 
 ## What it proves
 
@@ -85,7 +81,6 @@ Each item below names an input and its default, then what it means.
 
   a PostgreSQL server on `127.0.0.1`, `localhost` or `::1` ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer), whose role may create databases.
   The run creates up to four databases of its own there, `results_many_heads_<tag>_seed`, `results_many_heads_<tag>_prior` (where a chosen cell starts from the prior build's writes), `results_many_heads_<tag>_read` (where a cold-read cell is chosen) and `results_many_heads_<tag>_cell`, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, and drops them when it passes; a failed run keeps those it created and names them.
-  The CI job's service, whose role is `postgres`, serves it: `.github/workflows/e2e.yaml` sets `DATABASE_URL` to `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`.
 
 - `RESULTS_MANY_HEADS_BASELINE` — `f6e969538d9747d457ad3cf40e39593b7e7e07c6`
 
@@ -117,7 +112,7 @@ Each item below names an input and its default, then what it means.
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 
-  where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
+  where the run writes its evidence (below)
 
 - `RESULTS_MANY_HEADS_PG_DELAY` — `on`
 
