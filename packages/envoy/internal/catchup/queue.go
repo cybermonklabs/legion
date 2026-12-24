@@ -338,12 +338,13 @@ func (s *Service) handBack(queued listenerwire.CatchupQueuedRequest) bus.Outcome
 
 // publishAnswer publishes answer on the stored reply subject of queued, through the answering
 // client, within answerMinute of readsEnded, when the request's reads ended, and reports whether it
-// did. Before it, it flushes the storage client, so every frame the run sent has reached the server
-// before its answer does. A send that fails, as one does while the connection reconnects, is tried
-// again until the minute ends; once a send is taken, one flush confirms it, and a flush that fails
-// is logged, never sent again. At the minute's end, or at ctx's end, the answer is given up and
-// nothing more is published for the request, since an answer that late can reach the library after
-// it counted the attempt lost.
+// did. Before it, it flushes the storage client, which proves every frame the run sent reached the
+// storage client's own server before the answer is sent, not that a frame reaches the session's
+// server first. A send that fails, as one does while the connection reconnects, is tried again
+// until the minute ends; once a send is taken, one flush confirms it, and a flush that fails is
+// logged, never sent again. At the minute's end, or at ctx's end, the answer is given up and nothing
+// more is published for the request, since an answer that late can reach the library after it
+// counted the attempt lost.
 func (s *Service) publishAnswer(ctx context.Context, queued listenerwire.CatchupQueuedRequest, body []byte, readsEnded time.Time) bool {
 	within, cancel := context.WithDeadline(ctx, readsEnded.Add(answerMinute))
 	defer cancel()
