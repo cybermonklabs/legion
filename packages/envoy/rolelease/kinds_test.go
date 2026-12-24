@@ -111,7 +111,6 @@ func TestEveryLeaseBucketKeyOfAnotherFormRefusesWithItsKind(t *testing.T) {
 			{"ctl.7.PROJ.reviewer.x.y", rolelease.KindControlOperation},
 			{"markers.0", rolelease.KindMarkerCheckpoint},
 			{"markers.7.8", rolelease.KindMarkerCheckpoint},
-			{"refund.0." + keyHash64, rolelease.KindPendingRefund},
 			{"stamp.7", rolelease.KindUnknownForm},
 			{"accounts.moved.7", rolelease.KindUnknownForm},
 			{"lease_x", rolelease.KindUnknownForm},

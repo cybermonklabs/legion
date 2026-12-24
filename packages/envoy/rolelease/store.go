@@ -202,8 +202,6 @@ const (
 	WriteRefusalMove          WriteKind = "recipient_refusal_position_move"
 	WriteRefusalClear         WriteKind = "recipient_refusal_slot_clear"
 	WriteLeaseGrowth          WriteKind = "lease_project_growth"
-	WriteRefundKey            WriteKind = "pending_refund_key"
-	WriteRefundDelete         WriteKind = "pending_refund_delete"
 	WriteFloor                WriteKind = "floor"
 	WritePendingSlot          WriteKind = "pending_slot"
 	WriteDescriptor           WriteKind = "descriptor"
@@ -245,8 +243,6 @@ var writeClasses = [...]struct {
 	{WriteRefusalMove, Settling},
 	{WriteRefusalClear, Settling},
 	{WriteLeaseGrowth, Settling},
-	{WriteRefundKey, Settling},
-	{WriteRefundDelete, Settling},
 	{WriteFloor, Settling},
 	{WritePendingSlot, Settling},
 	{WriteDescriptor, Settling},

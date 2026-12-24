@@ -233,7 +233,6 @@ func recordRegistryRows(t testing.TB) []registryKindRow {
 		{kind: rolelease.KindControlOperation, valid: "control", noCounter: true},
 		{kind: rolelease.KindAccountsMoved, valid: "moved", noCounter: true},
 		{kind: rolelease.KindMarkerCheckpoint, valid: "lease-bucket", from: `"frontier":1042`, to: `"frontier":` + overMax},
-		{kind: rolelease.KindPendingRefund, valid: "generation-4", from: `"generation":4`, to: `"generation":` + overMax},
 		{kind: rolelease.KindSuccessionLink, valid: "new-link", noCounter: true},
 		{kind: rolelease.KindSuccessionCheckpoint, valid: "fresh", from: `"version":1`, to: `"version":` + overMax},
 	}

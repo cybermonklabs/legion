@@ -51,7 +51,6 @@ var valueDecoders = map[Kind]func(key string, value []byte) (any, error){
 	KindControlOperation:     decodeAs(DecodeControlOperation),
 	KindAccountsMoved:        decodeAs(DecodeAccountsMoved),
 	KindMarkerCheckpoint:     decodeAs(DecodeMarkerCollectionCheckpoint),
-	KindPendingRefund:        decodeAs(DecodePendingRefund),
 	KindSuccessionLink:       decodeAs(DecodeSuccessionLink),
 	KindSuccessionCheckpoint: decodeAs(DecodeSuccessionCheckpoint),
 }

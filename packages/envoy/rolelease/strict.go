@@ -108,7 +108,6 @@ const (
 	KindControlOperation     Kind = "ctl.operation"
 	KindAccountsMoved        Kind = "accounts.moved"
 	KindMarkerCheckpoint     Kind = "markers"
-	KindPendingRefund        Kind = "refund"
 	KindOtherOwner           Kind = "other-owner"
 	KindSuccessionLink       Kind = "succession.link"
 	KindSuccessionCheckpoint Kind = "succession.checkpoint"
