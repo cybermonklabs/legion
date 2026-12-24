@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The listener reports one followed-topic wake, not two, for a Dispatch issue event that Dispatch
+  stores under both forms of the issue's subject
+  (`notifications.dispatch.issue.<KEY>.<type>` and `notifications.dispatch.issue.<PROJECT>.<KEY>.<type>`).
+  A followed-topic wake is keyed on the new form of the subject, so the second copy of the event
+  finds its wake stored for the interval and the durable skips it, and a report names the new form
+  as its topic. Every Legion daemon reads each report on `notifications.legion.wake`, so every
+  daemon applied each such event twice.
+time: 2026-12-24T13:50:47Z
+custom:
+    Issue: INFRA-3570
