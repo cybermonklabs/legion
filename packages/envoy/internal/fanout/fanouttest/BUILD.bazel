@@ -17,6 +17,7 @@ go_library(
         "lead.go",
         "loss.go",
         "mailbox.go",
+        "markhooks.go",
         "marks_restore.go",
         "marksobject.go",
         "move.go",

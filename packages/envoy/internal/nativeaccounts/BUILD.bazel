@@ -23,6 +23,7 @@ go_test(
     srcs = [
         "marks_live_test.go",
         "nativeaccounts_live_test.go",
+        "private_native_subjects_live_test.go",
     ],
     deadline = 600,  # keep
     tagged = "natslive",  # keep
