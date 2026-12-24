@@ -1683,8 +1683,9 @@ private theorem retryCycleFreshEffect (merge : OpaqueMerge.State) (n id : Nat) (
         (departedInDrain merge).native.drain.setControl 0 {phase := .active .a2, epoch := 2} from
       installNoGrantFrame _ _ _ _ (noPendingGrantAtSlot (departedInDrain merge).fleet rfl rfl)]
     rw [departedDrainFrame]
-    have frame : ((lateReverseTapeState merge 17).native.drain.rows 0).effects (.start, id) =
+    have frame : ((checkedLate merge).native.drain.rows 0).effects (.start, id) =
         ((RuleRunner.grantLaunchState merge 5).native.drain.rows 0).effects (.start, id) := rfl
+    change ((checkedLate merge).native.drain.rows 0).effects (.start, id) = none
     rw [frame]
     let before := RuleRunner.grantLaunchState merge 4
     let after := RuleRunner.grantLaunchState merge 5
@@ -2242,6 +2243,7 @@ private theorem retryNoEngine (merge : OpaqueMerge.State) (n : Nat) {part action
   case reportRepeatedFailure => exact noParent _ ‹ParentDutyKey.current _ _›
   all_goals
     first
+    | exact noParent _ (by assumption)
     | have noneOwed : ∀ k, ((fleet s).engine.owed k).isSome = false := fun k =>
         (congrArg (fun f : Fleet.State => (f.engine.owed k).isSome) keep).trans rfl
       cases (noneOwed _).symm.trans ‹((fleet s).engine.owed _).isSome = true›
@@ -2283,7 +2285,7 @@ private theorem retryTimedSelects (merge : OpaqueMerge.State) (n : Nat) {part ac
           change (world s).agents.decisions obligation = some decision at authored
           rw [agents] at authored
           cases authored
-      case answer =>
+      all_goals
         expose_names
         have blank := congrArg (fun f : Fleet.State => f.work.requests id) keep
         exact (absent (blank.trans rfl) sent).elim
@@ -2360,6 +2362,28 @@ private theorem retrySampleNativeEmpty (merge : OpaqueMerge.State) (n : Nat) :
   have stages : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
   rcases stages with stage | stage | stage | stage <;>
     simp only [retrySample, stage] <;> exact base (n/4)
+
+private theorem retryKeepsCancellations (merge : OpaqueMerge.State) (n : Nat) :
+    (retrySample merge n).native.drain.workerCancellations =
+      (clearedAnswered merge).native.drain.workerCancellations := by
+  have stable (s : RuleRunner.State) (id : Nat) :
+      (retryState s id).native.drain.workerCancellations = s.native.drain.workerCancellations := by
+    change ((if s.native.limits.isSome then
+      s.native.drain.afterFleet s.fleet (.start root id) (retryFleet s.fleet id) else
+      s.native.drain) : NativeDrain.State).workerCancellations = _
+    split <;> rfl
+  have atBoundary (k : Nat) : (retryCycle merge k).native.drain.workerCancellations =
+      (clearedAnswered merge).native.drain.workerCancellations := by
+    induction k with
+    | zero => rfl
+    | succ k prior =>
+      exact (stable (retryDueState (retryCycle merge k)) (k+4)).trans prior
+  have stages : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+  rcases stages with stage | stage | stage | stage <;> simp only [retrySample, stage]
+  · exact atBoundary (n/4)
+  · exact atBoundary (n/4)
+  · exact (stable (retryDueState (retryCycle merge (n/4))) (n/4+4)).trans (atBoundary (n/4))
+  · exact (stable (retryDueState (retryCycle merge (n/4))) (n/4+4)).trans (atBoundary (n/4))
 
 private theorem retryNativeService (merge : OpaqueMerge.State) {part selects}
     (need : NativeNeed part selects) : Services (retryTail merge) part selects := by
@@ -2476,7 +2500,7 @@ private theorem retryNativeService (merge : OpaqueMerge.State) {part selects}
     have enabled {s t : RuleRunner.State} {p} (move : RuleRunner.Step Original s p (.applyCarriedWorkerNudge attempt owed) t) :
         ∃ stamp, s.carriedWorkerNudgeEnabled attempt owed stamp := by cases move; exact ⟨_, by assumption⟩
     obtain ⟨_, _, found, _⟩ := enabled actual
-    rw [drainDuties] at found
+    rw [retryKeepsCancellations] at found
     cases found
   case choice =>
     obtain ⟨owed, label⟩ := selected
