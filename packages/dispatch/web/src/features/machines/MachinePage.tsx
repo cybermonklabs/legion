@@ -109,12 +109,12 @@ function MachineView({ machine }: { machine: string }): ReactNode {
 
   return (
     <section aria-label={`Machine ${machine}`} data-machine={machine} data-testid="machine-page">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/machines">
           ← Machines
         </Link>
         <h1
-          className={`mt-1 min-w-0 break-words text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+          className={`mt-1 min-w-0 break-words text-xl font-semibold tracking-tight ${textPrimaryOnCanvas}`}
         >
           {machine}
         </h1>
@@ -147,7 +147,7 @@ function MachineView({ machine }: { machine: string }): ReactNode {
           {NO_SESSION_REPORTS_IT}
         </p>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-6">
           {model.servers.map((server) => (
             <ServerPart
               counts={counts}

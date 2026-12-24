@@ -52,6 +52,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { checkboxAccent, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
+  borderTransparent,
   card,
   dangerText,
   disclosureButtonText,
@@ -647,7 +648,7 @@ function AgentRow({
 
   return (
     <article
-      className={`rounded-xl border outline-none focus-visible:ring-2 ${card} ${borderDefault} ${focusVisibleRing}`}
+      className={`rounded-lg border outline-none focus-visible:ring-2 ${card} ${borderDefault} ${focusVisibleRing}`}
       data-agent-row={agent.session_id}
       data-agent-section={section}
       // The issue picker renders only while this row is not answering a message, and a collapsed
@@ -656,7 +657,7 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1">
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
           <input
             aria-label={`Select ${label} for broadcast`}
@@ -1116,7 +1117,7 @@ function SelectionHeader({
     // move the list. With a mouse alone, the header stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
+      className={`mb-2 flex min-h-11 items-center gap-x-2 border-x px-3 md:min-h-8 touch-floor:min-h-11 ${borderTransparent}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
@@ -1282,8 +1283,8 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
  * The box owns the window, which is why it is a component of its own rather than part of the
  * page. The window's state moves with every scroll event the page hears, and the page groups,
  * sorts and filters every listed session on each of its own renders; here a scroll re-renders
- * this box alone, and what the page worked out - `items`, `kept`, `keptAside` and `renderItem` -
- * is untouched by it.
+ * this box alone, and what the page worked out - `items`, `kept`, `keptAside` and the drawing of
+ * each item, its children - is untouched by it.
  *
  * The box is a list, and each drawn item - a group's heading or a session's card - is one of its
  * items that says how many the whole list holds (`aria-setsize`) and its own place among them
@@ -1291,10 +1292,10 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
  * the drawn items alone. A kept row it no longer holds is a hidden item, which it does not count.
  */
 function WindowedList({
+  children,
   items,
   kept,
   keptAside,
-  renderItem,
 }: {
   /** The page's list in the order it draws it, each item under the key it is drawn with. */
   items: readonly ListItem[];
@@ -1305,7 +1306,7 @@ function WindowedList({
    *  them would remount. */
   keptAside: readonly ReactNode[];
   /** A heading or a row, as the page draws it. */
-  renderItem: (item: ListItem) => ReactNode;
+  children: (item: ListItem) => ReactNode;
 }): ReactNode {
   const list = useListWindow(
     items.map((item) => item.key),
@@ -1331,7 +1332,7 @@ function WindowedList({
               key={item.key}
               style={{ top: `${list.tops[index] ?? 0}px` }}
             >
-              {renderItem(item)}
+              {children(item)}
             </li>,
           ];
         }),
@@ -1752,10 +1753,8 @@ export function AgentsPage(): ReactNode {
       }
       ref={listRef}
     >
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Agents
-        </h1>
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
+        <h1 className={`text-xl font-semibold tracking-tight ${textPrimaryOnCanvas}`}>Agents</h1>
         <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
           <span>Live Envoy sessions and their Dispatch activity.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents/broadcasts">
@@ -1815,7 +1814,9 @@ export function AgentsPage(): ReactNode {
               }
             />
           ) : null}
-          <WindowedList items={items} kept={kept} keptAside={keptAside} renderItem={renderItem} />
+          <WindowedList items={items} kept={kept} keptAside={keptAside}>
+            {renderItem}
+          </WindowedList>
         </>
       )}
       {/* The sends sit outside the composer and outside the list, so a send's row outlives both:
