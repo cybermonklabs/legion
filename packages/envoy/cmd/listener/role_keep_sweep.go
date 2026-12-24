@@ -406,6 +406,7 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 			timeRead := func() {
 				if !started.IsZero() {
 					budget.timed(cfg, lane, time.Since(started))
+					started = time.Time{}
 				}
 			}
 			head, err := readKeptLaneHeadSpaced(headCtx, cfg.client, lane, func() bool {
