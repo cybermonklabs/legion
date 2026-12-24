@@ -46,6 +46,8 @@ interface TrialConfig {
   readonly experiment: string;
   readonly start: number;
   readonly end: number;
+  /** From this time every issue of the assignee draws vendorArm: the holdback has ended. */
+  readonly holdbackEnd?: number;
   readonly vendorArm: string;
   readonly arms: readonly { readonly name: string; readonly cutoff: bigint }[];
   readonly total: bigint;
@@ -88,13 +90,20 @@ export function parseTrialConfig(text: string, configPath: string): TrialConfig 
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     fail("the file is not a JSON object");
   const config = raw as Record<string, unknown>;
-  const { experiment, startsAt, endsAt, arms, vendorArm, assignee, module } = config;
+  const { experiment, startsAt, endsAt, holdbackEndsAt, arms, vendorArm, assignee, module } =
+    config;
   if (typeof experiment !== "string" || !/^[a-z0-9-]{1,48}$/.test(experiment))
     fail("experiment must be a short lowercase name");
   const start = typeof startsAt === "string" ? Date.parse(startsAt) : Number.NaN;
   const end = typeof endsAt === "string" ? Date.parse(endsAt) : Number.NaN;
   if (Number.isNaN(start) || Number.isNaN(end) || end <= start)
     fail("startsAt and endsAt must be times, endsAt after startsAt");
+  let holdbackEnd: number | undefined;
+  if (holdbackEndsAt !== undefined) {
+    holdbackEnd = typeof holdbackEndsAt === "string" ? Date.parse(holdbackEndsAt) : Number.NaN;
+    if (Number.isNaN(holdbackEnd) || holdbackEnd < start || holdbackEnd >= end)
+      fail("holdbackEndsAt must be a time from startsAt to before endsAt");
+  }
   if (!Array.isArray(arms) || arms.length < 1)
     fail("arms must list one or more arms; with one, every issue of the assignee gets it");
   let total = 0n;
@@ -123,6 +132,7 @@ export function parseTrialConfig(text: string, configPath: string): TrialConfig 
     experiment,
     start,
     end,
+    ...(holdbackEnd === undefined ? {} : { holdbackEnd }),
     vendorArm,
     arms: cutoffs,
     total,
@@ -236,7 +246,10 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     }
     if (owner !== trial.assignee)
       return { exposure: { ...base, arm: null, status: "excluded", detail: "another assignee" } };
-    const arm = assignArm(trial, issueKey);
+    const arm =
+      trial.holdbackEnd !== undefined && now >= trial.holdbackEnd
+        ? trial.vendorArm
+        : assignArm(trial, issueKey);
     return {
       exposure: { ...base, arm, status: arm === trial.vendorArm ? "applied" : "control" },
       config: trial,

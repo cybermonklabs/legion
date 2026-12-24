@@ -72,6 +72,16 @@ describe("parseTrialConfig", () => {
       "arms must list one or more arms"
     );
   });
+
+  test("accepts a holdback end from startsAt to before endsAt and refuses one outside it", () => {
+    const at = (holdbackEndsAt: unknown) =>
+      parseTrialConfig(JSON.stringify({ ...declared, holdbackEndsAt }), configPath);
+    expect(at("2026-01-15T00:00:00Z").holdbackEnd).toBe(Date.parse("2026-01-15T00:00:00Z"));
+    expect(at(declared.startsAt).holdbackEnd).toBe(Date.parse(declared.startsAt));
+    expect(trialConfig.holdbackEnd).toBeUndefined();
+    for (const outside of ["2025-12-31T23:59:59Z", declared.endsAt, "next week", 7])
+      expect(() => at(outside)).toThrow("holdbackEndsAt");
+  });
 });
 
 describe("assignArm", () => {
@@ -214,6 +224,30 @@ describe("createVendorBaseTrial", () => {
       expect(result.exposure).toMatchObject({ arm: "vendor", status: "applied", issueKey });
       expect(result.blocks).toEqual(["VENDOR"]);
     }
+  });
+
+  test("from the holdback end, an issue that drew the control arm gets the vendor prompt", async () => {
+    const holdbackPath = join(dir, "holdback.json");
+    writeFileSync(
+      holdbackPath,
+      JSON.stringify({ ...declared, holdbackEndsAt: "2026-01-15T00:00:00Z" })
+    );
+    let now = Date.parse("2026-01-14T23:59:59Z");
+    const holdback = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath: holdbackPath,
+      now: () => now,
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => vendor,
+    });
+    const issueKey = keyIn("current");
+    const before = await holdback.blocks({ blocks: ["base"], model, subagent: false, issueKey });
+    expect(before.exposure).toMatchObject({ arm: "current", status: "control", issueKey });
+    expect(before.blocks).toBeUndefined();
+    now = Date.parse("2026-01-15T00:00:00Z");
+    const after = await holdback.blocks({ blocks: ["base"], model, subagent: false, issueKey });
+    expect(after.exposure).toMatchObject({ arm: "vendor", status: "applied", issueKey });
+    expect(after.blocks).toEqual(["VENDOR"]);
   });
 
   test("another person's issue, an issue-less session and a time outside the window are left out", async () => {
