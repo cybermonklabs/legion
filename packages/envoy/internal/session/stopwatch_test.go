@@ -77,7 +77,11 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 		read <- conn.Status()
 	}()
 	waitClosed(t, reading, "the read of the connection's status to begin")
-	testwait.Returns(t, "StopWatch to return while the connection's lock is held", registry.StopWatch)
+	started := time.Now()
+	registry.StopWatch()
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("StopWatch took %s against an unresponsive server, want it to return at once", elapsed)
+	}
 	select {
 	case status := <-read:
 		t.Fatalf("inconclusive: the read of the connection's status begun before StopWatch answered %v before StopWatch had returned, so the connection's lock was free while StopWatch ran", status)
