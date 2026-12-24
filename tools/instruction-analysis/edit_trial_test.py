@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +56,25 @@ class ArmsTest(unittest.TestCase):
     def test_arms_that_differ_outside_instructions_are_refused(self):
         with self.assertRaises(ValueError):
             T.build_arms(body(), 'anthropic-messages', [{'old': 'Do the task.', 'new': 'Other.', 'scope': 'messages'}])
+
+    def test_control_appends_to_the_last_instruction_block(self):
+        out = json.loads(T.with_instruction(body(), 'anthropic-messages', 'Commit your changes.'))
+        self.assertTrue(out['system'][1]['text'].endswith('Line four.\n\nCommit your changes.\n'))
+        self.assertTrue(T.only_instructions_differ(body(), json.dumps(out).encode(), 'anthropic-messages'))
+
+    def test_removal_takes_every_match_and_refuses_none(self):
+        new, count = T.without_spans(body(), 'anthropic-messages', re.compile(r'- Old rule [AB]\.\n'))
+        self.assertEqual(count, 2)
+        self.assertEqual(json.loads(new)['system'][1]['text'], 'Line one.\nLine four.')
+        with self.assertRaises(T.EditAnchor):
+            T.without_spans(body(), 'anthropic-messages', re.compile('absent'))
+
+    def test_setting_arm_differs_only_in_its_key(self):
+        changed = T.with_setting(body(), ('output_config', 'effort'), 'medium')
+        self.assertEqual(json.loads(changed)['output_config'], {'effort': 'medium'})
+        self.assertTrue(T.only_keys_differ(body(), changed, ['output_config']))
+        self.assertFalse(T.only_keys_differ(body(), T.with_instruction(body(), 'anthropic-messages', 'x'),
+                                            ['output_config']))
 
     def test_batch_params_drop_stream(self):
         self.assertNotIn('stream', T.batch_params(body()))

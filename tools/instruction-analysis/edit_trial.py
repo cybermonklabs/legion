@@ -122,6 +122,51 @@ def only_instructions_differ(current, revised, api):
     return _masked(a, api) == _masked(b, api) and a != b
 
 
+def only_keys_differ(current, revised, keys):
+    """Whether two requests differ, and only in the named top-level settings."""
+    a, b = _wire_object(current.decode()), _wire_object(revised.decode())
+    rest = [{k: v for k, v in obj.items() if k not in keys} for obj in (a, b)]
+    return rest[0] == rest[1] and a != b
+
+
+def with_instruction(body, api, text):
+    """Add `text` as a final paragraph of the request's last instruction field."""
+    obj = _wire_object(body.decode())
+    paths = _text_fields(obj, api, 'instructions')
+    if not paths or not text.strip():
+        raise EditAnchor('a control needs instruction text in the request and a nonempty sentence')
+    parent, key = _get(obj, paths[-1][:-1]), paths[-1][-1]
+    parent[key] = parent[key].rstrip('\n') + '\n\n' + text.strip() + '\n'
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
+def without_spans(body, api, pattern):
+    """Remove every match of a compiled pattern from the instruction text; refuse a request with none.
+
+    Returns the new body and the number of spans removed.
+    """
+    obj = _wire_object(body.decode())
+    removed = 0
+    for path in _text_fields(obj, api, 'instructions'):
+        parent, key = _get(obj, path[:-1]), path[-1]
+        parent[key], count = pattern.subn('', parent[key])
+        removed += count
+    if not removed:
+        raise EditAnchor('the layer to remove is not in this request')
+    return json.dumps(obj, ensure_ascii=False).encode(), removed
+
+
+def with_setting(body, path, value):
+    """Set one request setting, such as `('output_config', 'effort')`, keeping every other field."""
+    obj = _wire_object(body.decode())
+    target = obj
+    for key in path[:-1]:
+        target = target.setdefault(key, {})
+    target[path[-1]] = value
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
+
 def edit_substitutions(body, api, edit):
     """Split an edit into the case substitutions both arms get and the substitutions only `revised` gets.
 
@@ -198,8 +243,11 @@ def plan_run(run_dir, cases, edit, samples):
             if case.get('case_substitutions'):
                 raise ValueError(f'{ident}: a given revised body takes no case substitutions')
             arms = {'current': body, 'revised': revised}
-            if not only_instructions_differ(arms['current'], arms['revised'], api):
-                raise ValueError(f'{ident}: the arms differ outside the instruction text')
+            keys = case.get('setting_keys')
+            same = (only_keys_differ(body, revised, keys) if keys
+                    else only_instructions_differ(arms['current'], arms['revised'], api))
+            if not same:
+                raise ValueError(f'{ident}: the arms differ outside the declared change')
         else:
             normalize, revise = edit_substitutions(body, api, edit)
             arms = build_arms(body, api, revise, [*normalize, *case.get('case_substitutions', ())])
